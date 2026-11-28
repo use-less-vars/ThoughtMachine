@@ -276,10 +276,10 @@ ALLOWED_OFFENDERS: tuple[tuple[str, str], ...] = (
 #: BOTH directions: one site more is red, and one site fewer is red too -- the
 #: pin may only ever be tightened deliberately, never drift.  Measured by running
 #: this module's own scanner -- with :data:`SPAWN_SUBPROCESS_ATTRS` in force --
-#: over the real tree on 2026-11-28: 240 ``*.py`` files scanned, 46 sites in 21
-#: files, 44 of them across these 20 pins plus 2 in the sanctioned
-#: ``thoughtmachine/host_port.py``.  The pre-whitelist census was 77 sites in the
-#: same 21 files; the 31 that went away were exception classes, the
+#: over the real tree on 2026-11-28: 46 sites in 21 files, 44 of them
+#: across these 20 pins plus 2 in the sanctioned
+#: ``thoughtmachine/host_port.py``.  The pre-whitelist census was 77 sites in
+#: the same 21 files; the 31 that went away were exception classes, the
 #: completed-result record and the stdio constants, none of which can spawn.
 PINNED_SITE_COUNTS: dict[str, int] = {
     "infra/containers/executor.py": 2,
