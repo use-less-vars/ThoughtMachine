@@ -643,6 +643,10 @@ class Agent:
         # Pause wind-down: set while the loop is re-entering so the model can
         # write its own summary after an interrupted tool batch.
         self._pause_winddown = False
+        # ...and how many wind-down turns this pause has already been granted.
+        # The grant is bounded to ONE turn per pause: a wind-down turn that
+        # does not answer must stop cleanly, never re-arm and loop.
+        self._pause_winddown_turns = 0
         # Stop: at most ONE stop notice per turn.
         self._stop_notice_sent = False
         self.rate_limit_delay = 1.0
@@ -1445,6 +1449,7 @@ class Agent:
             self._pause_nudge_sent = False
             # The wind-down grant is over the moment the pause is released.
             self._pause_winddown = False
+            self._pause_winddown_turns = 0
             # RESUME NOTICE (symmetric with the pause nudge): the model was
             # told "tool calls are refused, the session stays paused until it
             # is resumed".  Without the matching notice on the way OUT it stays
@@ -1661,6 +1666,7 @@ class Agent:
             self._stop_notice_sent = False
             # The wind-down grant is scoped to a single query.
             self._pause_winddown = False
+            self._pause_winddown_turns = 0
             # A resume that happened while the session was IDLE delivers its
             # notice here, at the start of the next turn.
             self._apply_resume_notice()
@@ -1709,6 +1715,11 @@ class Agent:
                              and getattr(self.state, 'restriction_reason', None) == 'pause')
                 if _winddown:
                     log('DEBUG', 'core.pause', 'PAUSE CHECKPOINT [1] turn_start: waved through -- pause wind-down in progress, stop_check suppressed so the model can write its summary')
+                    # Consume the grant: it buys THIS turn only.  If the model
+                    # spends it without answering, the next turn_start takes
+                    # the normal stop path (clean terminal), never a second
+                    # wave-through.
+                    self._pause_winddown = False
                 if not _winddown and self.stop_check and self.stop_check():
                     log('DEBUG', 'core.pause', 'PAUSE CHECKPOINT [1] turn_start: DETECTED')
                     events = self.state.set_execution_state(ExecutionState.PAUSING)
@@ -2305,10 +2316,19 @@ class Agent:
                 # the notice flush) is already behind us, so continuing the
                 # loop here is safe.
                 if (tool_calls
-                        and any(is_interrupted_tool_entry(entry) for entry in executed_tools)
-                        and getattr(self.state, 'restriction_reason', None) == 'pause'):
+                        and getattr(self.state, 'restriction_reason', None) == 'pause'
+                        and self._pause_nudge_sent
+                        and self._pause_winddown_turns < 1):
                     self._pause_winddown = True
-                    log('DEBUG', 'core.pause', f'PAUSE WIND-DOWN: interrupted tool batch in turn {turn}; continuing the loop so the model writes the summary')
+                    self._pause_winddown_turns += 1
+                    if any(is_interrupted_tool_entry(entry) for entry in executed_tools):
+                        log('DEBUG', 'core.pause', f'PAUSE WIND-DOWN: interrupted tool batch in turn {turn}; continuing the loop so the model writes the summary')
+                    else:
+                        # The pause landed while a tool was running, but that
+                        # tool returned a normal result: nothing in the batch is
+                        # interrupted, yet the model has just been told about
+                        # the pause and is owed its reply.
+                        log('DEBUG', 'core.pause', f'PAUSE WIND-DOWN: pause landed while a normal tool batch completed in turn {turn}; granting one wind-down turn so the model answers')
                     continue
                 if not tool_calls:
                     log('DEBUG', 'core.agent', f'No tool calls in turn {turn}, committing directly and yielding final')
