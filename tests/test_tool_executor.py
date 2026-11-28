@@ -1241,3 +1241,130 @@ class TestPauseIsNotAnnouncedAsAStop:
         # ...the second does not, and is padded with the paused envelope.
         assert executed[1]['result'] == expected, executed
         assert [e['result'] for e in executed].count(expected) == 1, executed
+
+
+# ---------------------------------------------------------------------------
+# A FINAL ANSWER ENDS THE BATCH
+#
+# After an executed Respond sets ``final_detected``, the dispatch loop kept
+# iterating: a batch [Respond, PermissiveTool] executed the SECOND call AFTER
+# the final answer had already been produced (there is no ``break`` in
+# ``execute_tool_calls``).  A bare ``break`` is NOT the fix -- the provider
+# rejects an assistant ``tool_calls`` message whose ids are not all answered,
+# which is exactly why every other early exit in that loop (the ``stop_check``
+# gate at :388 and the pause wind-down at :508) PADS the remaining calls with
+# one tool message per id instead of dropping them.
+#
+# The padding envelope must not be mistakable for the PAUSED one:
+# ``is_interrupted_tool_entry`` returns True on ``interrupted is True`` or
+# ``status == 'interrupted'`` (tool_executor.py:257), and BOTH the in-body
+# pause wind-down gate (tool_executor.py:501-502) and the caller's own
+# wind-down gate (agent.py:2307-2309) key on that predicate.  So this envelope
+# deliberately reports ``status == 'skipped'`` with NO ``interrupted`` key: a
+# finished answer is an OBSERVATION, not an interruption, and must never be
+# routed into the resumable-pause path.
+# ---------------------------------------------------------------------------
+class TestAFinalAnswerEndsTheBatch:
+    """``stop_check`` -> None: nothing but the final answer ends the batch."""
+
+    #: The padding envelope pinned by these cases.
+    NOT_RUN_STATUS = 'skipped'
+    NOT_RUN_REASON = 'final_answer'
+
+    @staticmethod
+    def _executor() -> ToolExecutor:
+        config = FakeConfig(None)
+        config.stop_check = lambda: None
+        return ToolExecutor(
+            tool_classes=[Respond, PermissiveTool],
+            config=config,
+            state=_unrestricted_state(),
+            logger=None,
+            security_available=False,
+            agent=None,
+        )
+
+    @staticmethod
+    def _respond_call(call_id='tc-respond', content='The answer.'):
+        return {
+            'id': call_id,
+            'function': {
+                'name': 'Respond',
+                'arguments': json.dumps({'content': content, 'status': 'final'}),
+            },
+        }
+
+    @staticmethod
+    def _read_call(call_id='tc-read'):
+        return {
+            'id': call_id,
+            'function': {'name': 'PermissiveTool', 'arguments': '{}'},
+        }
+
+    def _assert_not_run(self, result, call_id):
+        """The padded shape: an observation, never pause/stop vocabulary."""
+        assert result != 'OK', (call_id, 'the call after Respond executed', result)
+        payload = json.loads(result)
+        assert payload['status'] == self.NOT_RUN_STATUS, (call_id, payload)
+        assert payload['skipped'] is True, (call_id, payload)
+        assert payload['reason'] == self.NOT_RUN_REASON, (call_id, payload)
+        assert 'Not run' in payload['message'], (call_id, payload)
+        # The design constraint: this must NOT be an interrupted envelope, or
+        # is_interrupted_tool_entry() would route it into the pause wind-down.
+        assert payload.get('interrupted') is not True, (call_id, payload)
+        assert payload['status'] != 'interrupted', (call_id, payload)
+        return payload
+
+    def _assert_every_id_answered(self, collected, call_ids):
+        """The malformed-request invariant a bare ``break`` would violate."""
+        assert [m.get('role') for m in collected] == ['tool'] * len(call_ids), collected
+        assert [m.get('tool_call_id') for m in collected] == list(call_ids), collected
+        for message in collected:
+            assert isinstance(message.get('content'), str), message
+            assert message['content'].strip(), message
+
+    def test_case_f_a_call_after_respond_does_not_execute(self):
+        """CASE F: [Respond, PermissiveTool] -> the second call never runs."""
+        executor = self._executor()
+        collected = []
+        executed, final_detected, respond_result, *_ = executor.execute_tool_calls(
+            [self._respond_call(), self._read_call()],
+            add_to_conversation_func=collected.append,
+        )
+        # The trailing call MUST NOT have executed.
+        assert executed[1]['result'] != 'OK', executed
+        self._assert_not_run(executed[1]['result'], 'tc-read')
+        # One entry per call: the caller emits a tool_result event per entry
+        # (agent.py:2187), so a dropped entry leaves a pending row forever.
+        assert len(executed) == 2, executed
+        assert executed[0]['result'] == 'The answer.', executed
+        # The terminal still happened, carrying the Respond payload...
+        assert final_detected is True, (executed, final_detected)
+        assert respond_result is not None, (executed, final_detected)
+        assert respond_result['content'] == 'The answer.', respond_result
+        # ...and every id in the batch is answered (padding, not a break).
+        self._assert_every_id_answered(collected, ['tc-respond', 'tc-read'])
+
+    def test_case_g_a_second_respond_in_the_batch_is_padded(self):
+        """CASE G: [Respond, Respond] -> one terminal, the second padded."""
+        executor = self._executor()
+        collected = []
+        executed, final_detected, respond_result, *_ = executor.execute_tool_calls(
+            [
+                self._respond_call('tc-respond-1', 'First answer.'),
+                self._respond_call('tc-respond-2', 'Second answer.'),
+            ],
+            add_to_conversation_func=collected.append,
+        )
+        assert len(executed) == 2, executed
+        # Exactly ONE Respond executed: the first one, which is the terminal.
+        assert executed[0]['result'] == 'First answer.', executed
+        self._assert_not_run(executed[1]['result'], 'tc-respond-2')
+        assert 'Second answer.' not in executed[1]['result'], executed
+        assert final_detected is True, (executed, final_detected)
+        assert respond_result is not None, (executed, final_detected)
+        assert respond_result['content'] == 'First answer.', respond_result
+        self._assert_every_id_answered(
+            collected, ['tc-respond-1', 'tc-respond-2'],
+        )
+
