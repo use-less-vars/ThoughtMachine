@@ -216,6 +216,24 @@ def _stopped_tool_content() -> str:
     })
 
 
+def _final_answer_tool_content() -> str:
+    """The FINAL-ANSWER shape: an OBSERVATION, not an interruption.
+
+    A batch ends when an executed Respond has produced the answer, so the
+    remaining calls of that batch are padded with this envelope.  It carries
+    NO ``interrupted`` key and no ``status == 'interrupted'``: both the pause
+    wind-down here and the caller's own wind-down gate key on
+    ``is_interrupted_tool_entry``, and a finished answer must never be routed
+    into the resumable-pause path.
+    """
+    return json.dumps({
+        "status": "skipped",
+        "skipped": True,
+        "reason": "final_answer",
+        "message": "Not run: the final answer ended the batch.",
+    })
+
+
 def is_interrupted_tool_entry(entry: Any) -> bool:
     """Report whether an executed tool entry records an interrupted result.
 
@@ -505,6 +523,29 @@ class ToolExecutor:
                 # provider rejects an assistant tool_calls message whose ids are
                 # not all answered, so the skipped calls are padded (the same
                 # idiom as the stop_check early exit above), never dropped.
+                for tc in tool_calls[_tc_index + 1:]:
+                    add_tool_result({
+                        "role": "tool",
+                        "tool_call_id": tc["id"],
+                        "content": remaining_content,
+                    })
+                    executed_tools.append({
+                        "name": tc["function"]["name"],
+                        "arguments": {},
+                        "result": remaining_content,
+                        "tool_call_id": tc.get("id", ""),
+                    })
+                return (executed_tools, final_detected, respond_result, summary_text if summary_requested else None, summary_keep_recent_turns if summary_requested else None)
+            # Final-answer wind-down: an executed Respond IS the terminal, so the
+            # remaining calls of this batch must not run after the answer was
+            # already produced.  They are PADDED, never dropped (one tool result
+            # per tool_call id, the same idiom as the two early exits above): the
+            # provider rejects an assistant tool_calls message whose ids are not
+            # all answered, and the caller emits a tool_call_start for every call.
+            # The accumulated values are carried out, not hardcoded: a SummarizeTool
+            # earlier in the same batch must not lose its request here.
+            if tool_type == 'respond' and tool_calls[_tc_index + 1:]:
+                remaining_content = _final_answer_tool_content()
                 for tc in tool_calls[_tc_index + 1:]:
                     add_tool_result({
                         "role": "tool",
