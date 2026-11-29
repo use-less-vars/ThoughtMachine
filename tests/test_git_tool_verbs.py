@@ -18,7 +18,14 @@ What is pinned here:
 * the line window is identical for both sources;
 * ``diff`` with a LIST of paths asks git once for the union (every path after a
   single ``--``) and surfaces hunks for both;
-* ``log`` scopes to ``ref=`` (it used to be ignored there);
+* ``log`` scopes to ``ref=``/``commit=`` (both used to be ignored there),
+  takes exactly ONE revision selector, and asks for a date + diffstat instead
+  of the lossy ``--oneline`` alias;
+* ``branch(pattern=...)`` actually filters the listing (it used to be dropped);
+* ``reflog`` names its per-entry format instead of letting git pick a default;
+* ``blame`` honours ``ref=`` (it used to always blame HEAD);
+* ``show(file_path=...)`` returns the file's CONTENT at the commit -- it used
+  to return a DIFF of that path and say nothing about it;
 * an EMPTY diff says WHY it is empty instead of returning a silent blank.
 """
 
@@ -436,8 +443,24 @@ def test_empty_diff_says_why(tmp_path, paths):
 
 
 # ---------------------------------------------------------------------------
-# log: ref= must scope the log
+# log: ref=/commit= must scope the log, and the format must not be lossy
 # ---------------------------------------------------------------------------
+
+#: What ``git log`` must be asked for when no revision is selected.  It USED to
+#: end in ``--oneline``, which drops the date and the diffstat: a caller asking
+#: "what happened" got neither WHEN it happened nor how big it was.  The argv
+#: now names the date and the per-commit format it wants instead of accepting a
+#: lossy alias -- and this constant is what the other pinning modules use too.
+LOG_BASE = [
+    "log",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--max-count=50",
+    "--date=iso",
+    "--format=%H %ad %s",
+    "--shortstat",
+]
+
 
 def test_log_ref_scopes_the_log(tmp_path):
     """``ref=`` used to be ignored here; it now selects the revision."""
@@ -450,14 +473,282 @@ def test_log_ref_scopes_the_log(tmp_path):
     )
 
 
+def test_log_commit_scopes_the_log(tmp_path):
+    """``commit=`` used to be ignored here too; it now selects the revision."""
+    argv: list = []
+    _tool(tmp_path, argv, operation="log", commit="release-1.0")._git_log(tmp_path)
+
+    assert argv == [LOG_BASE + ["release-1.0"]], (
+        f"commit= must reach git as the log revision: {argv!r}"
+    )
+
+
 def test_log_without_ref_stays_head(tmp_path):
-    """An omitted ``ref`` must not change the argv (HEAD is git's default)."""
+    """An omitted revision must NOT be added (HEAD is git's own default)."""
     argv: list = []
     _tool(tmp_path, argv, operation="log")._git_log(tmp_path)
 
+    assert argv == [list(LOG_BASE)], (
+        f"an omitted revision must leave the log argv without one: {argv!r}"
+    )
+
+
+def test_log_asks_for_dates_and_a_diffstat(tmp_path):
+    """``--oneline`` is lossy: no date, no diffstat.  The argv must not use it.
+
+    ``--oneline`` renders ``<sha> <subject>`` and nothing else, so a caller
+    could not tell WHEN a commit landed -- nor how large it was -- from a log
+    it explicitly asked to inspect.  Naming ``--date``/``--format``/``--shortstat``
+    says out loud what the tool wants instead of inheriting a terse preset.
+    """
+    argv: list = []
+    _tool(tmp_path, argv, operation="log")._git_log(tmp_path)
+
+    assert "--oneline" not in argv[0], (
+        f"--oneline drops the date and the diffstat: {argv[0]!r}"
+    )
+    assert "--date=iso" in argv[0], argv[0]
+    assert "--format=%H %ad %s" in argv[0], argv[0]
+    assert "--shortstat" in argv[0], argv[0]
+
+
+@pytest.mark.parametrize("field", ["branch", "ref", "commit"])
+def test_log_takes_one_revision_selector(tmp_path, field):
+    """``branch``/``ref``/``commit`` are ONE selector: two values are refused.
+
+    The old code tested them in a fixed order and silently dropped the rest,
+    so ``log(branch="main", commit="dev")`` returned HEAD's history while
+    looking scoped.  A contradictory request is now a loud error naming both.
+    """
+    other = {"branch": "commit", "ref": "branch", "commit": "ref"}[field]
+    argv: list = []
+    out = _tool(
+        tmp_path, argv, operation="log", **{field: "main", other: "dev"}
+    )._git_log(tmp_path)
+
+    assert argv == [], f"a contradictory revision must not reach git: {argv!r}"
+    assert out.startswith("Error:"), out
+    assert "main" in out and "dev" in out, (
+        f"the refusal must name both selector values it was given: {out!r}"
+    )
+
+
+def test_log_equal_selectors_are_one_revision(tmp_path):
+    """The SAME revision given twice is not a conflict: one argv element."""
+    argv: list = []
+    _tool(tmp_path, argv, operation="log", branch="main", ref="main")._git_log(tmp_path)
+
+    assert argv == [LOG_BASE + ["main"]], argv
+
+
+# ---------------------------------------------------------------------------
+# branch: pattern= must filter the listing it is documented for
+# ---------------------------------------------------------------------------
+
+def test_branch_pattern_scopes_the_listing(tmp_path):
+    """``pattern`` was documented for show_ref and silently DROPPED here.
+
+    ``branch(pattern="fix/*")`` therefore listed EVERY branch, and a caller
+    reading the output had no way to tell the filter had not been applied.
+    """
+    argv: list = []
+    _tool(tmp_path, argv, operation="branch", pattern="fix/*")._git_branch(tmp_path)
+
+    assert argv == [["branch", "--list", "fix/*"]], (
+        f"pattern= must reach git as a --list filter: {argv!r}"
+    )
+
+
+def test_branch_pattern_keeps_all_branches_flag(tmp_path):
+    """``-a`` still comes first; the filter is added after it."""
+    argv: list = []
+    _tool(
+        tmp_path, argv, operation="branch", pattern="fix/*", all_branches=True
+    )._git_branch(tmp_path)
+
+    assert argv == [["branch", "-a", "--list", "fix/*"]], argv
+
+
+def test_branch_without_pattern_stays_plain(tmp_path):
+    """An omitted pattern must not add ``--list`` (argv stays byte-identical)."""
+    argv: list = []
+    _tool(tmp_path, argv, operation="branch")._git_branch(tmp_path)
+
+    assert argv == [["branch"]], argv
+
+
+def test_branch_pattern_is_validated_before_git(tmp_path):
+    """A metacharacter-bearing pattern is refused before any git call."""
+    argv: list = []
+    out = _tool(tmp_path, argv, operation="branch", pattern="fix;rm")._git_branch(
+        tmp_path
+    )
+
+    assert argv == [], f"a refused pattern must not reach git: {argv!r}"
+    assert out.startswith("Error:"), out
+
+
+# ---------------------------------------------------------------------------
+# reflog: the per-entry format must be named, not inherited
+# ---------------------------------------------------------------------------
+
+def test_reflog_argv_names_its_date_and_format(tmp_path):
+    """``git reflog``'s default rendering is not a contract we can rely on.
+
+    The argv used to be ``reflog -n<limit> <ref>``: whatever git decided to
+    print was passed through, so the date was whatever the user's
+    ``log.date`` config said and there was no stable per-entry field list.
+    """
+    argv: list = []
+    _tool(tmp_path, argv, operation="reflog")._git_reflog(tmp_path)
+
     assert argv == [
-        ["log", "--no-ext-diff", "--no-textconv", "--max-count=50", "--oneline"]
-    ], f"an omitted ref must leave the log argv untouched: {argv!r}"
+        ["reflog", "-n20", "--date=iso", "--format=%h %gd %cd %gs", "HEAD"]
+    ], f"reflog must name the date and fields it asks for: {argv!r}"
+
+
+# ---------------------------------------------------------------------------
+# blame: ref= must select the revision that is blamed
+# ---------------------------------------------------------------------------
+
+def test_blame_honours_ref(tmp_path):
+    """``ref=`` used to be ignored by blame: it always blamed HEAD."""
+    (tmp_path / "a.txt").write_text("x\n", encoding="utf-8")
+    argv: list = []
+    _tool(
+        tmp_path, argv, operation="blame", file_path="a.txt", ref="HEAD~2"
+    )._git_blame(tmp_path)
+
+    assert argv == [["blame", "HEAD~2", "--", "a.txt"]], (
+        f"ref= must reach git before the '--' path separator: {argv!r}"
+    )
+
+
+def test_blame_default_ref_argv_unchanged(tmp_path):
+    """The default ``ref=HEAD`` must not add an argv element."""
+    (tmp_path / "a.txt").write_text("x\n", encoding="utf-8")
+    argv: list = []
+    _tool(tmp_path, argv, operation="blame", file_path="a.txt")._git_blame(tmp_path)
+
+    assert argv == [["blame", "--", "a.txt"]], argv
+
+
+# ---------------------------------------------------------------------------
+# show: file_path= is a CONTENT read, not a diff of the path
+# ---------------------------------------------------------------------------
+
+def test_show_file_path_returns_content_not_a_diff(tmp_path):
+    """``show(file_path=...)`` must return the file's CONTENT at the commit.
+
+    ``git show <commit> -- <path>`` prints a DIFF of that path; the tool passed
+    the paths through and returned whatever came back, so a caller asking to
+    see a file at a commit got a patch it was never told about.
+    """
+    (tmp_path / "a.txt").write_text("disk\n", encoding="utf-8")
+    argv: list = []
+    out = _body(
+        _tool(
+            tmp_path,
+            argv,
+            raw=(0, "line1\nline2\n", ""),
+            operation="show",
+            commit="HEAD",
+            file_path="a.txt",
+        )._git_show(tmp_path)
+    )
+
+    assert argv == [
+        ["show", "--no-ext-diff", "--no-textconv", "HEAD:a.txt"]
+    ], f"a scoped show must read <commit>:<path> CONTENT: {argv!r}"
+    assert "line1" in out and "line2" in out, out
+    assert "a.txt" in out, f"the result must name the path it printed: {out!r}"
+    assert "diff --git" not in out, f"a scoped show must not return a diff: {out!r}"
+
+
+def test_show_path_list_is_one_read_per_path(tmp_path):
+    """A path LIST is one content read per path, each block naming its path."""
+    argv: list = []
+    tool = _tool(
+        tmp_path,
+        argv,
+        raw=(0, "content\n", ""),
+        operation="show",
+        commit="HEAD",
+        file_path=["a.txt", "b.txt"],
+    )
+
+    out = _body(tool._git_show(tmp_path))
+
+    assert argv == [
+        ["show", "--no-ext-diff", "--no-textconv", "HEAD:a.txt"],
+        ["show", "--no-ext-diff", "--no-textconv", "HEAD:b.txt"],
+    ], f"each named path must be read on its own: {argv!r}"
+    assert "a.txt" in out and "b.txt" in out, out
+
+
+def test_show_missing_path_at_commit_names_the_path(tmp_path):
+    """An untracked path is an ERROR naming the path, never a silent blank."""
+    argv: list = []
+    out = _tool(
+        tmp_path,
+        argv,
+        raw=(128, "", "fatal: path 'nope.txt' does not exist in 'HEAD'\n"),
+        operation="show",
+        commit="HEAD",
+        file_path="nope.txt",
+    )._git_show(tmp_path)
+
+    assert out.startswith("Git command failed"), out
+    assert "nope.txt" in out, f"the failure must name the path it could not read: {out!r}"
+
+
+def test_show_refuses_format_with_a_scoped_read(tmp_path):
+    """``format`` is a COMMIT formatter; a content read cannot honour it."""
+    argv: list = []
+    out = _tool(
+        tmp_path,
+        argv,
+        operation="show",
+        commit="HEAD",
+        file_path="a.txt",
+        format="%H %s",
+    )._git_show(tmp_path)
+
+    assert argv == [], f"an unhonourable format must not reach git: {argv!r}"
+    assert out.startswith("Error:"), out
+    assert "format" in out, out
+
+
+def test_show_line_range_with_several_paths_does_not_drop_any(tmp_path):
+    """A line range applies to ONE file: several paths are refused, all named.
+
+    The range is honoured by slicing a single ``<commit>:<path>`` blob read, so
+    a range combined with several paths can only ever slice the FIRST one and
+    drop the rest -- an argument that was accepted and then ignored. The
+    combination is refused loudly instead, and the refusal names EVERY path it
+    refused (so a caller can see that none of them was silently skipped) as
+    well as the range fields and ``file_path``.
+    """
+    argv: list = []
+    out = _tool(
+        tmp_path,
+        argv,
+        raw=(0, "L1\nL2\nL3\n", ""),
+        operation="show",
+        commit="HEAD",
+        file_path=["a.txt", "b.txt"],
+        line_start=1,
+        line_end=2,
+    )._git_show(tmp_path)
+
+    body = _body(out)
+    assert body.startswith("Error:"), body
+    assert "line_start" in body and "line_end" in body, body
+    assert "file_path" in body, body
+    assert "a.txt" in body and "b.txt" in body, (
+        f"the refusal must name EVERY refused path: {body!r}"
+    )
+    assert argv == [], f"an unhonourable combination must not reach git: {argv!r}"
 
 
 # ---------------------------------------------------------------------------
