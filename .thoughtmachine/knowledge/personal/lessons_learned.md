@@ -1306,3 +1306,50 @@ the dispatch returned normally and only the turn was cut.
 **3. Timeouts are advisory, and far more so than the 120-213 s lore.** Measured dispatch walls today: 213 s, 224 s, 238 s, **424 s**, 156 s, 64 s, 18 s — with `timeout_seconds` 90-180 and `timeout_triggered: false` every time. A 180 s request ran 424 s and finished clean. Size briefs to the deliverable, never to the timeout; a long wall is not a problem, a lost artefact is.
 **4. Red-first + mutation in ONE brief is the cheapest trustworthy evidence.** Two slices today each returned: verbatim pre-fix failure, green summaries with commands, and a mutation (fix removed → red, restored → green). Pinning the exact failed assertion (`AssertionError: 0 != 1` at `:280`) is what made it checkable rather than believable.
 **5. The mutation gate is extensible data.** `scripts/mutation_specs.py` is a pure-data registry (name/path/old/new/tests/contract); adding two entries turned a hand-measured contract proof into a CI-enforced one (`GATE_SUMMARY declared=3 ran=3 killed=3 … restore_failed=0`). Prefer this over a prose claim "measured by hand" whenever the anchor is an exact once-occurring substring.
+
+## TOOLING: WorkingDocument timestamps its entries, which breaks delimiter-based extraction
+
+Every entry appended via `WorkingDocument(action='append')` is stored with a
+`[YYYY-MM-DD HH:MM:SS] ` PREFIX on its first line. So an authored convention like
+`=== pr-body.md ===` is actually stored as
+`[2026-11-28 06:49:07] === pr-body.md ===`.
+
+Two consequences, both observed in Gen 68 session-2:
+1. Exact-match delimiter lookup returns `[]`. Match by SUFFIX (`line.endswith('=== name.md ===')`).
+2. A block slicer that stops at "the next line beginning with `=== `" NEVER stops, because the
+   next delimiter also carries a timestamp prefix — it silently swallows the following block.
+   Measured: the earlier block reported 10988 chars while its file on disk is 5622; the delta was
+   the following block plus its delimiter. Slices must end on a line CONTAINING `=== `, not
+   starting with it.
+Always verify an extraction by re-deriving the expected bytes from the JSON independently and
+comparing md5 to the file on disk (not to your own intermediate variable). That is what caught
+nothing here only because the target block happened to be the last one.
+
+## MEASUREMENT SHAPE: itemise skips once per file set, and reconcile the pass count
+
+The blast-radius set (`grep -rln 'execute_tool_calls\|ToolExecutor' tests/` = 46 files) carries
+13 skips, all container-layer env gates: 12 x `git binary not available`
+(test_host_git_switch_bites, test_worktree_on_a_branch_contract,
+test_git_detached_head_contract) and 1 x `Docker daemon not available`
+(test_workspace_lifecycle_manager). None gates the batch/Respond/stop-gate path. Re-run with `-rs`
+once per file set and name them; a bare "13 skipped" is a number, not a verdict.
+Pass-count reconciliation is a cheap correctness check on your own sweep: 724 (with
+tests/test_tool_executor.py) - 669 (without) = 55 = `--collect-only` count of that module. If the
+delta does not equal a known excluded file, the sweep is not measuring what you think.
+
+## 2026-11-28 — ### 2026-11-28 · A census that counts SYMBOLS cannot guard S...
+
+### 2026-11-28 · A census that counts SYMBOLS cannot guard SPAWNS (DISK: tests/test_host_port_kill_switch.py @ 4018d633, branch fix/host-census-counts-spawns-not-symbols)
+
+`_collect_uses` recorded every `subprocess.<attr>` as a host-process site, so `except subprocess.TimeoutExpired` counted exactly like `subprocess.run` — while the `os` branch two lines below already filtered through `DANGER_OS_NAMES`. That asymmetry was the entire bug: a control whose unit is "mentions subprocess" cannot tell *declaring intent to spawn* from *handling the failure of a spawn that happens elsewhere*, and it charged the second as debt. PR #511 adding one `except` clause to `_run_git_capture` reddened CI (`pinned 3, found 4`) for a file whose git calls all go through `SandboxedExecution`.
+
+Fix: `SPAWN_SUBPROCESS_ATTRS` whitelist (Popen/run/call/check_call/check_output/getoutput/getstatusoutput); the import forms still count. 77 -> 46 sites, pins 71 -> 44, 13 of 20 lowered.
+
+Transferable lessons:
+1. **When a guard reds on a file that provably cannot do the guarded thing, the guard is the suspect — never raise the pin.** Raising it makes the census lie *and* trains pin-bumping, which is how a census becomes a rubber stamp.
+2. The safety argument that lets a guard be narrowed must be an **invariant, not a promise**: "any file that wants to spawn must `import subprocess`, and the import is always a site" — that is why filtering attributes opens no hole. It is now a test (`test_spawn_attribute_whitelist_is_the_whole_spawn_surface`) plus a mutant (un-count the imports -> 11 tests red).
+3. **`assert not shrunk` is a feature.** A census that only forbids growth can be quietly widened by loosening the scanner; exact-in-both-directions forces the rule change and its pins into one commit.
+4. **Counts in prose rot exactly like line numbers.** A reason string saying "two `except` clauses" becomes false the moment the next PR merges a third. State constructs ("only in `except` clauses"), never tallies. Same file also carried `lines 731 and 861` for clauses actually at 781/911, plus three stale line numbers in `executor.py`/`worker_execution.py`/`server.py`.
+5. **My own hand-count of a line number was wrong and a worker corrected me.** Counting lines inside a `show_file` window is a measurement with no root; `grep -n` is. A worker that applies the instruction, re-measures, and *reverts* to byte-identical while reporting the contradiction is behaving correctly — reward it, don't re-assert the instruction.
+
+Tool facts (measured this session): `Worker(action="query")` needs the task in **`worker_query`** — a `context["query"]` is rejected outright ("worker_query is required"), unlike `spawn`. A worker that returns `restriction_reason: "token"` has a **full context of its own**; re-spawn with `force=True` rather than querying. The **`git_read` tool reads committed blobs at any ref** (`source=committed, ref=<sha>`) even though the worker *container* has no `git` binary — a worker inferred "the blob cannot be read" and rebuilt a 2833-line file with `patch -l` that was never necessary; it did cross-validate the reconstruction against all nine hunk headers, which is the right way to make a reconstruction admissible if one is ever unavoidable.
