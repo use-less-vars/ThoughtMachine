@@ -196,6 +196,8 @@ docs/*
 # KB policy: the three document tiers (Public docs / Internal KB / Diary).
 # Public tier ships with the repo — every docs/ file needs its own line.
 !docs/KB_POLICY.md
+# UI permission-truth contract: public tier, ships with the repo.
+!docs/UI_PERMISSION_TRUTH_CONTRACT.md
 
 # Hygiene cleanup (2026-08-28): vendored pytest site-packages + pytest cache
 pytest_install/
