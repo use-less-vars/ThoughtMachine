@@ -1225,3 +1225,179 @@ describe('SessionTab — host_bash danger badge', () => {
     expect(badge()).toBeNull();
   });
 });
+
+// ────────────────────────────────────────────────────────────────────────────
+// The composer never loses a typed query (ack-gated draft)
+//
+// The textarea used to be cleared the instant Run was clicked, so a query the
+// server refused, dropped, or never received vanished with no way to retry it.
+// The draft now survives until a `query_accepted` for THAT send arrives, and
+// every unhappy path (rejected / blocked / unconfirmed) leaves it in place.
+// These tests drive the real composer (QueryBar) through the real socket.
+// ────────────────────────────────────────────────────────────────────────────
+
+function queryInput() {
+  return screen.getByPlaceholderText(/Enter your query/);
+}
+
+function sentQueries(ws) {
+  return sentCommands(ws).filter(
+    (c) => c.command === 'start_session' || c.command === 'continue_session'
+  );
+}
+
+/* A tab with a loaded session, i.e. `sessionReady` — which is what enables the
+ * Run button (a fresh tab shows 'Connecting…' until session_loaded arrives). */
+async function loadedTab(props = {}) {
+  const utils = renderTab(props);
+  const ws = await connectWs();
+  act(() =>
+    ws.receive({
+      type: 'session_loaded',
+      session_id: 'sess-1',
+      session_name: 'Ack Session',
+      config: { mode: 'custom', workspace_path: '/tmp/x' },
+    })
+  );
+  // While the tab is still connecting the button reads 'Connecting…', so a
+  // button *named* Run is exactly the proof that session_loaded landed. (It is
+  // not enough for it to be enabled: Run stays disabled while the composer is
+  // empty and the session is idle.)
+  await waitFor(() => {
+    expect(screen.getByRole('button', { name: /Run/ })).toBeInTheDocument();
+  });
+  return { ...utils, ws };
+}
+
+function typeQuery(text) {
+  fireEvent.change(queryInput(), { target: { value: text } });
+}
+
+function clickRun() {
+  fireEvent.click(screen.getByRole('button', { name: /Run/ }));
+}
+
+describe('SessionTab — the composer never loses a typed query', () => {
+  it('C1 accepted → the composer is empty after the ack', async () => {
+    const { ws } = await loadedTab();
+    typeQuery('hello');
+    clickRun();
+
+    const send = sentQueries(ws).pop();
+    expect(send.command).toBe('continue_session');
+    expect(send.query).toBe('hello');
+    // The send is stamped so the server's echo can be attributed to it.
+    expect(send.client_msg_id).toMatch(/^q-/);
+    // Nothing is cleared before the confirmation arrives.
+    expect(queryInput()).toHaveValue('hello');
+
+    act(() =>
+      ws.receive({
+        type: 'query_accepted',
+        client_msg_id: send.client_msg_id,
+        session_id: 'sess-1',
+      })
+    );
+
+    expect(queryInput()).toHaveValue('');
+    expect(screen.queryByTestId('query-send-notice')).not.toBeInTheDocument();
+  });
+
+  it('C2 rejected(no_active_session) → the text is still there and the reason is shown', async () => {
+    const { ws } = await loadedTab();
+    typeQuery('hello');
+    clickRun();
+    const send = sentQueries(ws).pop();
+
+    act(() =>
+      ws.receive({
+        type: 'query_rejected',
+        client_msg_id: send.client_msg_id,
+        reason: 'no_active_session',
+        session_id: 'sess-1',
+      })
+    );
+
+    expect(queryInput()).toHaveValue('hello');
+    const notice = screen.getByTestId('query-send-notice');
+    expect(notice).toHaveTextContent(/Session is not connected on the server/);
+    expect(notice).toHaveTextContent(/your message was not sent/);
+  });
+
+  it('C3 blocked (stale session) → the text is still there', async () => {
+    const { ws } = await loadedTab();
+    // A load_error flips the tab into the stale-session state, where every
+    // sendCommand is refused without touching the socket.
+    act(() =>
+      ws.receive({ type: 'session_loaded', session_id: 'sess-1', load_error: true })
+    );
+
+    const before = sentQueries(ws).length;
+    typeQuery('hello');
+    clickRun();
+
+    // Not a single query reached the wire...
+    expect(sentQueries(ws)).toHaveLength(before);
+    // ...and the composer still holds what the operator typed.
+    expect(queryInput()).toHaveValue('hello');
+    expect(screen.getByTestId('query-send-notice')).toHaveTextContent(
+      /no longer available on the server/
+    );
+  });
+
+  it('C4 a late ack does not wipe text typed after the send', async () => {
+    const { ws } = await loadedTab();
+    typeQuery('hello');
+    clickRun();
+    const send = sentQueries(ws).pop();
+    expect(send.query).toBe('hello');
+
+    // The operator keeps typing while the ack is in flight.
+    typeQuery('hello world');
+
+    act(() =>
+      ws.receive({
+        type: 'query_accepted',
+        client_msg_id: send.client_msg_id,
+        session_id: 'sess-1',
+      })
+    );
+
+    // The ack belongs to 'hello'; the newer draft must survive it untouched.
+    expect(queryInput()).toHaveValue('hello world');
+  });
+
+  it('C5 no ack within the timeout → text still present, unconfirmed state shown', async () => {
+    vi.useFakeTimers();
+    try {
+      renderTab();
+      // Flush the mount-effect stagger timer (see the reconnect tests above).
+      act(() => vi.advanceTimersByTime(0));
+      const ws = lastWs();
+      act(() => ws.open());
+      act(() =>
+        ws.receive({
+          type: 'session_loaded',
+          session_id: 'sess-1',
+          session_name: 'Ack Session',
+          config: { mode: 'custom', workspace_path: '/tmp/x' },
+        })
+      );
+
+      typeQuery('hello');
+      clickRun();
+      expect(sentQueries(ws).pop().query).toBe('hello');
+      expect(screen.queryByTestId('query-send-notice')).not.toBeInTheDocument();
+
+      // 10 s of silence from the server.
+      act(() => vi.advanceTimersByTime(10001));
+
+      expect(queryInput()).toHaveValue('hello');
+      expect(screen.getByTestId('query-send-notice')).toHaveTextContent(
+        /No confirmation from the server/
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

@@ -785,6 +785,17 @@ body {
   font-family: var(--font-sans);
 }
 
+/* Send-confirmation report (queued / rejected / blocked / unconfirmed). Same
+ * slot as the paste rejection above: one line under the bar, never inside it. */
+.query-send-notice {
+  padding: 0.3rem 1rem;
+  background: rgba(250, 179, 135, 0.12);
+  border-top: 1px solid rgba(250, 179, 135, 0.3);
+  color: var(--warning, inherit);
+  font-size: 0.8rem;
+  font-family: var(--font-sans);
+}
+
 /* ── Buttons ──────────────────────────────────────────────────────────────── */
 .btn {
   padding: 0.5rem 1rem;

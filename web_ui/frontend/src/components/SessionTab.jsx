@@ -125,6 +125,12 @@ function SessionTab({ sessionId, tabId, hubReady, staggerMs = 0, loadOnConnect =
   const [defaultConfigSaveStatus, setDefaultConfigSaveStatus] = useState(null) // null | 'ok' | 'error'
   const [securityPrompt, setSecurityPrompt] = useState(null) // null | { request_id, tool_name, capabilities, ... }
   const [containerRebuildResult, setContainerRebuildResult] = useState(null) // null | { status, buildLog }
+  /* The latest query_accepted / query_rejected frame, handed DOWN to QueryBar,
+   * which owns the composer draft: a send is confirmed only by an ack
+   * correlated on client_msg_id. The frames arrive here because this component
+   * owns the socket; a fresh object per frame is what makes the consumer's
+   * effect fire. */
+  const [queryOutcome, setQueryOutcome] = useState(null) // null | { client_msg_id, outcome, reason }
   const [sessionReady, setSessionReady] = useState(false) // true after session_loaded confirms session is ready
   // Fix 3b: stale-session recovery (backend restart). staleSessionRef gates
   // sendCommand (must be a ref — sendCommand is a []-deps callback); the state
@@ -326,6 +332,12 @@ function SessionTab({ sessionId, tabId, hubReady, staggerMs = 0, loadOnConnect =
   // ── sendCommand — sends over this tab's WebSocket with auto-queue ───
   // If the WS is not OPEN, the command is queued and resent once the
   // connection is re-established.
+  //
+  // Returns what actually happened to the envelope, so a caller that owns a
+  // draft (QueryBar) can tell "gone" from "waiting" from "refused":
+  //   'sent'    — handed to an OPEN socket
+  //   'queued'  — socket not OPEN, stashed in pendingCommandsRef for reconnect
+  //   'blocked' — stale session, nothing was sent and nothing will be
   const sendCommandRef = useRef(null)
   const sendCommand = useCallback((command, payload = {}) => {
     // Fix 3b: stale session — block ALL further commands (load_more, rename,
@@ -337,7 +349,7 @@ function SessionTab({ sessionId, tabId, hubReady, staggerMs = 0, loadOnConnect =
       setStaleClickPulse(true)
       if (staleClickPulseTimerRef.current) clearTimeout(staleClickPulseTimerRef.current)
       staleClickPulseTimerRef.current = setTimeout(() => setStaleClickPulse(false), 400)
-      return
+      return 'blocked'
     }
     const ws = wsRef.current
     if (!ws || ws.readyState !== WebSocket.OPEN) {
@@ -349,7 +361,7 @@ function SessionTab({ sessionId, tabId, hubReady, staggerMs = 0, loadOnConnect =
         reconnectTimeoutRef.current = null
       }
       connectSessionWsRef.current?.()
-      return
+      return 'queued'
     }
     console.log(`[SessionTab] Sending command: ${command}`, JSON.stringify(redactCommandForLog({ command, ...payload })))
     ws.send(JSON.stringify({ command, ...payload }))
@@ -362,6 +374,7 @@ function SessionTab({ sessionId, tabId, hubReady, staggerMs = 0, loadOnConnect =
     if (command === 'start_session' || command === 'continue_session') {
       setScrollToBottomKey(k => k + 1)
     }
+    return 'sent'
   }, [])
   sendCommandRef.current = sendCommand
 
@@ -1269,6 +1282,25 @@ function SessionTab({ sessionId, tabId, hubReady, staggerMs = 0, loadOnConnect =
         useStore.getState().clearSessionError(msg.session_id || currentSessionIdRef.current)
         break
 
+      /* Query acknowledgement (additive server frames). The composer's send is
+       * confirmed or refused here and routed down to QueryBar, which decides
+       * what happens to the draft. Correlated STRICTLY by client_msg_id, never
+       * by session_id: the frame's session_id is best-effort by contract (a
+       * freshly started session reports None), while client_msg_id is the
+       * client's own and unique per send. */
+      case 'query_accepted':
+      case 'query_rejected':
+        if (!msg.client_msg_id) {
+          console.warn('[SessionTab] Query ack without client_msg_id, ignoring:', msg.type)
+          break
+        }
+        setQueryOutcome({
+          client_msg_id: msg.client_msg_id,
+          outcome: msg.type === 'query_accepted' ? 'accepted' : 'rejected',
+          reason: msg.reason ?? null,
+        })
+        break
+
       default:
         console.warn('[SessionTab] Unknown event type:', msg.type)
     }
@@ -1543,6 +1575,9 @@ function SessionTab({ sessionId, tabId, hubReady, staggerMs = 0, loadOnConnect =
              * session has no id yet, so this is the only way the server can
              * place a first-turn pasted image durably. */
             workspaceId={workspaceId || routeWorkspaceId}
+            /* Ack channel: query_accepted / query_rejected for the composer's
+             * sends, correlated by client_msg_id. */
+            queryOutcome={queryOutcome}
           />
         </div>
         {/* Session list is rendered by App, not per-tab */}

@@ -31,7 +31,10 @@
  *     '[Image attached]' for the empty text.
  *
  * Props:
- *   sendCommand(command, payload)
+ *   sendCommand(command, payload) -> 'sent' | 'queued' | 'blocked'
+ *   queryOutcome — the latest query_accepted/query_rejected frame SessionTab
+ *     received: {client_msg_id, outcome: 'accepted'|'rejected', reason}; this
+ *     is the ack channel (the composer correlates it by client_msg_id).
  *   status, isRunning, config, mode, sessionId, sessionReady, workspaceId
  *
  * `workspaceId` is the workspace this tab belongs to (the loaded session's own
@@ -41,7 +44,7 @@
  * (backend: `_resolve_ingest_workspace_id` in web_ui/backend/server.py).
  */
 
-import React, { useState, useRef } from 'react'
+import React, { useState, useRef, useEffect } from 'react'
 import { registerPastedImagePreviews } from '../utils/pastedImagePreviews'
 
 /* Mirror of web_ui/backend/image_ingest.py. Kept in sync deliberately: the
@@ -53,6 +56,38 @@ const MAX_TOTAL_IMAGE_BYTES = 10 * 1024 * 1024    // per turn, DECODED bytes
 const ALLOWED_MEDIA_TYPES = ['image/png', 'image/jpeg', 'image/webp']
 /* Same placeholder the server stores when a turn carries images but no text. */
 const IMAGE_ONLY_QUERY_PLACEHOLDER = '[Image attached]'
+
+/* ── Send confirmation ──────
+ *
+ * The composer cannot know on its own whether a query left the client, reached
+ * the server, or was refused — so it never throws text away by itself. The
+ * server echoes `client_msg_id` back in query_accepted / query_rejected; a send
+ * that gets no answer at all within ACK_TIMEOUT_MS is reported as unconfirmed
+ * and, like every other unhappy path, KEEPS the draft.
+ */
+const ACK_TIMEOUT_MS = 10000
+
+const BLOCKED_MESSAGE =
+  'This session is no longer available on the server -- your message was not sent. Start a new session, then send it again.'
+const QUEUED_MESSAGE = 'Queued -- will send when the connection returns'
+const NO_CONFIRMATION_MESSAGE = 'No confirmation from the server'
+const REJECTION_MESSAGES = {
+  no_active_session:
+    'Session is not connected on the server -- your message was not sent. Retry when the session is back.',
+  continue_failed:
+    'The server could not continue this session -- your message was not sent.',
+}
+
+function rejectionMessage(reason) {
+  return REJECTION_MESSAGES[reason]
+    || `The server rejected your message (${reason || 'no reason given'}) -- it was not sent.`
+}
+
+/* Per-send correlation id: unique per tab is enough, the server echoes it
+ * verbatim and never interprets it. */
+function makeClientMsgId() {
+  return `q-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+}
 
 function formatBytes(bytes) {
   if (!bytes) return '0 B'
@@ -96,8 +131,13 @@ function probeImageDimensions(dataUrl) {
   })
 }
 
-function QueryBar({ sendCommand, status, isRunning, config, mode, sessionId, sessionReady, workspaceId = null }) {
+function QueryBar({ sendCommand, status, isRunning, config, mode, sessionId, sessionReady, workspaceId = null, queryOutcome = null }) {
   const [query, setQuery] = useState('')
+  /* Mirror of `query` for the ack effect: that effect must fire on the FRAME,
+   * never per keystroke, so it reads the live text through a ref rather than
+   * taking `query` as a dependency. */
+  const queryRef = useRef(query)
+  queryRef.current = query
   const textareaRef = useRef(null)
   /* Attached images: {id, dataUrl, mediaType, size, width, height}. The ref
    * mirrors the state so a paste that awaits FileReader still sees the list as
@@ -106,6 +146,14 @@ function QueryBar({ sendCommand, status, isRunning, config, mode, sessionId, ses
   const imagesRef = useRef([])
   const nextImageIdRef = useRef(1)
   const [imageError, setImageError] = useState(null)
+  /* The send awaiting confirmation: {client_msg_id, text, imageIds}. A ref, not
+   * state — it is written once per send and must never re-render the textarea. */
+  const pendingSendRef = useRef(null)
+  const ackTimerRef = useRef(null)
+  /* Inline report under the bar (queued / rejected / blocked / unconfirmed).
+   * null = there is nothing to say. */
+  const [sendNotice, setSendNotice] = useState(null)
+  useEffect(() => () => clearTimeout(ackTimerRef.current), [])
 
   const isIdle = status === 'IDLE'
   const isBusy = status === 'RUNNING'
@@ -136,6 +184,63 @@ function QueryBar({ sendCommand, status, isRunning, config, mode, sessionId, ses
       textareaRef.current.style.height = 'auto'
     }
   }
+
+  const clearAckTimer = () => {
+    if (ackTimerRef.current) {
+      clearTimeout(ackTimerRef.current)
+      ackTimerRef.current = null
+    }
+  }
+
+  /* Put a query on the wire and decide what the DRAFT does next.
+   *
+   * Nothing is cleared here. The send is stamped with a client_msg_id and held
+   * pending; only the matching query_accepted (see the effect below) may clear
+   * it, and only while the composer still holds exactly what was sent. Every
+   * other outcome — blocked by SessionTab, still queued, refused, or silent —
+   * leaves the text where the user can retry it. */
+  const dispatchQuery = (command, payload) => {
+    const clientMsgId = makeClientMsgId()
+    const sentText = queryRef.current
+    const sentImageIds = imagesRef.current.map((img) => img.id)
+    const outcome = sendCommand(command, { ...payload, client_msg_id: clientMsgId })
+    clearAckTimer()
+    if (outcome === 'blocked') {
+      // Never left the client (stale session): no pending send, draft intact.
+      pendingSendRef.current = null
+      setSendNotice({ kind: 'blocked', text: BLOCKED_MESSAGE })
+      return
+    }
+    pendingSendRef.current = { client_msg_id: clientMsgId, text: sentText, imageIds: sentImageIds }
+    // Safety net: a socket that dies mid-send must not take the text with it.
+    ackTimerRef.current = setTimeout(() => {
+      ackTimerRef.current = null
+      if (pendingSendRef.current?.client_msg_id !== clientMsgId) return
+      setSendNotice({ kind: 'timeout', text: NO_CONFIRMATION_MESSAGE })
+    }, ACK_TIMEOUT_MS)
+    setSendNotice(outcome === 'queued' ? { kind: 'queued', text: QUEUED_MESSAGE } : null)
+  }
+
+  /* The ack channel from SessionTab. A late ack for an EARLIER send must never
+   * wipe text typed since, so acceptance clears the draft only when the text
+   * and the attached images are still the ones that were sent; otherwise the
+   * marker is simply dropped and the newer draft stays. */
+  useEffect(() => {
+    if (!queryOutcome || !queryOutcome.client_msg_id) return
+    const pending = pendingSendRef.current
+    if (!pending || pending.client_msg_id !== queryOutcome.client_msg_id) return
+    pendingSendRef.current = null
+    clearAckTimer()
+    if (queryOutcome.outcome === 'accepted') {
+      const unchanged = queryRef.current === pending.text
+        && imagesRef.current.length === pending.imageIds.length
+        && imagesRef.current.every((img, i) => img.id === pending.imageIds[i])
+      if (unchanged) clearDraft()
+      setSendNotice(null)
+      return
+    }
+    setSendNotice({ kind: 'rejected', text: rejectionMessage(queryOutcome.reason) })
+  }, [queryOutcome])
 
   const addImageFile = async (file) => {
     const mediaType = String(file.type || '').toLowerCase()
@@ -224,7 +329,7 @@ function QueryBar({ sendCommand, status, isRunning, config, mode, sessionId, ses
     console.log(`[DEBUG QueryBar handleRun] sessionId=${sessionId}, status=${status}, isRunning=${isRunning}, query="${trimmedQuery.substring(0, 50)}", images=${imagesRef.current.length}`)
     if (sessionId) {
       // Loaded session — continue with existing context, passing config
-      sendCommand('continue_session', {
+      dispatchQuery('continue_session', {
         query: trimmedQuery,
         session_id: sessionId,
         config: { ...(config ?? {}), mode },
@@ -232,7 +337,7 @@ function QueryBar({ sendCommand, status, isRunning, config, mode, sessionId, ses
       })
     } else {
       // Fresh start — create new agent session
-      sendCommand('start_session', {
+      dispatchQuery('start_session', {
         query: trimmedQuery,
         config: { ...(config ?? {}), mode },
         /* A brand-new session cannot be named by id, so name the workspace it
@@ -242,7 +347,8 @@ function QueryBar({ sendCommand, status, isRunning, config, mode, sessionId, ses
         ...imagesEnvelope
       })
     }
-    clearDraft()  // Clear input after sending
+    // The draft is NOT cleared here: it is cleared by the arriving
+    // query_accepted for this send (see the ack effect above).
   }
 
   const handleToggle = () => {
@@ -254,11 +360,11 @@ function QueryBar({ sendCommand, status, isRunning, config, mode, sessionId, ses
       if (hasImages) {
         registerPastedImagePreviews(imagesRef.current, trimmedQuery || IMAGE_ONLY_QUERY_PLACEHOLDER)
       }
-      sendCommand('continue_session', {
+      dispatchQuery('continue_session', {
         query: trimmedQuery,
         ...(hasImages ? { images: buildImageEnvelope() } : {}),
       })
-      clearDraft()
+      // No clearDraft() here either — the ack owns it (see dispatchQuery).
     } else {
       handleRun()
     }
@@ -359,6 +465,11 @@ function QueryBar({ sendCommand, status, isRunning, config, mode, sessionId, ses
           </button>
         </div>
       </div>
+      {sendNotice && (
+        <div className="query-send-notice" role="status" data-testid="query-send-notice">
+          {sendNotice.text}
+        </div>
+      )}
       {imageError && (
         <div className="query-image-error" role="alert" data-testid="query-image-error">
           {imageError}

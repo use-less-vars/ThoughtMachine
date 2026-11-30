@@ -182,8 +182,10 @@ describe('QueryBar pasted images — submit envelope', () => {
     ])
     expect(payload.config).not.toHaveProperty('images')
     expect(payload.config.mode).toBe('default')
-    // The chip is cleared once the turn is sent.
-    expect(chips()).toHaveLength(0)
+    // The chip is NOT cleared on send any more: the draft (text + chips) is
+    // held until a query_accepted for this send arrives (see the ack-gated
+    // composer tests), so an unconfirmed send can never lose the image.
+    expect(chips()).toHaveLength(1)
     // The browser's own copy of the bytes was handed to the preview registry
     // (the server echo carries metadata only).
     expect(pendingPreviewCount()).toBe(1)
