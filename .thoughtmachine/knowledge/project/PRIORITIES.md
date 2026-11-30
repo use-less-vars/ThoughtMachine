@@ -757,6 +757,15 @@ below was read at `c89cb56b`; anything not read there is marked **UNVERIFIED**.
   - **Honest scoping of that evidence.** Leaked temps are left by process death between `mkstemp` and `os.replace` (a lock timeout unlinks its own temp in `:6438-6442`), so the 425 measure **write pressure and kill frequency**, not timeouts specifically. The 1.0 s budget itself is **UNMEASURED** — which is exactly the question this item asks, and the reason the ask is a measurement rather than a patch.
   - **Why it belongs to the "instrument lies silently" class.** `status.json` is what the tray and the ops dashboards read. A dropped write does not blank it, it **freezes** it, and a frozen status is indistinguishable from a quiet worker.
   - **Smallest repair (options only).** (a) Measure the lock-wait distribution under normal load before touching the number. (b) On a drop, publish an explicit marker — e.g. `{"stale": true, "since": <previous last_heartbeat>}` or a `dropped_writes` counter inside the payload — so a reader can tell "quiet" from "stale". (c) If a retry is preferred, bound it (one retry, same 1.0 s) and record both attempts. Done means: a simulated lock-hold yields a visible stale marker, and the temp-file leak stops growing.
+## Filed Gen 68 — CI and clock instruments (measured 2026-11-30)
+
+**Numbering (measured).** Read at `3ec2600b` (branch `chore/file-c113-c114-clock-and-timeouts`, base `dev@3ec2600b`, i.e. after #521 landed): the highest allocated id in this file is **C112** (`:753`), and neither `C113` nor `C114` has any hit anywhere in the file before this block. These two are therefore filed as **C113** and **C114**. No existing id is renumbered; the C93/C94 gap is **not** back-filled (same ruling as the numbering corrections above).
+
+- **C113: `DateTimeTool` returns naive LOCAL time, not UTC, so any arithmetic against GitHub or other UTC API timestamps is wrong by the host's UTC offset.** **Open.** Measured this session, 2026-11-30: the tool answered `2026-11-30T02:50:41` while `date -u` simultaneously answered `2026-11-30T01:51:19Z` on a UTC+1 host.
+  - **Why it matters, and the fix.** That 59-minute skew turned a healthy 11m37s CI job into a phantom 70-minute "stall" and was nearly reported as a queue failure. Return timezone-aware UTC, or state the offset explicitly in the returned string; add a test pinning the value to `datetime.now(timezone.utc)` within a second and to a `+00:00` offset.
+
+- **C114: The heavy required CI jobs carry no `timeout-minutes`, so a real hang burns GitHub's 360-minute default before it fails.** **Open.** Measured this session, 2026-11-30: the `.github/workflows/python-version-matrix.yml` unit-test jobs run 11–14 min nominal and `platform-matrix.yml`'s `Ubuntu - full test suite` ~13 min nominal, with no job-level timeout on any of them; `timeout-minutes` appears exactly once across those two files (`platform-matrix.yml:182`, auth e2e).
+  - **Fix.** `timeout-minutes: 30` on each of those jobs.
 
 ## Archived (pre-Gen 42 brain dump — do not read as current work)
 
