@@ -1460,9 +1460,9 @@ class Agent:
         self._pause_requested = True
         # The single WRITER of the pause epoch (see should_pause_stream).  Unlike
         # the assignments above, this is a read-modify-write and NOT atomic --
-        # and it does not need to be: the reader captures the epoch once at turn
-        # start and only ever tests it for INEQUALITY, never against a baseline
-        # that could be restored, so the counter just has to stay monotonic.  A
+        # and it does not need to be: the reader captures the epoch once per
+        # QUERY and re-baselines it at the wind-down grant, and it only ever
+        # tests the counter for INEQUALITY, so it just has to stay monotonic.  A
         # lost increment (two presses interleaving so one update is overwritten)
         # collapses two presses into one, and that single bump still fires the
         # pause; the residual risk is a missed second notification, never a

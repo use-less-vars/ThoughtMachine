@@ -17,11 +17,15 @@ False, so the run took the hard PAUSING path and yielded a terminal ``stopped``
 event with NO content.  The model had been told to answer and was never given
 the turn to do it: an empty turn (F1).
 
-These tests pin both halves of the delivery contract:
+These tests pin the delivery contract:
 
 * the pause lands mid-tool, nothing is interrupted -> the model gets exactly
   ONE wind-down turn, reads the notice, and answers via ``Respond``;
-* that grant is bounded -- a wind-down turn that does not answer stops cleanly
+* that granted turn's stream is not CUT mid-flight: the pause that bought it
+  cannot end the turn as a non-terminal ``stream_paused``;
+* a NEW pause during the wind-down turn still cuts that stream -- the grant
+  buys one turn, it does not disarm pause;
+* the grant is bounded -- a wind-down turn that does not answer stops cleanly
   with the existing terminal vocabulary instead of looping.
 
 Determinism: the "Pause button" is a call the real ``DateTimeTool.execute``
