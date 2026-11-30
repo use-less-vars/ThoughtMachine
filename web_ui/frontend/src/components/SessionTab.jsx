@@ -56,6 +56,18 @@ export function redactCommandForLog(envelope) {
 }
 const CONFIG_PANEL_DEFAULT_WIDTH = 280
 
+/* ── Reconnect replay: how long a queued command waits for the session ──
+ * A command queued while the socket was down is replayed only once the NEW
+ * connection has a session (session_loaded), because the backend's per-
+ * connection bridge holds no session until load_session / new_session has
+ * been processed. If that confirmation never arrives (server dead, load_error,
+ * a session that no longer exists), the queue must not strand, so a timer
+ * armed on open replays it anyway. 3000 ms is a short, human-scale grace
+ * period: well inside the composer's own 10 s 'No confirmation' notice, and
+ * long enough for a healthy backend to answer load_session on a local socket.
+ */
+const PENDING_REPLAY_SAFETY_MS = 3000
+
 // ── Fix 3a: stable empty array + memoized equality for sessionMessages ──
 // SessionTab re-renders on ANY store slice change (status, tokens, etc.);
 // without a stable messages reference, React.memo(ChatPanel) is defeated and
@@ -120,6 +132,9 @@ function SessionTab({ sessionId, tabId, hubReady, staggerMs = 0, loadOnConnect =
   const closedRef = useRef(false)  // prevent double-close
   const tabConnectingRef = useRef(false)  // prevent StrictMode duplicate
   const pendingCommandsRef = useRef([])  // queued commands for retry
+  // Reconnect replay: armed in ws.onopen while commands are queued, cleared
+  // by the flush (see flushPendingCommands).
+  const pendingReplayTimerRef = useRef(null)
   const connectSessionWsRef = useRef(null)  // ref to avoid circular deps in sendCommand
   const [wsConnected, setWsConnected] = useState(false)
   const [defaultConfigSaveStatus, setDefaultConfigSaveStatus] = useState(null) // null | 'ok' | 'error'
@@ -378,6 +393,40 @@ function SessionTab({ sessionId, tabId, hubReady, staggerMs = 0, loadOnConnect =
   }, [])
   sendCommandRef.current = sendCommand
 
+  // ── Pending-command replay (reconnect ordering) ───────────────────────────
+  // sendCommand queues an envelope when the socket is not OPEN. That queue is
+  // replayed ONLY on a connection whose backend bridge already has a session,
+  // i.e. after the session_loaded reply to load_session / new_session, or from
+  // the safety timer armed in ws.onopen if no such reply ever arrives. Both
+  // paths go through here; it reads refs only, so a stale closure is harmless.
+  const cancelPendingReplay = () => {
+    if (pendingReplayTimerRef.current) {
+      clearTimeout(pendingReplayTimerRef.current)
+      pendingReplayTimerRef.current = null
+    }
+  }
+
+  const flushPendingCommands = (reason) => {
+    cancelPendingReplay()
+    const ws = wsRef.current
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      // Nothing to replay on: KEEP the queue (clearing it here would lose the
+      // commands for good) — the next open re-arms the safety timer.
+      console.warn(`[SessionTab] Pending queue kept (${reason}): socket not open`)
+      return
+    }
+    const pending = pendingCommandsRef.current
+    pendingCommandsRef.current = []
+    for (const cmd of pending) {
+      console.log(`[SessionTab] Sending queued command (${reason}): ${cmd.command}`)
+      try {
+        ws.send(JSON.stringify({ command: cmd.command, ...cmd.payload }))
+      } catch (err) {
+        console.warn(`[SessionTab] queued command send failed (socket closed): ${cmd.command}`, err.message)
+      }
+    }
+  }
+
   // ── WebSocket lifecycle with auto-reconnect ────────────────────────────
   const reconnectTimeoutRef = useRef(null)
   const sessionIdRef = useRef(sessionId)
@@ -460,16 +509,19 @@ function SessionTab({ sessionId, tabId, hubReady, staggerMs = 0, loadOnConnect =
         return
       }
 
-      // Drain any commands that were queued while disconnected
-      const pending = pendingCommandsRef.current
-      pendingCommandsRef.current = []
-      for (const cmd of pending) {
-        console.log(`[SessionTab] Sending queued command: ${cmd.command}`)
-        try {
-          wsRef.current?.send(JSON.stringify({ command: cmd.command, ...cmd.payload }))
-        } catch (err) {
-          console.warn(`[SessionTab] queued command send failed (socket closed): ${cmd.command}`, err.message)
-        }
+      // Reconnect ordering: queued commands are NOT drained here. Replaying
+      // them now would put them on a connection whose backend bridge has no
+      // session yet (load_session / new_session is only sent a tick below), and
+      // the server answers that with "No active session — your message was
+      // not sent". The queue is flushed from the session_loaded handler
+      // instead; the timer armed here is the safety net for a confirmation
+      // that never arrives (server dead, load_error, dead session id).
+      if (pendingCommandsRef.current.length > 0) {
+        cancelPendingReplay()
+        pendingReplayTimerRef.current = setTimeout(() => {
+          pendingReplayTimerRef.current = null
+          flushPendingCommands('no session confirmation')
+        }, PENDING_REPLAY_SAFETY_MS)
       }
 
       // Register sendCommand with parent (use ref to avoid stale closure)
@@ -553,6 +605,7 @@ function SessionTab({ sessionId, tabId, hubReady, staggerMs = 0, loadOnConnect =
       if (reconnectTimeoutRef.current) {
         clearTimeout(reconnectTimeoutRef.current)
       }
+      cancelPendingReplay()
       try {
         wsRef.current?.close()
       } catch {
@@ -1020,6 +1073,14 @@ function SessionTab({ sessionId, tabId, hubReady, staggerMs = 0, loadOnConnect =
             onNewSession?.(msg.session_id, msg.session_name)
           }
         }
+        // The connection now HAS a session (this reply is the only proof the
+        // backend bridge can accept a query), so anything queued while it was
+        // down can be replayed — in order, once. A fresh tab's new_session
+        // reply lands here too, so both confirmation types flush here. The
+        // error paths above (load_error, stale/replacement) break out before
+        // this line: their queue is replayed by the safety timer instead, so a
+        // dead session never swallows it silently.
+        flushPendingCommands('session_loaded')
         break
 
       case 'providers_list':
