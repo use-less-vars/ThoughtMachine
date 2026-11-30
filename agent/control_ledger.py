@@ -1,0 +1,383 @@
+"""Control-plane ledger — append-only audit receipts for control actions.
+
+What this module is
+-------------------
+Every control action taken on a running worker or session (pause, resume, stop,
+timeout kill, permission denial, ...) eventually has to answer three questions:
+*who decided this*, *where in the code was it decided*, and *what happened*.
+The control ledger is the single append-only answer: one JSON object per line,
+one file per UTC day, one directory per workspace::
+
+    <vault_root>/workspaces/<workspace_id>/control/control-YYYYMMDD.jsonl
+
+``<vault_root>`` is resolved at call time through
+``thoughtmachine.vault.vault_root`` -- the same per-workspace precedent as
+``thoughtmachine.container_record.storage.containers_dir`` -- so
+``THOUGHTMACHINE_VAULT_ROOT`` keeps working and stays patchable in tests.
+
+FAIL-CLOSED SCOPE CONTRACT
+--------------------------
+``workspace_id`` is REQUIRED to write.  A record with ``None``/blank scope is
+NOT downgraded to a global file: it is dropped, an ERROR naming the missing
+scope is logged, and :func:`record` returns ``None``.  A global fallback would
+silently break workspace isolation (workspace B's reader would see A's
+decisions), which is worse than losing one audit line.
+
+NEVER-RAISES CONTRACT
+---------------------
+:func:`record` is called from control paths -- pause/resume/stop and the tool
+dispatcher -- so it MUST NOT raise into them: not on an unserialisable value,
+not on an unwritable disk, not on a misbehaving sink.  Every failure is logged
+(ERROR for the write, WARNING for a sink) and :func:`record` returns ``None``.
+Only the path helpers (:func:`ledger_dir`, :func:`ledger_path`) and
+:func:`register_sink` (which refuses a non-callable) may raise: they are
+called from setup paths, not from a control action.
+
+SINKS
+-----
+:func:`register_sink` adds an in-process observer invoked with the record dict
+AFTER the line has been appended and flushed.  Sinks are isolated from each
+other: one that raises is logged (WARNING, carrying its exception) and the
+remaining sinks still run.  Sinks are observers, not pipeline stages -- they
+cannot veto or change a record (treat the dict you are handed as read-only).
+
+DURABILITY LIMITATIONS -- read before trusting the file
+-------------------------------------------------------
+* **No fsync.** The line is written and flushed to the OS, not forced to stable
+  storage.  A process crash, kernel panic or power loss can lose the tail of a
+  file (and rarely leave a torn last line).  :func:`read_recent` skips
+  unparseable lines instead of dying on them, but a lost line is lost.
+* **No cross-process locking.** There is no ``flock``: concurrent appenders in
+  one workspace rely on O_APPEND single-write atomicity (POSIX will not
+  interleave the bytes of a write this small; it says nothing about ordering).
+  In-process appends are serialised with an ``RLock``.
+* **No size rotation.** Files are day-partitioned, so a file cannot grow beyond
+  the actions of the day it covers, and rotation would additionally break the
+  simple "file names in order are times in order" read contract of
+  :func:`read_recent`.
+
+Why the append is not delegated to ``agent.logging.streams.JsonlStreamWriter``
+-----------------------------------------------------------------------------
+It cannot honour the never-raises contract: its ``write()`` ends in
+``except Exception: pass``, so :func:`record` could never learn that a write
+failed -- it could never log the ERROR and never return ``None`` it just
+promised.  It also injects an unrelated envelope (``logger``, ``pid``,
+``thread_id``, ``worker_id``, ``query_id``, ...) and does not sort keys.  The
+three lines this module actually needs -- ``open(path, "a")``, one ``write``,
+``flush`` -- are written here instead.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import threading
+from datetime import date, datetime, timezone
+from pathlib import Path
+from typing import Callable
+
+logger = logging.getLogger(__name__)
+
+#: Schema version of a ledger line.  Bump when a field changes meaning; readers
+#: are expected to tolerate unknown extra keys.
+SCHEMA_VERSION = 1
+
+WORKSPACES_SUBDIR = "workspaces"
+CONTROL_SUBDIR = "control"
+FILE_PREFIX = "control-"
+FILE_SUFFIX = ".jsonl"
+
+# In-process observers, delivered to after every successful append.
+_sinks: list[Callable[[dict], None]] = []
+_sinks_lock = threading.RLock()
+
+# Serialises the append itself: one thread at a time inside this process.
+_write_lock = threading.RLock()
+
+# Kinds already warned about a missing ``root`` -- the warning is per kind, once.
+_root_warned_kinds: set[str] = set()
+_warn_lock = threading.Lock()
+
+
+# ── Time helpers ──────────────────────────────────────────────────────────────
+
+
+def _utcnow() -> datetime:
+    """Current time as an aware UTC ``datetime``.
+
+    Kept behind a module-level indirection so the day-file rollover can be
+    exercised without a ``when=`` parameter on :func:`record` (which takes its
+    day from the clock, exactly as production does).
+    """
+    return datetime.now(timezone.utc)
+
+
+def _as_utc(when: "datetime | date | float | str | None") -> datetime:
+    """Coerce *when* to an aware UTC ``datetime``.
+
+    Accepts ``None`` (now), an aware/naive ``datetime`` (a naive one is taken
+    to be UTC), a ``date``, a numeric epoch, or an ISO-8601 string.
+
+    Raises:
+        TypeError: *when* is none of the above.
+    """
+    if when is None:
+        return _utcnow()
+    if isinstance(when, datetime):
+        if when.tzinfo is None:
+            return when.replace(tzinfo=timezone.utc)
+        return when.astimezone(timezone.utc)
+    if isinstance(when, date):  # datetime is a date subclass -> checked above
+        return datetime(when.year, when.month, when.day, tzinfo=timezone.utc)
+    if isinstance(when, (int, float)):
+        return datetime.fromtimestamp(float(when), tz=timezone.utc)
+    if isinstance(when, str):
+        parsed = datetime.fromisoformat(when.strip().replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            return parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc)
+    raise TypeError(f"unsupported 'when' type: {type(when).__name__}")
+
+
+# ── Paths ─────────────────────────────────────────────────────────────────────
+
+
+def ledger_dir(workspace_id) -> Path:
+    """Return ``<vault_root>/workspaces/<workspace_id>/control``.
+
+    Resolved at call time via ``thoughtmachine.vault.vault_root`` so the
+    ``THOUGHTMACHINE_VAULT_ROOT`` override is honoured.  Pure path arithmetic:
+    nothing is created and nothing is read.
+    """
+    # Local import: the vault root must be resolved per call (env change /
+    # monkeypatch), never bound at import time.
+    from thoughtmachine.vault import vault_root
+
+    return Path(vault_root()) / WORKSPACES_SUBDIR / str(workspace_id) / CONTROL_SUBDIR
+
+
+def ledger_path(workspace_id, when=None) -> Path:
+    """Return the day file ``control-YYYYMMDD.jsonl`` (UTC) for *when*.
+
+    *when* defaults to now; see :func:`_as_utc` for the accepted forms.  Pure
+    path arithmetic: the file (and its directory) may not exist yet.
+    """
+    day = _as_utc(when)
+    return ledger_dir(workspace_id) / f"{FILE_PREFIX}{day.strftime('%Y%m%d')}{FILE_SUFFIX}"
+
+
+# ── Recording ─────────────────────────────────────────────────────────────────
+
+
+def record(
+    kind,
+    *,
+    actor,
+    target=None,
+    reason=None,
+    root=None,
+    outcome=None,
+    session_id=None,
+    workspace_id=None,
+    worker_name=None,
+    instance_id=None,
+    extra=None,
+) -> "dict | None":
+    """Append one control-action receipt to the workspace ledger.
+
+    Args:
+        kind: The action, e.g. ``"pause"``, ``"resume"``, ``"stop"``,
+            ``"timeout_kill"``, ``"permission_denied"``.
+        actor: Who took the decision (``"operator"``, ``"agent:session:<id>"``,
+            a tool name, ...).  Required: an unattributed record is useless.
+        target: What the action was applied to (worker name, container id, ...).
+        reason: The human reason, when there is one.
+        root: The ``file:line`` that took the decision.  Omitting it records
+            ``root: None`` and emits a WARNING (once per kind): an audit record
+            without a root is a rumour.
+        outcome: What happened (``"applied"``, ``"refused"``, ``"noop"``, ...).
+        session_id: Owning agent session, if any.
+        workspace_id: Owning workspace.  REQUIRED to write -- see the
+            fail-closed scope contract in the module docstring.
+        worker_name: Worker the action targeted, if any.
+        instance_id: Runtime/container instance, if any.
+        extra: Free-form JSON-serialisable dict for kind-specific detail.  Do
+            not use it to shadow the reserved keys above; it is nested under
+            the ``"extra"`` key.
+
+    Returns:
+        The record dict that was appended, or ``None`` when nothing was
+        written (missing workspace scope, or the append failed).  This function
+        never raises: a control action must not fail because the audit trail
+        could not be written.
+    """
+    if workspace_id is None or not str(workspace_id).strip():
+        logger.error(
+            "control ledger: refusing to record kind=%r -- no workspace_id "
+            "supplied (missing scope=%r); nothing written. Fail-closed: there "
+            "is no global ledger to fall back to, because a shared file would "
+            "leak one workspace's control decisions into another's view.",
+            kind,
+            workspace_id,
+        )
+        return None
+
+    scope = str(workspace_id).strip()
+
+    if root is None or not str(root).strip():
+        _warn_missing_root(kind)
+
+    now = _utcnow()
+    entry = {
+        "v": SCHEMA_VERSION,
+        "ts": now.isoformat(timespec="microseconds").replace("+00:00", "Z"),
+        "ts_epoch": now.timestamp(),
+        "kind": kind,
+        "actor": actor,
+        "target": target,
+        "reason": reason,
+        "root": root,
+        "outcome": outcome,
+        "session_id": session_id,
+        "workspace_id": scope,
+        "worker_name": worker_name,
+        "instance_id": instance_id,
+        "extra": extra,
+    }
+
+    try:
+        path = ledger_path(scope, when=now)
+        # sort_keys: a stable byte layout makes the file diffable and lets a
+        # test pin the exact on-disk line.  default=str: an odd value degrades
+        # to its repr instead of raising into the control action.
+        line = json.dumps(entry, sort_keys=True, ensure_ascii=False, default=str) + "\n"
+        with _write_lock:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with open(path, "a", encoding="utf-8") as handle:
+                handle.write(line)
+                handle.flush()  # to the OS, not to disk -- see the durability note
+    except Exception as exc:  # never raise into a control action
+        logger.error(
+            "control ledger: append failed for kind=%r workspace=%r: %s: %s",
+            kind,
+            scope,
+            type(exc).__name__,
+            exc,
+        )
+        return None
+
+    _fan_out(entry)
+    return entry
+
+
+def read_recent(workspace_id, limit: int = 200) -> "list[dict]":
+    """Return up to *limit* most recent records of *workspace_id*.
+
+    Isolation is a read property too: ONLY that workspace's directory is
+    opened, so another workspace's records cannot leak into the result.  Day
+    files are read in name order (which is time order) and the returned list is
+    oldest-first, truncated to the last *limit* entries.
+
+    Tolerant by design: a missing directory, an unreadable file or a torn/
+    unparseable line (see the durability note in the module docstring) is
+    logged and skipped, never raised.  ``limit <= 0`` returns ``[]``.
+    """
+    if limit is None or int(limit) <= 0:
+        return []
+
+    directory = ledger_dir(workspace_id)
+    try:
+        files = sorted(
+            p for p in directory.glob(f"{FILE_PREFIX}*{FILE_SUFFIX}") if p.is_file()
+        )
+    except OSError as exc:
+        logger.warning("control ledger: cannot list %s: %s", directory, exc)
+        return []
+
+    records: list[dict] = []
+    for path in files:
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            logger.warning("control ledger: cannot read %s: %s", path, exc)
+            continue
+        for lineno, raw in enumerate(text.splitlines(), start=1):
+            raw = raw.strip()
+            if not raw:
+                continue
+            try:
+                parsed = json.loads(raw)
+            except ValueError as exc:
+                logger.warning(
+                    "control ledger: skipping unparseable line %s:%d: %s",
+                    path,
+                    lineno,
+                    exc,
+                )
+                continue
+            if isinstance(parsed, dict):
+                records.append(parsed)
+
+    return records[-int(limit) :]
+
+
+# ── Sinks ─────────────────────────────────────────────────────────────────────
+
+
+def register_sink(callback) -> None:
+    """Register *callback* to observe every record (``callback(record_dict)``).
+
+    Invoked after the line is appended, in registration order.  A non-callable
+    is refused here rather than silently failing once per record.
+
+    Raises:
+        TypeError: *callback* is not callable.
+    """
+    if not callable(callback):
+        raise TypeError(
+            f"control ledger sink must be callable, got {type(callback).__name__}"
+        )
+    with _sinks_lock:
+        _sinks.append(callback)
+
+
+def clear_sinks() -> None:
+    """Drop every registered sink.  TESTS ONLY -- production never unregisters."""
+    with _sinks_lock:
+        _sinks.clear()
+
+
+# ── Internals ─────────────────────────────────────────────────────────────────
+
+
+def _warn_missing_root(kind) -> None:
+    """WARN (once per *kind*) that a receipt carries no ``root``."""
+    key = str(kind)
+    with _warn_lock:
+        if key in _root_warned_kinds:
+            return
+        _root_warned_kinds.add(key)
+        logger.warning(
+            "control ledger: kind=%r recorded without 'root' (the file:line "
+            "that took the decision) -- an audit record without a root is a "
+            "rumour; pass root=... at the call site. Warned once per kind.",
+            key,
+        )
+
+
+def _fan_out(entry: dict) -> None:
+    """Deliver *entry* to every registered sink, isolated from each other."""
+    with _sinks_lock:
+        sinks = list(_sinks)
+    for sink in sinks:
+        try:
+            sink(entry)
+        except Exception as exc:  # a sink must never break the record or its peers
+            logger.warning(
+                "control ledger: sink %r raised %s: %s -- record kind=%r was "
+                "already appended; remaining sinks are still called",
+                sink,
+                type(exc).__name__,
+                exc,
+                entry.get("kind"),
+            )
