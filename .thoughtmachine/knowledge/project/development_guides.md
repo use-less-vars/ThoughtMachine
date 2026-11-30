@@ -680,3 +680,28 @@ the AST and fails on a miss. Prefer `::symbol` over line numbers in `docs/CONTRA
 (`tests/test_contracts_ledger_parity.py`) is only a backticked-`tests/**.py` regex plus a substring check against
 the workflow text. Adding a contract therefore costs three things: the row, the gate line, and the ledger's own
 counts ("twenty-two files ... cites twelve of them").
+
+## 2026-12-01 · Running long test commands through ContainerExecTool without killing the container
+
+Three mechanics, all paid for in one night:
+
+1. **A command that outlives the exec wait KILLS the container** (`ContainerExecTool` returns
+   exit -2 and the container is gone; the next call says "is not running"). A 25-file suite
+   takes ~180 s, which is right at the worker turn cap, so it must be detached:
+   `( nohup env VAR=1 python3 -m pytest ... > /tmp/x.log 2>&1; echo "RC=$?" >> /tmp/x.log ) < /dev/null > /dev/null 2>&1 &`
+   then poll `/tmp/x.log` in a later turn. Recovery if it was killed: `ContainerStartTool`
+   reuses the same container (`reused`, same short id).
+2. **`A; B &` backgrounds only `B`.** The first attempt wrote
+   `... > log 2>&1; echo "RC=$?" >> log &` — the `&` bound to the `echo`, so pytest ran in the
+   foreground and the timeout killed the container. The whole pipeline must be inside one
+   subshell with a single trailing `&` (see the line above). This is the same quoting class as
+   the dash/awk/pgrep failures already in the delivery addendum.
+3. **`pgrep -af "pytest tests/test_worker_operation"` matches its own wrapper**, so the pid list
+   includes the launching `/bin/sh -c ...` and the grep shell. Report all of them and name which
+   is the real `python3 -m pytest` pid.
+
+Also measured: **there is no lint gate in this repo** — no ruff/flake8/pylint/mypy/black section
+in `pyproject.toml` (62 lines), no `setup.cfg`/`.flake8`/`ruff.toml`/`.pre-commit-config.yaml`,
+and none of the six GitHub workflows mentions a linter. `ruff check` therefore only ever runs
+on its default rule set (354 pre-existing errors in `worker_thread.py` alone), so a diff that
+"adds a ruff error" adds nothing CI can see. Do not spend a turn chasing it.
