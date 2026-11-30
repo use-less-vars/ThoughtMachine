@@ -1353,3 +1353,9 @@ Six things this pass had to measure because the brief (and one earlier note here
 - `docs/*` at `.gitignore:143` makes `docs/` a manual allowlist; a new public-tier doc cannot be `git add`-ed until a `!docs/<exact-name>` negation exists — measured: the first commit attempt was refused with "paths are ignored". The rule is documented in-file ("every docs/ file needs its own line"), so the fix is a negation line, never a rename.
 - `.thoughtmachine/pr/` is intentionally ignored: PR bodies are operator artefacts for `gh pr create --body-file`, not repo content. A commit that silently drops the PR body is behaving correctly.
 
+## 2026-11-30 (gen 68) — a gate that can be bypassed by creating a new gate is not a gate
+
+**A gate that can be bypassed by creating a new gate is not a gate.**
+
+The container envelope is the *named* gate — `allow_fresh` is operator-only by design, and the agent-facing caller is required to refuse rather than create a container the record does not authorise. But the refusal that was actually observed was `container_record_unbound` / `CONTAINER_START_NO_CONTAINER_RECORD`, whose text names a broken **index**, not a missing capability (`.thoughtmachine/logs/container_audit.log:48282`, 2.2 s after the reap of that same record succeeded at `:48279-48280`). So the tempting "fix" — grant the exec path `allow_fresh` and let it create the container anyway — *is* the bypass: it converts a bookkeeping defect into an authority defect, and it would have looked green. F1 (the name index re-validates against `load_record`) is the repair precisely because it restores the authority that already existed instead of widening it. Rule: when a refusal's wording points at state, repair the state; widen a gate only when a capability is genuinely missing, and then say so in writing as its own change.
+
