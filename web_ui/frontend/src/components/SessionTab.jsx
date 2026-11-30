@@ -136,7 +136,15 @@ function SessionTab({ sessionId, tabId, hubReady, staggerMs = 0, loadOnConnect =
   // by the flush (see flushPendingCommands).
   const pendingReplayTimerRef = useRef(null)
   const connectSessionWsRef = useRef(null)  // ref to avoid circular deps in sendCommand
-  const [wsConnected, setWsConnected] = useState(false)
+  /* The tab's own channel, as ONE three-state value: 'connecting' (this
+   * component has not had its socket open yet), 'open', 'down' (closed;
+   * a reconnect attempt stays 'down' so the UI never claims a channel it
+   * does not have). `wsConnected` is DERIVED from it, never stored: a
+   * second stored copy of the same channel is exactly how the UI starts
+   * lying -- one write updates the boolean and not the state, or vice
+   * versa. */
+  const [connectionState, setConnectionState] = useState('connecting')
+  const wsConnected = connectionState === 'open'
   const [defaultConfigSaveStatus, setDefaultConfigSaveStatus] = useState(null) // null | 'ok' | 'error'
   const [securityPrompt, setSecurityPrompt] = useState(null) // null | { request_id, tool_name, capabilities, ... }
   const [containerRebuildResult, setContainerRebuildResult] = useState(null) // null | { status, buildLog }
@@ -480,7 +488,7 @@ function SessionTab({ sessionId, tabId, hubReady, staggerMs = 0, loadOnConnect =
 
     ws.onclose = (e) => {
       tabConnectingRef.current = false
-      setWsConnected(false)
+      setConnectionState('down')
       // Fix 4b: reset one-shot guards so a reconnect can send load_session
       // again (the connection is fresh; the per-connection dedup restarts).
       loadSentRef.current = false
@@ -500,7 +508,7 @@ function SessionTab({ sessionId, tabId, hubReady, staggerMs = 0, loadOnConnect =
     ws.onopen = () => {
       console.log(`[SessionTab ${sessionId || 'new'}] WS onopen, isActive=${isActiveRef.current}, loadOnConnect=${loadOnConnectRef.current}, sessionId=${sessionIdRef.current}`)
       tabConnectingRef.current = false
-      setWsConnected(true)
+      setConnectionState('open')
 
       // Fix 3b: stale session — don't re-load the dead session or re-drain
       // queued commands on reconnect (raw ws.send below bypasses sendCommand).
@@ -1632,6 +1640,7 @@ function SessionTab({ sessionId, tabId, hubReady, staggerMs = 0, loadOnConnect =
             mode={mode}
             sessionId={currentSessionId}
             sessionReady={sessionReady}
+            connectionState={connectionState}
             /* The loaded session's own workspace, else the route's: a fresh
              * session has no id yet, so this is the only way the server can
              * place a first-turn pasted image durably. */

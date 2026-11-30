@@ -36,6 +36,10 @@
  *     received: {client_msg_id, outcome: 'accepted'|'rejected', reason}; this
  *     is the ack channel (the composer correlates it by client_msg_id).
  *   status, isRunning, config, mode, sessionId, sessionReady, workspaceId
+ *   connectionState — the tab's own channel ('connecting' | 'open' | 'down').
+ *     Purely informational: a state-scoped strip above the send notice. It
+ *     never disables the composer — a send on a closed channel is queued by
+ *     SessionTab, and that (send-scoped) outcome has its own notice.
  *
  * `workspaceId` is the workspace this tab belongs to (the loaded session's own
  * workspace, else the route's). A fresh session has no id yet, so it is the
@@ -71,6 +75,15 @@ const BLOCKED_MESSAGE =
   'This session is no longer available on the server -- your message was not sent. Start a new session, then send it again.'
 const QUEUED_MESSAGE = 'Queued -- will send when the connection returns'
 const NO_CONFIRMATION_MESSAGE = 'No confirmation from the server'
+/* State-scoped channel notice. Distinct from the send-scoped notice below:
+ * this one answers "is my channel up?" before any send is attempted, the
+ * other answers "what happened to the message I just sent?". Both may be
+ * visible at once. 'open' (and any unknown value) says nothing. */
+const CONNECTION_NOTICES = {
+  connecting: 'Connecting to the session channel\u2026',
+  down: 'Session channel disconnected \u2014 reconnecting. Your message will be queued and sent when the connection returns.',
+}
+
 const REJECTION_MESSAGES = {
   no_active_session:
     'Session is not connected on the server -- your message was not sent. Retry when the session is back.',
@@ -131,7 +144,7 @@ function probeImageDimensions(dataUrl) {
   })
 }
 
-function QueryBar({ sendCommand, status, isRunning, config, mode, sessionId, sessionReady, workspaceId = null, queryOutcome = null }) {
+function QueryBar({ sendCommand, status, isRunning, config, mode, sessionId, sessionReady, workspaceId = null, queryOutcome = null, connectionState = 'open' }) {
   const [query, setQuery] = useState('')
   /* Mirror of `query` for the ack effect: that effect must fire on the FRAME,
    * never per keystroke, so it reads the live text through a ref rather than
@@ -465,6 +478,11 @@ function QueryBar({ sendCommand, status, isRunning, config, mode, sessionId, ses
           </button>
         </div>
       </div>
+      {CONNECTION_NOTICES[connectionState] && (
+        <div className="composer-connection-notice" role="status" data-testid="composer-connection-notice">
+          {CONNECTION_NOTICES[connectionState]}
+        </div>
+      )}
       {sendNotice && (
         <div className="query-send-notice" role="status" data-testid="query-send-notice">
           {sendNotice.text}

@@ -796,6 +796,18 @@ body {
   font-family: var(--font-sans);
 }
 
+/* Channel-state strip (connecting / disconnected). Deliberately quieter than
+ * the send notice above: it is a standing condition, not the report of an
+ * action the user just took, and it never implies the composer is unusable. */
+.composer-connection-notice {
+  padding: 0.3rem 1rem;
+  background: rgba(108, 112, 134, 0.12);
+  border-top: 1px solid rgba(108, 112, 134, 0.3);
+  color: var(--text-muted, inherit);
+  font-size: 0.8rem;
+  font-family: var(--font-sans);
+}
+
 /* ── Buttons ──────────────────────────────────────────────────────────────── */
 .btn {
   padding: 0.5rem 1rem;

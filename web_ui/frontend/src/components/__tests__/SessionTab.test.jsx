@@ -1560,3 +1560,84 @@ describe('SessionTab — a queued query is replayed only after the session loads
     }
   });
 });
+
+// ──────────────────────────────────────────────────────────────────────────────
+// The tab's OWN channel, surfaced as three states ('connecting' | 'open' |
+// 'down'). Before this slice the tab learned its channel was gone only after a
+// send failed; these four pin the standing report, and that a reconnect attempt
+// stays 'down' (there is no channel until a socket is actually open again).
+// ──────────────────────────────────────────────────────────────────────────────
+const CONNECTING_TEXT = 'Connecting to the session channel\u2026'
+const DOWN_TEXT =
+  'Session channel disconnected \u2014 reconnecting. Your message will be queued and sent when the connection returns.'
+
+function channelStrip() {
+  return screen.queryByTestId('composer-connection-notice')
+}
+
+describe('SessionTab — the tab reports its own channel state', () => {
+  it('S1: before the socket opens, the composer strip says it is connecting', () => {
+    vi.useFakeTimers()
+    try {
+      renderTab()
+      // Flush the mount-effect stagger timer that defers the first connection.
+      act(() => vi.advanceTimersByTime(0))
+      expect(lastWs()).toBeTruthy()          // a socket exists ...
+      expect(lastWs().readyState).toBe(MockWebSocket.CONNECTING) // ... not open yet
+      expect(channelStrip()).toBeInTheDocument()
+      expect(channelStrip().textContent).toBe(CONNECTING_TEXT)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('S2: once the socket is open, the strip is gone', async () => {
+    renderTab()
+    await connectWs()
+    expect(channelStrip()).not.toBeInTheDocument()
+  })
+
+  it('S3: an unexpected close (1006) shows the disconnected text — including while reconnecting', () => {
+    vi.useFakeTimers()
+    try {
+      renderTab({ sessionId: 'sess-1' })
+      act(() => vi.advanceTimersByTime(0))
+      const ws1 = lastWs()
+      act(() => ws1.open())
+      expect(channelStrip()).not.toBeInTheDocument()
+
+      const before = MockWebSocket.instances.length
+      act(() => ws1.close(1006))
+      expect(channelStrip()).toBeInTheDocument()
+      expect(channelStrip().textContent).toBe(DOWN_TEXT)
+
+      // A reconnect attempt does NOT flip the strip back to 'connecting': there
+      // is still no open channel, and claiming one would be the UI lying.
+      act(() => vi.advanceTimersByTime(5000))
+      expect(MockWebSocket.instances.length).toBeGreaterThan(before)
+      expect(channelStrip().textContent).toBe(DOWN_TEXT)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('S4: a successful reopen clears the strip again', () => {
+    vi.useFakeTimers()
+    try {
+      renderTab({ sessionId: 'sess-1' })
+      act(() => vi.advanceTimersByTime(0))
+      const ws1 = lastWs()
+      act(() => ws1.open())
+      act(() => ws1.close(1006))
+      expect(channelStrip()).toBeInTheDocument()
+
+      act(() => vi.advanceTimersByTime(5000))
+      const ws2 = lastWs()
+      expect(ws2).not.toBe(ws1)
+      act(() => ws2.open())
+      expect(channelStrip()).not.toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
