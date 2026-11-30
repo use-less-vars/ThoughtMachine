@@ -96,15 +96,31 @@ def sh(*args: str) -> str:
 #: inside C33's body -- from reading as a status.
 CLOSED_MARKER_RE = re.compile(r"\*\*(?:Landed|Done|FIXED|Disproved|CLOSED)\b")
 
-#: The two TITLE SHAPES the queue actually uses. Both must parse:
+#: The three TITLE SHAPES the queue actually uses. All must parse:
 #:
 #:   ``- **C11: Title, possibly wrapped over two lines.**``   (colon form)
 #:   ``- **C78** -- Title.``                                  (dash form)
+#:   ``- **C107**: Title.``                                   (bare-colon form)
 #:
 #: The dash form is how C78-C92 are written. A colon-only title regex cannot see
 #: them at all, so those items were invisible to every generated handoff.
+#:
+#: The bare-colon form is how C99-C110 are written: the colon sits AFTER the
+#: closing ``**`` instead of inside it. The colon form cannot see those either,
+#: so twelve filed items were missing from every generated handoff alongside the
+#: dash-form ones -- the same blindness, one glyph later.
 COLON_TITLE_RE = re.compile(r"^- \*\*(C\d+):\s+(.*?)\*\*")
 DASH_TITLE_RE = re.compile(r"^- \*\*(C\d+)\*\*\s*[—-]\s*(.*)$")
+#: The bare-colon shape has no closing ``**`` to bound its title, so the title is
+#: cut at the STATUS TOKEN or at the END OF THE FIRST LINE, whichever comes first.
+#: Unbounded, a queue bullet would swallow the whole item body. Bounded at the
+#: block end alone, an item whose ``**Open.**`` sits on a later line would drag
+#: that body in as its title -- and ``.*`` cannot cross a newline, so ``$`` by
+#: itself is no bound at all once the text is matched line by line. This regex is
+#: therefore applied to the block's FIRST PHYSICAL LINE, not to the joined block
+#: (the join below replaces newlines with spaces, which would make ``\n``
+#: unreachable and ``$`` mean end-of-block again).
+BARE_COLON_TITLE_RE = re.compile(r"^- \*\*(C\d+)\*\*:[ \t]*(.*?)[ \t]*(?:\*\*|\n|$)")
 
 
 def _parse_open_items(text: str) -> list:
@@ -121,6 +137,13 @@ def _parse_open_items(text: str) -> list:
     heading unreachable -- C12, C14 and the C74-C92 residue were never named by
     a generated handoff for that reason. Where an item is filed is a historical
     accident; what makes it open is its status token.
+
+    A title reaches the parser in one of three shapes, each with its own regex
+    above because each was found missing from a generated handoff in turn:
+    ``- **C11: Title.**``, ``- **C78** -- Title.``, and ``- **C107**: Title.``
+    (colon after the closing ``**``, which is how C99-C110 are written and is
+    why those twelve were invisible). A handoff that silently omits items still
+    looks like a handoff, so the forms are enumerated rather than guessed.
 
     An id names ONE item, so the FIRST occurrence wins and later duplicates are
     dropped. The queue preserves duplicate historical bullets on purpose (the
@@ -148,7 +171,9 @@ def _parse_open_items(text: str) -> list:
         else:
             m = DASH_TITLE_RE.match(block)
             if not m:
-                continue
+                m = BARE_COLON_TITLE_RE.match(block_lines[0])
+                if not m:
+                    continue
             cid, body = m.group(1), m.group(2)
         if CLOSED_MARKER_RE.search(block):
             continue
