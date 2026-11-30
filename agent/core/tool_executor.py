@@ -20,6 +20,7 @@ except ImportError:  # pragma: no cover - optional dependency
     # executor.  Malformed model JSON then simply fails like plain json.loads.
     def repair_loads(s):
         return json.loads(s)
+from agent.core.state import allowed_tools_for_rule, restriction_rule
 from agent.core.turn_transaction import TurnTransaction
 from tools.respond import Respond
 from tools.summarize_tool import SummarizeTool
@@ -215,6 +216,24 @@ def _stopped_tool_content() -> str:
     })
 
 
+def _final_answer_tool_content() -> str:
+    """The FINAL-ANSWER shape: an OBSERVATION, not an interruption.
+
+    A batch ends when an executed Respond has produced the answer, so the
+    remaining calls of that batch are padded with this envelope.  It carries
+    NO ``interrupted`` key and no ``status == 'interrupted'``: both the pause
+    wind-down here and the caller's own wind-down gate key on
+    ``is_interrupted_tool_entry``, and a finished answer must never be routed
+    into the resumable-pause path.
+    """
+    return json.dumps({
+        "status": "skipped",
+        "skipped": True,
+        "reason": "final_answer",
+        "message": "Not run: the final answer ended the batch.",
+    })
+
+
 def is_interrupted_tool_entry(entry: Any) -> bool:
     """Report whether an executed tool entry records an interrupted result.
 
@@ -328,6 +347,8 @@ class ToolExecutor:
                 update_token_func = lambda x: None
         executed_tools = []
         final_detected = False
+        # At most ONE call per batch may ride a pause (see the gate below).
+        pause_exempt_used = False
         respond_result = None
         summary_requested = False
         summary_text = None
@@ -339,6 +360,7 @@ class ToolExecutor:
             else:
                 add_to_conversation_func(message)
         for _tc_index, tool_call in enumerate(tool_calls):
+            tool_name = tool_call['function']['name']
             # Cooperative cancellation: if a stop was requested between tool
             # calls, skip execution and record a clean result for every pending
             # call -- 'stopped' for a real stop, the paused envelope for a
@@ -349,7 +371,21 @@ class ToolExecutor:
             # so main-agent paths are unaffected).
             stop_check = getattr(self.config, "stop_check", None)
             stop_signal = stop_check() if callable(stop_check) else None
-            if stop_signal:
+            # The ONE exemption from the stop gate: a pause must not refuse the
+            # single tool the paused notice promises.  Matched by VALUE, never
+            # truthiness -- a real stop (True) is never exempt -- and limited to
+            # the intersection of what the pause rule advertises and what the
+            # live gate allows, so either check alone still fails closed.  The
+            # pause-rule membership is load-bearing: with restrictions_active
+            # False, is_tool_allowed on its own says yes to EVERYTHING and a
+            # pause would stop nothing.
+            pause_exempt = (
+                stop_signal == 'PAUSED'
+                and not pause_exempt_used
+                and tool_name in allowed_tools_for_rule(restriction_rule('pause'))
+                and self.state.is_tool_allowed(tool_name)
+            )
+            if stop_signal and not pause_exempt:
                 # Truthiness is not the answer.  The supplier returns the truthy
                 # STRING 'PAUSED' for a pause (``should_stop`` in
                 # ``agent/controller/__init__.py``, where the park gate compares
@@ -380,7 +416,8 @@ class ToolExecutor:
                         "tool_call_id": tc.get("id", ""),
                     })
                 return (executed_tools, False, None, None, None)
-            tool_name = tool_call['function']['name']
+            if pause_exempt:
+                pause_exempt_used = True
             # Control-plane instrumentation (Gen 61 dispatch 13). Diagnostic only:
             # prints the identity of the state object that reached the gate so it
             # can be compared with the identity stamped at the mutation site.
@@ -486,6 +523,29 @@ class ToolExecutor:
                 # provider rejects an assistant tool_calls message whose ids are
                 # not all answered, so the skipped calls are padded (the same
                 # idiom as the stop_check early exit above), never dropped.
+                for tc in tool_calls[_tc_index + 1:]:
+                    add_tool_result({
+                        "role": "tool",
+                        "tool_call_id": tc["id"],
+                        "content": remaining_content,
+                    })
+                    executed_tools.append({
+                        "name": tc["function"]["name"],
+                        "arguments": {},
+                        "result": remaining_content,
+                        "tool_call_id": tc.get("id", ""),
+                    })
+                return (executed_tools, final_detected, respond_result, summary_text if summary_requested else None, summary_keep_recent_turns if summary_requested else None)
+            # Final-answer wind-down: an executed Respond IS the terminal, so the
+            # remaining calls of this batch must not run after the answer was
+            # already produced.  They are PADDED, never dropped (one tool result
+            # per tool_call id, the same idiom as the two early exits above): the
+            # provider rejects an assistant tool_calls message whose ids are not
+            # all answered, and the caller emits a tool_call_start for every call.
+            # The accumulated values are carried out, not hardcoded: a SummarizeTool
+            # earlier in the same batch must not lose its request here.
+            if tool_type == 'respond' and tool_calls[_tc_index + 1:]:
+                remaining_content = _final_answer_tool_content()
                 for tc in tool_calls[_tc_index + 1:]:
                     add_tool_result({
                         "role": "tool",
