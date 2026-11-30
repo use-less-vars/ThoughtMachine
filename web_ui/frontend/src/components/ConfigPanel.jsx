@@ -357,6 +357,20 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
   // without depending on the identity of any other state value.
   const persistedRawRef = useRef(null)
 
+  // ── Single source for the ENFORCED profile ─────────────────────────────
+  // The store field (sessionConfigs[id].permissions, written by BOTH the
+  // permissions_changed frame and the GET/PUT echo below) is what the box and
+  // the pill read. sessionPerms.effective is only a mount-time fallback, so a
+  // live push can never leave the display showing a stale profile.
+  const storeEnforcedPermissions = useStore((s) => (
+    sessionId ? (s.sessionConfigs[sessionId]?.permissions ?? null) : null
+  ))
+  const storePermissionsResolvedAt = useStore((s) => (
+    sessionId ? (s.sessionConfigs[sessionId]?.permissionsResolvedAt ?? null) : null
+  ))
+  const enforcedPermissions = storeEnforcedPermissions ?? sessionPerms?.effective ?? null
+  const enforcedResolvedAt = storePermissionsResolvedAt ?? sessionPerms?.resolved_at ?? null
+
   // Single GET path for the tab's stored sidecar.
   const loadSessionPermissions = useCallback((sid, isCancelled = () => false) => {
     setPermsLoadError(null);
@@ -376,6 +390,14 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
         setSessionPerms({
           raw,
           effective: data && typeof data.effective === 'object' && data.effective !== null ? data.effective : null,
+          resolved_at: data?.resolved_at ?? null,
+        });
+        // Seed the ONE permission source from disk so the box/pill have a
+        // profile even before any permissions_changed frame lands. The payload
+        // shape is the frame's, so the single writer owns both paths.
+        useStore.getState().receivePermissionsChanged(sid, {
+          permissions: data && typeof data.effective === 'object' && data.effective !== null ? data.effective : null,
+          raw,
           resolved_at: data?.resolved_at ?? null,
         });
         // Baseline is the canonical projection, never the full raw map: see
@@ -525,6 +547,13 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
       resolved_at: data?.resolved_at ?? null,
     }))
     setLastAppliedRaw(payload)
+    // Same single writer as the frame/GET path: the PUT echo is authoritative
+    // for the enforced profile, so push it into the store too.
+    useStore.getState().receivePermissionsChanged(sessionId, {
+      permissions: data && typeof data.effective === 'object' && data.effective !== null ? data.effective : null,
+      raw: data?.raw ?? payload,
+      resolved_at: data?.resolved_at ?? null,
+    })
     // The sidecar is now exactly what we PUT (full replace): keep the
     // tab-switch reset baseline in sync so returning to the tab shows this.
     persistedRawRef.current = { ...(persistedRawRef.current ?? {}), ...payload }
@@ -1068,7 +1097,7 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
             </div>
           </div>
 
-          <SessionWorkspaceTab workspaceId={workspaceId} sessionId={sessionId} selectedWorker={selectedWorker} onSelectWorker={onSelectWorker} isActive={isActive} effectivePermissions={sessionPerms?.effective ?? null} />
+          <SessionWorkspaceTab workspaceId={workspaceId} sessionId={sessionId} selectedWorker={selectedWorker} onSelectWorker={onSelectWorker} isActive={isActive} effectivePermissions={enforcedPermissions} />
 
           {/* ── Addendum (W1.5) ── */}
           <div style={{ marginTop: '1rem', borderTop: '1px solid #45475a', paddingTop: '0.75rem' }}>
@@ -1507,11 +1536,11 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
               ⚠ {permsLoadError}
             </div>
           )}
-          {sessionPerms?.effective && (
+          {enforcedPermissions && (
             <div style={{ marginBottom: '0.75rem', padding: '0.4rem 0.6rem', background: '#1e1e2e', border: '1px solid #45475a', borderRadius: '4px', fontSize: '0.75rem', color: '#a6adc8' }}>
               <strong>Effective profile (enforced):</strong>{' '}
               {(() => {
-                const e = sessionPerms.effective;
+                const e = enforcedPermissions;
                 const pairs = [
                   ['git', e.git],
                   ['filesystem', e.filesystem],
@@ -1525,6 +1554,9 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
                   .map(([k, v]) => `${k}: ${typeof v === 'boolean' ? (v ? 'Enabled' : 'Disabled') : permissionOptionLabel(String(v))}`)
                   .join(' · ');
               })()}
+              {enforcedResolvedAt && (
+                <span style={{ color: '#6c7086' }}>{' · resolved '}{enforcedResolvedAt}</span>
+              )}
             </div>
           )}
           <div style={{ marginBottom: '1rem' }}>

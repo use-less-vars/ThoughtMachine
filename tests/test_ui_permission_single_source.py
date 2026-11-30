@@ -29,8 +29,17 @@ each one is a separate assertion here:
    ``web_ui/backend/event_forwarder.py::broadcast_permissions_changed`` is
    compared with the ``case`` labels ``SessionTab.jsx`` actually switches on.
 
-Hermetic: three source files are read as text, nothing is imported and no
-node/npm is required, so this runs in plain pytest on any machine.
+4. ``ConfigPanel.jsx`` renders the enforced profile (the box) and passes the
+   ``effectivePermissions`` prop from the ONE store-derived value; the
+   tab-local ``sessionPerms.effective`` snapshot survives only as the single
+   mount-time fallback, and BOTH the GET and the PUT echo into the same
+   ``receivePermissionsChanged`` writer as the frame, so the two paths cannot
+   diverge.
+5. ``permissionsResolvedAt`` has a READER outside the store: a field nothing
+   reads is a field that silently never reaches the screen.
+
+Hermetic: a handful of source files are read as text, nothing is imported and
+no node/npm is required, so this runs in plain pytest on any machine.
 """
 
 import ast
@@ -43,6 +52,10 @@ _SESSION_TAB = os.path.join(
 )
 _STORE = os.path.join(_ROOT, "web_ui", "frontend", "src", "store", "useStore.js")
 _EVENT_FORWARDER = os.path.join(_ROOT, "web_ui", "backend", "event_forwarder.py")
+_CONFIG_PANEL = os.path.join(
+    _ROOT, "web_ui", "frontend", "src", "components", "ConfigPanel.jsx"
+)
+_SRC_DIR = os.path.join(_ROOT, "web_ui", "frontend", "src")
 
 _EVENT_TYPE = "permissions_changed"
 
@@ -214,4 +227,210 @@ def test_backend_and_frontend_agree_on_the_event_name():
         f"cross-layer contract broken: the backend publishes {published!r} but "
         f"SessionTab.jsx only handles {sorted(labels)}.  This is exactly the "
         "state that produced a permanently stale permission pill."
+    )
+
+
+# ==========================================================================
+# 4. the ENFORCED-profile box and the SessionWorkspaceTab prop pass read the
+#    derived `enforcedPermissions`, never the tab-local `sessionPerms` snapshot
+# ==========================================================================
+# ``ConfigPanel.jsx`` keeps TWO things per session: a tab-local REST snapshot
+# (``sessionPerms``, refreshed only by this panel's own GET/PUT) and the ONE
+# store field (``sessionConfigs[id].permissions``, written by both the
+# ``permissions_changed`` frame and the GET/PUT echo).  The display must read
+# the STORE -- otherwise a grant revoked from another tab leaves the box and the
+# SessionWorkspaceTab prop pass showing the older tab-local profile.  The
+# snapshot may survive ONLY as the mount-time fallback, in exactly one place::
+#
+#     const enforcedPermissions = storeEnforcedPermissions ?? sessionPerms?.effective ?? null
+#
+# Each guard below asserts a COUNT, so a grep that matches nothing (anchor
+# renamed, box deleted, file moved) fails loudly instead of passing silently.
+_TAB_LOCAL_EFFECTIVE = re.compile(r"sessionPerms\s*(?:\?\.|\.)\s*effective")
+_FALLBACK_EXPR = re.compile(
+    r"const\s+enforcedPermissions\s*=\s*storeEnforcedPermissions\s*\?\?\s*"
+    r"sessionPerms\s*\?\.\s*effective\s*\?\?\s*null"
+)
+# The enforced-profile box, in the Permissions tab.
+_BOX_ANCHOR = "Effective profile (enforced):"
+_BOX_END = "<strong>Git</strong>"
+# The prop pass into the SessionWorkspaceTab pill.
+_PROP_PASS_ENFORCED = re.compile(
+    r"effectivePermissions\s*=\s*\{\s*enforcedPermissions\s*\}"
+)
+_PROP_PASS_TAB_LOCAL = re.compile(r"effectivePermissions\s*=\s*\{[^}]*sessionPerms")
+
+
+def _config_panel_code() -> str:
+    return _strip_js_comments(_read(_CONFIG_PANEL))
+
+
+def _slice_between(code: str, start_anchor: str, end_anchor: str) -> str:
+    """The text from ``start_anchor`` up to the next ``end_anchor`` after it."""
+    start = code.find(start_anchor)
+    assert start != -1, (
+        f"anchor {start_anchor!r} not found in ConfigPanel.jsx: the guard can no "
+        "longer locate what it is supposed to protect, so it must fail rather "
+        "than pass on an empty slice."
+    )
+    end = code.find(end_anchor, start + len(start_anchor))
+    assert end != -1, (
+        f"end anchor {end_anchor!r} not found after {start_anchor!r} in "
+        "ConfigPanel.jsx; the enforced-profile box was restructured and this "
+        "guard's slice would otherwise be unbounded."
+    )
+    return code[start:end]
+
+
+def test_enforced_profile_box_reads_the_store_derived_value():
+    code = _config_panel_code()
+    box = _slice_between(code, _BOX_ANCHOR, _BOX_END)
+
+    reads = re.findall(r"=\s*enforcedPermissions\b", box)
+    assert len(reads) >= 1, (
+        "the enforced-profile box no longer renders the store-derived "
+        "`enforcedPermissions` (no `= enforcedPermissions` assignment between "
+        f"{_BOX_ANCHOR!r} and {_BOX_END!r}).  The box is the operator's view of "
+        "the grant actually enforced, so it must come from the ONE store field."
+    )
+
+    tab_local = _TAB_LOCAL_EFFECTIVE.findall(box)
+    assert len(tab_local) == 0, (
+        f"the enforced-profile box reads the tab-local snapshot {tab_local} "
+        "instead of the store-derived `enforcedPermissions`.  A tab-local "
+        "snapshot is only refreshed by THIS panel's GET/PUT, so a grant revoked "
+        "from another tab would leave the box showing a stale profile."
+    )
+
+
+def test_tab_local_effective_survives_only_as_the_single_fallback():
+    code = _config_panel_code()
+
+    fallback = _FALLBACK_EXPR.search(code)
+    assert fallback is not None, (
+        "the `enforcedPermissions = storeEnforcedPermissions ?? "
+        "sessionPerms?.effective ?? null` derivation is gone from "
+        "ConfigPanel.jsx.  Either the store read was dropped (no live updates) "
+        "or the derivation was renamed -- both sever the single source."
+    )
+
+    hits = [
+        (code.count("\n", 0, m.start()) + 1, m.group(0), m.start(), m.end())
+        for m in _TAB_LOCAL_EFFECTIVE.finditer(code)
+    ]
+    assert len(hits) == 1, (
+        "ConfigPanel.jsx reads the tab-local `sessionPerms.effective` snapshot "
+        f"{len(hits)} time(s) (line(s) {[(h[0], h[1]) for h in hits]}); it must "
+        "appear exactly ONCE, inside the fallback derivation "
+        "`storeEnforcedPermissions ?? sessionPerms?.effective ?? null`.  Every "
+        "additional reader is a second source that a cross-tab "
+        "permissions_changed frame cannot update."
+    )
+    line, text, start, end = hits[0]
+    assert fallback.start() <= start and end <= fallback.end(), (
+        f"the only `sessionPerms.effective` reader is at line {line} ({text!r}), "
+        "which is OUTSIDE the fallback derivation: a consumer was re-pointed at "
+        "the tab-local snapshot instead of the store field."
+    )
+
+
+def test_session_workspace_tab_prop_pass_uses_the_store_derived_value():
+    code = _config_panel_code()
+
+    enforced = _PROP_PASS_ENFORCED.findall(code)
+    assert len(enforced) >= 1, (
+        "ConfigPanel.jsx no longer passes `effectivePermissions={enforcedPermissions}` "
+        "into SessionWorkspaceTab.  The permission pill the operator sees in the "
+        "workspace bar would fall back to whatever that component derives "
+        "locally, i.e. a second source."
+    )
+
+    tab_local = _PROP_PASS_TAB_LOCAL.findall(code)
+    assert len(tab_local) == 0, (
+        f"the SessionWorkspaceTab prop pass feeds the tab-local snapshot "
+        f"({tab_local}) instead of the store-derived `enforcedPermissions`."
+    )
+
+
+# ==========================================================================
+# 5. the websocket frame and the REST (GET/PUT) echo share ONE writer
+# ==========================================================================
+def _js_function_block(code: str, name: str) -> str:
+    """From ``const name = ...`` up to the next top-level ``const`` binding."""
+    start = code.find(f"const {name} =")
+    assert start != -1, (
+        f"ConfigPanel.jsx no longer defines `{name}`: the guard cannot check "
+        "its write path, so it fails rather than passing on an empty slice."
+    )
+    nxt = re.search(r"\n  const ", code[start + 1:])
+    return code[start: start + 1 + nxt.start()] if nxt else code[start:]
+
+
+def test_get_and_put_paths_both_echo_into_receive_permissions_changed():
+    code = _config_panel_code()
+
+    for func, path in (
+        ("loadSessionPermissions", "GET /api/session/{id}/permissions"),
+        ("putSessionPermissions", "PUT /api/session/{id}/permissions"),
+    ):
+        block = _js_function_block(code, func)
+        calls = re.findall(
+            r"useStore\s*\.\s*getState\(\)\s*\.\s*receivePermissionsChanged\s*\(", block
+        )
+        assert len(calls) >= 1, (
+            f"`{func}` ({path}) does not echo its response into "
+            "`useStore.getState().receivePermissionsChanged(...)` (0 call sites "
+            f"found in the {func} body).  Without that echo the REST path and the "
+            "permissions_changed frame become two writers, and whichever ran "
+            "last wins on screen."
+        )
+
+
+def test_store_field_written_by_the_frame_is_the_one_the_panel_reads():
+    panel = _config_panel_code()
+    selectors = re.findall(
+        r"s\.sessionConfigs\s*\[\s*sessionId\s*\]\s*\?\.\s*permissions\b", panel
+    )
+    assert len(selectors) >= 1, (
+        "ConfigPanel.jsx no longer selects `s.sessionConfigs[sessionId]?.permissions` "
+        "from the store: the field the permissions_changed frame patches has no "
+        "reader on this panel, so the frame would update nothing on screen."
+    )
+
+
+# ==========================================================================
+# 6. `permissionsResolvedAt` has a READER (today's defect was a write-only field)
+# ==========================================================================
+def test_permissions_resolved_at_has_a_reader_outside_the_store():
+    store_abs = os.path.abspath(_STORE)
+    readers = []
+    for dirpath, _dirnames, filenames in os.walk(_SRC_DIR):
+        for name in filenames:
+            if not name.endswith((".js", ".jsx")):
+                continue
+            path = os.path.join(dirpath, name)
+            if os.path.abspath(path) == store_abs:
+                continue
+            code = _strip_js_comments(_read(path))
+            found = code.count("permissionsResolvedAt")
+            if found:
+                readers.append((os.path.relpath(path, _ROOT), found))
+
+    assert len(readers) >= 1, (
+        "no file under web_ui/frontend/src reads `permissionsResolvedAt` outside "
+        "useStore.js.  The store WRITES it from the permissions_changed frame / "
+        "REST echo, but a field with no reader is invisible: the resolved "
+        "timestamp never reaches the screen, so a stale profile cannot be "
+        "recognised as stale."
+    )
+
+    panel = _config_panel_code()
+    selector_reads = re.findall(
+        r"sessionConfigs\s*\[\s*sessionId\s*\]\s*\?\.\s*permissionsResolvedAt\b", panel
+    )
+    assert len(selector_reads) >= 1, (
+        "`permissionsResolvedAt` is mentioned outside useStore.js "
+        f"({sorted(readers)}) but ConfigPanel.jsx never READS it as "
+        "`sessionConfigs[sessionId]?.permissionsResolvedAt`; the field must be "
+        "consumed as store state, not merely named."
     )

@@ -311,6 +311,54 @@ describe('receiveConfigChanged', () => {
 });
 
 // ==========================================================================
+// receivePermissionsChanged — a PATCH of permissions/raw/resolved_at that
+// (a) NEVER CREATES: a `permissions_changed` frame (or the GET/PUT echo that
+//     shares this one writer) for a session the store never registered
+//     describes a phantom's grants -- a load-failed session must stay
+//     unregistered rather than be conjured into existence by it;
+// (b) never drops anything: the frame carries only the triple, so config /
+//     providers / tools / workspace_path / isLoaded must survive it.
+// ==========================================================================
+describe('receivePermissionsChanged', () => {
+  it('does not create an entry for a session the store never registered', () => {
+    const before = useStore.getState().sessionConfigs;
+    useStore.getState().receivePermissionsChanged('sess-x', {
+      permissions: { git: 'allow' },
+      raw: { git: 'allow' },
+      resolved_at: 't1',
+    });
+    const after = useStore.getState().sessionConfigs;
+    expect(after['sess-x']).toBeUndefined();
+    expect(Object.keys(after)).not.toContain('sess-x');
+    // No key was added, and the action returns the state as-is -- same map.
+    expect(after).toBe(before);
+  });
+
+  it('patches an existing entry without dropping config/providers/tools/workspace_path', () => {
+    useStore.getState().receiveSessionLoaded('sess-y', {
+      config: { mode: 'agent', provider: 'openai', model: 'gpt-5' },
+      providers: [{ id: 'openai' }, { id: 'ollama' }],
+      tools: ['read_file', 'write_file'],
+      workspace_path: '/home/jojo/work/thoughtmachine',
+    });
+    useStore.getState().receivePermissionsChanged('sess-y', {
+      permissions: { git: 'allow' },
+      raw: { git: 'allow' },
+      resolved_at: 't1',
+    });
+    const entry = useStore.getState().sessionConfigs['sess-y'];
+    expect(entry.permissions).toEqual({ git: 'allow' });
+    expect(entry.raw).toEqual({ git: 'allow' });
+    expect(entry.permissionsResolvedAt).toBe('t1');
+    expect(entry.config).toEqual({ mode: 'agent', provider: 'openai', model: 'gpt-5' });
+    expect(entry.providers).toEqual([{ id: 'openai' }, { id: 'ollama' }]);
+    expect(entry.tools).toEqual(['read_file', 'write_file']);
+    expect(entry.isLoaded).toBe(true);
+    expect(entry.workspace_path).toBe('/home/jojo/work/thoughtmachine');
+  });
+});
+
+// ==========================================================================
 // receiveConfigQueued / receiveConfigApplyFailed — FIX7 queued-apply state
 // ==========================================================================
 describe('receiveConfigQueued', () => {
