@@ -23,10 +23,19 @@ scope is logged, and :func:`record` returns ``None``.  A global fallback would
 silently break workspace isolation (workspace B's reader would see A's
 decisions), which is worse than losing one audit line.
 
+``actor`` is deliberately NOT covered by that rule.  A line with no ``actor``
+is WEAKER EVIDENCE, but it is not a LEAK: the line still names its workspace,
+so it cannot cross the isolation boundary the rule above protects.  A missing
+or blank ``actor`` is therefore WARNED once per kind (see
+:func:`_warn_missing_actor`) and the line is STILL WRITTEN -- dropping it would
+throw away the ``outcome`` and the ``root``, which are the two things nobody
+can re-derive later, in order to punish a field that only weakens the
+attribution.
+
 SCOPE PROPAGATION -- AND THE FAILURE THIS DESIGN CAN STILL HAVE
 ---------------------------------------------------------------
-:func:`scope` parks the four fields a control action needs (``workspace_id``,
-``session_id``, ``worker_name``, ``instance_id``) in a ``contextvars``
+:func:`scope` parks the five fields a control action needs (``workspace_id``,
+``session_id``, ``worker_name``, ``instance_id``, ``actor``) in a ``contextvars``
 ``ContextVar``, so a call site does not thread them down every stack.
 :func:`record` fills ONLY the gaps from it -- an explicit argument always wins
 -- and a missing ``workspace_id`` in BOTH places is still fail-closed.
@@ -97,6 +106,7 @@ from __future__ import annotations
 
 import json
 import logging
+import sys
 import threading
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -115,6 +125,13 @@ CONTROL_SUBDIR = "control"
 FILE_PREFIX = "control-"
 FILE_SUFFIX = ".jsonl"
 
+#: Repo root, resolved ONCE at import from this file's own location
+#: (``<repo>/agent/control_ledger.py`` -> its parent's parent).  :func:`root_here`
+#: makes a caller's path relative to this, so a recorded root reads
+#: ``agent/core/state.py:591`` and not an absolute path that depends on where the
+#: process happened to start.
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+
 # In-process observers, delivered to after every successful append.
 _sinks: list[Callable[[dict], None]] = []
 _sinks_lock = threading.RLock()
@@ -125,6 +142,12 @@ _write_lock = threading.RLock()
 # Kinds already warned about a missing ``root`` -- the warning is per kind, once.
 _root_warned_kinds: set[str] = set()
 _warn_lock = threading.Lock()
+
+# Kinds already warned about a missing ``actor`` -- per kind, once, and with its
+# OWN set and lock: an unattributed record is warned about on a different rule
+# (weak evidence) than a rootless one, so the two must not share a budget.
+_actor_warned_kinds: set[str] = set()
+_actor_warn_lock = threading.Lock()
 
 # The ambient scope: per thread, per context.  Its unset value is ``None`` -- NOT
 # a shared empty dict -- so no caller can mutate the default it reads.
@@ -215,10 +238,10 @@ def current_scope() -> dict:
 def scope(**fields) -> "Iterator[dict]":
     """Merge *fields* into the ambient scope for the duration of the block.
 
-    :func:`record` reads ``workspace_id``, ``session_id``, ``worker_name`` and
-    ``instance_id`` from the ambient scope when its own argument for that field
-    is ``None``; anything else stored here is carried but never consumed.  An
-    explicit argument always wins over the scope.
+    :func:`record` reads ``workspace_id``, ``session_id``, ``worker_name``,
+    ``instance_id`` and ``actor`` from the ambient scope when its own argument
+    for that field is ``None``; anything else stored here is carried but never
+    consumed.  An explicit argument always wins over the scope.
 
     Nesting merges over the enclosing scope and restores it EXACTLY on exit:
     the previous value is saved and restored through the ``ContextVar`` token,
@@ -239,13 +262,66 @@ def scope(**fields) -> "Iterator[dict]":
         _scope_var.reset(token)
 
 
+# ── Root capture ──────────────────────────────────────────────────────────────
+
+def root_here() -> str:
+    """The ``file:line`` of the CALLER, read at the moment the record is made.
+
+    A hardcoded ``"agent/core/state.py:589"`` literal is true on the day it is
+    typed and becomes a LIE the first time the surrounding code is edited: the
+    call site drifts, the literal does not, and the receipt then names a line
+    that took no decision at all.  That matters because of this module's own
+    rule -- an audit record without a stated root is a rumour (see the ``root``
+    argument of :func:`record`) -- and a STALE root is worse than a missing one:
+    a rumour tells you nothing, while a stale root is a false accusation against
+    code that is innocent.  So the root is not written down in advance; it is
+    taken from the frame making the record, at the moment it is made.
+
+    Use it at the call site::
+
+        record("restriction_set", outcome="applied", root=root_here())
+
+    Returns:
+        ``"<repo-relative-path>:<line>"`` -- e.g. ``"agent/core/state.py:591"``
+        -- for the frame that called this function.  A caller living outside the
+        repo (a copy under a tmp dir, say) keeps its absolute path instead of
+        losing its root to an exception.
+
+    Never raises: any unexpected failure degrades to ``"<module>:unknown"``.  A
+    root that is merely unhelpful still beats a control action that fails
+    because its own bookkeeping did.
+    """
+    try:
+        frame = sys._getframe(1)
+        filename = frame.f_code.co_filename
+        lineno = frame.f_lineno
+
+        path = Path(filename)
+        try:
+            absolute = path.resolve()
+        except (OSError, RuntimeError):
+            # An unreadable path (or a symlink loop) must not cost the record
+            # its root: fall through with the path as given.
+            absolute = path
+
+        try:
+            shown = str(absolute.relative_to(_REPO_ROOT))
+        except ValueError:
+            # Outside the repo: show where it really is.
+            shown = str(absolute)
+
+        return f"{shown}:{lineno}"
+    except Exception:  # noqa: BLE001 -- the never-raises contract above
+        return f"{__name__}:unknown"
+
+
 # ── Recording ─────────────────────────────────────────────────────────────────
 
 
 def record(
     kind,
     *,
-    actor,
+    actor=None,
     target=None,
     reason=None,
     root=None,
@@ -262,7 +338,10 @@ def record(
         kind: The action, e.g. ``"pause"``, ``"resume"``, ``"stop"``,
             ``"timeout_kill"``, ``"permission_denied"``.
         actor: Who took the decision (``"operator"``, ``"agent:session:<id>"``,
-            a tool name, ...).  Required: an unattributed record is useless.
+            a tool name, ...).  When omitted, the ambient :func:`scope` value is
+            used; a missing or blank actor is WARNED once per kind (it is not
+            fail-closed -- see the module docstring for why weak attribution
+            is not an isolation leak) and the line is STILL WRITTEN.
         target: What the action was applied to (worker name, container id, ...).
         reason: The human reason, when there is one.
         root: The ``file:line`` that took the decision.  Omitting it records
@@ -293,6 +372,8 @@ def record(
     # wins, so a caller that knows its workspace is never overridden by one.
     ambient = _scope_var.get()
     if ambient:
+        if actor is None:
+            actor = ambient.get("actor")
         if workspace_id is None:
             workspace_id = ambient.get("workspace_id")
         if session_id is None:
@@ -318,6 +399,9 @@ def record(
 
     if root is None or not str(root).strip():
         _warn_missing_root(kind)
+
+    if actor is None or not str(actor).strip():
+        _warn_missing_actor(kind)
 
     now = _utcnow()
     entry = {
@@ -453,6 +537,22 @@ def _warn_missing_root(kind) -> None:
             "control ledger: kind=%r recorded without 'root' (the file:line "
             "that took the decision) -- an audit record without a root is a "
             "rumour; pass root=... at the call site. Warned once per kind.",
+            key,
+        )
+
+
+def _warn_missing_actor(kind) -> None:
+    """WARN (once per *kind*) that a receipt carries no ``actor``."""
+    key = str(kind)
+    with _actor_warn_lock:
+        if key in _actor_warned_kinds:
+            return
+        _actor_warned_kinds.add(key)
+        logger.warning(
+            "control ledger: kind=%r recorded without 'actor' (who took the "
+            "decision) -- the line is still written, but its attribution is "
+            "weaker evidence; pass actor=... or open scope(actor=...) at the "
+            "call site. Warned once per kind.",
             key,
         )
 
