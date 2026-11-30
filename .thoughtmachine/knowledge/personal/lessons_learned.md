@@ -1338,3 +1338,10 @@ Written down because each of these cost a wrong claim in this session. Root of e
 5. **vitest SIGTERM under the 512 MB cgroup is usually HOST memory pressure, not the ceiling.** The identical command passed later at the same ceiling. Re-run before blaming the container limit.
 6. **`Worker(action="spawn")` and task spellings.** The fix that lets spawn accept `worker_query` as a task spelling is on a branch (`#506`), so the RUNNING runtime still uses pre-fix code until that merges: keep sending the task in `context['query']`.
 7. **A new agent event type needs a bridge arm or it is silently dropped.** `_map_and_emit` (web_ui/backend/bridge.py) is an if/elif chain with NO else — an unknown type is a no-op, not an error. And `adaptWorkerEvent.js` is the WORKER panel path, not the session socket: wiring it there is a green on the wrong tree.
+
+## 2026-11-30 (gen 68) — a gate that can be bypassed by creating a new gate is not a gate
+
+**A gate that can be bypassed by creating a new gate is not a gate.**
+
+The container envelope is the *named* gate — `allow_fresh` is operator-only by design, and the agent-facing caller is required to refuse rather than create a container the record does not authorise. But the refusal that was actually observed was `container_record_unbound` / `CONTAINER_START_NO_CONTAINER_RECORD`, whose text names a broken **index**, not a missing capability (`.thoughtmachine/logs/container_audit.log:48282`, 2.2 s after the reap of that same record succeeded at `:48279-48280`). So the tempting "fix" — grant the exec path `allow_fresh` and let it create the container anyway — *is* the bypass: it converts a bookkeeping defect into an authority defect, and it would have looked green. F1 (the name index re-validates against `load_record`) is the repair precisely because it restores the authority that already existed instead of widening it. Rule: when a refusal's wording points at state, repair the state; widen a gate only when a capability is genuinely missing, and then say so in writing as its own change.
+
