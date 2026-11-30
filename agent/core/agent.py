@@ -1470,6 +1470,8 @@ class Agent:
         # pause that fails to fire.
         self._pause_epoch += 1
         record("reading_mode_enter", reason=reason,
+               session_id=getattr(self, 'session_id', None),
+               workspace_id=getattr(getattr(self, '_session', None), 'workspace_id', None),
                outcome="applied" if changed else "noop",
                root=root_here())
         pause_debug(f'enter_reading_mode({reason!r}) -> changed={changed} epoch={self._pause_epoch}')
@@ -1507,6 +1509,8 @@ class Agent:
             if prior_reason == 'pause':
                 self._resume_notice_pending = True
         record("reading_mode_leave", reason=reason,
+               session_id=getattr(self, 'session_id', None),
+               workspace_id=getattr(getattr(self, '_session', None), 'workspace_id', None),
                outcome="applied" if released else "noop",
                root=root_here())
         pause_debug(f'leave_reading_mode({reason!r}) -> released={released}')
