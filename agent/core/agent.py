@@ -23,6 +23,7 @@ import traceback
 import uuid
 from datetime import datetime
 from typing import Optional, List, Dict, Any, TYPE_CHECKING, Generator
+from agent.control_ledger import record, root_here
 from agent.logging import log
 from agent.logging_helpers import dump_messages
 from pydantic import ValidationError
@@ -1468,6 +1469,9 @@ class Agent:
         # pause; the residual risk is a missed second notification, never a
         # pause that fails to fire.
         self._pause_epoch += 1
+        record("reading_mode_enter", reason=reason,
+               outcome="applied" if changed else "noop",
+               root=root_here())
         pause_debug(f'enter_reading_mode({reason!r}) -> changed={changed} epoch={self._pause_epoch}')
         return changed
 
@@ -1502,6 +1506,9 @@ class Agent:
             # restriction never claims a pause was lifted.
             if prior_reason == 'pause':
                 self._resume_notice_pending = True
+        record("reading_mode_leave", reason=reason,
+               outcome="applied" if released else "noop",
+               root=root_here())
         pause_debug(f'leave_reading_mode({reason!r}) -> released={released}')
         return released
 
