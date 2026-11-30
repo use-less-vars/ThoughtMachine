@@ -1537,3 +1537,41 @@ indistinguishable from a genuinely missing file — confirm the path with
 `ls_tree treeish="HEAD:<dir>"` before believing an "absent" answer. The web server is
 `web_ui/backend/server.py` (NOT `src/thoughtmachine/web/server.py`, a wrong anchor an
 earlier session carried for hours).
+
+## 2026-11-30 (Gen 71) — MACHINERY DEFECT: the token gate destroys the payload it refuses
+
+**Shape, measured twice today.** A worker is mid-turn carrying a large verbatim payload (a 6 KB
+spec). Its tool call is refused: `Tool 'FileEditor' not allowed. Reason: token. Allowed: Respond,
+SummarizeTool, WorkingDocument.` The gate then requires a summary; the summary prunes the turn that
+held the payload; the payload exists in **no file and in no context**. The retry is therefore not a
+retry — the content is gone. The worker did the right thing: it refused to re-author from memory and
+asked for the text again. A less careful worker would have reconstructed it and confirmed it with
+green checksums.
+
+Earlier the same session: a worker reply came back as the literal string `Unknown error` after 123 s
+("silent envelope"), content lost, no error class. Second occurrence of that class.
+
+**Rules this earns.**
+
+1. **Any text destined for a verbatim write must be persisted BEFORE the first write attempt** — by
+   whoever authors it. I now write specs I authored straight into a `WorkingDocument` (my own tool,
+   survives pruning) and hand the worker a *task*, not a manuscript. Handing a worker 6 KB of prose
+   and asking for it byte-exact is a coin flip against the token gate.
+2. **A worker that refuses to reconstruct lost text is behaving correctly.** Never "helpfully" re-derive
+   verbatim content from memory — the checksums will confirm the wrong file.
+3. **Instrument independence has a failure mode nobody counts: two instruments can disagree because a
+   DOCSTRING lies.** Today one pass cited `command_channel.py:81-84` ("`epoch` is the worker's
+   incarnation counter — `WorkerThread._generation`") while another cited
+   `inflight_journal.py:24-33` ("`epoch` is the CONVERSATION's identity ... it can never tell one
+   incarnation from another"). Both quoted real text. The resolution was to read the assignment
+   itself (`_fence_epoch = epoch if epoch is not None else _generation` — thread mode coincides,
+   process mode does not). **A quoted docstring is a claim, not a measurement; read the assignment.**
+4. Consequence for reporting: when two instruments disagree, say so explicitly and name the tie-break
+   artefact — do not average them into a confident third story.
+
+**Suggested tool fix (not filed as a patch, needs a ruling):** when a turn is restricted to
+`Respond/SummarizeTool/WorkingDocument`, the refusal message should say so BEFORE anything is lost —
+i.e. the gate should fire on a token *budget* threshold rather than on the first tool call, or
+auto-persist the refused call's arguments to `.thoughtmachine/working_docs/inflight-payload-<ts>.md`
+so the retry can read them back. Right now the restriction is correct in intent and destructive in
+effect.
