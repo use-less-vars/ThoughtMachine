@@ -113,6 +113,16 @@ _JOURNAL_DETACH_REASON = "detached-midturn-park"
 #: other kill uses) rather than a silent ``kill()`` that journals nothing.
 _JOURNAL_RESET_REASON = "reset-drop"
 
+# Bounded retry for the ``status.json`` publish (C112).  Three attempts of 0.5s
+# each, 0.05s apart: worst case ~1.6s, i.e. bounded near the 1.0s budget this
+# replaced.  ``status.json`` is a MIRROR -- the only thing the lock buys is that
+# an older payload cannot be installed over a newer one -- so a transient holder
+# must DELAY the publish by a little, never drop it, and never cost the caller
+# the default 10s.
+_STATUS_PUBLISH_ATTEMPTS = 3
+_STATUS_PUBLISH_TIMEOUT = 0.5
+_STATUS_PUBLISH_BACKOFF = 0.05
+
 # Bounded attempts for ``WorkerThread._allocate_generation``. A retry is only
 # taken when a concurrent allocator overwrote the sidecar after our rename
 # (see the post-rename verification there).
@@ -6411,12 +6421,54 @@ class WorkerThread(threading.Thread):
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 json.dump(data, f, indent=2, default=str)
-            # Cross-process exclusion is kept, but bounded to 1.0s: this file
-            # is a non-essential mirror and the except below already logs and
-            # continues, so a contended disk must not cost the caller 10s.
+            # Cross-process exclusion is kept on EVERY publish and is bounded:
+            # this file is a non-essential mirror, so a contended disk must not
+            # cost the caller the default 10s -- but a transient holder must not
+            # cost the publish either, so the rename is RETRIED rather than
+            # dropped.  The payload is already on disk in the temp file, so a
+            # failed attempt has nothing to redo but the rename; ordering is
+            # never traded away and there is no unguarded fallback.
             if FileLock is not None:
-                with FileLock(str(target), timeout=1.0):
-                    os.replace(tmp_path_str, str(target))
+                from session.lock import FileLockTimeoutError
+
+                last_exc: Optional[BaseException] = None
+                attempt = 0
+                for attempt in range(1, _STATUS_PUBLISH_ATTEMPTS + 1):
+                    try:
+                        with FileLock(str(target), timeout=_STATUS_PUBLISH_TIMEOUT):
+                            os.replace(tmp_path_str, str(target))
+                        break
+                    except FileLockTimeoutError as exc:
+                        last_exc = exc
+                        if attempt < _STATUS_PUBLISH_ATTEMPTS:
+                            time.sleep(_STATUS_PUBLISH_BACKOFF)
+                else:
+                    # The control must name itself when it cannot do its job:
+                    # the file on disk is now the PREVIOUS payload, and nothing
+                    # will correct it until the next status write.
+                    logger.error(
+                        "Worker status mirror is STALE until the next turn: "
+                        "could not take the status.json lock in %d attempt(s) of "
+                        "%.2fs (last error: %s)",
+                        _STATUS_PUBLISH_ATTEMPTS,
+                        _STATUS_PUBLISH_TIMEOUT,
+                        last_exc,
+                    )
+                    try:
+                        if os.path.exists(tmp_path_str):
+                            os.unlink(tmp_path_str)
+                    except OSError:
+                        pass
+                    return
+                if attempt > 1:
+                    logger.warning(
+                        "Worker status file published on attempt %d of %d after a "
+                        "lock timeout (%.2fs budget per attempt): %s",
+                        attempt,
+                        _STATUS_PUBLISH_ATTEMPTS,
+                        _STATUS_PUBLISH_TIMEOUT,
+                        last_exc,
+                    )
             else:
                 os.replace(tmp_path_str, str(target))
             # S4a: publish the state frame only after status.json is durably
