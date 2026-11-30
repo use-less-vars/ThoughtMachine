@@ -5668,18 +5668,19 @@ class WorkerThread(threading.Thread):
 
                 try:
                     # Control-plane scope for this turn.  worker_name /
-                    # session_id / instance_id / workspace_id are all in hand
-                    # here and nowhere else in one place, so the turn opens
-                    # the scope ONCE and every control action taken inside it
-                    # inherits the actor without threading four arguments down
-                    # the stack.  A new thread does NOT inherit this scope (see
-                    # agent/control_ledger.py); a turn run elsewhere must open
-                    # its own.
+                    # session_id / instance_id / workspace_id / query_id are
+                    # all in hand here and nowhere else in one place, so the
+                    # turn opens the scope ONCE and every control action taken
+                    # inside it inherits the actor without threading five
+                    # arguments down the stack.  A new thread does NOT inherit
+                    # this scope (see agent/control_ledger.py); a turn run
+                    # elsewhere must open its own.
                     with control_ledger.scope(
                         workspace_id=self.workspace_id,
                         session_id=self.session_id,
                         worker_name=self.worker_name,
                         instance_id=self.instance_id,
+                        query_id=self._current_query_id,
                     ):
                         reply = self._run_tool_loop(query)
                 finally:

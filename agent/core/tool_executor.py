@@ -20,6 +20,7 @@ except ImportError:  # pragma: no cover - optional dependency
     # executor.  Malformed model JSON then simply fails like plain json.loads.
     def repair_loads(s):
         return json.loads(s)
+from agent.control_ledger import current_scope, record, root_here
 from agent.core.state import allowed_tools_for_rule, restriction_rule
 from agent.core.turn_transaction import TurnTransaction
 from tools.respond import Respond
@@ -1277,22 +1278,52 @@ class ToolExecutor:
         (sorted, so two refusals under the same gate compare equal),
         ``requested_at`` (ISO-8601, UTC) and ``turn_id``.
 
-        ``turn_id`` is ``None``: nothing in the executor identifies a turn.
-        ``state.current_turn`` is a per-query COUNTER, not an identifier, and
-        inventing one here would make two turns of two workers indistinguishable
-        while looking correlated. A real turn id has to be threaded down from
-        the caller that owns it.
+        ``turn_id`` is the COMPOSITE ``"<query_id>:<turn_index>"``: the query
+        id from the ambient control-ledger scope (opened by whoever owns the
+        query) joined to ``state.current_turn``.  Both halves are real, so the
+        pair names one turn of one query.  The counter ALONE is still not an
+        id -- it restarts at 0 for every query, so two turns of two workers
+        would compare equal while looking correlated -- and when no query id is
+        in scope ``turn_id`` is ``None``: the absence is recorded, never guessed
+        from the bare counter.
+
+        The same refusal also leaves ONE control-ledger receipt
+        (``kind="tool.refused"``, see ``agent/control_ledger.py``).  The two
+        paths are independent on purpose: the log line is emitted first and
+        under its own guard, so a workspace-less (or unwritable) ledger still
+        yields the log line, and a broken log record still yields the receipt.
 
         Never raises: a broken log record must not turn a refusal into a crash.
         """
+        ambient = current_scope()
+        query_id = ambient.get('query_id')
+        turn_index = getattr(self.state, 'current_turn', None)
+        turn_id = f"{query_id}:{turn_index}" if query_id else None
         try:
-            record = {
+            record_payload = {
                 'tool': tool_name,
                 'reason': reason,
                 'allowed_set': sorted(allowed_tools),
                 'requested_at': datetime.now(timezone.utc).isoformat(),
-                'turn_id': None,
+                'turn_id': turn_id,
             }
-            refusal_logger.warning('%s', json.dumps(record, sort_keys=True))
+            refusal_logger.warning('%s', json.dumps(record_payload, sort_keys=True))
         except Exception:  # pragma: no cover - defensive only
             pass
+        # Never raises (see agent/control_ledger.py): no local try/except.
+        record(
+            'tool.refused',
+            actor='agent:tool_gate',
+            target=tool_name,
+            reason=reason,
+            root=root_here(),
+            outcome='refused',
+            session_id=ambient.get('session_id'),
+            workspace_id=ambient.get('workspace_id'),
+            extra={
+                'allowed_set': sorted(allowed_tools),
+                'turn_id': turn_id,
+                'query_id': query_id,
+                'turn_index': turn_index,
+            },
+        )
