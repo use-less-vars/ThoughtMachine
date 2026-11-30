@@ -23,6 +23,32 @@ scope is logged, and :func:`record` returns ``None``.  A global fallback would
 silently break workspace isolation (workspace B's reader would see A's
 decisions), which is worse than losing one audit line.
 
+SCOPE PROPAGATION -- AND THE FAILURE THIS DESIGN CAN STILL HAVE
+---------------------------------------------------------------
+:func:`scope` parks the four fields a control action needs (``workspace_id``,
+``session_id``, ``worker_name``, ``instance_id``) in a ``contextvars``
+``ContextVar``, so a call site does not thread them down every stack.
+:func:`record` fills ONLY the gaps from it -- an explicit argument always wins
+-- and a missing ``workspace_id`` in BOTH places is still fail-closed.
+
+**The scope is per thread and per context, and a new thread does NOT inherit
+it.**  A brand-new ``threading.Thread`` starts with the UNSET scope (it sees
+the ContextVar's default, not its creator's value); an ``asyncio`` task starts
+with a COPY of the context that existed when it was created.  So a worker turn,
+timer thread or pool thread that never opens its own scope records NOTHING:
+every :func:`record` call there drops its line, logs ERROR and returns
+``None``.  Silent scope loss is the one failure this design can still have, and
+there is deliberately no fallback -- inferring the workspace from a global
+would be the isolation break described above.  The remedy is at the call site:
+open ``scope(...)`` at the entry point of every new thread or task that records
+control actions (see ``tools/workspace/worker_thread.py``, ``WorkerThread.run``
+wrapping its turn).
+
+That is also why the scope is a ``ContextVar`` and not a module-level dict: a
+dict is process-global, so one thread's (or one worker's) scope would be read
+by another thread's records -- the F4 workspace-isolation failure in miniature.
+S5 in ``tests/test_control_ledger.py`` is the receipt for that.
+
 NEVER-RAISES CONTRACT
 ---------------------
 :func:`record` is called from control paths -- pause/resume/stop and the tool
@@ -72,9 +98,11 @@ from __future__ import annotations
 import json
 import logging
 import threading
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import date, datetime, timezone
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterator
 
 logger = logging.getLogger(__name__)
 
@@ -97,6 +125,10 @@ _write_lock = threading.RLock()
 # Kinds already warned about a missing ``root`` -- the warning is per kind, once.
 _root_warned_kinds: set[str] = set()
 _warn_lock = threading.Lock()
+
+# The ambient scope: per thread, per context.  Its unset value is ``None`` -- NOT
+# a shared empty dict -- so no caller can mutate the default it reads.
+_scope_var: "ContextVar[dict | None]" = ContextVar("control_ledger_scope", default=None)
 
 
 # ── Time helpers ──────────────────────────────────────────────────────────────
@@ -166,6 +198,47 @@ def ledger_path(workspace_id, when=None) -> Path:
     return ledger_dir(workspace_id) / f"{FILE_PREFIX}{day.strftime('%Y%m%d')}{FILE_SUFFIX}"
 
 
+# ── Scope ─────────────────────────────────────────────────────────────────────
+
+
+def current_scope() -> dict:
+    """Return a COPY of the ambient scope; ``{}`` when no scope is set.
+
+    A copy, not a reference: a caller can hand the dict around without mutating
+    the ambient scope, and ``{}`` is a fresh dict per call, so the no-scope
+    answer is not a shared mutable default either.
+    """
+    return dict(_scope_var.get() or {})
+
+
+@contextmanager
+def scope(**fields) -> "Iterator[dict]":
+    """Merge *fields* into the ambient scope for the duration of the block.
+
+    :func:`record` reads ``workspace_id``, ``session_id``, ``worker_name`` and
+    ``instance_id`` from the ambient scope when its own argument for that field
+    is ``None``; anything else stored here is carried but never consumed.  An
+    explicit argument always wins over the scope.
+
+    Nesting merges over the enclosing scope and restores it EXACTLY on exit:
+    the previous value is saved and restored through the ``ContextVar`` token,
+    never cleared -- including when the block raises.
+
+    Per thread, per context: a NEW thread does not inherit the scope, so every
+    thread or task that records control actions must open its own (see the
+    module docstring).
+
+    Yields:
+        A copy of the scope in force inside the block; mutating it changes
+        nothing.
+    """
+    token = _scope_var.set({**(_scope_var.get() or {}), **fields})
+    try:
+        yield current_scope()
+    finally:
+        _scope_var.reset(token)
+
+
 # ── Recording ─────────────────────────────────────────────────────────────────
 
 
@@ -198,12 +271,17 @@ def record(
         outcome: What happened (``"applied"``, ``"refused"``, ``"noop"``, ...).
         session_id: Owning agent session, if any.
         workspace_id: Owning workspace.  REQUIRED to write -- see the
-            fail-closed scope contract in the module docstring.
+            fail-closed scope contract in the module docstring.  When omitted,
+            the ambient :func:`scope` value is used.
         worker_name: Worker the action targeted, if any.
         instance_id: Runtime/container instance, if any.
         extra: Free-form JSON-serialisable dict for kind-specific detail.  Do
             not use it to shadow the reserved keys above; it is nested under
             the ``"extra"`` key.
+
+    Each of ``session_id`` / ``workspace_id`` / ``worker_name`` /
+    ``instance_id`` falls back to the ambient :func:`scope` ONLY when the
+    argument is ``None``; an explicit value (even a blank one) always wins.
 
     Returns:
         The record dict that was appended, or ``None`` when nothing was
@@ -211,6 +289,19 @@ def record(
         never raises: a control action must not fail because the audit trail
         could not be written.
     """
+    # Fill ONLY the gaps from the ambient scope: an explicit argument always
+    # wins, so a caller that knows its workspace is never overridden by one.
+    ambient = _scope_var.get()
+    if ambient:
+        if workspace_id is None:
+            workspace_id = ambient.get("workspace_id")
+        if session_id is None:
+            session_id = ambient.get("session_id")
+        if worker_name is None:
+            worker_name = ambient.get("worker_name")
+        if instance_id is None:
+            instance_id = ambient.get("instance_id")
+
     if workspace_id is None or not str(workspace_id).strip():
         logger.error(
             "control ledger: refusing to record kind=%r -- no workspace_id "
@@ -222,7 +313,8 @@ def record(
         )
         return None
 
-    scope = str(workspace_id).strip()
+    # Not named ``scope``: that is now this module's ambient-scope API.
+    workspace = str(workspace_id).strip()
 
     if root is None or not str(root).strip():
         _warn_missing_root(kind)
@@ -239,14 +331,14 @@ def record(
         "root": root,
         "outcome": outcome,
         "session_id": session_id,
-        "workspace_id": scope,
+        "workspace_id": workspace,
         "worker_name": worker_name,
         "instance_id": instance_id,
         "extra": extra,
     }
 
     try:
-        path = ledger_path(scope, when=now)
+        path = ledger_path(workspace, when=now)
         # sort_keys: a stable byte layout makes the file diffable and lets a
         # test pin the exact on-disk line.  default=str: an odd value degrades
         # to its repr instead of raising into the control action.
@@ -260,7 +352,7 @@ def record(
         logger.error(
             "control ledger: append failed for kind=%r workspace=%r: %s: %s",
             kind,
-            scope,
+            workspace,
             type(exc).__name__,
             exc,
         )

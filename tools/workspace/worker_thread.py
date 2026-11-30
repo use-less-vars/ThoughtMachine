@@ -82,6 +82,12 @@ from agent.config.defaults import (
     WORKER_MAX_RETRIES,
 )
 
+# Control-plane ledger: imported eagerly, at module import time.  It cannot
+# close an import cycle with this module -- ``agent/control_ledger.py`` imports
+# only the stdlib and resolves its vault root inside its own functions -- which
+# was verified by importing the two modules in both orders.
+from agent import control_ledger
+
 # Module constants that live in worker.py's import section; duplicated here so
 # the moved code binds its own module globals (values identical).
 WORKER_DEFAULT_MAX_RUNTIME_S: Optional[float] = None
@@ -5632,7 +5638,21 @@ class WorkerThread(threading.Thread):
                 self._timeout_triggered = False
 
                 try:
-                    reply = self._run_tool_loop(query)
+                    # Control-plane scope for this turn.  worker_name /
+                    # session_id / instance_id / workspace_id are all in hand
+                    # here and nowhere else in one place, so the turn opens
+                    # the scope ONCE and every control action taken inside it
+                    # inherits the actor without threading four arguments down
+                    # the stack.  A new thread does NOT inherit this scope (see
+                    # agent/control_ledger.py); a turn run elsewhere must open
+                    # its own.
+                    with control_ledger.scope(
+                        workspace_id=self.workspace_id,
+                        session_id=self.session_id,
+                        worker_name=self.worker_name,
+                        instance_id=self.instance_id,
+                    ):
+                        reply = self._run_tool_loop(query)
                 finally:
                     # Execution tracking (default-on): the in-flight tool
                     # calls have completed (or the loop was interrupted) —

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 from datetime import datetime, timezone
 
 import pytest
@@ -240,3 +241,123 @@ def test_day_rollover_splits_records_across_files(_isolated_ledger, monkeypatch)
     assert [json.loads(ln)["reason"] for ln in _lines(path2)] == ["after midnight"]
     assert first["ts"].startswith("2026-01-15")
     assert second["ts"].startswith("2026-01-16")
+
+
+# ── S1: the ambient scope supplies the fields -- no explicit args needed ──────
+
+
+def test_scope_supplies_workspace_and_session(_isolated_ledger):
+    with control_ledger.scope(workspace_id="ws1", session_id="s1"):
+        rec = control_ledger.record("pause", actor="x", root="s1.py:1")
+
+    assert rec is not None, "record() refused a call scoped only by the ambient scope"
+    assert rec["workspace_id"] == "ws1"
+    assert rec["session_id"] == "s1"
+
+    path = control_ledger.ledger_path("ws1")
+    assert path.is_file(), f"no ledger file at {path}"
+    assert json.loads(_lines(path)[0]) == rec
+
+
+# ── S2: an explicit argument BEATS the scope ────────────────────────────────
+
+
+def test_explicit_argument_beats_scope(_isolated_ledger):
+    with control_ledger.scope(workspace_id="ws1", session_id="s1"):
+        rec = control_ledger.record(
+            "stop", actor="x", root="s2.py:1",
+            workspace_id="ws2", session_id="s2",
+        )
+
+    assert rec is not None
+    assert rec["workspace_id"] == "ws2", "the ambient scope overrode the explicit argument"
+    assert rec["session_id"] == "s2"
+    assert control_ledger.read_recent("ws2") == [rec]
+    assert control_ledger.read_recent("ws1") == []
+    assert not control_ledger.ledger_path("ws1").exists()
+
+
+# ── S3: nesting merges, then restores the enclosing scope EXACTLY ───────────
+
+
+def test_nested_scope_restores_previous_scope(_isolated_ledger):
+    with control_ledger.scope(workspace_id="ws1", session_id="a"):
+        with control_ledger.scope(session_id="b"):
+            assert control_ledger.current_scope()["session_id"] == "b"
+            inner = control_ledger.record("pause", actor="x", root="s3.py:1")
+
+        assert control_ledger.current_scope() == {
+            "workspace_id": "ws1", "session_id": "a",
+        }, f"scope not restored after the inner block: {control_ledger.current_scope()!r}"
+        outer = control_ledger.record("resume", actor="x", root="s3.py:2")
+
+    assert inner["session_id"] == "b"
+    assert outer["session_id"] == "a"
+    assert control_ledger.current_scope() == {}
+
+
+# ── S4: the plumbing did NOT weaken fail-closed ─────────────────────────────
+
+
+def test_no_scope_and_no_arguments_still_fails_closed(_isolated_ledger, caplog):
+    assert control_ledger.current_scope() == {}, "a previous test leaked its scope"
+
+    with caplog.at_level(logging.ERROR, logger="agent.control_ledger"):
+        rec = control_ledger.record(
+            "stop", actor="agent:s4", reason="no scope at all", root="s4.py:1",
+        )
+
+    assert rec is None, "record() must return None when neither args nor scope scope it"
+    written = (
+        sorted(str(p) for p in _isolated_ledger.rglob("*"))
+        if _isolated_ledger.exists()
+        else []
+    )
+    assert written == [], f"fail-closed violated, files written: {written}"
+
+    errors = _ledger_records(caplog, logging.ERROR)
+    assert any("workspace_id" in r.getMessage() for r in errors), (
+        f"ERROR does not name the missing scope: {[r.getMessage() for r in errors]!r}"
+    )
+
+
+# ── S5: THREAD ISOLATION -- the scope is NOT inherited by a new thread ──────
+
+
+def test_scope_is_not_shared_with_a_new_thread(_isolated_ledger, caplog):
+    """A child thread must start with an EMPTY scope (this is why a ContextVar).
+
+    With a module-level dict the child would read ``parent`` and write its
+    record into the parent's ledger -- one thread's (or worker's) decisions
+    filed under another's workspace, the F4 isolation failure.
+    """
+    observed = {}
+
+    def child():
+        observed["scope"] = control_ledger.current_scope()
+        observed["record"] = control_ledger.record(
+            "stop", actor="child-thread", reason="no scope of my own", root="s5.py:1",
+        )
+
+    with control_ledger.scope(workspace_id="parent", session_id="s-parent"):
+        assert control_ledger.current_scope()["workspace_id"] == "parent"
+        with caplog.at_level(logging.ERROR, logger="agent.control_ledger"):
+            thread = threading.Thread(target=child, name="scope-s5")
+            thread.start()
+            thread.join(10)
+        assert not thread.is_alive(), "the child thread did not finish"
+
+    assert observed["scope"] == {}, (
+        f"the child thread inherited the parent's scope: {observed['scope']!r}"
+    )
+    assert observed["record"] is None, (
+        "the child thread's record was written although it set no scope of its own"
+    )
+    assert not control_ledger.ledger_path("parent").exists(), (
+        "the child's record landed in the parent's ledger"
+    )
+    assert control_ledger.read_recent("parent") == []
+    assert any(
+        "workspace_id" in r.getMessage()
+        for r in _ledger_records(caplog, logging.ERROR)
+    ), "the refused child record did not log the missing-scope ERROR"
