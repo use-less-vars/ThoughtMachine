@@ -354,6 +354,31 @@ const useStore = create((set) => ({
       }
     }),
 
+  // Cross-tab permission write: PUT /api/session/{id}/permissions publishes a
+  // `permissions_changed` frame to EVERY connected tab (agent bridge or not),
+  // so a pill already on screen learns about a change made elsewhere.
+  // This is a PATCH, never a replacement: the frame carries only the
+  // permissions/raw/resolved_at triple, so config / providers / tools /
+  // workspace_path / isLoaded must survive it.  It also never NULLS a known
+  // set out -- a frame without `permissions` keeps the previous grants, since
+  // an absent field is not a revocation (same reasoning as providers/tools in
+  // receiveConfigChanged above).
+  receivePermissionsChanged: (sessionId, payload) =>
+    set((state) => {
+      const existing = state.sessionConfigs[sessionId] || DEFAULT_SESSION_CONFIG
+      return {
+        sessionConfigs: {
+          ...state.sessionConfigs,
+          [sessionId]: {
+            ...existing,
+            permissions: payload?.permissions ?? existing.permissions ?? null,
+            raw: payload?.raw ?? existing.raw ?? null,
+            permissionsResolvedAt: payload?.resolved_at ?? existing.permissionsResolvedAt ?? null,
+          },
+        },
+      }
+    }),
+
   // Controller busy → config queued for deferred apply (FIX7).  Keeps
   // ConfigPanel's Apply button in a visible "queued" state and disarms its
   // 6s timeout instead of showing a false 'Apply timed out' error.
