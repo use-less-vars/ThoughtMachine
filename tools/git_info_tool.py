@@ -318,8 +318,16 @@ class GitReadTool(ToolBase):
     Parameters:
         working_dir: repository root (defaults to workspace root).
         file_path: single path or list of paths, used by diff, diff_cached,
-            log, and blame.
+            log, blame, restore_path, and show (a scoped ``show`` returns the
+            file's CONTENT at ``commit``, never a diff of it).
         all_branches: include remote branches for branch / branch_list.
+        pattern: ref pattern for show_ref, and the ``--list`` filter of
+            branch. Validated before git runs: a leading ``-`` or a shell
+            metacharacter is refused.
+        ref: ref read by rev_parse (default HEAD); the same field scopes log,
+            reflog, blame and show_file(source="committed"). A commit SHA or
+            ref name, never ``-...``; a value carrying its own ``:`` selector
+            is refused where the tool builds ``<ref>:<path>`` itself.
 
     Explicit surface: no raw git flags are accepted from the agent. Every
     invocation is assembled from fixed argv lists and hardened internally;
@@ -575,8 +583,10 @@ class GitReadTool(ToolBase):
     # rev_parse parameters
     ref: Optional[str] = Field(
         default="HEAD",
-        description="Ref for rev_parse (default HEAD); a commit SHA or ref name, "
-        "never '-...'."
+        description="Ref for rev_parse (default HEAD); also scopes log, "
+        "reflog, blame and show_file(source='committed'). A commit SHA or "
+        "ref name, never '-...', and never a value carrying its own ':' "
+        "selector."
     )
     abbrev: bool = Field(
         default=False,
@@ -586,7 +596,9 @@ class GitReadTool(ToolBase):
     # show_ref parameters
     pattern: Optional[str] = Field(
         default=None,
-        description="Ref pattern for show_ref (optional)."
+        description="Ref pattern for show_ref and the --list filter of "
+        "branch (optional). A leading '-' or a shell metacharacter is "
+        "refused before git runs."
     )
 
     # for_each_ref parameters
@@ -1856,13 +1868,62 @@ class GitReadTool(ToolBase):
         )
     
     def _git_log(self, repo_root: Path) -> str:
-        """Run git log."""
+        """Run git log, honouring ONE revision selector and a NAMED format.
+
+        The argv names the date (``--date=iso``), the per-commit format
+        (``--format=%H %ad %s``) and ``--shortstat``. It used to end in
+        ``--oneline``, which renders only ``<sha> <subject>``: no date and no
+        diffstat, so a caller could not see WHEN a commit landed or how large
+        it was from a log it had explicitly asked to inspect.
+
+        ``branch``, ``ref`` and ``commit`` are ONE selector, not three. The old
+        code tested them in a fixed order and silently dropped the rest, so
+        ``log(branch="main", commit="dev")`` returned history that looked
+        scoped and was not. Two DIFFERENT values are now a loud error naming
+        both; the SAME value given twice is still one revision. The selector
+        reaches git as a single validated argv element (leading ``-``,
+        whitespace and control characters are refused), so an unknown revision
+        surfaces as the standard non-zero-exit error form, never a silent
+        fallback to HEAD.
+        """
         try:
             raw_max = self.max_count if self.max_count is not None else 50
             max_count = max(1, min(1000, int(raw_max)))
         except (TypeError, ValueError):
             return self._truncate_output("Error: max_count must be an integer")
-        args = ["log", "--no-ext-diff", "--no-textconv", f"--max-count={max_count}", "--oneline"]
+        args = [
+            "log",
+            "--no-ext-diff",
+            "--no-textconv",
+            f"--max-count={max_count}",
+            "--date=iso",
+            "--format=%H %ad %s",
+            "--shortstat",
+        ]
+        # ONE revision selector: branch / ref / commit all name it. "HEAD" is
+        # the default of each field and means "not given" -- it is git's own
+        # log default, so an omitted revision adds no argv element at all.
+        selectors: List[tuple] = []
+        if self.branch:
+            selectors.append(("branch", self.branch))
+        if self.ref and self.ref != "HEAD":
+            selectors.append(("ref", self.ref))
+        if self.commit and self.commit != "HEAD":
+            selectors.append(("commit", self.commit))
+        if len({value for _field, value in selectors}) > 1:
+            asked = ", ".join(
+                f"{field}={value!r}" for field, value in selectors
+            )
+            return self._truncate_output(
+                "Error: log takes ONE revision selector; got "
+                f"{asked}. Pass only one of branch/ref/commit."
+            )
+        if selectors:
+            field, value = selectors[0]
+            try:
+                args.append(self._validate_git_ref(value, field=field))
+            except ValueError as e:
+                return self._truncate_output(f"Error: {e}")
         if self.since:
             args.append(f"--since={self.since}")
         if self.until:
@@ -1871,27 +1932,6 @@ class GitReadTool(ToolBase):
             args.append(f"--author={self.author}")
         if self.grep:
             args.append(f"--grep={self.grep}")
-        if self.branch:
-            # The revision is now HONORED: a single validated argv element
-            # AFTER the option flags and BEFORE the '--' path separator. An
-            # unknown revision yields a non-zero exit surfaced as the standard
-            # error form, never silently ignored.
-            try:
-                args.append(self._validate_git_ref(self.branch, field="branch"))
-            except ValueError as e:
-                return self._truncate_output(f"Error: {e}")
-        elif self.ref and self.ref != "HEAD":
-            # ``ref`` now SCOPES the log as well. It used to be ignored here
-            # entirely -- only ``branch`` ever reached the argv -- so
-            # ``log(ref="release-1.0")`` silently returned the whole history
-            # from HEAD. ``ref`` defaults to "HEAD", which is git's own log
-            # default, so the omitted-ref argv stays byte-identical (pinned by
-            # tests/security/test_git_info_tool_operations.py::
-            # TestLogRevisionHonoured::test_no_branch_argv_unchanged).
-            try:
-                args.append(self._validate_git_ref(self.ref, field="ref"))
-            except ValueError as e:
-                return self._truncate_output(f"Error: {e}")
         if self.file_path:
             # Validate file paths are within workspace (list-safe)
             try:
@@ -1917,10 +1957,25 @@ class GitReadTool(ToolBase):
         return self._with_mode(self._truncate_output(output))
     
     def _git_branch(self, repo_root: Path) -> str:
-        """Run git branch."""
+        """Run git branch, honouring ``pattern`` as a ``--list`` filter.
+
+        ``pattern`` is documented for show_ref and used to be DROPPED here
+        entirely, so ``branch(pattern="fix/*")`` silently listed EVERY branch
+        and the caller reading the output had no way to tell the filter had
+        never been applied. It travels as its own argv element after ``--list``
+        (never shell-interpreted) and is validated with the same ref-pattern
+        rules as show_ref: a leading ``-`` or a shell metacharacter is refused
+        before any git call.
+        """
         args = ["branch"]
         if self.all_branches:
             args.append("-a")
+        if self.pattern is not None:
+            try:
+                pattern = self._validate_ref_pattern(self.pattern, field="pattern")
+            except ValueError as e:
+                return self._truncate_output(f"Error: {e}")
+            args.extend(["--list", pattern])
         output = self._run_git(repo_root, args)
         return self._with_mode(self._truncate_output(output))
 
@@ -2010,13 +2065,30 @@ class GitReadTool(ToolBase):
         return self._with_mode(self._truncate_output(output))
 
     def _git_show(self, repo_root: Path) -> str:
-        """Run git show, honouring file scope and an optional line range.
+        """Run git show in one of two shapes.
 
-        ``git show`` has no line-range selector, so a requested line range is
-        honoured by reading the file's blob at ``<commit>:<path>`` and slicing
-        the requested lines. Any ``file_path``/``line_start``/``line_end``
-        argument that cannot be honoured is reported as an explicit error --
-        never silently dropped (defect A1).
+        Without ``file_path`` the result is the commit and its patch, and
+        ``format`` is honoured as ``--format=...`` on that single invocation
+        (a revision range such as ``a..b`` is forwarded unchanged).
+
+        With ``file_path`` the result is the file's CONTENT at ``commit``:
+        one ``git show <commit>:<path>`` read per path, each block naming the
+        path and the commit it came from. ``format`` is a COMMIT formatter, so
+        asking for it together with ``file_path`` is refused rather than
+        dropped. This used to forward ``<commit> -- <path>`` -- ``git show``'s
+        DIFF form -- so a caller asking to see a file at a commit was handed a
+        patch and never told (defect A1). A ``:`` in ``commit`` is refused for
+        a scoped read, because the scoped read builds the ``<commit>:<path>``
+        selector itself and a caller-supplied ``:`` would double it; the
+        unscoped shape forwards ``commit`` verbatim.
+
+        ``git show`` has no line-range selector, so ``line_start``/``line_end``
+        are honoured by slicing the scoped blob read. A range applies to ONE
+        file, so a range together with several ``file_path``s is refused and
+        every refused path is named. Any
+        ``file_path``/``line_start``/``line_end``/``format`` argument that
+        cannot be honoured is reported as an explicit error -- never silently
+        dropped.
         """
         range_requested = self.line_start is not None or self.line_end is not None
         file_path = self.file_path
@@ -2043,11 +2115,6 @@ class GitReadTool(ToolBase):
                     "Error: show: invalid line range; require "
                     "1 <= line_start <= line_end."
                 )
-            if isinstance(file_path, list):
-                return self._truncate_output(
-                    "Error: show: a line range requires a single file_path "
-                    "(got a list)."
-                )
 
         rel_paths: List[str] = []
         if file_path is not None:
@@ -2056,46 +2123,85 @@ class GitReadTool(ToolBase):
             except ValueError as e:
                 return self._truncate_output(f"Error: {e}")
 
-        if range_requested:
-            # git show cannot select a line range; read the scoped blob at
-            # <commit>:<path> and slice the requested lines.
-            args = ["show", "--no-ext-diff", "--no-textconv"]
-            if self.format:
-                args.append(f"--format={self.format}")
-            if not isinstance(self.commit, str) or not self.commit:
+        if rel_paths:
+            # A line range slices ONE ``<commit>:<path>`` blob read, so it can
+            # only ever be honoured for ONE file: with several paths the slice
+            # could honour the first and drop the rest, which is exactly the
+            # accepted-then-ignored argument this file refuses to allow. The
+            # combination is refused, naming EVERY path so the caller can see
+            # that none of them was silently skipped. (The count is taken from
+            # the VALIDATED paths, so a one-element list is one file and its
+            # range is still honoured.)
+            if range_requested and len(rel_paths) > 1:
+                named = ", ".join(repr(rel) for rel in rel_paths)
                 return self._truncate_output(
-                    "Error: commit must be a non-empty string for a show "
-                    "line range"
+                    "Error: show: a line range (line_start/line_end) applies to "
+                    f"ONE file_path, but {len(rel_paths)} were given: {named}. "
+                    "Pass a single file_path with the range, or drop "
+                    "line_start/line_end to read several paths."
                 )
-            if ":" in self.commit:
+            # A scoped show returns the file's CONTENT at the commit:
+            # ``git show <commit>:<path>``, one read per path.
+            if self.format:
+                return self._truncate_output(
+                    "Error: show: format is a COMMIT formatter and cannot be "
+                    "honoured for a scoped file read (file_path); pass format "
+                    "with no file_path, or file_path with no format."
+                )
+            scoped_commit = self.commit
+            if not isinstance(scoped_commit, str) or not scoped_commit:
+                return self._truncate_output(
+                    "Error: commit must be a non-empty string for a scoped show"
+                )
+            if ":" in scoped_commit:
                 return self._truncate_output(
                     "Error: commit must not contain ':' -- show builds the "
                     "<commit>:<path> selector itself, so a colon in commit "
                     "would yield a malformed doubled selector"
                 )
-            args.append(f"{self.commit}:{rel_paths[0]}")
-            exit_code, stdout, stderr = self._run_git_raw(
-                repo_root, args, timeout=30
-            )
-            if exit_code != 0:
-                # Same git-error convention as _run_git / the other handlers;
-                # never slice an error string as if it were file content.
-                return self._with_mode(self._truncate_output(
-                    f"Git command failed (exit code {exit_code}):\n{stderr}"
-                ))
-            lines = stdout.split("\n")
-            if lines and lines[-1] == "":
-                lines.pop()
-            sliced = "\n".join(lines[self.line_start - 1:self.line_end])
-            return self._with_mode(self._truncate_output(sliced))
+            try:
+                scoped_commit = self._validate_git_ref(
+                    scoped_commit, field="commit"
+                )
+            except ValueError as e:
+                return self._truncate_output(f"Error: {e}")
+
+            blocks: List[str] = []
+            for rel in rel_paths:
+                args = [
+                    "show", "--no-ext-diff", "--no-textconv",
+                    f"{scoped_commit}:{rel}",
+                ]
+                exit_code, stdout, stderr = self._run_git_raw(
+                    repo_root, args, timeout=30
+                )
+                if exit_code != 0:
+                    # Same git-error convention as _run_git / the other
+                    # handlers; never slice an error string as if it were
+                    # file content, and always name what could not be read.
+                    return self._with_mode(self._truncate_output(
+                        f"Git command failed (exit code {exit_code}) "
+                        f"reading {rel!r} at {scoped_commit!r}:\n{stderr}"
+                    ))
+                if range_requested:
+                    # git show cannot select a line range; slice the requested
+                    # lines out of the scoped blob read.
+                    lines = stdout.split("\n")
+                    if lines and lines[-1] == "":
+                        lines.pop()
+                    sliced = "\n".join(
+                        lines[self.line_start - 1:self.line_end]
+                    )
+                    return self._with_mode(self._truncate_output(sliced))
+                blocks.append(
+                    f"path: {rel} (content at {scoped_commit})\n{stdout}"
+                )
+            return self._with_mode(self._truncate_output("\n".join(blocks)))
 
         args = ["show", "--no-ext-diff", "--no-textconv"]
         if self.format:
             args.append(f"--format={self.format}")
         args.append(self.commit)
-        if rel_paths:
-            args.append("--")
-            args.extend(rel_paths)
         output = self._run_git(repo_root, args)
         return self._with_mode(self._truncate_output(output))
     
@@ -2105,7 +2211,15 @@ class GitReadTool(ToolBase):
         return self._with_mode(self._truncate_output(output))
     
     def _git_blame(self, repo_root: Path) -> str:
-        """Run git blame."""
+        """Run git blame on ``ref`` (default HEAD) for ``file_path``.
+
+        ``ref`` used to be accepted here and IGNORED: the argv always blamed
+        HEAD, so ``blame(ref="HEAD~2")`` returned working-tree blame from HEAD
+        and never said so. It now travels as its own argv element before the
+        ``--`` path separator (and is validated first, so a ``-...`` value can
+        never be read as a flag). The default ``ref="HEAD"`` adds no argv
+        element, leaving the plain invocation unchanged.
+        """
         if not self.file_path:
             return "Error: file_path is required for blame operation"
         # Validate file path is within workspace
@@ -2123,6 +2237,13 @@ class GitReadTool(ToolBase):
             args.append(f"-L{self.line_start},{self.line_end}")
         elif self.line_start:
             args.append(f"-L{self.line_start},+1")
+        if self.ref and self.ref != "HEAD":
+            # ``ref`` selects the revision that is blamed (it used to be
+            # ignored, which silently blamed HEAD whenever a ref was passed).
+            try:
+                args.append(self._validate_git_ref(self.ref, field="ref"))
+            except ValueError as e:
+                return self._truncate_output(f"Error: {e}")
         args.append("--")
         args.append(str(file_rel))
         output = self._run_git(repo_root, args)
@@ -2359,7 +2480,13 @@ class GitReadTool(ToolBase):
         return self._with_mode(self._truncate_output(stdout))
 
     def _git_reflog(self, repo_root: Path) -> str:
-        """Run git reflog on a validated ref with a clamped entry limit."""
+        """Run git reflog on a validated ref with a clamped entry limit.
+
+        The per-entry rendering is NAMED (``--date=iso``, ``--format=%h %gd
+        %cd %gs``) instead of inherited from the user's ``log.date`` config:
+        an unnamed reflog has no stable field list, so the tool promised
+        nothing and printed whatever git's defaults happened to be.
+        """
         try:
             ref = self._validate_git_ref(self.ref or "HEAD", field="ref")
         except ValueError as e:
@@ -2369,7 +2496,11 @@ class GitReadTool(ToolBase):
         except (TypeError, ValueError):
             return self._truncate_output("Error: limit must be an integer")
         limit = max(1, min(1000, limit))
-        args = ["reflog", f"-n{limit}", ref]
+        args = [
+            "reflog", f"-n{limit}",
+            "--date=iso", "--format=%h %gd %cd %gs",
+            ref,
+        ]
         exit_code, stdout, stderr = self._run_git_raw(repo_root, args)
         if exit_code != 0:
             return self._with_mode(
