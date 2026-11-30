@@ -254,3 +254,69 @@ def test_t4_no_workspace_writes_no_ledger_line_but_still_logs(caplog, _isolated_
     assert parsed["tool"] == "ReadFile"
     assert parsed["reason"] == "token"
     assert parsed["turn_id"] is None
+
+
+
+# ---------------------------------------------------------------------------
+# T5 -- half an id is not an id: a query WITHOUT a turn index stays None
+# ---------------------------------------------------------------------------
+
+
+class _StateWithoutCurrentTurn:
+    """The real state, minus ``current_turn`` -- ABSENT, not ``0``.
+
+    A real ``AgentState`` is a dataclass whose ``current_turn`` defaults to
+    ``0``, so "the state has no current_turn" can only be exercised by a state
+    that does not carry the attribute at all (a partial/duck-typed state, as a
+    stub or an early-boot state does).  Everything else is delegated to the
+    real state, so the gate still sees the same restriction it would in
+    production.
+    """
+
+    def __init__(self, real):
+        self._real = real
+
+    def __getattr__(self, name):
+        if name == "current_turn":
+            raise AttributeError(name)
+        return getattr(self._real, name)
+
+
+def test_t5_query_id_without_a_turn_index_yields_no_id(caplog):
+    real = _restricted_state("token")
+    real.current_turn = 3
+    state = _StateWithoutCurrentTurn(real)
+    assert not hasattr(state, "current_turn"), (
+        "this case needs a state with NO current_turn at all"
+    )
+    executor = _refusal_executor(state)
+
+    with control_ledger.scope(
+        workspace_id="ws-t5", session_id="s-t5", query_id="q-1"
+    ):
+        allowed, reason = _refuse(executor, caplog)
+
+    lines = _ledger_records("ws-t5", _KIND)
+    assert len(lines) == 1, f"expected exactly one receipt, got {lines!r}"
+    extra = lines[0]["extra"]
+    assert extra["turn_id"] is None, (
+        f"half an id was rendered as an id: turn_id={extra['turn_id']!r}"
+    )
+    assert extra["turn_id"] != "q-1:None"
+    # The real half is still reported -- as what it is, not joined to a hole.
+    assert extra["query_id"] == "q-1"
+    assert extra["turn_index"] is None
+
+    logged = _log_records(caplog)
+    assert len(logged) == 1
+    parsed = json.loads(logged[0].getMessage())
+    assert set(parsed) == {
+        "tool", "reason", "allowed_set", "requested_at", "turn_id",
+    }, parsed
+    assert parsed["turn_id"] is None, (
+        f"the log line guessed an id from a missing counter: {parsed['turn_id']!r}"
+    )
+    assert parsed["tool"] == "ReadFile"
+    assert parsed["reason"] == reason
+    assert parsed["allowed_set"] == sorted(allowed)
+

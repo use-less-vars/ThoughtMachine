@@ -65,8 +65,8 @@ dispatcher -- so it MUST NOT raise into them: not on an unserialisable value,
 not on an unwritable disk, not on a misbehaving sink.  Every failure is logged
 (ERROR for the write, WARNING for a sink) and :func:`record` returns ``None``.
 Only the path helpers (:func:`ledger_dir`, :func:`ledger_path`) and
-:func:`register_sink` (which refuses a non-callable) may raise: they are
-called from setup paths, not from a control action.
+:func:`register_sink` / :func:`unregister_sink` (which refuse a non-callable)
+may raise: they are called from setup paths, not from a control action.
 
 SINKS
 -----
@@ -75,6 +75,12 @@ AFTER the line has been appended and flushed.  Sinks are isolated from each
 other: one that raises is logged (WARNING, carrying its exception) and the
 remaining sinks still run.  Sinks are observers, not pipeline stages -- they
 cannot veto or change a record (treat the dict you are handed as read-only).
+
+A sink that installed ITSELF may stand down again through
+:func:`unregister_sink`: a process-wide install has to be reversible, or a
+reload (or a test boundary) leaks a second registration of the same callback
+and every later record is delivered to it twice.  Unregistering is a
+SETUP-time operation, not a runtime one -- see the function's own docstring.
 
 DURABILITY LIMITATIONS -- read before trusting the file
 -------------------------------------------------------
@@ -517,8 +523,52 @@ def register_sink(callback) -> None:
         _sinks.append(callback)
 
 
+def unregister_sink(callback) -> bool:
+    """Remove ONE previously registered *callback* -- the inverse of
+    :func:`register_sink`.
+
+    Removal is by equality of the callback (``list.remove`` semantics), under
+    the same ``_sinks_lock`` as :func:`register_sink` and :func:`_fan_out`, so a
+    fan-out in flight sees the list either before or after the removal and
+    never half-removed.
+
+    Production has exactly ONE caller today: the transport half
+    (``web_ui/backend/control_event_sink.py``), which installs its sink
+    process-wide and stands it down at a reload/test boundary.  This is NOT a
+    way to silence a sink mid-record: a record already being fanned out
+    finishes its delivery, and a control action must never be able to suppress
+    its own audit observer.  Tests that want every sink gone use
+    :func:`clear_sinks`.
+
+    Args:
+        callback: The callback to remove.
+
+    Returns:
+        ``True`` when the callback was registered and has been removed;
+        ``False`` when it was not registered (a second unregister is a no-op
+        returning ``False``, not an error -- an uninstall must be idempotent
+        for a reload to be safe).
+
+    Raises:
+        TypeError: *callback* is not callable -- the same refusal as
+            :func:`register_sink`.  A non-callable could never have been
+            registered, so it is a caller bug, not an absent sink.
+    """
+    if not callable(callback):
+        raise TypeError(
+            f"control ledger sink must be callable, got {type(callback).__name__}"
+        )
+    with _sinks_lock:
+        try:
+            _sinks.remove(callback)
+        except ValueError:
+            return False
+        return True
+
+
 def clear_sinks() -> None:
-    """Drop every registered sink.  TESTS ONLY -- production never unregisters."""
+    """Drop every registered sink.  TESTS ONLY -- a single sink stands down
+    through :func:`unregister_sink`."""
     with _sinks_lock:
         _sinks.clear()
 

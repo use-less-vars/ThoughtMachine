@@ -204,6 +204,66 @@ def test_raising_sink_does_not_block_other_sinks(_isolated_ledger, caplog):
     assert len(_lines(control_ledger.ledger_path("ws-t4"))) == 1
 
 
+# ── T4b: a sink that installed itself can stand down ────────────────────────
+
+
+def test_unregister_sink_removes_only_that_sink(_isolated_ledger):
+    """``unregister_sink`` is the inverse of ``register_sink``, and idempotent.
+
+    A process-wide install that could not be undone would leak a SECOND
+    registration of the same callback across a reload (or a test boundary),
+    and every later record would be delivered to it twice.
+    """
+    delivered = []
+    other = []
+
+    def collector(entry):
+        delivered.append(entry)
+
+    def bystander(entry):
+        other.append(entry)
+
+    control_ledger.register_sink(collector)
+    control_ledger.register_sink(bystander)
+
+    first = control_ledger.record(
+        "pause", actor="agent:t4b", outcome="applied", root="d.py:5",
+        workspace_id="ws-t4b",
+    )
+    assert first is not None
+    assert delivered == [first], f"expected exactly 1 delivery, got {len(delivered)}"
+    assert other == [first]
+
+    # Registered -> removed, and the removal is REPORTED.
+    assert control_ledger.unregister_sink(collector) is True
+
+    second = control_ledger.record(
+        "resume", actor="agent:t4b", outcome="applied", root="d.py:6",
+        workspace_id="ws-t4b",
+    )
+    assert second is not None
+    assert delivered == [first], (
+        f"the unregistered sink still received a record: {len(delivered)} "
+        f"delivery(ies): {delivered!r}"
+    )
+    # ...and only THAT sink stood down: the registry is not cleared.
+    assert other == [first, second], other
+
+    # Not registered -> False.  A second uninstall is a no-op, not an error.
+    assert control_ledger.unregister_sink(collector) is False
+
+    # A non-callable is refused the same way register_sink refuses it, and the
+    # refusal changes nothing: the remaining sink still gets the next record.
+    with pytest.raises(TypeError):
+        control_ledger.unregister_sink("nope")
+    third = control_ledger.record(
+        "stop", actor="agent:t4b", outcome="applied", root="d.py:7",
+        workspace_id="ws-t4b",
+    )
+    assert third is not None
+    assert other == [first, second, third], other
+
+
 # ── T5: day rollover -- two days, two files ─────────────────────────────────
 
 

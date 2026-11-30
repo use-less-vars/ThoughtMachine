@@ -1285,7 +1285,9 @@ class ToolExecutor:
         id -- it restarts at 0 for every query, so two turns of two workers
         would compare equal while looking correlated -- and when no query id is
         in scope ``turn_id`` is ``None``: the absence is recorded, never guessed
-        from the bare counter.
+        from the bare counter.  The same holds when the query id is in scope but
+        the state has no ``current_turn``: half an id is not an id, so
+        ``turn_id`` is ``None`` rather than the misleading ``"<query_id>:None"``.
 
         The same refusal also leaves ONE control-ledger receipt
         (``kind="tool.refused"``, see ``agent/control_ledger.py``).  The two
@@ -1298,7 +1300,11 @@ class ToolExecutor:
         ambient = current_scope()
         query_id = ambient.get('query_id')
         turn_index = getattr(self.state, 'current_turn', None)
-        turn_id = f"{query_id}:{turn_index}" if query_id else None
+        turn_id = (
+            f"{query_id}:{turn_index}"
+            if (query_id and turn_index is not None)
+            else None
+        )
         try:
             record_payload = {
                 'tool': tool_name,
