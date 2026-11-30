@@ -711,18 +711,24 @@ class Agent:
             return False
 
     def should_pause_stream(self) -> bool:
-        """Return True when a PAUSE has landed since this turn began.
+        """Return True when a PAUSE has landed since the baseline was taken.
 
         The comparison is a LEVEL comparison of a monotonic counter: the pause
-        epoch bumped by enter_reading_mode() against the epoch captured at turn
-        start.  It therefore never consumes the request -- consuming it is the
+        epoch bumped by enter_reading_mode() against the baseline epoch.  It
+        therefore never consumes the request -- consuming it is the
         reading-mode checkpoints' job, and a stream loop that ate the edge would
         silently disarm them -- and it never resurrects a pause that ended
-        before the turn began: such a pause is already inside the captured
+        before the baseline was taken: such a pause is already inside the
         baseline, so the epoch cannot differ because of it.
 
+        The baseline is captured once per QUERY (process_query), not once per
+        turn, so a pause pressed while the model is thinking is still caught on
+        its next stream event.  It is re-baselined only when the pause wind-down
+        gate grants a turn: the pause that earned that turn must not cut the very
+        stream it is owed.
+
         Returns:
-            bool: True if a pause arrived after the turn-start capture.
+            bool: True if a pause arrived after the baseline was taken.
         """
         return self._pause_epoch != self._turn_pause_epoch
 
@@ -2342,6 +2348,11 @@ class Agent:
                         and self._pause_winddown_turns < 1):
                     self._pause_winddown = True
                     self._pause_winddown_turns += 1
+                    # The granted turn is OWED to the model, so the very pause that earned it
+                    # must not cut its stream: take the current epoch as this turn's baseline.
+                    # A NEW pause during the wind-down turn bumps the epoch again and still
+                    # cuts it (should_pause_stream compares for inequality, never for a value).
+                    self._turn_pause_epoch = self._pause_epoch
                     if any(is_interrupted_tool_entry(entry) for entry in executed_tools):
                         log('DEBUG', 'core.pause', f'PAUSE WIND-DOWN: interrupted tool batch in turn {turn}; continuing the loop so the model writes the summary')
                     else:

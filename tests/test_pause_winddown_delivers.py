@@ -149,6 +149,9 @@ def test_pause_landing_on_a_normal_tool_batch_still_delivers_a_reply(monkeypatch
     # No error, and no empty hard-stop terminal: the user gets an answer.
     assert "error" not in types, types
     assert "stopped" not in types, types
+    # Nor a mid-stream cut: a pause that cuts the stream ends the turn as a
+    # non-terminal stream_paused (which is the regression pinned here).
+    assert "stream_paused" not in types, types
     terminals = [event for event in events if event["type"] == "agent_responded"]
     assert len(terminals) == 1, types
     assert terminals[0]["content"] == PAUSE_ANSWER
@@ -157,6 +160,60 @@ def test_pause_landing_on_a_normal_tool_batch_still_delivers_a_reply(monkeypatch
     assert llm.calls == 2, llm.calls
     # ...and the model could only answer because it was told, on that turn.
     _assert_pause_notice_reached_the_model(llm, 1)
+
+
+def test_a_second_pause_during_the_winddown_turn_still_cuts_its_stream(monkeypatch):
+    """The grant survives the pause that earned it -- a NEW pause still cuts."""
+    agent = _make_pausable_agent(
+        "test-pause-winddown-second-pause-cuts",
+        monkeypatch,
+        after_tool=lambda a: a.enter_reading_mode("pause"),
+    )
+    llm = _RecordingLLM(
+        [
+            # Turn 0: one ordinary tool call; the FIRST pause lands inside it.
+            [
+                TextDelta(text="Checking the date."),
+                _tool_call_event("DateTimeTool", {"operation": "current_date"}, "call_dt"),
+                Done(),
+            ],
+            # Turn 1 (the wind-down turn): the model starts to write its answer.
+            [
+                TextDelta(text=PAUSE_ANSWER),
+                _tool_call_event(
+                    "Respond",
+                    {"response_type": "answer", "content": PAUSE_ANSWER},
+                    "call_respond",
+                ),
+                Done(),
+            ],
+        ]
+    )
+    original_stream = llm.stream_completion
+    stream_calls = {"count": 0}
+
+    async def stream_with_second_pause(messages, tools=None, **kwargs):
+        index = stream_calls["count"]
+        stream_calls["count"] += 1
+        if index == 1:
+            # The user presses Pause a SECOND time just as the wind-down turn's
+            # stream begins: that is a new pause, not the one already paid for.
+            agent.enter_reading_mode("pause")
+        async for event in original_stream(messages, tools=tools, **kwargs):
+            yield event
+
+    agent.llm_client.stream_completion = stream_with_second_pause
+
+    events = list(agent.process_query("what is today's date?"))
+    types = _types(events)
+
+    # The wind-down turn really was granted: its stream was opened at all.
+    assert stream_calls["count"] == 2, stream_calls["count"]
+    assert "error" not in types, types
+    # ...and the second pause cut it, as it must: still non-terminal, no answer.
+    assert "stream_paused" in types, types
+    assert not [event for event in events if event["type"] == "agent_responded"], types
+    assert not [event for event in events if event["type"] == "stopped"], types
 
 
 def test_winddown_is_granted_once_then_stops_cleanly(monkeypatch):
