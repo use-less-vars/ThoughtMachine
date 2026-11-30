@@ -20,7 +20,9 @@ is needed.
 
 from __future__ import annotations
 
+import importlib
 import json
+import sys
 import threading
 from datetime import datetime
 from pathlib import Path
@@ -1025,6 +1027,84 @@ class TestSessionPermissionsChangedBroadcast:
         )
         assert put.status_code == 200, put.text
         assert put.json()["raw"]["filesystem"] == "write"
+
+    @pytest.mark.trust_harness
+    def test_publish_survives_a_module_reload_that_rebinds_the_registry(
+        self, vault, stub_store, live_bridges
+    ):
+        """The publisher must resolve the tab registry through ``sys.modules``.
+
+        Reproduces, deterministically and in-process, the shape a full-repo CI
+        run creates via ``tests/integration/harness.py`` (``SysModulesSnapshot``
+        / ``_purge_modules``): every ``web_ui.backend*`` module is dropped from
+        ``sys.modules`` and the next import builds FRESH module objects.
+
+        A class defined against the OLD module keeps ``__globals__`` = the OLD
+        dict, so a publisher that iterates its own module-level
+        ``_active_tab_bridges`` walks an EMPTY set -- while
+        ``from web_ui.backend.event_forwarder import _active_tab_bridges``
+        (which is how every fixture, and how this test, reaches the registry)
+        resolves the NEW module's set that actually holds the tab.  The PUT
+        still returns 200, so the only symptom is a pill that never refreshes.
+
+        Order matters: the purge happens FIRST and the bridge is registered in
+        the reloaded module's registry afterwards, because that is the order the
+        harness creates (purge at session start, fixtures resolve the registry
+        later).  Registering before a purge would put the bridge in the OLD set
+        and reproduce nothing.
+        """
+        stub_store.register(self.SID, self.WS)
+        _session, bridge = _live_session(self.SID, self.WS)
+
+        import web_ui.backend as backend_pkg
+
+        name = "web_ui.backend.event_forwarder"
+        saved_module = sys.modules[name]
+        saved_attr = backend_pkg.event_forwarder
+        saved_registry = set(saved_module._active_tab_bridges)
+        reloaded = None
+        try:
+            # ── the harness purge: drop the module, import it again ──────────
+            del sys.modules[name]
+            reloaded = importlib.import_module(name)
+            assert reloaded is not saved_module
+            assert reloaded._active_tab_bridges is not saved_module._active_tab_bridges
+
+            # The CURRENT module's registry is what the ``live_bridges``
+            # fixture's own import resolves to after the purge.
+            reloaded._active_tab_bridges.add(bridge)
+
+            # Precondition: the split is real.  ``session_routes`` bound
+            # ``EventForwarder`` when IT was imported, so the static method
+            # still walks the OLD, now-empty dict.
+            bound = session_routes.EventForwarder.broadcast_permissions_changed
+            assert (
+                bound.__globals__["_active_tab_bridges"]
+                is saved_module._active_tab_bridges
+            )
+            assert saved_module._active_tab_bridges == set()
+
+            put = client.put(
+                f"/api/session/{self.SID}/permissions", json={"filesystem": "write"}
+            )
+            assert put.status_code == 200, put.text
+
+            frames = self._frames(bridge)
+            assert len(frames) == 1, (
+                "the PUT returned 200 but published to no bridge: the publisher "
+                "walked a registry the reloaded module no longer owns"
+            )
+            assert frames[0][2]["permissions"] == put.json()["effective"]
+        finally:
+            # MANDATORY: put ``sys.modules``, the package attribute and both
+            # registries back exactly as found, so no later test in this
+            # process is poisoned by this one.
+            sys.modules[name] = saved_module
+            backend_pkg.event_forwarder = saved_attr
+            saved_module._active_tab_bridges.clear()
+            saved_module._active_tab_bridges.update(saved_registry)
+            if reloaded is not None:
+                reloaded._active_tab_bridges.clear()
 
 
 class TestWorkspacePermissionsNotice:

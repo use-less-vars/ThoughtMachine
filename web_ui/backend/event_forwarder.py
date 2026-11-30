@@ -16,8 +16,11 @@ Architecture
 
 from __future__ import annotations
 
+import importlib
 import traceback
 from typing import Any, Callable, Dict
+
+from agent.logging import log
 
 
 # Global registry of active tab bridges — used by broadcast_rename and
@@ -134,7 +137,20 @@ class EventForwarder:
         enforce, not the raw overlay -- so the pill cannot render a permission
         the ceiling already revoked. Silence with no bridges.
         """
-        for b in list(_active_tab_bridges):
+        # Resolve the registry AT CALL TIME through ``sys.modules``.
+        #
+        # A module reload gives the live module a NEW ``_active_tab_bridges``
+        # set, while this class keeps ``__globals__`` pointing at the dict of
+        # the module it was DEFINED in.  ``tests/integration/harness.py``
+        # (``SysModulesSnapshot`` / ``_purge_modules``) drops every
+        # ``web_ui.backend*`` module and lets the next import rebuild it, and
+        # ``from web_ui.backend.event_forwarder import _active_tab_bridges``
+        # then resolves the NEW set that holds the tab -- so iterating the
+        # module-level name here would walk the OLD, empty set and publish the
+        # write to nobody: a 200 with no frame, which is precisely the silent
+        # staleness this broadcast exists to prevent.
+        registry = importlib.import_module(__name__)._active_tab_bridges
+        for b in list(registry):
             try:
                 b._forwarder.broadcast(
                     "",
@@ -146,5 +162,15 @@ class EventForwarder:
                         "resolved_at": resolved_at,
                     },
                 )
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001 - a dead socket must not fail the write
+                # ...but it must not be silent either: a publish that fails
+                # invisibly is a control that cannot do its job.  Logged as a
+                # WARNING and swallowed, exactly like the live-agent notice
+                # path in ``session_routes._notify_permissions_changed``.
+                log(
+                    "WARNING",
+                    "event_forwarder",
+                    "permissions_changed publish failed for bridge "
+                    f"{getattr(b, '_session_id', None) or type(b).__name__} "
+                    f"(id={id(b)}, session={session_id}): {exc}",
+                )
