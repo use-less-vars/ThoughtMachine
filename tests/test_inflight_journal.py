@@ -131,10 +131,10 @@ def test_write_read_clear_round_trip(tmp_path: Path) -> None:
     assert read_back == record
     assert read_back.last_tool == {"name": "ReadFile", "args_hash": "ab12"}
 
-    assert clear_inflight(tmp_path, FENCE) is None
+    assert clear_inflight(tmp_path, FENCE, generation=FENCE.epoch) is None
     assert not journal_path(tmp_path).exists()
     # ...and clearing an empty journal is idempotent, not an error.
-    assert clear_inflight(tmp_path, FENCE) is None
+    assert clear_inflight(tmp_path, FENCE, generation=FENCE.epoch) is None
 
 
 def test_status_and_attempts_survive_the_round_trip(tmp_path: Path) -> None:
@@ -182,7 +182,7 @@ def test_payload_shape_is_pinned(tmp_path: Path) -> None:
 
 def test_missing_journal_reads_as_none(tmp_path: Path) -> None:
     assert read_inflight(tmp_path, FENCE) == (None, None)
-    assert clear_inflight(tmp_path, FENCE) is None
+    assert clear_inflight(tmp_path, FENCE, generation=FENCE.epoch) is None
     assert _names(tmp_path) == []
 
 
@@ -196,7 +196,7 @@ def test_corrupt_journal_reads_as_none_without_raising(tmp_path: Path) -> None:
     # Evidence, not garbage: the unusable file is left on disk.
     assert path.is_file()
     # ...and an unauthorised delete is refused for the same reason.
-    clear_reason = clear_inflight(tmp_path, FENCE)
+    clear_reason = clear_inflight(tmp_path, FENCE, generation=FENCE.epoch)
     assert clear_reason is not None and "corrupt" in clear_reason
     assert path.is_file()
 
@@ -300,7 +300,7 @@ def test_clear_refuses_a_stale_epoch_record_and_leaves_it_intact(tmp_path) -> No
     record = _record(query_id="q-live")
     assert write_inflight(tmp_path, record, FENCE) is None
 
-    reason = clear_inflight(tmp_path, STALE_FENCE)
+    reason = clear_inflight(tmp_path, STALE_FENCE, generation=STALE_FENCE.epoch)
 
     assert reason == "epoch %r != %r" % (FENCE.epoch, STALE_FENCE.epoch)
     read_back, read_reason = read_inflight(tmp_path, FENCE)
@@ -310,9 +310,132 @@ def test_clear_refuses_a_stale_epoch_record_and_leaves_it_intact(tmp_path) -> No
 
 def test_clear_refuses_a_record_with_no_fence(tmp_path: Path) -> None:
     _write_raw(tmp_path, json.dumps({"query_id": "q-1", "status": STATUS_CANCELLED}))
-    reason = clear_inflight(tmp_path, FENCE)
+    reason = clear_inflight(tmp_path, FENCE, generation=FENCE.epoch)
     assert reason == "no fence in payload"
     assert journal_path(tmp_path).is_file()
+
+
+# -- C120: the incarnation gate on clear --------------------------------------
+#: PROCESS-mode shape: the fence is the CONVERSATION's, so the dead predecessor's
+#: record and the successor that clears it carry IDENTICAL axes. Only the
+#: payload's ``generation`` can tell them apart -- which is why the fence alone
+#: authorised a delete that destroyed the evidence.
+_PREDECESSOR_GENERATION = 5
+_SUCCESSOR_GENERATION = 6
+
+
+def _write_from(worker_dir: Path, generation: int, **overrides) -> bytes:
+    """Journal a record authored by *generation*; return the bytes it left."""
+    record = _record(generation=generation, **overrides)
+    assert write_inflight(worker_dir, record, FENCE) is None
+    return journal_path(worker_dir).read_bytes()
+
+
+def test_clear_refuses_a_dead_predecessors_recoverable_record(tmp_path: Path) -> None:
+    """The C120 hole: fence axes MATCH, the incarnation does not."""
+    before = _write_from(tmp_path, _PREDECESSOR_GENERATION, status=STATUS_RECOVERABLE)
+
+    reason = clear_inflight(tmp_path, FENCE, generation=_SUCCESSOR_GENERATION)
+
+    assert reason == (
+        "refused: cannot clear a record belonging to another incarnation "
+        "(generation %r != %r, status=%r)"
+        % (_PREDECESSOR_GENERATION, _SUCCESSOR_GENERATION, STATUS_RECOVERABLE)
+    )
+    # Both numbers, and the status an operator will grep for, are in the string.
+    assert "generation 5 != 6" in reason
+    assert STATUS_RECOVERABLE in reason
+    # The evidence -- the only record a successor could replay -- is untouched.
+    assert journal_path(tmp_path).read_bytes() == before
+
+
+def test_clear_refuses_a_dead_predecessors_inflight_record(tmp_path: Path) -> None:
+    """``inflight`` is what a hard kill leaves: refused identically."""
+    before = _write_from(tmp_path, _PREDECESSOR_GENERATION, status=STATUS_INFLIGHT)
+
+    reason = clear_inflight(tmp_path, FENCE, generation=_SUCCESSOR_GENERATION)
+
+    assert reason == (
+        "refused: cannot clear a record belonging to another incarnation "
+        "(generation %r != %r, status=%r)"
+        % (_PREDECESSOR_GENERATION, _SUCCESSOR_GENERATION, STATUS_INFLIGHT)
+    )
+    assert journal_path(tmp_path).read_bytes() == before
+
+
+def test_clear_removes_this_incarnations_own_record(tmp_path: Path) -> None:
+    """The author clears its own work in progress, as it always could."""
+    _write_from(tmp_path, _PREDECESSOR_GENERATION, status=STATUS_RECOVERABLE)
+
+    assert clear_inflight(tmp_path, FENCE, generation=_PREDECESSOR_GENERATION) is None
+    assert not journal_path(tmp_path).exists()
+
+
+def test_clear_removes_a_foreign_cancelled_husk(tmp_path: Path) -> None:
+    """``cancelled`` is terminal: clearing the husk destroys no evidence."""
+    _write_from(tmp_path, _PREDECESSOR_GENERATION, status=STATUS_CANCELLED)
+
+    assert clear_inflight(tmp_path, FENCE, generation=_SUCCESSOR_GENERATION) is None
+    assert not journal_path(tmp_path).exists()
+
+
+def test_clear_refuses_an_unusable_journal_whatever_the_generation(tmp_path) -> None:
+    """A corrupt record is evidence, not a husk: reported, never deleted."""
+    path = _write_raw(tmp_path, '{"query_id": "q-1", "query": "half a rec')
+    before = path.read_bytes()
+
+    reason = clear_inflight(tmp_path, FENCE, generation=_SUCCESSOR_GENERATION)
+
+    assert reason is not None and "corrupt" in reason
+    assert path.read_bytes() == before
+
+
+def test_clear_is_idempotent_when_nothing_is_journalled(tmp_path: Path) -> None:
+    assert clear_inflight(tmp_path, FENCE, generation=_SUCCESSOR_GENERATION) is None
+    assert _names(tmp_path) == []
+
+
+def test_clear_requires_the_callers_generation(tmp_path: Path) -> None:
+    """The gate has no default: a clear that cannot check must not run."""
+    with pytest.raises(TypeError):
+        clear_inflight(tmp_path, FENCE)  # type: ignore[call-arg]
+
+
+def test_clear_of_a_legacy_payload_falls_back_to_the_fence_rule(tmp_path: Path) -> None:
+    """A payload with NO ``generation`` field: which way does the gate fall?
+
+    :func:`record_incarnation`'s LEGACY rule reads the author's incarnation off
+    the record's ``epoch`` AXIS (pre-split code stored it there), so the answer
+    is the mode that wrote the record:
+
+    * THREAD mode -- ``_fence_epoch`` IS ``_generation``, so the legacy epoch
+      equals the caller's own number: the record reads as the caller's and
+      clears, byte for byte as it did before C120 (no regression).
+    * PROCESS mode -- the epoch is the CONVERSATION's and the caller's
+      generation is a different, higher number: the gate REFUSES and the bytes
+      stay. That is the honest direction, not an oversight: the payload names
+      no incarnation, the one number on it cannot be ours in this mode, a
+      legacy record is exactly what C111 exists to ADOPT rather than delete,
+      and the symmetrical write gate already refuses it the same way.
+    """
+    payload = _record(status=STATUS_RECOVERABLE).to_payload(FENCE)
+    assert "generation" not in payload  # legacy: written before the split
+
+    _write_raw(tmp_path, json.dumps(payload))
+    # thread-mode shape: epoch == the caller's generation -> its own record.
+    assert clear_inflight(tmp_path, FENCE, generation=FENCE.epoch) is None
+    assert not journal_path(tmp_path).exists()
+
+    _write_raw(tmp_path, json.dumps(payload))
+    before = journal_path(tmp_path).read_bytes()
+    # process-mode shape: the same payload, a successor's generation.
+    reason = clear_inflight(tmp_path, FENCE, generation=_SUCCESSOR_GENERATION)
+    assert reason == (
+        "refused: cannot clear a record belonging to another incarnation "
+        "(generation %r != %r, status=%r)"
+        % (FENCE.epoch, _SUCCESSOR_GENERATION, STATUS_RECOVERABLE)
+    )
+    assert journal_path(tmp_path).read_bytes() == before
 
 
 # -- interleaving -------------------------------------------------------------
