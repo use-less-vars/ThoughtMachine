@@ -1202,15 +1202,23 @@ class TestShowHonoursScope:
     """`show` must honour file_path / line range, never silently drop them."""
 
     UNSCOPED = ["show", "--no-ext-diff", "--no-textconv", "HEAD"]
+    #: A SCOPED show reads ``<commit>:<path>`` CONTENT.  It used to forward
+    #: ``<commit> -- <path>``, which is ``git show``'s DIFF form: a caller that
+    #: asked to see a file at a commit was handed a patch and never told.
+    SCOPED = ["show", "--no-ext-diff", "--no-textconv", "HEAD:a.txt"]
 
     def test_file_path_scopes_argv(self, tmp_path):
         tool = _read_host_tool(
             tmp_path, operation="show", commit="HEAD", file_path="a.txt"
         )
-        calls = _shadow_run_git_raw(tool)
-        tool._git_show(tmp_path)
-        assert calls == [self.UNSCOPED + ["--", "a.txt"]]
+        calls = _shadow_run_git_raw(tool, stdout="line1\nline2\n")
+        out = tool._git_show(tmp_path)
+        assert calls == [self.SCOPED], calls
         assert calls[0] != self.UNSCOPED
+        # ... and the CONTENT is returned, naming the path/commit it came from
+        assert "line1" in out and "line2" in out
+        assert "a.txt" in out and "HEAD" in out
+        assert "diff --git" not in out
 
     def test_no_scope_argv_unchanged(self, tmp_path):
         tool = _read_host_tool(tmp_path, operation="show")
@@ -1263,13 +1271,27 @@ class TestShowHonoursScope:
         assert calls == []
 
     def test_path_matching_nothing_is_scoped_not_full_patch(self, tmp_path):
+        """A path absent at the commit is an ERROR naming it, never a blank.
+
+        The scoped read is ``git show HEAD:nope.txt``; git exits non-zero for a
+        path that does not exist in that tree.  The old argv (``HEAD -- path``)
+        was a diff form, so the very same untracked path printed NOTHING and the
+        caller read an empty string as "the file is empty".
+        """
         tool = _read_host_tool(
             tmp_path, operation="show", commit="HEAD", file_path="nope.txt"
         )
-        calls = _shadow_run_git_raw(tool, stdout="")
-        tool._git_show(tmp_path)
-        assert calls == [self.UNSCOPED + ["--", "nope.txt"]]
+        calls = _shadow_run_git_raw(
+            tool, stdout="", exit_code=128,
+            stderr="fatal: path 'nope.txt' does not exist in 'HEAD'\n",
+        )
+        out = tool._git_show(tmp_path)
+        assert calls == [
+            ["show", "--no-ext-diff", "--no-textconv", "HEAD:nope.txt"]
+        ], calls
         assert calls[0] != self.UNSCOPED  # never the full unscoped patch
+        assert out.startswith("Git command failed"), out
+        assert "nope.txt" in out, out
 
 
     def test_ranged_show_git_failure_is_error_not_sliced(self, tmp_path):
@@ -1550,8 +1572,16 @@ class TestNewOperationNamesAcceptedB2:
 
 
 class TestLogRevisionHonoured:
+    #: ``--oneline`` dropped the date and the diffstat; the argv now names the
+    #: date and per-commit format it wants, plus ``--shortstat``.
     BASE = [
-        "log", "--no-ext-diff", "--no-textconv", "--max-count=50", "--oneline"
+        "log",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--max-count=50",
+        "--date=iso",
+        "--format=%H %ad %s",
+        "--shortstat",
     ]
 
     def test_no_branch_argv_unchanged(self, tmp_path):
@@ -1712,30 +1742,35 @@ class TestStashList:
 
 
 class TestReflog:
+    #: The per-entry rendering is now NAMED instead of inherited: git's default
+    #: reflog line honours the user's ``log.date`` config and has no stable
+    #: field list, so the tool asked for nothing and promised nothing.
+    FMT = ["--date=iso", "--format=%h %gd %cd %gs"]
+
     def test_default_argv(self, tmp_path):
         tool = _read_host_tool(tmp_path, operation="reflog")
         calls = _shadow_run_git_raw(tool, stdout="abc HEAD@{0}: commit\n")
         out = tool._git_reflog(tmp_path)
-        assert calls == [["reflog", "-n20", "HEAD"]]
+        assert calls == [["reflog", "-n20"] + self.FMT + ["HEAD"]]
         assert "HEAD@{0}" in out
 
     def test_custom_ref_and_limit(self, tmp_path):
         tool = _read_host_tool(tmp_path, operation="reflog", ref="main", limit=5)
         calls = _shadow_run_git_raw(tool)
         tool._git_reflog(tmp_path)
-        assert calls == [["reflog", "-n5", "main"]]
+        assert calls == [["reflog", "-n5"] + self.FMT + ["main"]]
 
     def test_limit_clamped_high(self, tmp_path):
         tool = _read_host_tool(tmp_path, operation="reflog", limit=5000)
         calls = _shadow_run_git_raw(tool)
         tool._git_reflog(tmp_path)
-        assert calls == [["reflog", "-n1000", "HEAD"]]
+        assert calls == [["reflog", "-n1000"] + self.FMT + ["HEAD"]]
 
     def test_limit_clamped_low(self, tmp_path):
         tool = _read_host_tool(tmp_path, operation="reflog", limit=0)
         calls = _shadow_run_git_raw(tool)
         tool._git_reflog(tmp_path)
-        assert calls == [["reflog", "-n1", "HEAD"]]
+        assert calls == [["reflog", "-n1"] + self.FMT + ["HEAD"]]
 
     def test_empty_is_benign(self, tmp_path):
         tool = _read_host_tool(tmp_path, operation="reflog")

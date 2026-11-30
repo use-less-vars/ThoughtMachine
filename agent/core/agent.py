@@ -653,6 +653,10 @@ class Agent:
         # Pause wind-down: set while the loop is re-entering so the model can
         # write its own summary after an interrupted tool batch.
         self._pause_winddown = False
+        # ...and how many wind-down turns this pause has already been granted.
+        # The grant is bounded to ONE turn per pause: a wind-down turn that
+        # does not answer must stop cleanly, never re-arm and loop.
+        self._pause_winddown_turns = 0
         # Stop: at most ONE stop notice per turn.
         self._stop_notice_sent = False
         self.rate_limit_delay = 1.0
@@ -707,18 +711,24 @@ class Agent:
             return False
 
     def should_pause_stream(self) -> bool:
-        """Return True when a PAUSE has landed since this turn began.
+        """Return True when a PAUSE has landed since the baseline was taken.
 
         The comparison is a LEVEL comparison of a monotonic counter: the pause
-        epoch bumped by enter_reading_mode() against the epoch captured at turn
-        start.  It therefore never consumes the request -- consuming it is the
+        epoch bumped by enter_reading_mode() against the baseline epoch.  It
+        therefore never consumes the request -- consuming it is the
         reading-mode checkpoints' job, and a stream loop that ate the edge would
         silently disarm them -- and it never resurrects a pause that ended
-        before the turn began: such a pause is already inside the captured
+        before the baseline was taken: such a pause is already inside the
         baseline, so the epoch cannot differ because of it.
 
+        The baseline is captured once per QUERY (process_query), not once per
+        turn, so a pause pressed while the model is thinking is still caught on
+        its next stream event.  It is re-baselined only when the pause wind-down
+        gate grants a turn: the pause that earned that turn must not cut the very
+        stream it is owed.
+
         Returns:
-            bool: True if a pause arrived after the turn-start capture.
+            bool: True if a pause arrived after the baseline was taken.
         """
         return self._pause_epoch != self._turn_pause_epoch
 
@@ -1450,9 +1460,9 @@ class Agent:
         self._pause_requested = True
         # The single WRITER of the pause epoch (see should_pause_stream).  Unlike
         # the assignments above, this is a read-modify-write and NOT atomic --
-        # and it does not need to be: the reader captures the epoch once at turn
-        # start and only ever tests it for INEQUALITY, never against a baseline
-        # that could be restored, so the counter just has to stay monotonic.  A
+        # and it does not need to be: the reader captures the epoch once per
+        # QUERY and re-baselines it at the wind-down grant, and it only ever
+        # tests the counter for INEQUALITY, so it just has to stay monotonic.  A
         # lost increment (two presses interleaving so one update is overwritten)
         # collapses two presses into one, and that single bump still fires the
         # pause; the residual risk is a missed second notification, never a
@@ -1481,6 +1491,7 @@ class Agent:
             self._pause_nudge_sent = False
             # The wind-down grant is over the moment the pause is released.
             self._pause_winddown = False
+            self._pause_winddown_turns = 0
             # RESUME NOTICE (symmetric with the pause nudge): the model was
             # told "tool calls are refused, the session stays paused until it
             # is resumed".  Without the matching notice on the way OUT it stays
@@ -1701,6 +1712,7 @@ class Agent:
             self._turn_pause_epoch = self._pause_epoch
             # The wind-down grant is scoped to a single query.
             self._pause_winddown = False
+            self._pause_winddown_turns = 0
             # A resume that happened while the session was IDLE delivers its
             # notice here, at the start of the next turn.
             self._apply_resume_notice()
@@ -1749,6 +1761,11 @@ class Agent:
                              and getattr(self.state, 'restriction_reason', None) == 'pause')
                 if _winddown:
                     log('DEBUG', 'core.pause', 'PAUSE CHECKPOINT [1] turn_start: waved through -- pause wind-down in progress, stop_check suppressed so the model can write its summary')
+                    # Consume the grant: it buys THIS turn only.  If the model
+                    # spends it without answering, the next turn_start takes
+                    # the normal stop path (clean terminal), never a second
+                    # wave-through.
+                    self._pause_winddown = False
                 if not _winddown and self.stop_check and self.stop_check():
                     log('DEBUG', 'core.pause', 'PAUSE CHECKPOINT [1] turn_start: DETECTED')
                     events = self.state.set_execution_state(ExecutionState.PAUSING)
@@ -2326,10 +2343,24 @@ class Agent:
                 # the notice flush) is already behind us, so continuing the
                 # loop here is safe.
                 if (tool_calls
-                        and any(is_interrupted_tool_entry(entry) for entry in executed_tools)
-                        and getattr(self.state, 'restriction_reason', None) == 'pause'):
+                        and getattr(self.state, 'restriction_reason', None) == 'pause'
+                        and self._pause_nudge_sent
+                        and self._pause_winddown_turns < 1):
                     self._pause_winddown = True
-                    log('DEBUG', 'core.pause', f'PAUSE WIND-DOWN: interrupted tool batch in turn {turn}; continuing the loop so the model writes the summary')
+                    self._pause_winddown_turns += 1
+                    # The granted turn is OWED to the model, so the very pause that earned it
+                    # must not cut its stream: take the current epoch as this turn's baseline.
+                    # A NEW pause during the wind-down turn bumps the epoch again and still
+                    # cuts it (should_pause_stream compares for inequality, never for a value).
+                    self._turn_pause_epoch = self._pause_epoch
+                    if any(is_interrupted_tool_entry(entry) for entry in executed_tools):
+                        log('DEBUG', 'core.pause', f'PAUSE WIND-DOWN: interrupted tool batch in turn {turn}; continuing the loop so the model writes the summary')
+                    else:
+                        # The pause landed while a tool was running, but that
+                        # tool returned a normal result: nothing in the batch is
+                        # interrupted, yet the model has just been told about
+                        # the pause and is owed its reply.
+                        log('DEBUG', 'core.pause', f'PAUSE WIND-DOWN: pause landed while a normal tool batch completed in turn {turn}; granting one wind-down turn so the model answers')
                     continue
                 if not tool_calls:
                     log('DEBUG', 'core.agent', f'No tool calls in turn {turn}, committing directly and yielding final')

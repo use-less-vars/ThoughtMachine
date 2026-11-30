@@ -445,3 +445,48 @@ fact in a standup.
 When you resolve one of these, replace the affected body text and delete the item. Do not add a new
 story without a citation — a confident wrong explanation costs the next engineer more than a blank
 space does.
+
+## 12. The container boundary is proved from outside, not from inside
+
+> The container boundary is the OS's, enforced by Docker. Our contract is that the container is what we said it is... We do not build the boundary; we prove the boundary is the one we contracted.
+>
+> — Infra 68, dispatch 012 (verbatim; the ellipsis is the author's)
+
+**A control that runs inside the container cannot prove the boundary.** The boundary is
+enforced outside the process — network namespace, mounts, cgroup — so the only honest evidence
+about it is taken from the same side that imposes it. A green obtained inside the box is
+evidence about the box's contents, and nothing else. **Verified** for the drift check:
+`_check_exec_drift` compares exactly the two fields `resolve_container_config` owns
+(`security/security_gate.py:1305`, returning `ContainerConfig(network_mode, workspace_mode,
+effective, lifecycle_class)` at `:1279-1290`) and silently ignores the rest — memory cap, CPU
+quota, PID ceiling, `oom_score_adj`, restart policy, published ports, all static defaults in
+`infra/container_create.py:287-290`. A container whose memory limit was raised or whose
+`pids_limit` was stripped is still "conformant". **Verified**, and the reason the absolute
+"the container is what policy said it is" does not belong in a design doc: it is true of two
+fields out of seven.
+
+**The boundary is binary, and that is a design constraint, not a bug.** "You cannot express
+`git: read` vs `git: write` from inside a container" (`docs/ARCHITECTURE_MACHINE_MODEL.md:177`)
+— which is why permission lives at the tool boundary and the container carries the coarse
+grain. Two corollaries the tree already records: container-mode git deliberately leaves
+`.git/hooks` live because "the resource container IS the security boundary"
+(`tools/git_info_tool.py:486-488`), and host-mode git is de-fanged instead
+(`core.hooksPath=/dev/null`, `--no-verify`, `:397-419`). The same split appears in this
+session's own sandbox: the Docker sandbox has no `~/.thoughtmachine`, so a test that writes to
+the vault cannot prove anything about vault policy — the vault is not mounted
+(`docs/workspace_office_operational_analysis_2026_08_15.md:98`).
+
+**The async port is where the boundary is currently unproved, and the code says so.** A
+long-lived child (an MCP stdio server keeps stdin/stdout open for the whole session) cannot use
+`host_run`; it needs the async twin, and the async twin does not exist: `host_run_async`
+(`thoughtmachine/host_port.py:854-880`) and every `HostRunHandle` method — `poll` `:171`,
+`wait` `:178`, `kill` `:185` — raise `NotImplementedError`. `tools/mcp_client.py:226-240`
+therefore keeps a hand-rolled `subprocess.Popen` and labels itself "DEFERRED HOST EXECUTION —
+DO NOT MIGRATE YET", pinned by `tests/test_mcp_client_uses_host_port.py`. **Verified.** Do not
+write "the host port is the only chokepoint" as a fact (§7, §11 item 5) while this stub is a
+stub: the chokepoint has a hole, and the hole is documented in the hole.
+
+**Standing rule.** When any control is described as covering a boundary, name the side the
+evidence was taken from and the fields the check actually compares. "Measured inside the
+container" is not a weaker form of "measured" — for boundary claims it is a different claim.
+

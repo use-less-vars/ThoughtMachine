@@ -16,13 +16,14 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from agent.core.state import RESTRICTION_RULES, AgentState
+from agent.core.state import RESTRICTION_RULES, AgentState, RestrictionRule
 from agent.core.tool_executor import (
     DEFAULT_SESSION_PERMISSIONS,
     TOOL_REFUSAL_LOGGER_NAME,
     ToolExecutor,
 )
 from tools.base import ToolBase
+from tools.respond import Respond
 from agent.logging import lifecycle
 
 
@@ -1057,3 +1058,313 @@ class TestPauseIsNotAnnouncedAsAStop:
         })
         assert [e['result'] for e in executed] == [expected, expected], executed
         assert [m['content'] for m in collected] == [expected, expected], collected
+
+    # ------------------------------------------------------------------
+    # ...but a PAUSE must not refuse the ONE tool the notice promises.
+    #
+    # AgentState.get_allowed_tools() for the 'pause' reason advertises
+    # ['Respond'] (state.py: RESTRICTION_RULES['pause'] at line 64, base set
+    # at line 71), i.e. the paused model is TOLD it may answer.  The
+    # stop_check gate above refuses the whole batch BEFORE the tool name is
+    # even read (tool_executor.py:352 pads, line 383 extracts tool_name), so
+    # the promised Respond never runs and the padded early return can never
+    # carry a respond_result.  These three cases pin the split: PAUSED lets the
+    # allowed-by-pause-rule call through, a REAL stop still refuses all, and a
+    # PAUSED turn still sanctions nothing the notice does not promise.
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _respond_executor(signal, state) -> ToolExecutor:
+        config = FakeConfig(None)
+        config.stop_check = lambda: signal
+        return ToolExecutor(
+            tool_classes=[Respond],
+            config=config,
+            state=state,
+            logger=None,
+            security_available=False,
+            agent=None,
+        )
+
+    @staticmethod
+    def _respond_calls():
+        return [{
+            'id': 'tc-respond',
+            'function': {
+                'name': 'Respond',
+                'arguments': json.dumps(
+                    {'content': 'Winding down.', 'status': 'final'}
+                ),
+            },
+        }]
+
+    def test_paused_signal_still_runs_the_respond_the_notice_promises(self):
+        """CASE A: PAUSED + Respond -> the call RUNS, not the paused envelope."""
+        executor = self._respond_executor(
+            'PAUSED', _state_with_reason('pause')
+        )
+        _collected = []
+        executed, final_detected, respond_result, *_ = (
+            executor.execute_tool_calls(
+                self._respond_calls(),
+                add_to_conversation_func=_collected.append,
+            )
+        )
+        assert len(executed) == 1, executed
+        result = executed[0]['result']
+        # Not the paused envelope: this call was executed, so its result is the
+        # Respond content and carries no 'Not run' prose.
+        assert 'Not run: the session was paused' not in result, result
+        assert result == 'Winding down.', result
+        # An executed Respond reaches the normal end-of-loop return...
+        assert final_detected is True, (executed, final_detected)
+        # ...carrying the respond_result the padded early return cannot.
+        assert respond_result is not None, (
+            executed, final_detected, respond_result
+        )
+        assert respond_result['content'] == 'Winding down.', respond_result
+
+    def test_real_stop_still_refuses_respond(self):
+        """CASE B (control): True + Respond -> refusal, unchanged, no exception."""
+        executor = self._respond_executor(True, _state_with_reason('pause'))
+        collected = []
+        executed, final_detected, respond_result, *_ = executor.execute_tool_calls(
+            self._respond_calls(), add_to_conversation_func=collected.append,
+        )
+        expected = json.dumps({
+            "status": "stopped",
+            "message": "Worker stopped before tool execution",
+        })
+        assert [e['result'] for e in executed] == [expected], executed
+        assert [m['content'] for m in collected] == [expected], collected
+        # The kill switch is absolute: nothing terminal ran.
+        assert final_detected is False, final_detected
+        assert respond_result is None, respond_result
+
+    # CASE C is the mutant killer for the trap in the fix: a bare
+    # ``self.state.is_tool_allowed(tool_name)`` exemption would let the WHOLE
+    # batch run during a pause whenever ``restrictions_active`` is False -- the
+    # live gate then says yes to everything, so the pause would stop nothing.
+    # The state below is exactly that configuration: UNRESTRICTED, so
+    # is_tool_allowed('PermissiveTool') is True and only the pause rule's own
+    # allow-list (BASE_ALLOWED_TOOLS = ('Respond',)) can refuse this call.
+    def test_paused_signal_still_refuses_a_tool_the_notice_does_not_promise(self):
+        """CASE C: PAUSED + a non-Respond tool -> the paused envelope, unchanged."""
+        executor = self._executor('PAUSED', _unrestricted_state())
+        collected = []
+        executed, final_detected, respond_result, *_ = (
+            executor.execute_tool_calls(
+                [{
+                    'id': 'tc-read',
+                    'function': {'name': 'PermissiveTool', 'arguments': '{}'},
+                }],
+                add_to_conversation_func=collected.append,
+            )
+        )
+        expected = json.dumps({
+            "status": "interrupted",
+            "interrupted": True,
+            "reason": "paused",
+            "skipped": True,
+            "message": "Not run: the session was paused before this tool could run.",
+        })
+        # Byte-for-byte, per call id: not a widened batch, not a partial one.
+        assert [e['result'] for e in executed] == [expected], executed
+        assert [m['content'] for m in collected] == [expected], collected
+        assert final_detected is False, final_detected
+        assert respond_result is None, respond_result
+
+    # CASE D and CASE E make the remaining two conjuncts of the pause-exemption
+    # gate reachable BY CONSTRUCTION.  Today both are unreachable as a
+    # difference: every restriction rule is defined against
+    # BASE_ALLOWED_TOOLS, so for 'Respond' is_tool_allowed() is always True;
+    # and the pause rule grants ONLY Respond, so the one-per-batch flag never
+    # gets a second iteration to block.  Widening the pause rule (monkeypatched,
+    # always restored -- production is NOT changed) makes each one decisive.
+    @staticmethod
+    def _widen_pause_rule(monkeypatch):
+        """Grant the stub tool from the pause rule, restored by monkeypatch."""
+        monkeypatch.setitem(
+            RESTRICTION_RULES, 'pause',
+            RestrictionRule(('PermissiveTool',), severity=30),
+        )
+
+    def test_pause_exemption_is_an_intersection_not_a_bypass(self, monkeypatch):
+        """CASE D: the pause rule may not widen what the LIVE GATE refuses."""
+        self._widen_pause_rule(monkeypatch)
+        # 'turn' is arbitrated narrower than the widened pause rule: the state
+        # grants Respond only, so is_tool_allowed('PermissiveTool') is False at
+        # the very moment the pause rule advertises it.  Membership alone would
+        # let this call through; the intersection must not.
+        executor = self._executor('PAUSED', _state_with_reason('turn'))
+        collected = []
+        executed, final_detected, respond_result, *_ = (
+            executor.execute_tool_calls(
+                [{
+                    'id': 'tc-permissive',
+                    'function': {'name': 'PermissiveTool', 'arguments': '{}'},
+                }],
+                add_to_conversation_func=collected.append,
+            )
+        )
+        expected = json.dumps({
+            "status": "interrupted",
+            "interrupted": True,
+            "reason": "paused",
+            "skipped": True,
+            "message": "Not run: the session was paused before this tool could run.",
+        })
+        assert [e['result'] for e in executed] == [expected], executed
+        assert [m['content'] for m in collected] == [expected], collected
+        assert final_detected is False, final_detected
+        assert respond_result is None, respond_result
+
+    def test_at_most_one_call_rides_a_pause(self, monkeypatch):
+        """CASE E: the pause exempts ONE call, not the whole batch."""
+        self._widen_pause_rule(monkeypatch)
+        # UNRESTRICTED state: is_tool_allowed says yes to everything, so only
+        # the pause rule's own allow-list (widened above) exempts the first call.
+        executor = self._executor('PAUSED', _unrestricted_state())
+        collected = []
+        executed, *_ = executor.execute_tool_calls(
+            self._calls(), add_to_conversation_func=collected.append,
+        )
+        expected = json.dumps({
+            "status": "interrupted",
+            "interrupted": True,
+            "reason": "paused",
+            "skipped": True,
+            "message": "Not run: the session was paused before this tool could run.",
+        })
+        assert len(executed) == 2, executed
+        # The first call rides the pause...
+        assert executed[0]['result'] == 'OK', executed
+        # ...the second does not, and is padded with the paused envelope.
+        assert executed[1]['result'] == expected, executed
+        assert [e['result'] for e in executed].count(expected) == 1, executed
+
+
+# ---------------------------------------------------------------------------
+# A FINAL ANSWER ENDS THE BATCH
+#
+# After an executed Respond sets ``final_detected``, the dispatch loop kept
+# iterating: a batch [Respond, PermissiveTool] executed the SECOND call AFTER
+# the final answer had already been produced (there is no ``break`` in
+# ``execute_tool_calls``).  A bare ``break`` is NOT the fix -- the provider
+# rejects an assistant ``tool_calls`` message whose ids are not all answered,
+# which is exactly why every other early exit in that loop (the ``stop_check``
+# gate at :388 and the pause wind-down at :508) PADS the remaining calls with
+# one tool message per id instead of dropping them.
+#
+# The padding envelope must not be mistakable for the PAUSED one:
+# ``is_interrupted_tool_entry`` returns True on ``interrupted is True`` or
+# ``status == 'interrupted'`` (tool_executor.py:257), and BOTH the in-body
+# pause wind-down gate (tool_executor.py:501-502) and the caller's own
+# wind-down gate (agent.py:2307-2309) key on that predicate.  So this envelope
+# deliberately reports ``status == 'skipped'`` with NO ``interrupted`` key: a
+# finished answer is an OBSERVATION, not an interruption, and must never be
+# routed into the resumable-pause path.
+# ---------------------------------------------------------------------------
+class TestAFinalAnswerEndsTheBatch:
+    """``stop_check`` -> None: nothing but the final answer ends the batch."""
+
+    #: The padding envelope pinned by these cases.
+    NOT_RUN_STATUS = 'skipped'
+    NOT_RUN_REASON = 'final_answer'
+
+    @staticmethod
+    def _executor() -> ToolExecutor:
+        config = FakeConfig(None)
+        config.stop_check = lambda: None
+        return ToolExecutor(
+            tool_classes=[Respond, PermissiveTool],
+            config=config,
+            state=_unrestricted_state(),
+            logger=None,
+            security_available=False,
+            agent=None,
+        )
+
+    @staticmethod
+    def _respond_call(call_id='tc-respond', content='The answer.'):
+        return {
+            'id': call_id,
+            'function': {
+                'name': 'Respond',
+                'arguments': json.dumps({'content': content, 'status': 'final'}),
+            },
+        }
+
+    @staticmethod
+    def _read_call(call_id='tc-read'):
+        return {
+            'id': call_id,
+            'function': {'name': 'PermissiveTool', 'arguments': '{}'},
+        }
+
+    def _assert_not_run(self, result, call_id):
+        """The padded shape: an observation, never pause/stop vocabulary."""
+        assert result != 'OK', (call_id, 'the call after Respond executed', result)
+        payload = json.loads(result)
+        assert payload['status'] == self.NOT_RUN_STATUS, (call_id, payload)
+        assert payload['skipped'] is True, (call_id, payload)
+        assert payload['reason'] == self.NOT_RUN_REASON, (call_id, payload)
+        assert 'Not run' in payload['message'], (call_id, payload)
+        # The design constraint: this must NOT be an interrupted envelope, or
+        # is_interrupted_tool_entry() would route it into the pause wind-down.
+        assert payload.get('interrupted') is not True, (call_id, payload)
+        assert payload['status'] != 'interrupted', (call_id, payload)
+        return payload
+
+    def _assert_every_id_answered(self, collected, call_ids):
+        """The malformed-request invariant a bare ``break`` would violate."""
+        assert [m.get('role') for m in collected] == ['tool'] * len(call_ids), collected
+        assert [m.get('tool_call_id') for m in collected] == list(call_ids), collected
+        for message in collected:
+            assert isinstance(message.get('content'), str), message
+            assert message['content'].strip(), message
+
+    def test_case_f_a_call_after_respond_does_not_execute(self):
+        """CASE F: [Respond, PermissiveTool] -> the second call never runs."""
+        executor = self._executor()
+        collected = []
+        executed, final_detected, respond_result, *_ = executor.execute_tool_calls(
+            [self._respond_call(), self._read_call()],
+            add_to_conversation_func=collected.append,
+        )
+        # The trailing call MUST NOT have executed.
+        assert executed[1]['result'] != 'OK', executed
+        self._assert_not_run(executed[1]['result'], 'tc-read')
+        # One entry per call: the caller emits a tool_result event per entry
+        # (agent.py:2187), so a dropped entry leaves a pending row forever.
+        assert len(executed) == 2, executed
+        assert executed[0]['result'] == 'The answer.', executed
+        # The terminal still happened, carrying the Respond payload...
+        assert final_detected is True, (executed, final_detected)
+        assert respond_result is not None, (executed, final_detected)
+        assert respond_result['content'] == 'The answer.', respond_result
+        # ...and every id in the batch is answered (padding, not a break).
+        self._assert_every_id_answered(collected, ['tc-respond', 'tc-read'])
+
+    def test_case_g_a_second_respond_in_the_batch_is_padded(self):
+        """CASE G: [Respond, Respond] -> one terminal, the second padded."""
+        executor = self._executor()
+        collected = []
+        executed, final_detected, respond_result, *_ = executor.execute_tool_calls(
+            [
+                self._respond_call('tc-respond-1', 'First answer.'),
+                self._respond_call('tc-respond-2', 'Second answer.'),
+            ],
+            add_to_conversation_func=collected.append,
+        )
+        assert len(executed) == 2, executed
+        # Exactly ONE Respond executed: the first one, which is the terminal.
+        assert executed[0]['result'] == 'First answer.', executed
+        self._assert_not_run(executed[1]['result'], 'tc-respond-2')
+        assert 'Second answer.' not in executed[1]['result'], executed
+        assert final_detected is True, (executed, final_detected)
+        assert respond_result is not None, (executed, final_detected)
+        assert respond_result['content'] == 'First answer.', respond_result
+        self._assert_every_id_answered(
+            collected, ['tc-respond-1', 'tc-respond-2'],
+        )
+
