@@ -193,10 +193,18 @@ function SessionTab({ sessionId, tabId, hubReady, staggerMs = 0, loadOnConnect =
   // in the header. Levels rank banned < ask < allow (mirrors
   // data/permissionVocab.js SESSION_RESOURCE_VOCAB.host_bash and
   // security/security_gate.py _HOST_BASH_CEILING_RANKS); 'allow' and the
-  // boolean true are the ENABLED forms. The live WS-sourced effective grants
-  // win over the config snapshot, and every other value (ask / banned / false /
-  // absent) shows NOTHING — an unknown grant is never painted as dangerous.
-  const hostBashGrant = sessionConfig?.permissions?.host_bash ?? config?.session_permissions?.host_bash
+  // boolean true are the ENABLED forms. Every other value (ask / banned /
+  // false / absent) shows NOTHING — an unknown grant is never painted as
+  // dangerous.
+  //
+  // ONE source, and it is the live WS-sourced EFFECTIVE grant. The fallback to
+  // the config snapshot is deliberately GONE: a config snapshot can be OLDER
+  // than the grant (it is only refreshed by a config apply), so after a revoke
+  // it would keep re-lighting the badge the backend had just taken away — a
+  // revoked host-shell grant kept looking available. The live set is kept
+  // current by the `permissions_changed` frame, patched into the store by
+  // receivePermissionsChanged.
+  const hostBashGrant = sessionConfig?.permissions?.host_bash
   const hostBashEnabled = hostBashGrant === 'allow' || hostBashGrant === true || hostBashGrant === 'true'
   const history = sessionMessages ?? EMPTY_MESSAGES
   // Streaming view: history plus (only while a turn is streaming) the in-flight
@@ -805,6 +813,23 @@ function SessionTab({ sessionId, tabId, hubReady, staggerMs = 0, loadOnConnect =
           availableToolsModeRef.current = msg.config.mode
           sendCommand('get_available_tools', { mode: msg.config.mode })
         }
+        break
+
+      case 'permissions_changed':
+        // Cross-tab permission write: PUT /api/session/{id}/permissions (and a
+        // workspace-ceiling write, which fans out per session) publishes the
+        // recomputed EFFECTIVE set to every connected tab -- deliberately
+        // un-gated on live agent bridges, because the pill is a tab-level
+        // widget.  PATCH the store entry; do NOT replace it, the frame carries
+        // only permissions/raw/resolved_at.
+        // No "different session" ignore-guard here, unlike config_changed: the
+        // store is keyed by session_id, so applying another session's frame
+        // updates THAT session's entry and this tab's own state is untouched --
+        // dropping it would leave the other tab's pill stale, which is the bug.
+        useStore.getState().receivePermissionsChanged(
+          msg.session_id || currentSessionIdRef.current,
+          msg
+        )
         break
 
       case 'config_queued':

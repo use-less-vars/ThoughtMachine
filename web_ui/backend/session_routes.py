@@ -52,7 +52,7 @@ from thoughtmachine.workspace_capabilities import (  # noqa: F401
 )
 
 from web_ui.backend.config_manager import ConfigManager
-from web_ui.backend.event_forwarder import _active_tab_bridges
+from web_ui.backend.event_forwarder import EventForwarder, _active_tab_bridges
 from web_ui.backend.session_manager import SessionManager
 
 # ── Router ──────────────────────────────────────────────────────────────────
@@ -560,7 +560,9 @@ async def put_session_permissions(
     filesystem:"full" or a legacy network bool, fall back to safe defaults);
     (5) atomic write via permission_store.write_session_permissions (same-dir
     temp file + fsync + os.replace); (6) recompute effective exactly like GET
-    and return {"raw": normalized, "effective": ..., "resolved_at": ...}.
+    and return {"raw": normalized, "effective": ..., "resolved_at": ...},
+    publishing the same effective set and resolved_at to every connected tab as
+    a permissions_changed frame (an agent-less tab still gets it).
     An empty object {} clears explicit grants (all-defaults profile).
     """
     try:
@@ -593,11 +595,19 @@ async def put_session_permissions(
         normalized = coerce_session_permissions(body)
         write_session_permissions(vault, ws_id, session_id, normalized)
         effective = _compute_effective_session_permissions(ws_id, session_id)
+        resolved_at = datetime.now(timezone.utc).isoformat()
         _notify_permissions_changed(session_id, effective)
+        # Published to every connected tab regardless of live agent bridges: the
+        # pill is a tab-level widget, and a stale pill is how a revoked grant
+        # kept looking available. One timestamp for both the frame and the
+        # response, so a tab can tell whether its frame matches this write.
+        EventForwarder.broadcast_permissions_changed(
+            session_id, effective, normalized, resolved_at
+        )
         return {
             "raw": normalized,
             "effective": effective,
-            "resolved_at": datetime.now(timezone.utc).isoformat(),
+            "resolved_at": resolved_at,
             **_ceiling_provenance(effective),
         }
     except HTTPException:

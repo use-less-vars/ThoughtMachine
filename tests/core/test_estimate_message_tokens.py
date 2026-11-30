@@ -113,25 +113,35 @@ def test_non_dict_input_is_tokenised_as_text():
 
 def test_token_counter_delegates_message_dicts():
     counter = TokenCounter(_Config())
+    # The stub encoder is injected so both sides are handed the SAME encoder:
+    # that is what makes "the counter and the free function are one estimator"
+    # an exact assertion instead of a comparison of two independently resolved
+    # encoders, and it keeps this test from loading (or fetching) a real BPE
+    # file. ``estimate_tokens`` takes no encoder argument by design -- the
+    # counter owns its encoder -- hence the attribute injection.
+    counter._token_encoder = _ENCODER
     message = {'role': 'user', 'content': 'a screenshot question', 'images': ['0123456789abcdef']}
 
-    # Same answer whether or not tiktoken is installed: both paths share it.
-    assert counter.estimate_tokens(message) == estimate_message_tokens(message)
+    assert counter.estimate_tokens(message) == estimate_message_tokens(message, encoder=_ENCODER)
     assert (
         counter.estimate_tokens(message)
         - counter.estimate_tokens({'role': 'user', 'content': 'a screenshot question'})
         == IMAGE_TOKEN_ESTIMATE
     )
-    assert counter.estimate_tokens('hello world') > 0
+    assert counter.estimate_tokens('hello world') == len('hello world')
 
 
 def test_context_builder_delegates_message_dicts():
     builder = SummaryBuilder(default_keep_turns=5)
     message = {'role': 'user', 'content': 'a screenshot question', 'images': ['0123456789abcdef']}
 
+    # Two call sites, one estimator, one encoder.
     assert builder._estimate_tokens(message, encoder=_ENCODER) == estimate_message_tokens(message, encoder=_ENCODER)
-    # No encoder handed over => the builder resolves one itself; no crash.
-    assert builder._estimate_tokens(message) == estimate_message_tokens(message)
+    # ... and an exact count: text plus the flat per-image allowance. No
+    # encoder-less call here on purpose -- the builder resolves a real tiktoken
+    # encoding when handed none, which is exactly the hermeticity this file
+    # claims and would otherwise silently depend on.
+    assert builder._estimate_tokens(message, encoder=_ENCODER) == len('a screenshot question') + IMAGE_TOKEN_ESTIMATE
 
 
 def test_worker_context_delegates_message_dicts():

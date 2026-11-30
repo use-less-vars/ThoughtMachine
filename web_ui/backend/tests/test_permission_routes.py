@@ -20,7 +20,9 @@ is needed.
 
 from __future__ import annotations
 
+import importlib
 import json
+import sys
 import threading
 from datetime import datetime
 from pathlib import Path
@@ -937,6 +939,192 @@ class TestSessionPermissionsNotice:
         )
         assert put.status_code == 200, put.text
         assert _notices(session) == []
+
+
+class TestSessionPermissionsChangedBroadcast:
+    """A session-permission PUT publishes the effective set to connected tabs.
+
+    The permission pill lives in the tab, not in the agent: a grant revoked
+    behind the tab's back must reach it as a frame, whether or not an
+    agent-bearing bridge holds the session.
+    """
+
+    SID = "sess-broadcast-001"
+    WS = "ws-broadcast-a"
+
+    @staticmethod
+    def _frames(bridge):
+        return [c for c in bridge._forwarder.calls if c[1] == "permissions_changed"]
+
+    @pytest.mark.trust_harness
+    def test_revoke_publishes_the_effective_set_to_the_connected_tab(
+        self, vault, stub_store, live_bridges
+    ):
+        stub_store.register(self.SID, self.WS)
+        _write_ceiling(
+            vault,
+            self.WS,
+            {
+                "container": False,
+                "filesystem": "read",
+                "git": "read",
+                "host_bash": "allow",
+                "mcp": "banned",
+                "network": "banned",
+            },
+            allow_host_resources=True,
+        )
+        _session, bridge = _live_session(self.SID, self.WS)
+        live_bridges.add(bridge)
+
+        put = client.put(
+            f"/api/session/{self.SID}/permissions", json={"host_bash": "banned"}
+        )
+        assert put.status_code == 200, put.text
+        payload = put.json()
+        assert payload["effective"]["host_bash"] == "banned"
+
+        frames = self._frames(bridge)
+        assert len(frames) == 1
+        _sid_arg, event_type, data = frames[0]
+        assert event_type == "permissions_changed"
+        assert data["session_id"] == self.SID
+        # The frame carries the ENFORCED set, not the raw overlay: a pill fed
+        # from ``raw`` would render a grant the ceiling had already revoked.
+        assert data["permissions"] == payload["effective"]
+        assert data["raw"] == payload["raw"]
+        assert data["resolved_at"] == payload["resolved_at"]
+        _assert_iso_utc(data["resolved_at"])
+
+    @pytest.mark.trust_harness
+    def test_tab_holding_no_agent_bridge_still_gets_the_frame(
+        self, vault, stub_store, live_bridges
+    ):
+        # The publish is NOT gated on the live-agent notice path: a tab with no
+        # agent for this session still needs the pill to refresh.
+        stub_store.register(self.SID, self.WS)
+        other_session, other_bridge = _live_session("sess-broadcast-other", "ws-other")
+        live_bridges.add(other_bridge)
+
+        put = client.put(
+            f"/api/session/{self.SID}/permissions", json={"filesystem": "write"}
+        )
+        assert put.status_code == 200, put.text
+
+        frames = self._frames(other_bridge)
+        assert len(frames) == 1
+        assert frames[0][2]["session_id"] == self.SID
+        # ... while the agent-facing notice stays session-scoped.
+        assert _notices(other_session) == []
+
+    @pytest.mark.trust_harness
+    def test_publish_is_silent_with_no_connected_tabs(self, vault, stub_store, live_bridges):
+        stub_store.register(self.SID, self.WS)
+        assert not live_bridges
+
+        put = client.put(
+            f"/api/session/{self.SID}/permissions", json={"filesystem": "write"}
+        )
+        assert put.status_code == 200, put.text
+        assert put.json()["raw"]["filesystem"] == "write"
+
+    @pytest.mark.trust_harness
+    def test_publish_survives_a_module_reload_that_rebinds_the_registry(
+        self, vault, stub_store, live_bridges
+    ):
+        """The publisher must resolve the tab registry through ``sys.modules``.
+
+        Reproduces, deterministically and in-process, the shape a full-repo CI
+        run creates via ``tests/integration/harness.py`` (``SysModulesSnapshot``
+        / ``_purge_modules``): every ``web_ui.backend*`` module is dropped from
+        ``sys.modules`` and the next import builds FRESH module objects.
+
+        A class defined against the OLD module keeps ``__globals__`` = the OLD
+        dict, so a publisher that iterates its own module-level
+        ``_active_tab_bridges`` walks an EMPTY set -- while
+        ``from web_ui.backend.event_forwarder import _active_tab_bridges``
+        (which is how every fixture, and how this test, reaches the registry)
+        resolves the NEW module's set that actually holds the tab.  The PUT
+        still returns 200, so the only symptom is a pill that never refreshes.
+
+        Order matters: the purge happens FIRST and the bridge is registered in
+        the reloaded module's registry afterwards, because that is the order the
+        harness creates (purge at session start, fixtures resolve the registry
+        later).  Registering before a purge would put the bridge in the OLD set
+        and reproduce nothing.
+        """
+        stub_store.register(self.SID, self.WS)
+        _session, bridge = _live_session(self.SID, self.WS)
+
+        import web_ui.backend as backend_pkg
+
+        name = "web_ui.backend.event_forwarder"
+        saved_module = sys.modules[name]
+        saved_attr = backend_pkg.event_forwarder
+        saved_registry = set(saved_module._active_tab_bridges)
+        reloaded = None
+        try:
+            # ── the harness purge: drop the module, import it again ──────────
+            del sys.modules[name]
+            reloaded = importlib.import_module(name)
+            assert reloaded is not saved_module
+            assert reloaded._active_tab_bridges is not saved_module._active_tab_bridges
+
+            # The CURRENT module's registry is what the ``live_bridges``
+            # fixture's own import resolves to after the purge.
+            reloaded._active_tab_bridges.add(bridge)
+
+            # Precondition: the split is real.  ``session_routes`` bound
+            # ``EventForwarder`` when IT was imported, so the static method
+            # walks whatever registry belonged to THAT module object.
+            #
+            # Which object that is depends on collection order: on a bare run
+            # of this file it is ``saved_module``; under the full-repo CI run
+            # ``tests/integration/harness.py`` has already purged and rebuilt
+            # ``web_ui.backend*`` once before this file is imported, so
+            # ``session_routes`` holds the class of a THIRD ``event_forwarder``
+            # object that ``sys.modules`` no longer names.  Asserting an
+            # identity against ``saved_module`` therefore asserted a property
+            # of the runner, not of the bug (it failed on CI: two distinct
+            # empty sets).  Assert the property that matters instead: the
+            # publisher does not see the registry the tab was registered in.
+            bound = session_routes.EventForwarder.broadcast_permissions_changed
+            publisher_registry = bound.__globals__["_active_tab_bridges"]
+            assert publisher_registry is not reloaded._active_tab_bridges, (
+                "precondition: the publisher and the reloaded module share one "
+                f"registry object (id={id(publisher_registry)}); the split this "
+                "test exercises cannot be created in this process"
+            )
+            assert bridge not in publisher_registry, (
+                "precondition: the stale registry already holds the tab, so a "
+                "publish through it would succeed for the wrong reason"
+            )
+
+            put = client.put(
+                f"/api/session/{self.SID}/permissions", json={"filesystem": "write"}
+            )
+            assert put.status_code == 200, put.text
+
+            frames = self._frames(bridge)
+            assert len(frames) == 1, (
+                "the PUT returned 200 but published to no bridge: the publisher "
+                "walked a registry the reloaded module no longer owns "
+                f"(publisher registry id={id(publisher_registry)} "
+                f"size={len(publisher_registry)}, current registry id="
+                f"{id(reloaded._active_tab_bridges)} "
+                f"size={len(reloaded._active_tab_bridges)})"
+            )
+            assert frames[0][2]["permissions"] == put.json()["effective"]
+        finally:
+            # MANDATORY: put ``sys.modules``, the package attribute and both
+            # registries back exactly as found, so no later test in this
+            # process is poisoned by this one.
+            sys.modules[name] = saved_module
+            backend_pkg.event_forwarder = saved_attr
+            saved_module._active_tab_bridges.clear()
+            saved_module._active_tab_bridges.update(saved_registry)
+            if reloaded is not None:
+                reloaded._active_tab_bridges.clear()
 
 
 class TestWorkspacePermissionsNotice:
