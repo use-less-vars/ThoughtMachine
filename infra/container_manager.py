@@ -319,6 +319,22 @@ HEAL_OUTCOME_CODES = frozenset({
     HEAL_OUTCOME_CONTAINER_MISSING,
 })
 
+# The RECORD state a TOMBSTONE carries: a record whose bound container was
+# OBSERVED to be absent (``_reconcile_record_unbound`` unbinds its
+# ``docker_id`` and stamps this).  The string is not invented here -- it is the
+# vocabulary the operator stop action already persists
+# (``web_ui/backend/server.py`` writes ``state="stopped"``) and that
+# ``_map_container_view_state`` already renders, so no new state value enters
+# the schema (``models.Record.state`` is a free string; only
+# ``STATE_CREATING``/``STATE_RUNNING`` are imported from it).
+#
+# It is ALSO the reap predicate's tombstone marker: a record in this state with
+# no ``docker_id`` and no live container claiming its id has already had its
+# absence established by the reconcile path, so
+# ``sweep_orphan_container_records`` does not re-impose the retention window on
+# it.
+STATE_STOPPED = "stopped"
+
 # W3-5: dedup for the affirmative ``container_reused`` RECORD event emitted from
 # the three reuse-continue sites of ``start()``.  MODULE scope (like the drift
 # memos above) so the once-per-``(record_id, docker_id)`` guarantee holds across
@@ -1390,6 +1406,22 @@ class ContainerManager:
 
         Returns None when the name is falsy, unindexed, or AMBIGUOUS (a
         collision recorded for the same (workspace, name)).
+
+        The indexed id is RE-VALIDATED against the record store before it is
+        returned.  The index is process-local and built once
+        (:meth:`_ensure_name_index`), so a record deleted by ANOTHER process
+        (the orphan-record sweeper, an operator purge) leaves a key pointing at
+        a record that no longer loads.  Handing that dead id to the caller
+        sends it down the "record exists but is unbound" path, which REFUSES a
+        name that is in fact free (``container_record_unbound``); the key is
+        dropped here instead, so the caller's ordinary no-record path runs.
+
+        Only an ABSENT record (``load_record`` -> ``None``) drops the key.  A
+        record that exists but cannot be parsed is NOT treated as absent: the
+        store quarantines the file and raises ``RecordCorrupt``, which
+        propagates out of here unchanged.  Silently forgetting a
+        live-but-malformed record would let a later create adopt a name the
+        store still holds, so the two cases stay distinct.
         """
         if not name:
             return None
@@ -1397,7 +1429,19 @@ class ContainerManager:
         with _NAME_INDEX_LOCK:
             if key in _NAME_INDEX_COLLISIONS:
                 return None
-            return _NAME_INDEX.get(key)
+            record_id = _NAME_INDEX.get(key)
+        if not record_id:
+            return None
+        # One record read, not an index rebuild: this keeps the memoised index
+        # (and every other key in it) intact while proving THIS key's record
+        # still exists.  ``RecordCorrupt`` and any OSError propagate.
+        if load_record(self.workspace_id, record_id) is not None:
+            return record_id
+        # Stale key: the record is gone.  Forget every entry pointing at the
+        # dead id (the module helper takes the lock itself) and report "no
+        # record" so the caller creates/reuses normally.
+        self._name_index_forget(record_id)
+        return None
 
     def _name_collision(self, name):
         """Return True when *name* is ambiguous (>=2 records) in this ws."""
@@ -4769,6 +4813,13 @@ class ContainerManager:
     def _reconcile_record_unbound(self, name, record_id, docker_id, *, reason):
         """Mark a record UNBOUND when the container it names no longer exists.
 
+        The record is made TRUTHFUL, not merely detached: ``docker_id`` is
+        cleared AND ``state`` is stamped ``STATE_STOPPED``.  Clearing only the
+        id left the record still advertising ``running`` for a container that
+        provably does not exist -- the same class of lie the unbind exists to
+        remove -- and left it indistinguishable from a pre-attach record that
+        has simply not started yet.
+
         Best-effort: any failure is WARNING-logged and never raises, so the
         caller falls through to the ordinary refusal path. Emits the absent
         drift + audit via the shared memoised helper (one implementation, not
@@ -4776,7 +4827,8 @@ class ContainerManager:
         path it guards.
         """
         try:
-            update_record(self.workspace_id, record_id, docker_id=None)
+            update_record(self.workspace_id, record_id, docker_id=None,
+                          state=STATE_STOPPED)
             self._emit_stale_docker_id_drift_once(
                 name, record_id, docker_id, source="record",
             )
@@ -5934,6 +5986,16 @@ def sweep_orphan_container_records(*, registered_workspace_ids=None,
     - its age (from ``created_at`` else ``updated_at``) is past its retention
       window (``retention_days`` when set, else ``default_max_age_s``).
 
+    EXCEPTION to the age gate -- the TOMBSTONE case: a record whose
+    ``docker_id`` is empty, whose state is ``STATE_STOPPED`` (the state the
+    reconcile path stamps only after it OBSERVED the container to be gone),
+    and whose id no LIVE container claims (``RECORD_LABEL_KEY`` label) has
+    already had its absence established by that observation, so it is reaped
+    without waiting out the retention window.  The window keeps protecting
+    every other record: a merely ``docker_id``-less record may simply be
+    pre-attach (``create_record`` writes ``docker_id=""`` with state ""), and
+    only the reconcile path may turn it into a tombstone.
+
     The age clock is the IMMUTABLE birth stamp ``created_at`` (written once at
     create; see ``api._IMMUTABLE_FIELDS``), not ``updated_at``, so neither the
     drift scan nor any event write can reset it and defeat the age gate.
@@ -6008,10 +6070,23 @@ def sweep_orphan_container_records(*, registered_workspace_ids=None,
 
     try:
         live_ids = set()
+        # Record ids the LIVE containers themselves claim.  A tombstone has no
+        # ``docker_id`` to match on, so its container label is the only binding
+        # left to check before reaping it.
+        live_record_ids = set()
         for container in docker_client.containers.list(all=True):
             cid = getattr(container, "id", None)
             if cid:
                 live_ids.add(str(cid))
+            try:
+                labels = getattr(container, "labels", None)
+                if isinstance(labels, dict):
+                    bound = labels.get(RECORD_LABEL_KEY)
+                    if bound:
+                        live_record_ids.add(str(bound))
+            except Exception:
+                # An odd container object must never abort the sweep.
+                pass
     except Exception as exc:
         result["detail"] = f"docker unavailable: {exc}"
         _emit_summary()
@@ -6068,36 +6143,50 @@ def sweep_orphan_container_records(*, registered_workspace_ids=None,
                 _note_skip(f"state_{state}")
                 continue
 
-            # Age from the record's IMMUTABLE birth stamp.  ``updated_at`` must
-            # NOT be the clock here: ``api.append_event`` rewrites it, so any
-            # event-receiving record would look perpetually young and never be
-            # reaped (an unbounded retention leak).
-            timestamp_text = (
-                getattr(record, "created_at", "") or getattr(record, "updated_at", "") or ""
+            # TOMBSTONE: the reconcile path OBSERVED this record's container to
+            # be absent and stamped the truthful ``STATE_STOPPED`` after
+            # clearing ``docker_id``.  Its absence is established, so the
+            # retention window (which exists to protect records whose container
+            # may yet appear) does not apply.  The live-label check keeps a
+            # tombstone whose container is nonetheless alive: with no
+            # ``docker_id`` to compare, the label is the only binding left.
+            tombstone = (
+                not docker_id
+                and state == STATE_STOPPED
+                and str(getattr(record, "id", "") or "") not in live_record_ids
             )
-            try:
-                ts = datetime.fromisoformat(
-                    str(timestamp_text).replace("Z", "+00:00")).timestamp()
-            except Exception:
-                ts = None
-            if ts is None:
-                _note_skip("no_timestamp")
-                continue
-            if ts > now:
-                _note_skip("timestamp_in_future")
-                continue
 
-            retention = getattr(record, "retention_days", None)
-            if isinstance(retention, int) and not isinstance(retention, bool) \
-                    and retention > 0:
-                max_age_s = retention * 86400
-            elif policy.workspace_gc_max_age_s is not None:
-                max_age_s = policy.workspace_gc_max_age_s
-            else:
-                max_age_s = default_max_age_s
-            if now - ts < max_age_s:
-                _note_skip("too young")
-                continue
+            if not tombstone:
+                # Age from the record's IMMUTABLE birth stamp.  ``updated_at``
+                # must NOT be the clock here: ``api.append_event`` rewrites it,
+                # so any event-receiving record would look perpetually young
+                # and never be reaped (an unbounded retention leak).
+                timestamp_text = (
+                    getattr(record, "created_at", "") or getattr(record, "updated_at", "") or ""
+                )
+                try:
+                    ts = datetime.fromisoformat(
+                        str(timestamp_text).replace("Z", "+00:00")).timestamp()
+                except Exception:
+                    ts = None
+                if ts is None:
+                    _note_skip("no_timestamp")
+                    continue
+                if ts > now:
+                    _note_skip("timestamp_in_future")
+                    continue
+
+                retention = getattr(record, "retention_days", None)
+                if isinstance(retention, int) and not isinstance(retention, bool) \
+                        and retention > 0:
+                    max_age_s = retention * 86400
+                elif policy.workspace_gc_max_age_s is not None:
+                    max_age_s = policy.workspace_gc_max_age_s
+                else:
+                    max_age_s = default_max_age_s
+                if now - ts < max_age_s:
+                    _note_skip("too young")
+                    continue
 
             if dry_run:
                 result["removed"] += 1
