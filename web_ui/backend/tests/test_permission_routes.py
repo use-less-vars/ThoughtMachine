@@ -939,6 +939,94 @@ class TestSessionPermissionsNotice:
         assert _notices(session) == []
 
 
+class TestSessionPermissionsChangedBroadcast:
+    """A session-permission PUT publishes the effective set to connected tabs.
+
+    The permission pill lives in the tab, not in the agent: a grant revoked
+    behind the tab's back must reach it as a frame, whether or not an
+    agent-bearing bridge holds the session.
+    """
+
+    SID = "sess-broadcast-001"
+    WS = "ws-broadcast-a"
+
+    @staticmethod
+    def _frames(bridge):
+        return [c for c in bridge._forwarder.calls if c[1] == "permissions_changed"]
+
+    @pytest.mark.trust_harness
+    def test_revoke_publishes_the_effective_set_to_the_connected_tab(
+        self, vault, stub_store, live_bridges
+    ):
+        stub_store.register(self.SID, self.WS)
+        _write_ceiling(
+            vault,
+            self.WS,
+            {
+                "container": False,
+                "filesystem": "read",
+                "git": "read",
+                "host_bash": "allow",
+                "mcp": "banned",
+                "network": "banned",
+            },
+            allow_host_resources=True,
+        )
+        _session, bridge = _live_session(self.SID, self.WS)
+        live_bridges.add(bridge)
+
+        put = client.put(
+            f"/api/session/{self.SID}/permissions", json={"host_bash": "banned"}
+        )
+        assert put.status_code == 200, put.text
+        payload = put.json()
+        assert payload["effective"]["host_bash"] == "banned"
+
+        frames = self._frames(bridge)
+        assert len(frames) == 1
+        _sid_arg, event_type, data = frames[0]
+        assert event_type == "permissions_changed"
+        assert data["session_id"] == self.SID
+        # The frame carries the ENFORCED set, not the raw overlay: a pill fed
+        # from ``raw`` would render a grant the ceiling had already revoked.
+        assert data["permissions"] == payload["effective"]
+        assert data["raw"] == payload["raw"]
+        assert data["resolved_at"] == payload["resolved_at"]
+        _assert_iso_utc(data["resolved_at"])
+
+    @pytest.mark.trust_harness
+    def test_tab_holding_no_agent_bridge_still_gets_the_frame(
+        self, vault, stub_store, live_bridges
+    ):
+        # The publish is NOT gated on the live-agent notice path: a tab with no
+        # agent for this session still needs the pill to refresh.
+        stub_store.register(self.SID, self.WS)
+        other_session, other_bridge = _live_session("sess-broadcast-other", "ws-other")
+        live_bridges.add(other_bridge)
+
+        put = client.put(
+            f"/api/session/{self.SID}/permissions", json={"filesystem": "write"}
+        )
+        assert put.status_code == 200, put.text
+
+        frames = self._frames(other_bridge)
+        assert len(frames) == 1
+        assert frames[0][2]["session_id"] == self.SID
+        # ... while the agent-facing notice stays session-scoped.
+        assert _notices(other_session) == []
+
+    @pytest.mark.trust_harness
+    def test_publish_is_silent_with_no_connected_tabs(self, vault, stub_store, live_bridges):
+        stub_store.register(self.SID, self.WS)
+        assert not live_bridges
+
+        put = client.put(
+            f"/api/session/{self.SID}/permissions", json={"filesystem": "write"}
+        )
+        assert put.status_code == 200, put.text
+        assert put.json()["raw"]["filesystem"] == "write"
+
+
 class TestWorkspacePermissionsNotice:
     """A workspace-ceiling PUT notifies every live session in that workspace."""
 

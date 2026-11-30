@@ -117,3 +117,34 @@ class EventForwarder:
                 b._forwarder.broadcast("", "logging_config_changed", {"config": config})
             except Exception:
                 pass
+
+    @staticmethod
+    def broadcast_permissions_changed(
+        session_id: str,
+        effective: Dict[str, Any],
+        raw: Dict[str, Any],
+        resolved_at: str,
+    ) -> None:
+        """Emit a permissions_changed event carrying the recomputed effective set.
+
+        Published on every write of a session's permission overlay, so a tab
+        whose pill is on screen learns about a change made from anywhere else
+        instead of waiting for its next poll. The frame carries exactly what the
+        PUT returned -- ``permissions`` is the *effective* set the backend will
+        enforce, not the raw overlay -- so the pill cannot render a permission
+        the ceiling already revoked. Silence with no bridges.
+        """
+        for b in list(_active_tab_bridges):
+            try:
+                b._forwarder.broadcast(
+                    "",
+                    "permissions_changed",
+                    {
+                        "session_id": session_id,
+                        "permissions": effective,
+                        "raw": raw,
+                        "resolved_at": resolved_at,
+                    },
+                )
+            except Exception:
+                pass
