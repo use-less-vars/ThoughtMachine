@@ -363,9 +363,16 @@ const useStore = create((set) => ({
   // set out -- a frame without `permissions` keeps the previous grants, since
   // an absent field is not a revocation (same reasoning as providers/tools in
   // receiveConfigChanged above).
+  // It NEVER CREATES, either: a `permissions_changed` frame -- or the GET echo
+  // ConfigPanel feeds through this same writer -- for a session the store never
+  // registered describes a phantom's permission set, so an absent entry leaves
+  // the state untouched.  A load-failed session is the receipt: it must stay
+  // unregistered rather than be conjured into existence by a permissions echo.
   receivePermissionsChanged: (sessionId, payload) =>
     set((state) => {
-      const existing = state.sessionConfigs[sessionId] || DEFAULT_SESSION_CONFIG
+      const existing = state.sessionConfigs[sessionId]
+      // A patch can only patch what exists (see above): no entry, no write.
+      if (!existing) return state
       return {
         sessionConfigs: {
           ...state.sessionConfigs,
