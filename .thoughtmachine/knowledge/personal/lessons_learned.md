@@ -1359,3 +1359,66 @@ Six things this pass had to measure because the brief (and one earlier note here
 
 The container envelope is the *named* gate — `allow_fresh` is operator-only by design, and the agent-facing caller is required to refuse rather than create a container the record does not authorise. But the refusal that was actually observed was `container_record_unbound` / `CONTAINER_START_NO_CONTAINER_RECORD`, whose text names a broken **index**, not a missing capability (`.thoughtmachine/logs/container_audit.log:48282`, 2.2 s after the reap of that same record succeeded at `:48279-48280`). So the tempting "fix" — grant the exec path `allow_fresh` and let it create the container anyway — *is* the bypass: it converts a bookkeeping defect into an authority defect, and it would have looked green. F1 (the name index re-validates against `load_record`) is the repair precisely because it restores the authority that already existed instead of widening it. Rule: when a refusal's wording points at state, repair the state; widen a gate only when a capability is genuinely missing, and then say so in writing as its own change.
 
+
+## 2026-11-30 · A test's own precondition can be the CI failure — reproduce the runner's world, don't argue with it
+
+`test_publish_survives_a_module_reload_that_rebinds_the_registry` went red on CI at
+`assert bound.__globals__["_active_tab_bridges"] is saved_module._active_tab_bridges`
+→ `assert set() is set()`, while the same file was green in the container (39 passed).
+
+**Mechanism (measured, not inferred).** `tests/integration/harness.py` purges every
+`web_ui.backend*` name from `sys.modules` after collection. Objects imported at
+collection time keep the OLD module objects; the first lazy
+`from web_ui.backend.event_forwarder import _active_tab_bridges` afterwards — which the
+`live_bridges` fixture performs at SETUP — rebuilds a NEW module. Result: three
+`event_forwarder` objects can be live at once (M1 = the one `session_routes.EventForwarder`
+was defined in, M2 = the one `sys.modules` now names, M3 = the one the test's own
+`del`+import creates). The old assertion pinned M1-vs-M2 identity, i.e. a property of the
+runner's collection order, not of the bug.
+
+**What replaced it:** assert the property the test needs — the publisher walks a registry
+other than the reloaded one, and that stale registry does not hold the tab — plus put both
+registry `id()`s into the failure message so the next red is a measurement.
+
+**Reusable recipe for "green here, red there" (import-order class of flake).** Two
+instruments, both cheap:
+1. `probe_*.py` (plain script, no pytest): import the module, purge `sys.modules`, re-import,
+   then print identity assertions (`bound is m1`, `bound is m2`, both empty). Proves the
+   CI-shaped world is what you think it is.
+2. Replay the purge *before fixtures* with a throwaway plugin: `pytest_runtest_setup`
+   decorated `@pytest.hookimpl(tryfirst=True)`, run via `-p <plugin_name>` with the plugin
+   dir on `PYTHONPATH`; target one test by name. `tryfirst` is what guarantees the purge
+   precedes fixture setup (which is where the rebinding happens).
+Then re-run the original failing test in that world — that is the receipt, and it can fail.
+Delete the scaffolding afterwards; record the numbers in the commit message, the method in
+the PR body.
+
+**Rule this adds:** if a test's first failing assertion is a *precondition*, the test is
+reporting on the environment, not the code. Either the precondition asserts an invariant
+that matters, or it does not belong in the test.
+
+## 2026-12-01 · Measure before ranking: the handoff named a location that does not contain the code
+
+The night plan said "F3 — deterministic container name pinning, `docker_code_runner.py:411-417`".
+A read-only audit found: that file has **no naming logic at all** (it delegates to
+`ContainerManager.start()`); the builder is `infra/containers/executor.py:267-293`; the name
+keys on `sha256(normalized workspace PATH)[:12]` + an envelope hash, **never on `workspace_id`**
+(which lives only in the docker label and the record-store directory partition); and the three
+name-only adoption sites (`executor.py:434`, `:810`, `:1417`) **have no production caller** —
+the live tool uses `ContainerManager`, which verifies ownership via `_record_for_name`'s
+`(workspace_id, name)` index key.
+
+So a handoff bullet that reads like "fix this function" was really "audit this seam". The
+ordering claim (security first) survived; the *target* did not. Two hours of patching
+`build_container_name` would have been a rename that fixes nothing, in the one area where a
+wrong control is worse than none.
+
+**Rule.** A file:line in a handoff is a *pointer to a question*, never a work order. Expand it
+into "what predicate decides X, and can it decide wrongly?" before writing any code. If the
+answer is "this path is not live", the deliverable is a ticket with the measurement, not a diff.
+
+Corollary, measured the same night: the same discipline demoted two other candidates —
+`broadcast_rename`/`broadcast_logging_config` are uncovered and swallow exceptions, but nothing
+outside tests reloads the module, so they are a coverage gap rather than an outage; and C112 was
+promoted over both because a dropped `status.json` publish leaves a stopped worker reading as
+"running", which is a lie the user sees.
