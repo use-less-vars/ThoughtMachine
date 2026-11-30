@@ -176,6 +176,59 @@ def test_the_dash_title_form_is_parsed():
     assert items[0][1] == "Preflight diagnostics truth: two port probes."
 
 
+def test_the_bare_colon_title_form_is_parsed():
+    """C99-C110 are written ``- **C107**: title`` -- colon AFTER the closing bold.
+
+    Neither of the other two regexes can see that shape, so twelve filed items
+    were missing from every generated handoff.
+    """
+    items = gen_handoff._parse_open_items(
+        "- **C107**: `terminalize` failures are downgraded to warnings."
+        " **Open.** Body.\n"
+    )
+
+    assert _ids(items) == ["C107"]
+    assert items[0][1].startswith("`terminalize` failures are downgraded")
+
+
+def test_bare_colon_item_with_status_on_the_next_line_still_parses():
+    """The bare-colon title is bounded by the FIRST LINE, not by the block.
+
+    A C-item whose first line carries no bold at all (``**Open.**`` on the next
+    line) must still parse, and its title must be that first line's text with no
+    body text pulled in behind it.
+    """
+    text = (
+        "- **C113**: Title with no bold on the first line\n"
+        "  continues the sentence here.\n"
+        "  **Open.** Body prose that must not reach the title.\n"
+    )
+
+    items = gen_handoff._parse_open_items(text)
+
+    assert _ids(items) == ["C113"]
+    assert items[0][1] == "Title with no bold on the first line"
+
+
+def test_all_three_title_forms_parse_side_by_side():
+    """The three shapes coexist: adding one must not shadow the other two."""
+    text = (
+        "- **C11: Colon form.** **Open.** Body.\n"
+        "- **C78** \u2014 Dash form.\n"
+        "- **C107**: Bare-colon form. **Open.** Body.\n"
+    )
+
+    items = gen_handoff._parse_open_items(text)
+
+    assert _ids(items) == ["C11", "C78", "C107"]
+    assert items[2][1].startswith("Bare-colon form.")
+    assert _queue_block(items) == [
+        "- **C11** -- Colon form.",
+        "- **C78** -- Dash form.",
+        "- **C107** -- Bare-colon form.",
+    ]
+
+
 def test_an_item_below_the_archived_heading_is_still_parsed():
     text = (
         "- **C2: Above the fold.** **Open.** Body.\n"

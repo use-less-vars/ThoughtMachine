@@ -14,9 +14,13 @@ constructed argument carries TWO selectors::
 reaches git.  A ``:`` in ``commit`` is never a legitimate selector for the range
 branch and must be refused LOUDLY.
 
-Only the RANGE branch is affected: the normal (non-range) path forwards
-``self.commit`` and the paths as SEPARATE argv elements with a ``--`` separator,
-so a ``:`` there is harmless and must keep working (anti-regression pin).
+This used to apply to the RANGE branch only: the normal (non-range) path
+forwarded ``self.commit`` and the paths as SEPARATE argv elements with a ``--``
+separator (git's DIFF form), so a ``:`` there was harmless.  The scoped show
+now returns file CONTENT -- ``git show <commit>:<path>`` -- on BOTH branches, so
+BOTH build the selector themselves and the ``:``-bearing commit is refused in
+both.  ``test_show_scoped_path_colon_ref_is_now_refused`` below pins that
+CONTRACT FLIP instead of the old diff-form argv.
 
 The tool's git execution seam (``_run_git`` / ``_run_git_raw``) is faked rather
 than driven through a real ``git`` binary: this sandbox image has NO ``git``
@@ -156,14 +160,19 @@ def test_show_range_legitimate_commit_unchanged(tmp_path, commit):
     )
 
 
-def test_show_normal_path_colon_ref_still_forwarded(tmp_path):
-    """Non-range path keeps ref and paths as SEPARATE argv elements (immune).
+def test_show_scoped_path_colon_ref_is_now_refused(tmp_path):
+    """CONTRACT FLIP: the non-range scoped read now refuses a ':' in ``commit``.
 
-    The normal (non-range) path appends ``self.commit`` and the paths on their
-    own with a ``--`` separator, so a ``:``-bearing commit is forwarded as one
-    token and must NOT be refused.  A guard placed at the TOP of ``_git_show``
-    (instead of inside ``if range_requested:``) would break this
-    currently-working behaviour.
+    This test used to pin the OLD, non-range argv
+    ``show ... <commit> -- <path>`` -- git's DIFF form -- under which a
+    ``:``-bearing commit was harmless, because commit and path travelled as
+    SEPARATE argv elements with a ``--`` separator.
+
+    A scoped ``show`` returns file CONTENT now, i.e. ``<commit>:<path>``, so the
+    tool builds the selector on BOTH branches.  A ``:`` in ``commit`` can then
+    only produce a malformed doubled selector, so it is refused on both -- the
+    same loud refusal the range branch already had.  That is a deliberate
+    behaviour change, recorded here rather than silently deleted.
     """
     (tmp_path / "README.md").write_text("x\n")
 
@@ -179,18 +188,10 @@ def test_show_normal_path_colon_ref_still_forwarded(tmp_path):
     )
     result = tool._git_show(tmp_path)
 
-    assert argv == [
-        [
-            "show",
-            "--no-ext-diff",
-            "--no-textconv",
-            "HEAD:README.md",
-            "--",
-            "README.md",
-        ]
-    ], f"the normal path must forward commit + paths separately; got: {argv!r}"
-
-    assert not result.strip().lower().startswith("error"), (
-        f"a ':' in the commit must NOT be refused on the normal path; "
-        f"got: {result!r}"
+    assert result.strip().lower().startswith("error"), (
+        f"a scoped show builds '<commit>:<path>' itself, so a ':' in commit "
+        f"must be refused loudly; got: {result!r}"
     )
+
+    # STRUCTURAL: never hand git an argument carrying a doubled selector.
+    assert argv == [], f"expected no git call, got: {argv}"
