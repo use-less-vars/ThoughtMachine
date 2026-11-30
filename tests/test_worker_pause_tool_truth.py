@@ -31,19 +31,30 @@ _EXPECTED_RESULT_KEYS = [
 
 
 class _DeadWorkerDouble:
-    """Worker double whose loop is NOT running."""
+    """Worker double whose loop is NOT running.
+
+    ``pause()`` mirrors the real ``WorkerThread.pause`` contract: the operator
+    intent rides ON the call (``manual_only=True``) and it is the real
+    ``pause()`` body that latches the marker.  The double therefore latches it
+    only when told to -- a plain call leaves the marker untouched, exactly as
+    the real worker does.
+    """
 
     def __init__(self, name):
         self.name = name
         self._manual_only_pause = False
         self.pause_calls = 0
+        self.pause_manual_only_args = []
         self.status = "ready"
 
     def is_alive(self):
         return False
 
-    def pause(self, *args, **kwargs):
+    def pause(self, *args, manual_only=False, **kwargs):
         self.pause_calls += 1
+        self.pause_manual_only_args.append(manual_only)
+        if manual_only:
+            self._manual_only_pause = True
 
 
 class _LiveWorkerDouble(_DeadWorkerDouble):
@@ -109,6 +120,9 @@ def test_manual_only_pause_still_pauses_live_thread():
         )
         result = tool._action_pause([])
 
+        # Intent rides on the call; the real pause() latches it (no pre-set
+        # stamp by the tool, which would open the release-path window).
+        assert thread.pause_manual_only_args == [True]
         assert thread._manual_only_pause is True
         assert thread.pause_calls == 1
         assert result["workers_paused"] == [

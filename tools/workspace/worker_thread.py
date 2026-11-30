@@ -3412,6 +3412,22 @@ class WorkerThread(threading.Thread):
                         f"WLM pause delegation failed for worker '{self.worker_name}': {exc}")
             self._park_event.set()
             self._resume_event.clear()
+            # Write a PAUSE command for cross-process signalling (fenced, for the
+            # same reason as stop(): an unaddressed payload is quarantined, and a
+            # best-effort return value never changes this method's control flow).
+            # Bumped immediately before the write -- see _next_control_seq().
+            #
+            # ORDER IS LOAD-BEARING: this write must happen BEFORE the manual-only
+            # latch below becomes visible.  The channel can still hold the
+            # "resume" a previous plain-pause cycle wrote, and any _poll_command()
+            # that reads it runs the channel "resume" branch ->
+            # _release_manual_only_pause(), which clears the latch.  Publishing
+            # the pause first means no poll can ever observe a stale resume
+            # against a freshly-set latch.
+            control_seq = self._next_control_seq()
+            write_command(
+                self._worker_dir, "pause", self._fence(), control_seq=control_seq
+            )
             if manual_only or getattr(self, "_manual_only_pause", False):
                 # Recorded here, not at the caller: every reader of the marker (query
                 # routing, status files, spawn dedupe) must see an operator pause.
@@ -3422,10 +3438,9 @@ class WorkerThread(threading.Thread):
                 # ... and recorded SESSION-scoped too, so the latch has a release
                 # path that survives this thread object (``_manual_only_pause``
                 # alone would otherwise live and die with it).  The attribute test
-                # above is load-bearing, not belt-and-braces: the ``pause`` TOOL
-                # action stamps the marker itself and then calls ``pause()`` with
-                # no kwarg, so a kwarg-only test here would leave that latch with
-                # no release path at all.
+                # above is load-bearing, not belt-and-braces: ``_action_pause``
+                # stamps the marker directly for a thread whose loop is not
+                # running, and a caller may have set it before calling pause().
                 _record_manual_only_pause(
                     getattr(self, "session_id", None) or _NO_SESSION_KEY,
                     self.worker_name,
@@ -3441,14 +3456,6 @@ class WorkerThread(threading.Thread):
                 except Exception as exc:
                     log("WARNING", "tools.worker",
                         f"enter_reading_mode failed for worker '{self.worker_name}': {exc}")
-            # Write a PAUSE command for cross-process signalling (fenced, for the
-            # same reason as stop(): an unaddressed payload is quarantined, and a
-            # best-effort return value never changes this method's control flow).
-            # Bumped immediately before the write -- see _next_control_seq().
-            control_seq = self._next_control_seq()
-            write_command(
-                self._worker_dir, "pause", self._fence(), control_seq=control_seq
-            )
             # Unblock the input queue wait so it can check the pause event
             self._input_queue.put(_PARK_SENTINEL)
             record("worker_pause", target=_worker_name,
@@ -5392,6 +5399,11 @@ class WorkerThread(threading.Thread):
                     raw = self._input_queue.get(timeout=2.0)
                 except queue.Empty:
                     self._heartbeat_tick()
+                    # LEVEL, not edge: a pause that lands after the park exit
+                    # overwrote the status -- or whose wake-up sentinel the
+                    # park-exit drain ate -- has no entry edge left to write
+                    # "paused", so re-derive it from the level on every tick.
+                    self._reassert_parked_status()
                     continue
                 if self._stop_event.is_set():
                     break
@@ -5440,6 +5452,10 @@ class WorkerThread(threading.Thread):
                         self.last_heartbeat = datetime.now(timezone.utc).isoformat()
                         # Block until resumed (or stopped)
                         while self._park_event.is_set() and not self._stop_event.is_set():
+                            # LEVEL, not edge: re-derive "paused" HERE, so a
+                            # pause() that re-set the level while this hold was
+                            # unwinding cannot leave a parked worker "ready".
+                            self._reassert_parked_status()
                             # DEAF-PARK FIX: a parked worker must still notice
                             # cross-process control.  Without this poll a
                             # command.json 'kill' (the ONLY terminating action,
@@ -5773,6 +5789,10 @@ class WorkerThread(threading.Thread):
 
                     # Block until resumed (or stopped)
                     while self._park_event.is_set() and not self._stop_event.is_set():
+                        # LEVEL, not edge (same as the park loop above): a pause
+                        # that lands mid-exit must not leave this hold -- and the
+                        # status it publishes -- saying "ready".
+                        self._reassert_parked_status()
                         # DEAF-PARK FIX (same as the park loop above): poll for
                         # a cross-process command while parked, so 'kill'
                         # terminates and 'stop' detaches instead of both being
@@ -6436,6 +6456,34 @@ class WorkerThread(threading.Thread):
             stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
             with open(target, "a", encoding="utf-8") as f:
                 f.write(f"{stamp} {message}\n")
+        except Exception:
+            pass
+
+    def _reassert_parked_status(self) -> None:
+        """Re-derive the parked status from the park LEVEL, not from an edge.
+
+        ``status == "paused"`` is written when a park is ENTERED -- the outer
+        loop's ``_PARK_SENTINEL`` branch and its after-turn twin.  The park
+        itself is a level (``_park_event``), so a ``pause()`` that re-sets the
+        level while an EXITING park hold is still unwinding produces no entry
+        edge at all, and a worker that IS parked keeps reporting ``"ready"``
+        (in memory and in ``status.json``) for as long as the park lasts.
+        The run loop calls this on every park-hold iteration and on every idle
+        tick, so the level wins and no divergence outlives one tick.
+
+        Idempotent by construction: it returns unless the recorded status
+        disagrees with the published level.  It publishes no event -- the park
+        transition was already announced at entry, and a second ``worker_paused``
+        would duplicate it.
+        """
+        if self._stop_event.is_set() or not self._park_event.is_set():
+            return
+        parked = "detached" if self._detach_requested else "paused"
+        if self.status == parked:
+            return
+        self.status = parked
+        try:
+            self._write_status_file()
         except Exception:
             pass
 
@@ -10214,22 +10262,25 @@ class Worker(ToolBase):
                     continue
                 if not want_all:
                     continue
-                if manual_only:
-                    # Recorded BEFORE the liveness test, and not at the caller:
-                    # the operator's latch must be true even when the thread's
-                    # loop happens not to be running at this instant.
-                    try:
-                        thread._manual_only_pause = True
-                    except Exception:
-                        pass
                 alive = bool(getattr(thread, "is_alive", lambda: True)())
                 if not alive:
+                    if manual_only:
+                        # Stamp the latch HERE, and only here: no loop will run
+                        # pause() for this thread, so this is the only chance --
+                        # and with no loop there is also no poll that could
+                        # consume a stale resume and clear it again.  A LIVE
+                        # thread gets the latch from pause(), which publishes the
+                        # "pause" command BEFORE making the latch visible.
+                        try:
+                            thread._manual_only_pause = True
+                        except Exception:
+                            pass
                     log("WARNING", "tools.worker",
                         f"pause requested for worker '{key[1]}' but its loop is not "
                         f"alive \u2014 operator intent recorded, loop not running")
                     continue
                 try:
-                    thread.pause()
+                    thread.pause(manual_only=manual_only)
                 except Exception:
                     pass
                 paused_workers.append({
