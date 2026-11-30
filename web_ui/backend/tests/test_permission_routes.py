@@ -1076,13 +1076,29 @@ class TestSessionPermissionsChangedBroadcast:
 
             # Precondition: the split is real.  ``session_routes`` bound
             # ``EventForwarder`` when IT was imported, so the static method
-            # still walks the OLD, now-empty dict.
+            # walks whatever registry belonged to THAT module object.
+            #
+            # Which object that is depends on collection order: on a bare run
+            # of this file it is ``saved_module``; under the full-repo CI run
+            # ``tests/integration/harness.py`` has already purged and rebuilt
+            # ``web_ui.backend*`` once before this file is imported, so
+            # ``session_routes`` holds the class of a THIRD ``event_forwarder``
+            # object that ``sys.modules`` no longer names.  Asserting an
+            # identity against ``saved_module`` therefore asserted a property
+            # of the runner, not of the bug (it failed on CI: two distinct
+            # empty sets).  Assert the property that matters instead: the
+            # publisher does not see the registry the tab was registered in.
             bound = session_routes.EventForwarder.broadcast_permissions_changed
-            assert (
-                bound.__globals__["_active_tab_bridges"]
-                is saved_module._active_tab_bridges
+            publisher_registry = bound.__globals__["_active_tab_bridges"]
+            assert publisher_registry is not reloaded._active_tab_bridges, (
+                "precondition: the publisher and the reloaded module share one "
+                f"registry object (id={id(publisher_registry)}); the split this "
+                "test exercises cannot be created in this process"
             )
-            assert saved_module._active_tab_bridges == set()
+            assert bridge not in publisher_registry, (
+                "precondition: the stale registry already holds the tab, so a "
+                "publish through it would succeed for the wrong reason"
+            )
 
             put = client.put(
                 f"/api/session/{self.SID}/permissions", json={"filesystem": "write"}
@@ -1092,7 +1108,11 @@ class TestSessionPermissionsChangedBroadcast:
             frames = self._frames(bridge)
             assert len(frames) == 1, (
                 "the PUT returned 200 but published to no bridge: the publisher "
-                "walked a registry the reloaded module no longer owns"
+                "walked a registry the reloaded module no longer owns "
+                f"(publisher registry id={id(publisher_registry)} "
+                f"size={len(publisher_registry)}, current registry id="
+                f"{id(reloaded._active_tab_bridges)} "
+                f"size={len(reloaded._active_tab_bridges)})"
             )
             assert frames[0][2]["permissions"] == put.json()["effective"]
         finally:
