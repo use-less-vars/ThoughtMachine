@@ -94,11 +94,16 @@ def test_status_makes_no_process_exec(monkeypatch):
     monkeypatch.setattr(ContainerManager, "_exec_checked", guard)
     manager, fake = _build_manager()
 
-    result = manager.status("c1")
+    # The default path is daemon-only (Slice B1): it must not touch the exec
+    # seam at all. The exec-derived probes are opt-in via ``deep=True``.
+    manager.status("c1")
+    assert seen == [], "default status() must not exec anything"
+
+    result = manager.status("c1", deep=True)
 
     assert result["status"] == "running"
     assert result["running_processes"] == _EXPECTED_PROCESSES
-    fake.top.assert_called_once()
+    fake.top.assert_called()
     # The seam was exercised (pip/du/history still exec) but never for a
     # /proc process scan.
     assert seen, "expected the legitimate introspection execs to run"

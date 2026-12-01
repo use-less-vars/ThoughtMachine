@@ -183,6 +183,20 @@ def _to_frontend_state(raw: Optional[str]) -> str:
     return _FRONTEND_EXECUTION_STATE.get(new_state.lower(), new_state.upper())
 
 
+def _to_settling_state(stop_reason: Optional[str]) -> str:
+    """Frontend state a terminal ``stop_reason`` settles the session on.
+
+    Every reason settles on IDLE -- a finished or halted turn is idle -- EXCEPT
+    ``"paused"``.  A pause is resumable, and the controller has just settled
+    PAUSING -> PAUSED (agent/controller/__init__.py:490/:494) before emitting
+    ``session_stop`` with ``stop_reason='paused'`` (:506 idle branch, :923 turn
+    branch).  Settling that on IDLE paints a parked session as finished, and it
+    is the LAST frame the client receives, so it erases the PAUSED it was just
+    told about.
+    """
+    return "PAUSED" if stop_reason == "paused" else "IDLE"
+
+
 # ── Worker instance label helpers ──────────────────────────────────────────────────
 # Instance labels mirror WorkerRegistry.instance_label semantics: "<name>" for
 # instance 1 and "<name>#<N>" for N>1.  The worker registry keys per-worker
@@ -3910,7 +3924,7 @@ class WebAgentBridge:
                 f'controller_running={self._controller.is_running if self._controller else False}')
             if stop_reason:
                 self._forwarder.broadcast(self._session_id, "state_changed", {
-                    "state": "IDLE",
+                    "state": _to_settling_state(stop_reason),
                     "is_running": _is_busy,
                     "stop_reason": stop_reason,
                 })
@@ -3926,9 +3940,10 @@ class WebAgentBridge:
                     f'(version={self._history_version}, messages={len(self._session.user_history)})')
             return
 
-        if raw_event.get("stop_reason"):
+        tail_stop_reason = raw_event.get("stop_reason")
+        if tail_stop_reason:
             self._forwarder.broadcast(self._session_id, "state_changed", {
-                "state": "IDLE",
+                "state": _to_settling_state(tail_stop_reason),
                 "is_running": _is_busy,
             })
 
@@ -4010,10 +4025,14 @@ class WebAgentBridge:
             })
         finally:
             self._running = False
-            self._forwarder.broadcast(self._session_id, "state_changed", {
-                "state": "IDLE",
-                "is_running": False,
-            })
+            # A session parked on PAUSED must STAY paused: this frame is the
+            # last one a client would see, and ``is_paused`` is the very park
+            # event the pause verb clears (bridge.py:2108).
+            if not self.is_paused:
+                self._forwarder.broadcast(self._session_id, "state_changed", {
+                    "state": "IDLE",
+                    "is_running": False,
+                })
             self._forwarder.broadcast(self._session_id, "thread_finished", {})
 
 

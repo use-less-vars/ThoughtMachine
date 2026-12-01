@@ -726,6 +726,39 @@ def _sweep_exited_workspace_containers():
         log('WARNING', 'server', f'Startup workspace sweep skipped: {exc}')
 
 
+def _sweep_exited_container_receipts():
+    """Startup sweep: record exit receipts for EXITED workspace containers.
+
+    An exited container whose record is gone died unattributed: nothing in the
+    ledger says how it ended, and the corpse is reaped at the next TTL sweep
+    with that fact lost.  This pass records ``ExitCode`` / ``OOMKilled`` /
+    ``FinishedAt`` on every exited container that still has a record, and
+    ALARMS once per container that does not.  It NEVER removes, stops or
+    execs anything -- destruction stays with the TTL sweep.
+
+    Best-effort: a failing sweep must never break startup.
+    """
+    try:
+        from infra.container_manager import sweep_exited_container_receipts
+
+        result = sweep_exited_container_receipts()
+        receipts = result.get('receipts') or {}
+        log('INFO', 'server',
+            f"Startup exit-receipt sweep: inspected={result.get('inspected', 0)} "
+            f"receipted={result.get('receipted', 0)} "
+            f"skipped={result.get('skipped', 0)}")
+        unattributed = receipts.get('audit_only', 0)
+        if unattributed:
+            log('WARNING', 'server',
+                f'ALARM: {unattributed} exited container(s) died with no '
+                f'container record to carry the exit receipt -- their exit '
+                f'status is unrecoverable (see container.unattributed_death '
+                f'ledger entries)')
+    except Exception as exc:
+        log('WARNING', 'server',
+            f'Startup exit-receipt sweep skipped: {exc}')
+
+
 def _sweep_orphan_container_records():
     """Startup/periodic sweep: reap orphaned container RECORDS.
 
@@ -1481,6 +1514,24 @@ async def lifespan(app: FastAPI):
         log('WARNING', 'server',
             'Startup container sweep (orphan-resource) skipped: '
             'no registered workspaces')
+
+    # ── Startup exited-container EXIT RECEIPT sweep ────────────────────────
+    # Record ExitCode/OOMKilled/FinishedAt for exited workspace containers
+    # that still have a record, and alarm on those that do not (a corpse with
+    # no record is an unattributed death).  Never removes anything, and it
+    # runs BEFORE the destructive sweep below so a corpse that is about to
+    # be reaped has its cause of death written down first.
+    # NOTE: ``_sweep_exited_container_receipts`` already swallows sweep
+    # failures (it logs ``Startup exit-receipt sweep skipped: ...``), so
+    # this outer handler is DELIBERATE DEFENCE-IN-DEPTH: it fires only if
+    # the lazy import or the wrapper call itself explodes, never for a
+    # sweep failure.
+    try:
+        _sweep_exited_container_receipts()
+    except Exception as exc:
+        log('WARNING', 'server',
+            f'ALARM: exited-container exit-receipt sweep failed at startup '
+            f'(their exit status may be lost): {exc}')
 
     # ── Startup exited-workspace-container sweep ────────────────────────
     # Remove EXITED generic workspace containers (thoughtmachine.workspace_id

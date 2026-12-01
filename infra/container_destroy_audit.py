@@ -82,7 +82,8 @@ def container_state_for_audit(container):
 
 
 def emit_destroy_audit(audit_fn, source, container, *, reason,
-                       container_id=None, detail=""):
+                       container_id=None, detail="", exit_code=None,
+                       oom_killed=None, finished_at=None):
     """Emit ONE ``CONTAINER_DESTROY`` audit event for a destroy that proceeds.
 
     ``audit_fn`` is the calling module's audit sink (its own ``_audit`` seam or
@@ -95,6 +96,14 @@ def emit_destroy_audit(audit_fn, source, container, *, reason,
     ``detail="..."`` field AFTER the six required fields so a REFUSED destroy
     can record the decision that refused it.
 
+    ``exit_code`` / ``oom_killed`` / ``finished_at`` append the death evidence
+    from the destroy site's ``State`` snapshot AFTER the six required fields
+    (and BEFORE ``detail``).  They exist so a destroy whose exit receipt could
+    NOT be written to the container record -- a record-less container, or one
+    whose record was already GC'd -- still leaves the cause of death in the
+    audit trail instead of losing it with the corpse.  Each is omitted when
+    ``None``, so every existing call site's message is byte-identical.
+
     Best-effort: never raises and never alters control flow -- destroy
     telemetry must never fail (or change the result of) a destroy.
     """
@@ -105,6 +114,12 @@ def emit_destroy_audit(audit_fn, source, container, *, reason,
         state = container_state_for_audit(container)
         message = (f"reason={reason} source={source} container_id={cid} "
                    f"record_id={rid} name={name} state={state}")
+        if exit_code is not None:
+            message += f" exit_code={exit_code}"
+        if oom_killed is not None:
+            message += f" oom_killed={oom_killed}"
+        if finished_at:
+            message += f' finished_at="{finished_at}"'
         if detail:
             message += f' detail="{detail}"'
         audit_fn(CONTAINER_DESTROY, message)
