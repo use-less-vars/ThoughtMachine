@@ -312,3 +312,120 @@ arguments and prove each one is read at the moment of dependence".
 UNMEASURED, carried forward explicitly rather than guessed: read sites for `timeout`,
 `token_budget`, `turn_budget`, `kill`; pause injection timing; `inject_system_notice` return count and
 silent-drop path; `job_registry` record fields.
+
+## 10. Two mechanisms, not one -- halt versus compaction
+
+This section exists because agents and engineers keep conflating them. The distinction is the
+operator's, in his words:
+
+> The token budget is an economic measure to free up context and go on. Timeouts, pause and stop are
+> different as they are meant to bring the machine to a (differently fast) halt. Two different
+> mechanisms (or rather, the one allows respond and summary, the other allows only respond), to
+> different purposes.
+
+So there are two contractions of the tool set, and they are not points on one scale:
+
+| Mechanism | What it is for | Allowed tools | What happens next |
+|---|---|---|---|
+| Halt (pause / stop / timeout) | stop producing work, get the report out | `Respond` only | the turn ends; pause is resumable, stop and timeout are not |
+| Compaction (token ceiling) | free the context window and keep working | `Respond` + `SummarizeTool` + write escape hatch | summary lands, then the turn CONTINUES |
+
+The rule table already encodes that distinction, and it is worth reading as the authority
+(`agent/core/state.py`, `RESTRICTION_RULES`):
+
+| reason | extra tools granted | severity | the comment that states the intent |
+|---|---|---|---|
+| `token` | `SummarizeTool` + `WRITE_ESCAPE_TOOLS` | 10 | "Context ceiling: SummarizeTool frees the window, and the write escape hatch lets an already-prepared edit reach disk before the summary lands" |
+| `timeout` | `SummarizeTool` + `WRITE_ESCAPE_TOOLS` | 20 | "Runtime budget spent: same grant as 'token' (yield, compact, dump the detail), narrower only because it is a hard stop" |
+| `pause` | none | 30 | "Externally paused: wait it out -- nothing to compact or land" |
+| `turn` | none | 40 | "Turn exhausted: finish now" |
+
+`BASE_ALLOWED_TOOLS` is `('Respond',)` and `allowed_tools_for_rule` is `Respond + rule.extra_tools`.
+Compaction is not a theory: `agent.py:2288-2301` applies `_apply_summary_pruning`, emits
+`context_summarized`, and then `continue`s the turn -- "summary frees context, agent keeps working".
+It falls through to the terminal only when a `Respond` arrived in the same batch.
+
+Two conclusions follow, and both are corrections to the model in sections 1-9 of this document.
+
+First, the demand side and the grant side disagree about the token ceiling. `agent/core/turn_demand.py`
+maps `token_budget` to `Demand.STOP` with `Disposition.TERMINAL_WITH_REPORT` ("token budget
+exhausted: report required"), while `state.py` grants `SummarizeTool` for the reason `token` and the
+loop continues after the summary. A demand of STOP cannot express "compact and go on", so supplying
+`token_budget` to `compose_demand` would halt the very loop that does the pruning. The missing piece
+is a demand that says COMPACT (resumable by construction), not another boolean argument.
+
+Second, `RESTRICTION_RULES` has no `stop` row. A known reason therefore resolves through
+`UNKNOWN_RESTRICTION_RULE` at severity 1000 -- Respond-only, which is the right *outcome* by
+accident. A known reason reaching the fail-safe path means any future edit to the fail-safe silently
+rewrites stop's behaviour. It should have its own row.
+
+What "honour the disposition at the break site" means, in plain words, since the phrase is opaque:
+at `agent.py:1952-1963` the loop asks one question -- is this a STOP? -- and if yes it breaks the
+stream and returns immediately, before the model has been given a chance to say anything. But
+`compose_demand` answers more than a yes/no: it also returns *how* the turn is supposed to end
+(`RESUMABLE`, `TERMINAL_WITH_REPORT`, `TERMINAL_WITH_RECEIPT`, `DESTROYED`). The loop reads one bit
+and discards the rest. To honour the disposition is to act on the whole answer: for
+`TERMINAL_WITH_REPORT`, narrow the tools to `Respond` and let the model write its report before the
+turn ends; for a compaction demand, narrow to `Respond` + `SummarizeTool`, let it prune, and then
+continue; for `DESTROYED`, return at once, because there is nothing owed.
+
+## 11. What the wiring experiment measured
+
+This section records a negative result, because a negative result with roots is worth more than a
+plausible change. The task was "supply the four missing inputs to `compose_demand`". It was attempted,
+measured, and reverted. It is not a wiring task.
+
+Wiring `timeout`, `token_budget` and `turn_budget` alongside the existing `stop` and `paused` at
+`agent.py:1952` gives, in the 44-file caller-derived band (`grep -rln "process_query|should_halt|compose_demand|stream_demand" tests/ --include=*.py`):
+
+    8 failed, 499 passed, 1 skipped
+
+Baseline: the same 8 node ids with those kwargs removed, on the same tree, are **8 passed**. So 0
+failures are pre-existing and 8 are caused by the change. A red without a baseline is a rumour; this
+one has a baseline.
+
+Attribution, from a temporary instrument at the break site (reverted, md5-verified): 6 of 8 were cut
+by `turn_budget`, 1 by `token_budget`, 1 by `timeout`. `stop`/halt never fired. Seven of the eight
+turns carried `Disposition.TERMINAL_WITH_REPORT` -- and ended as a bare `{"type": "interrupted"}` with
+no report at all (`agent_responded` never emitted). That is the discarded-disposition defect of §10,
+observed end to end rather than argued from source.
+
+Two causes, both real, only one of them mine:
+
+1. `critical_turn = max(max_turns - 5, 1)` (`state.py:434-439`), so `max_turns=2` is already CRITICAL
+   at turn 1. `turn_state is CRITICAL` is a warning-grade signal; feeding it to a terminal demand
+   makes a two-turn conversation stop before it answers. The predicate was wrong, not the test.
+2. The break site discards `disposition` (see §10), so a turn that was supposed to end *with a report*
+   ended with nothing.
+
+Narrowing to `timeout` alone drops the band from 8 failures to 1, and the survivor is
+`tests/test_worker_agent_transplant.py::TestTimeoutEnforcesRestrictions::test_timeout_enforces_restrictions`,
+whose docstring is explicit -- "Agent should detect timeout and apply soft restriction (no hard
+stop)" -- and which asserts `get_allowed_tools() == ['Respond']`. It fails at its
+`restriction_reason == 'turn'` assertion because the turn no longer advances far enough to reach turn
+4. In other words, the repository's designed behaviour for a spent clock is already forced-Respond via
+the restriction mechanism, and composing a timeout into a terminal STOP replaces a soft restriction
+with a destroyed turn. The one red was the repository stating its own design.
+
+`kill` could not be wired and must not be invented: there is no session-level kill predicate anywhere
+in the tree. The only `kill` is `WorkerThread.kill()` (`worker_thread.py:3283`), worker-scoped and
+never surfaced to `process_query`; the agent-side halts are the `halt_check` / `stop_check` callbacks
+(`agent.py:633`, `models.py:186`). Supplying `kill=` therefore requires first defining what a
+session-level kill means and where it is read -- a design act, not an argument.
+
+What did ship from this work: `tests/test_pause_input_wired.py`, pinning
+`paused=self.should_pause_stream()` at the call site. That input was completely unpinned -- replacing
+it with `paused=False` reddens nothing in the whole band -- and the reason is structural:
+`process_query` re-baselines `_turn_pause_epoch = _pause_epoch` at `agent.py:1723`, so a pause set
+before the query is wiped and a test must land the pause in-stream, after the first delta. It is the
+first test in the suite that ever observes `paused=True`. Mutation-proven red, then byte-identical
+restore, then green: band 44 files, 505 passed, 1 skipped, 0 failed.
+
+The order of work that follows from this section replaces §9.5 items 1-3:
+
+1. Honour `disposition` at the break site (`TERMINAL_WITH_REPORT` narrows tools and writes a report
+   instead of returning bare `interrupted`). Nothing else can be wired safely until this exists.
+2. Give `stop` its own `RESTRICTION_RULES` row instead of letting a known reason reach the fail-safe.
+3. Introduce a compaction demand so the token ceiling can stop meaning "halt".
+4. Only then wire `timeout` / `turn_budget` / `token_budget` -- and `kill` only after a session-level
+   kill predicate exists.
