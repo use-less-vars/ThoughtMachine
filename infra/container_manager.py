@@ -133,6 +133,7 @@ from thoughtmachine.workspace_capabilities import (
     git_shadow_mask_path,
 )
 from thoughtmachine.container_record import (
+    append_event,
     attach_container,
     ContainerRecordError,
     consumes_workspace_slot,
@@ -192,6 +193,7 @@ from security.admission_gate import (
 
 # ── Output truncation (mirrors DockerCodeRunner._truncate_output) ──────────
 from agent.config.defaults import (
+    CONTAINER_DEEP_PROBE_TTL_SECONDS,
     CONTAINER_NAME_LABEL,
     CONTAINER_TYPE_FREE_USE,
     CONTAINER_TYPE_LABEL,
@@ -269,6 +271,13 @@ _EXEC_OOM_ACTOR = "infra.container_manager.exec"
 # about to destroy the container anyway.
 _STOP_GRACE_SECONDS = 5
 _REMOVE_GRACE_SECONDS = 1
+
+# Status deep-probe cache TTL lives in agent/config/defaults.py as
+# ``CONTAINER_DEEP_PROBE_TTL_SECONDS`` -- ONE source of truth for how long a
+# ``status(deep=True)`` result is served before it must be re-probed.
+# Reason reported in ``status()``'s ``deep_probe`` block when nothing was probed.
+_DEEP_PROBE_SHALLOW_REASON = "shallow status: deep probe not requested (pass deep=True)"
+_DEEP_PROBE_NOT_RUNNING_REASON = "container is not running: no live state to probe"
 
 # Start-path drift admission (mirrors the exec-path memo above): ``start()`` no
 # longer MUTATES a drifted container (no remove/recreate).  A container whose
@@ -867,6 +876,11 @@ class ContainerManager:
 
         # In-memory registry: container name -> container id (per-manager).
         self._containers = {}
+
+        # Deep-probe cache: (container_id, State.StartedAt) ->
+        # {"ts": monotonic, "fields": {...}, "errors": {...}}.  Populated ONLY
+        # by ``status(deep=True)``; see ``CONTAINER_DEEP_PROBE_TTL_SECONDS``.
+        self._deep_probe_cache = {}
 
         # Borrow the shared decision helpers from docker_executor —
         # single source of truth, imported once (never reloaded).
@@ -2598,6 +2612,12 @@ class ContainerManager:
                 "exit_code": 1,
             }
 
+        # An exec was ADMITTED: whatever the deep-probe cache holds for this
+        # container is now suspect (packages, disk usage and the usage-log tail
+        # can all change), so drop it BEFORE the command runs -- a concurrent
+        # poller must never be served a pre-command probe as if it were fresh.
+        self.invalidate_deep_probe(container_id)
+
         # Ensure the requested working directory exists (writable by agent)
         if workdir != "/workspace":
             # Route through the single host-id source of truth: on Windows
@@ -3764,6 +3784,10 @@ class ContainerManager:
         passes :data:`_REMOVE_GRACE_SECONDS` because it force-removes the
         container on the very next line.
         """
+        # The container's live state is going away: drop its deep-probe cache
+        # entry (covers stop(), remove() and the stop half of restart(), all of
+        # which route through here).
+        self.invalidate_deep_probe(container_id)
         try:
             container.reload()
         except Exception as e:
@@ -3969,8 +3993,29 @@ class ContainerManager:
         """
         _reap_bound_record(self.workspace_id, container)
 
-    def status(self, container_id):
-        """Report container status; NEVER raises."""
+    def status(self, container_id, deep=False):
+        """Report container status; NEVER raises.
+
+        Two paths, because this is a POLLED read (the container list refresh
+        and the status tool both call it):
+
+        * ``deep=False`` (default) -- DAEMON-ONLY.  Zero container execs: the
+          status/uptime/memory/note/OOM facts come from the container attrs and
+          ``client.stats``, and ``running_processes`` from the passive
+          ``container.top()`` (``GET /containers/{id}/top``, never a shell in
+          the target).  The exec-derived fields (``installed_packages``,
+          ``disk_usage``, ``recent_commands``) are reported as ``None`` --
+          UNPROBED, never ``[]``/``0`` -- and ``deep_probe`` says why.
+        * ``deep=True`` -- also execs ``pip list``, ``du -sh`` and the usage-log
+          tail inside the target.  Results are cached per
+          ``(container_id, State.StartedAt)`` for
+          ``CONTAINER_DEEP_PROBE_TTL_SECONDS``;
+          ``invalidate_deep_probe()`` (called by ``exec()`` and the stop path)
+          drops it.
+
+        When a deep probe FAILS its field stays ``None`` and the failure is
+        named in ``introspection_errors`` (only present when non-empty).
+        """
         try:
             container = self.client.containers.get(container_id)
         except NotFound:
@@ -4018,11 +4063,57 @@ class ContainerManager:
             "oom_killed": bool((container.attrs.get("State") or {}).get("OOMKilled")),
         }
 
-        # Phase 6: live introspection only for running containers. Every probe
-        # is best-effort via _exec_checked(); failures never raise and are
-        # reported in introspection_errors (only present when non-empty).
-        if container.status == "running":
-            introspection_errors = []
+        # Deep (exec-derived) fields are UNPROBED on the cheap path: reported as
+        # None, never as an empty list/zero that would claim "we looked and
+        # found nothing". ``deep_probe`` carries the reason.
+        result["installed_packages"] = None
+        result["disk_usage"] = None
+        result["recent_commands"] = None
+        result["deep_probe"] = {
+            "performed": False,
+            "cached": False,
+            "reason": _DEEP_PROBE_SHALLOW_REASON,
+        }
+
+        if container.status != "running":
+            result["deep_probe"]["reason"] = _DEEP_PROBE_NOT_RUNNING_REASON
+            return result
+
+        # Process enumeration is a PASSIVE daemon read: ``container.top()``
+        # issues ``GET /containers/{id}/top`` and never execs a shell
+        # inside the target. The old /proc shell probe was an execution
+        # path on a read tool (and was not recorded in ``recent_commands``).
+        # It issues NO exec, so it stays on the cheap path.
+        _process_scan_failed = False
+        try:
+            result["running_processes"] = self._parse_top(container.top())
+        except Exception:
+            _process_scan_failed = True
+
+        if not deep:
+            if _process_scan_failed:
+                result["introspection_errors"] = ["process scan failed"]
+            return result
+
+        # ── Deep probe (opt-in): the exec-derived fields ───────────────────────
+        # Every probe is best-effort via _exec_checked(); failures never raise
+        # and are named in introspection_errors (only present when non-empty).
+        # Cached per (container id, StartedAt) for CONTAINER_DEEP_PROBE_TTL_SECONDS so a
+        # caller that asks for depth does not exec on every tick.
+        cache = getattr(self, "_deep_probe_cache", None)
+        if cache is None:  # managers built via __new__ (tests) have no __init__
+            cache = {}
+            self._deep_probe_cache = cache
+        cache_key = (container_id, started_at)
+        now = time.monotonic()
+        entry = cache.get(cache_key)
+        if entry is not None and (now - entry["ts"]) < CONTAINER_DEEP_PROBE_TTL_SECONDS:
+            result.update(entry["fields"])
+            probe_errors = entry["errors"]
+            result["deep_probe"] = {"performed": True, "cached": True, "reason": ""}
+        else:
+            probe_fields = {}
+            probe_errors = {}
 
             exit_code, stdout = (
                 self._exec_checked(container, "pip list --format=json") or (None, "")
@@ -4031,25 +4122,16 @@ class ContainerManager:
                 try:
                     packages = json.loads(stdout)
                     if isinstance(packages, list):
-                        result["installed_packages"] = [
+                        probe_fields["installed_packages"] = [
                             {"name": p.get("name"), "version": p.get("version")}
                             for p in packages if isinstance(p, dict)
                         ]
                     else:
-                        introspection_errors.append("pip list returned non-list JSON")
+                        probe_errors["pip"] = "pip list returned non-list JSON"
                 except (ValueError, TypeError):
-                    introspection_errors.append("pip list JSON unparseable")
+                    probe_errors["pip"] = "pip list JSON unparseable"
             else:
-                introspection_errors.append("pip list failed")
-
-            # Process enumeration is a PASSIVE daemon read: ``container.top()``
-            # issues ``GET /containers/{id}/top`` and never execs a shell
-            # inside the target. The old /proc shell probe was an execution
-            # path on a read tool (and was not recorded in ``recent_commands``).
-            try:
-                result["running_processes"] = self._parse_top(container.top())
-            except Exception:
-                introspection_errors.append("process scan failed")
+                probe_errors["pip"] = "pip list failed"
 
             exit_code, stdout = (
                 self._exec_checked(
@@ -4059,16 +4141,62 @@ class ContainerManager:
             )
             if exit_code == 0:
                 disk = self._parse_disk_usage(stdout)
-                result["disk_usage"] = disk if disk else stdout.strip()
+                probe_fields["disk_usage"] = disk if disk else stdout.strip()
             else:
-                introspection_errors.append("du failed")
+                probe_errors["du"] = "du failed"
 
-            result["recent_commands"] = self.container_history(container_id, tail=20)
+            probe_fields["recent_commands"] = self.container_history(
+                container_id, tail=20
+            )
 
-            if introspection_errors:
-                result["introspection_errors"] = introspection_errors
+            # Bound the cache by TTL: keys for restarted/recreated containers
+            # are pruned on every store, so the dict cannot grow unbounded.
+            for _stale in [k for k, v in cache.items()
+                           if (now - v["ts"]) >= CONTAINER_DEEP_PROBE_TTL_SECONDS]:
+                cache.pop(_stale, None)
+            cache[cache_key] = {"ts": now, "fields": probe_fields,
+                                "errors": probe_errors}
+
+            result.update(probe_fields)
+            result["deep_probe"] = {"performed": True, "cached": False, "reason": ""}
+
+        # Stable report order (pip, process, du): the order the probes are
+        # documented in, whether they just ran or came back from the cache.
+        introspection_errors = []
+        if probe_errors.get("pip"):
+            introspection_errors.append(probe_errors["pip"])
+        if _process_scan_failed:
+            introspection_errors.append("process scan failed")
+        if probe_errors.get("du"):
+            introspection_errors.append(probe_errors["du"])
+        if introspection_errors:
+            result["introspection_errors"] = introspection_errors
 
         return result
+
+    def invalidate_deep_probe(self, container_id=None):
+        """Drop cached ``status(deep=True)`` results; NEVER raises.
+
+        The explicit invalidation entry point for the deep-probe cache.  Called
+        by :meth:`exec` (any command may change packages, disk usage or the
+        usage-log tail) and by the stop path (the container's live state is
+        gone).  ``container_id=None`` clears every entry; otherwise only that
+        container's entries are dropped.
+        """
+        cache = getattr(self, "_deep_probe_cache", None)
+        if cache is None:
+            self._deep_probe_cache = {}
+            return
+        try:
+            if container_id is None:
+                cache.clear()
+                return
+            for key in [k for k in cache if k[0] == container_id]:
+                cache.pop(key, None)
+        except Exception as e:  # pragma: no cover - defensive, never raises
+            log("WARNING", "docker.container_manager",
+                f"invalidate_deep_probe failed for {container_id!r}: "
+                f"{type(e).__name__}: {e}")
 
     def _exec_checked(self, container, command, timeout=10):
         """Run ``command`` in ``container``; return (exit_code, stdout_str) or None.
@@ -5724,6 +5852,69 @@ _SWEEP_SKIP_DETAIL_CAP = 8  # keep startup log lines bounded
 # container may be mid-rebuild by the recovery path).
 _SWEEP_PROTECTED_STATES = ("creating", "error")
 
+# Death receipt (dispatch-022 lifecycle observability).  An EXITED container's
+# ``State`` carries the only durable account of HOW it died: ``ExitCode`` (137
+# = the SIGKILL/OOM signature), ``OOMKilled`` and ``FinishedAt``.  The sweep
+# used ``FinishedAt`` for its TTL predicate and DISCARDED the other two right
+# before ``remove(force=True)``, so the cause of death vanished with the corpse.
+# The receipt is now appended to the container's RECORD -- the durable ledger --
+# BEFORE the destroy: never remove a corpse whose death has not been recorded.
+_EXIT_RECEIPT_EVENT = "container.exited"
+_EXIT_RECEIPT_ACTOR = "infra.container_manager.sweep"
+#: Skip category counted when a required receipt could not be written (the
+#: destroy is then REFUSED, so a fixed category keeps ``detail`` bounded).
+_EXIT_RECEIPT_SKIP = "exit receipt not recorded"
+
+# Unattributed death (dispatch-022 SLICE D).  A corpse whose RECORD is gone has
+# nowhere durable to carry ``_EXIT_RECEIPT_EVENT``: ``_emit_oom_event`` cannot
+# carry it either (it returns early when there is no record id), and a
+# ``control_event`` frame alone is dropped by the UI sink when no tab is bound.
+# So the death is reported on TWO independent channels -- ONE durable WARNING in
+# the log and ONE ledger row -- both under this event name.
+_UNATTRIBUTED_DEATH_EVENT = "container.unattributed_death"
+_UNATTRIBUTED_DEATH_ACTOR = "infra.container_manager.sweep"
+_UNATTRIBUTED_DEATH_ROOT = "infra/container_manager.py::_alarm_unattributed_death"
+
+
+def _alarm_unattributed_death(wid, *, name, container, record_id, exit_code,
+                              oom_killed, reason):
+    """Report ONE exited container that died with no container record.
+
+    Emits EXACTLY ONE WARNING on the happy path (the durable half); the
+    control-ledger row is the event half, and a ledger failure adds a SECOND
+    WARNING instead of swallowing the death silently.
+    """
+    docker_id = getattr(container, "id", None) or "unknown"
+    log("WARNING", "docker.container_manager",
+        f"Unattributed container death: name={name!r} docker_id={docker_id!r} "
+        f"exit_code={exit_code} oom_killed={oom_killed} "
+        f"record_id={record_id!r} workspace_id={wid!r} -- {reason}")
+    try:
+        from agent import control_ledger
+
+        control_ledger.record(
+            _UNATTRIBUTED_DEATH_EVENT,
+            actor=_UNATTRIBUTED_DEATH_ACTOR,
+            target=f"container:{docker_id}",
+            reason=reason,
+            root=_UNATTRIBUTED_DEATH_ROOT,
+            outcome="audit_only",
+            workspace_id=wid,
+            extra={
+                "name": name,
+                "docker_id": docker_id,
+                "record_id": record_id or "unknown",
+                "exit_code": exit_code,
+                "oom_killed": oom_killed,
+                "reason": reason,
+            },
+        )
+    except Exception as exc:
+        log("WARNING", "docker.container_manager",
+            f"Could not write the unattributed-death alarm for {name!r} "
+            f"({docker_id!r}) to the control ledger: "
+            f"{type(exc).__name__}: {exc}")
+
 
 def _container_lifecycle_class(container) -> str:
     """Best-effort lifecycle class of a live ``container`` object.
@@ -5781,6 +5972,78 @@ def _container_name(container):
     return repr(container)
 
 
+def _record_exit_receipt(wid, name, container, labels, state, receipts,
+                         *, source):
+    """Append the ``_EXIT_RECEIPT_EVENT`` death receipt for ONE exited container.
+
+    Shared by the DESTRUCTIVE TTL/orphan sweep and the read-only startup corpse
+    sweep, so both speak the same three-valued vocabulary and neither can drift
+    from the other.  The outcome is THREE-valued because "the record is gone"
+    and "the record could not be written" are different facts:
+
+    * append succeeded   -> ``"recorded"``   (the record carries the death);
+    * ``RecordNotFound`` -> ``"audit_only"`` (the record was already GC'd, so
+      the death rides the destroy audit / an unattributed-death alarm instead);
+    * any other failure  -> ``"refused"``    (the caller must NOT destroy a
+      corpse whose death could not be recorded).
+
+    The death fields are read from the SAME ``State`` snapshot the caller
+    already holds -- no extra daemon call.  Returns
+    ``(outcome, exit_code, oom_killed, finished_at)``.
+    """
+    record_id = (labels or {}).get(RECORD_LABEL_KEY)
+    exit_code = state.get("ExitCode")
+    if not isinstance(exit_code, int):
+        exit_code = None
+    oom_killed = state.get("OOMKilled")
+    if not isinstance(oom_killed, bool):
+        oom_killed = None
+    finished_at = state.get("FinishedAt") or ""
+
+    if not record_id:
+        # Record-less container (legacy / unregistered): nothing to append to,
+        # and this is the CLASSIC unattributed death -- the corpse cannot even
+        # name the record that should have carried its cause of death.  Alarm
+        # here too, so BOTH routes into ``audit_only`` carry the same evidence
+        # (name / docker id / exit_code / oom_killed) instead of losing it
+        # behind an aggregate count.
+        receipts["audit_only"] += 1
+        _alarm_unattributed_death(
+            wid, name=name, container=container, record_id=None,
+            exit_code=exit_code, oom_killed=oom_killed,
+            reason=(f"no container record label on the container to carry "
+                    f"the exit receipt ({source})"))
+        return "audit_only", exit_code, oom_killed, finished_at
+
+    try:
+        append_event(
+            wid, str(record_id), _EXIT_RECEIPT_EVENT, _EXIT_RECEIPT_ACTOR,
+            exit_code=exit_code,
+            oom_killed=oom_killed,
+            finished_at=finished_at,
+        )
+    except RecordNotFound:
+        # Never refuse on a stale label: refusing here would pin every exited
+        # container whose record was swept first, forever.
+        receipts["audit_only"] += 1
+        _alarm_unattributed_death(
+            wid, name=name, container=container, record_id=str(record_id),
+            exit_code=exit_code, oom_killed=oom_killed,
+            reason=(f"no container record {str(record_id)!r} to carry the "
+                    f"exit receipt ({source})"))
+        return "audit_only", exit_code, oom_killed, finished_at
+    except Exception as exc:
+        receipts["refused"] += 1
+        log("WARNING", "docker.container_manager",
+            f"Refusing to remove exited container {name!r}: its exit "
+            f"receipt could not be recorded on record "
+            f"{record_id!r}: {type(exc).__name__}: {exc}")
+        return "refused", exit_code, oom_killed, finished_at
+
+    receipts["recorded"] += 1
+    return "recorded", exit_code, oom_killed, finished_at
+
+
 def sweep_exited_workspace_containers(registered_workspace_ids=None,
                                       max_age_s=86400, dry_run=False,
                                       max_age_s_by_class=None):
@@ -5821,7 +6084,14 @@ def sweep_exited_workspace_containers(registered_workspace_ids=None,
 
         {"removed": int, "skipped": int, "detail": str, "dry_run": bool,
          "removed_registered": int, "removed_orphan": int,
-         "removed_containers": [container name or id, ...]}
+         "removed_containers": [container name or id, ...],
+         "receipts": {"recorded": int, "audit_only": int, "refused": int}}
+
+    ``receipts`` counts the THREE exit-receipt outcomes per removed container:
+    ``recorded`` (appended to the record), ``audit_only`` (no record to append
+    to -- the death evidence rides the ``CONTAINER_DESTROY`` audit) and
+    ``refused`` (append failed for any other reason, so the destroy was
+    refused and the container kept for a later sweep).
     """
     result = {
         "removed": 0,
@@ -5831,6 +6101,7 @@ def sweep_exited_workspace_containers(registered_workspace_ids=None,
         "removed_registered": 0,
         "removed_orphan": 0,
         "removed_containers": [],
+        "receipts": {"recorded": 0, "audit_only": 0, "refused": 0},
     }
 
     if max_age_s_by_class is None:
@@ -5901,7 +6172,8 @@ def sweep_exited_workspace_containers(registered_workspace_ids=None,
             continue
 
         try:
-            finished_at = ((container.attrs or {}).get("State") or {}).get("FinishedAt") or ""
+            state = (container.attrs or {}).get("State") or {}
+            finished_at = state.get("FinishedAt") or ""
             ts = datetime.fromisoformat(finished_at.replace("Z", "+00:00")).timestamp()
         except Exception:
             _note_skip("FinishedAt unparseable")
@@ -5942,8 +6214,32 @@ def sweep_exited_workspace_containers(registered_workspace_ids=None,
         if not decision.destroys:
             _note_skip(f"lifecycle {decision.action}")
             continue
+        # Death receipt FIRST (``_EXIT_RECEIPT_EVENT``): read from the SAME
+        # ``State`` snapshot the TTL predicate used -- no extra daemon call --
+        # and written to the record BEFORE the destroy.  The outcome is
+        # THREE-valued, because "the record is gone" and "the record could not
+        # be written" are different facts:
+        #   * append succeeded      -> ``recorded``, destroy proceeds;
+        #   * ``RecordNotFound``    -> ``audit_only``: the record was already
+        #     GC'd, so there is nothing to attach the receipt to.  The death
+        #     evidence (exit_code / oom_killed / finished_at) rides the
+        #     ``CONTAINER_DESTROY`` audit instead and the corpse is STILL
+        #     reaped -- refusing here would pin every exited container whose
+        #     record was swept first, forever;
+        #   * any other failure     -> ``refused``: the container stays for a
+        #     later sweep instead of vanishing with its evidence.
+        # The three-valued receipt logic is shared with the startup corpse
+        # sweep (``_record_exit_receipt``), so the two can never disagree about
+        # what counts as recorded / audit-only / refused.
+        outcome, exit_code, oom_killed, finished_at = _record_exit_receipt(
+            wid, name, container, labels, state, result["receipts"],
+            source="container_manager.ttl_sweep")
+        if outcome == "refused":
+            _note_skip(_EXIT_RECEIPT_SKIP)
+            continue
         emit_destroy_audit(_audit, "container_manager.ttl_sweep", container,
-                           reason=ttl_reason)
+                           reason=ttl_reason, exit_code=exit_code,
+                           oom_killed=oom_killed, finished_at=finished_at)
         try:
             container.remove(force=True)
         except Exception as exc:
@@ -5956,15 +6252,122 @@ def sweep_exited_workspace_containers(registered_workspace_ids=None,
             result["removed_orphan"] += 1
         result["removed_containers"].append(name)
 
+    detail_parts = []
     if skip_counts:
         parts = ", ".join(f"{cat}: {cnt}" for cat, cnt in sorted(skip_counts.items()))
         if len(parts) > _SWEEP_SKIP_DETAIL_CAP * 40:
             parts = parts[:_SWEEP_SKIP_DETAIL_CAP * 40] + "…"
-        result["detail"] = f"skipped ({parts})"
+        detail_parts.append(f"skipped ({parts})")
+    detail_parts.append(
+        "receipts (recorded: {recorded}, audit_only: {audit_only}, "
+        "refused: {refused})".format(**result["receipts"]))
+    result["detail"] = "; ".join(detail_parts)
 
     _audit("CONTAINER_SWEEP",
            f"removed={result['removed']} skipped={result['skipped']} "
            f"dry_run={dry_run}")
+    return result
+
+
+def sweep_exited_container_receipts(docker_client=None) -> dict:
+    """Record the death of every EXITED workspace container (startup sweep).
+
+    Runs BEFORE the destructive sweeps, so a corpse that is about to be reaped
+    has its cause of death written down first -- and a corpse whose container
+    RECORD was already GC'd is still reported instead of vanishing silently.
+
+    READ-ONLY with respect to containers: nothing here is removed, stopped or
+    exec'd; the only writes are the record's ``_EXIT_RECEIPT_EVENT`` and the
+    unattributed-death alarm.  Never raises -- a missing/broken daemon
+    soft-fails into a result.  Returns::
+
+        {"inspected": int, "receipted": int, "skipped": int, "detail": str,
+         "receipted_containers": [name, ...],
+         "receipts": {"recorded": int, "audit_only": int, "refused": int}}
+    """
+    result = {
+        "inspected": 0,
+        "receipted": 0,
+        "skipped": 0,
+        "detail": "",
+        "receipted_containers": [],
+        "receipts": {"recorded": 0, "audit_only": 0, "refused": 0},
+    }
+
+    if not DOCKER_AVAILABLE:
+        result["detail"] = "docker SDK not installed"
+        return result
+
+    try:
+        client = docker_client if docker_client is not None else docker.from_env()
+        containers = client.containers.list(
+            all=True, filters={"label": _WORKSPACE_LABEL})
+    except Exception as exc:
+        result["detail"] = f"docker unavailable: {exc}"
+        return result
+
+    skip_counts = {}
+
+    def _note_skip(category):
+        skip_counts[category] = skip_counts.get(category, 0) + 1
+        result["skipped"] += 1
+
+    for container in containers:
+        result["inspected"] += 1
+        name = _container_name(container)
+
+        try:
+            status = container.status
+        except Exception:
+            status = None
+        if status != "exited":
+            # Only a corpse has a death to record -- checked BEFORE any receipt
+            # is attempted, so a live container is never touched.
+            _note_skip(f"status={status!r}")
+            continue
+
+        try:
+            labels = container.labels or {}
+        except Exception:
+            labels = {}
+
+        wid = labels.get(_WORKSPACE_LABEL)
+        if not wid:
+            _note_skip("no_workspace_label")
+            continue
+        if _gc_should_skip(container):
+            # Resource / lifecycle-owning containers record their own deaths.
+            _note_skip("resource")
+            continue
+
+        try:
+            state = (container.attrs or {}).get("State") or {}
+        except Exception:
+            state = {}
+
+        outcome, _exit_code, _oom_killed, _finished_at = _record_exit_receipt(
+            wid, name, container, labels, state, result["receipts"],
+            source="container_manager.startup_sweep")
+        if outcome == "refused":
+            _note_skip(_EXIT_RECEIPT_SKIP)
+            continue
+        result["receipted"] += 1
+        result["receipted_containers"].append(name)
+
+    detail_parts = []
+    if skip_counts:
+        parts = ", ".join(f"{cat}: {cnt}" for cat, cnt in sorted(skip_counts.items()))
+        if len(parts) > _SWEEP_SKIP_DETAIL_CAP * 40:
+            parts = parts[:_SWEEP_SKIP_DETAIL_CAP * 40] + "…"
+        detail_parts.append(f"skipped ({parts})")
+    detail_parts.append(
+        "receipts (recorded: {recorded}, audit_only: {audit_only}, "
+        "refused: {refused})".format(**result["receipts"]))
+    result["detail"] = "; ".join(detail_parts)
+
+    _audit("CONTAINER_EXIT_RECEIPT_SWEEP",
+           f"inspected={result['inspected']} receipted={result['receipted']} "
+           f"skipped={result['skipped']}")
     return result
 
 

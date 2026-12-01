@@ -302,6 +302,109 @@ def test_pause_turn_end_clears_the_busy_pill_via_the_agents_own_frames(bridge):
     )
 
 
+def test_paused_session_stop_settles_on_paused_not_idle(bridge):
+    """A pause ends on PAUSED: the LAST ``state_changed`` must never be IDLE.
+
+    The controller settles a pause through ``_set_execution_state``
+    (PAUSING → PAUSED, agent/controller/__init__.py:490/:494) and *then* emits
+    ``session_stop`` with ``stop_reason='paused'`` (:506 idle branch, :923 turn
+    branch).  The bridge's ``session_stop`` branch broadcast an unconditional
+    IDLE for every reason, so the very last frame a client received painted a
+    parked, resumable session as finished and erased the PAUSED it had just
+    been told about.
+    """
+    forwarder = _RecordingForwarder()
+    bridge._forwarder = forwarder
+    controller = _FakeController(busy=False)
+    controller.is_running = False
+    bridge._controller = controller
+
+    bridge._map_and_emit({
+        "type": "execution_state_change",
+        "old_state": "ready",
+        "new_state": "pausing",
+    })
+    bridge._map_and_emit({
+        "type": "execution_state_change",
+        "old_state": "pausing",
+        "new_state": "paused",
+    })
+    bridge._map_and_emit({"type": "session_stop", "stop_reason": "paused"})
+
+    states = [b[2] for b in forwarder.broadcasts if b[1] == "state_changed"]
+    assert [s["state"] for s in states] == ["PAUSING", "PAUSED", "PAUSED"], (
+        f"a pause must settle back on PAUSED, never IDLE: {forwarder.broadcasts!r}"
+    )
+    assert states[-1]["stop_reason"] == "paused", (
+        f"the settling frame still reports the reason: {states[-1]!r}"
+    )
+    assert states[-1]["is_running"] is False
+
+
+def test_paused_stop_reason_tail_settles_on_paused(bridge):
+    """The end-of-method ``stop_reason`` tail must not idle a pause either.
+
+    Any non-``session_stop`` carrier with a truthy ``stop_reason`` (an
+    ``interrupted``/``stream_paused`` terminal, say) reaches the same tail; it
+    is the last frame in that shape, so it carries the same obligation.
+    """
+    forwarder = _RecordingForwarder()
+    bridge._forwarder = forwarder
+    bridge._controller = _FakeController(busy=False)
+
+    bridge._map_and_emit({
+        "type": "interrupted",
+        "content": "Partial",
+        "stop_reason": "paused",
+        "turn": 2,
+    })
+
+    states = [b[2] for b in forwarder.broadcasts if b[1] == "state_changed"]
+    assert [s["state"] for s in states] == ["PAUSED"], (
+        f"a pause tail must settle on PAUSED, never IDLE: {forwarder.broadcasts!r}"
+    )
+
+
+def test_thread_finish_does_not_idle_a_paused_bridge(bridge):
+    """``_run_loop``'s ``finally`` must not undo PAUSED on a parked session.
+
+    The loop exits with an unconditional ``state_changed`` IDLE; for a session
+    parked on PAUSED that frame would be the last one a client sees, so it is
+    gated on the bridge not being paused.  ``thread_finished`` itself stays
+    unconditional — the deferred-config apply hangs off it.
+    """
+    forwarder = _RecordingForwarder()
+    bridge._forwarder = forwarder
+    bridge._running = False          # leave the while-loop immediately
+    bridge._park_event.clear()       # parked on PAUSED (`is_paused` True)
+
+    bridge._run_loop()
+
+    states = [b[2] for b in forwarder.broadcasts if b[1] == "state_changed"]
+    assert states == [], (
+        f"a paused bridge must not be painted IDLE when the loop ends: {states!r}"
+    )
+    assert [b for b in forwarder.broadcasts if b[1] == "thread_finished"], (
+        f"thread_finished must still fire: {forwarder.broadcasts!r}"
+    )
+
+
+def test_thread_finish_still_idles_an_unpaused_bridge(bridge):
+    """The same ``finally`` still reports IDLE for a session that is not paused."""
+    forwarder = _RecordingForwarder()
+    bridge._forwarder = forwarder
+    bridge._running = False
+    bridge._park_event.set()         # not paused
+
+    bridge._run_loop()
+
+    states = [b[2] for b in forwarder.broadcasts if b[1] == "state_changed"]
+    assert [s["state"] for s in states] == ["IDLE"], (
+        f"an unpaused loop end must still report IDLE: {forwarder.broadcasts!r}"
+    )
+    assert states[0]["is_running"] is False
+
+
 def test_request_stop_without_request_halt_returns_false(bridge, monkeypatch):
     """(d) A controller predating request_halt() cannot halt a turn — say so."""
     events = _record_log(monkeypatch)

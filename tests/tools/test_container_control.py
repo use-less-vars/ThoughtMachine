@@ -912,9 +912,13 @@ class TestContainerManagerStatusIntrospection:
         return manager, fake
 
     def test_status_running_includes_introspection(self):
-        """Running container: packages, processes, disk, history all present."""
+        """Running container, ``deep=True``: packages, processes, disk, history.
+
+        The exec-derived fields are OPT-IN (Slice B1): the default path is
+        daemon-only, so this test asks for depth explicitly.
+        """
         manager, _ = self._manager(_introspection_exec_run())
-        result = manager.status("c1")
+        result = manager.status("c1", deep=True)
 
         assert result["container_id"] == "c1"
         assert result["name"] == "tm-1"
@@ -937,18 +941,20 @@ class TestContainerManagerStatusIntrospection:
         assert "introspection_errors" not in result
 
     def test_status_introspection_failures_degrade(self):
-        """Daemon exec failures -> error entries, no raise, no partial keys."""
+        """Daemon exec failures -> error entries, no raise, fields stay None."""
         manager, fake = self._manager()
         fake.exec_run.side_effect = Exception("daemon down")
         fake.top.side_effect = Exception("daemon down")
 
-        result = manager.status("c1")
+        result = manager.status("c1", deep=True)
 
         assert result["status"] == "running"
-        assert "installed_packages" not in result
+        assert result["installed_packages"] is None
         assert "running_processes" not in result
-        assert "disk_usage" not in result
+        assert result["disk_usage"] is None
         assert result["recent_commands"] == []
+        assert result["deep_probe"] == {"performed": True, "cached": False,
+                                       "reason": ""}
         assert result["introspection_errors"] == [
             "pip list failed",
             "process scan failed",
@@ -958,25 +964,43 @@ class TestContainerManagerStatusIntrospection:
     def test_status_bad_pip_json_reported(self):
         """Unparseable pip JSON -> introspection_errors, packages absent."""
         manager, _ = self._manager(_introspection_exec_run(pip_output=b"not json"))
-        result = manager.status("c1")
+        result = manager.status("c1", deep=True)
 
-        assert "installed_packages" not in result
+        assert result["installed_packages"] is None
         assert result["introspection_errors"] == ["pip list JSON unparseable"]
         assert result["running_processes"]  # other probes still succeed
 
     def test_status_stopped_has_no_introspection(self):
-        """Stopped container: no Phase 6 keys, no exec probes issued."""
+        """Stopped container: nothing is probed (even with ``deep=True``)."""
         manager, fake = self._manager(_introspection_exec_run())
         fake.status = "exited"
 
-        result = manager.status("c1")
+        result = manager.status("c1", deep=True)
 
         assert result["status"] == "exited"
-        for key in ("installed_packages", "running_processes", "disk_usage",
-                    "recent_commands", "introspection_errors"):
+        assert result["installed_packages"] is None
+        assert result["disk_usage"] is None
+        assert result["recent_commands"] is None
+        assert result["deep_probe"]["performed"] is False
+        assert "not running" in result["deep_probe"]["reason"]
+        for key in ("running_processes", "introspection_errors"):
             assert key not in result
         fake.exec_run.assert_not_called()
         fake.top.assert_not_called()
+
+    def test_status_default_is_shallow_and_never_execs(self):
+        """Default status(): exec-derived fields are None and ZERO execs run."""
+        manager, fake = self._manager(_introspection_exec_run())
+
+        result = manager.status("c1")
+
+        fake.exec_run.assert_not_called()
+        assert result["status"] == "running"
+        assert result["installed_packages"] is None
+        assert result["disk_usage"] is None
+        assert result["recent_commands"] is None
+        assert result["deep_probe"]["performed"] is False
+        assert result["running_processes"]  # passive top() is not an exec
 
     def test_exec_appends_usage_log(self):
         """exec() success appends a session-scoped line to usage.log."""

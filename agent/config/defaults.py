@@ -263,6 +263,14 @@ DEFAULT_CPU_QUOTA = 100000
 DEFAULT_PIDS_LIMIT = 512
 # Graceful-stop timeout used by destroy_container / permission reconciliation.
 STOP_TIMEOUT = 10
+# Deep-probe cache TTL (seconds) for ``status(deep=True)``.
+# Deep status is the ONLY path that execs inside the target container (``pip
+# list``, ``du -sh``, the usage-log tail); the result is cached per
+# ``(container_id, State.StartedAt)`` and expires after this many seconds.  ONE
+# source of truth: infra/container_manager.py imports this instead of defining
+# its own literal (``invalidate_deep_probe()`` drops the cache explicitly).
+CONTAINER_DEEP_PROBE_TTL_SECONDS = 30
+
 
 # ── infra/container_manager.py ───────────────────────────────────────────────
 # Output truncation for exec streams (mirrors DockerCodeRunner._truncate_output).

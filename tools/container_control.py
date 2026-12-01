@@ -749,7 +749,11 @@ class ContainerStatusTool(_ContainerControlBase):
         start_time = time.time()
         try:
             manager = self._make_manager()
-            result = manager.status(self.container_id)
+            # This is the agent's EXPLICIT, on-demand status query (never a
+            # poll): it keeps the deep, exec-derived fields its documented
+            # contract promises (installed_packages / disk_usage /
+            # recent_commands). The 5 s dashboard poll uses the cheap default.
+            result = manager.status(self.container_id, deep=True)
             _refusal = self._workspace_ownership_refusal(manager)
             if _refusal is not None:
                 return self._respond(False, status="error", error=_refusal,
