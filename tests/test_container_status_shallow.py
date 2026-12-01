@@ -188,7 +188,7 @@ def test_ttl_expiry_reprobes(monkeypatch):
     manager.status("c1", deep=True)
     first_execs = fake.exec_run.call_count
 
-    monkeypatch.setattr(cm_module, "_DEEP_PROBE_TTL_SECONDS", 0)
+    monkeypatch.setattr(cm_module, "CONTAINER_DEEP_PROBE_TTL_SECONDS", 0)
     manager.status("c1", deep=True)
 
     assert fake.exec_run.call_count > first_execs
@@ -254,3 +254,19 @@ def test_non_running_container_skips_an_opted_in_probe(status):
     assert "not running" in result["deep_probe"]["reason"]
     assert result["installed_packages"] is None
     fake.exec_run.assert_not_called()
+
+
+def test_ttl_is_read_from_the_config_constant(monkeypatch):
+    """The deep-probe TTL is a CONFIG constant, not a module literal.
+
+    Two sources of truth would let ``agent/config/defaults.py`` and this module
+    disagree about how long a probe is trustworthy.
+    """
+    from agent.config import defaults
+
+    assert (cm_module.CONTAINER_DEEP_PROBE_TTL_SECONDS
+            is defaults.CONTAINER_DEEP_PROBE_TTL_SECONDS)
+    assert defaults.CONTAINER_DEEP_PROBE_TTL_SECONDS == 30
+    assert not hasattr(cm_module, "_DEEP_PROBE_TTL_SECONDS"), (
+        "the private TTL literal survived the move to config: two sources of "
+        "truth for the same number")

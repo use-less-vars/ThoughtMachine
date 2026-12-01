@@ -444,3 +444,183 @@ def test_oom_killed_death_audited_when_record_is_gone(monkeypatch):
     assert fields["oom_killed"] == "True"
     assert fields["exit_code"] == "137"
 
+
+
+# ── Startup corpse sweep (dispatch-022 SLICE D) ──────────────────────────────
+# Extends THIS file because it already owns the sweep fakes (``FakeContainer``
+# / ``FakeClient``) and the three-valued receipt vocabulary the startup sweep
+# must reuse rather than fork.
+
+def _corpse(name, wid, *, record_id=None, status="exited",
+            exit_code=137, oom_killed=False, finished_at=None):
+    """FakeContainer carrying a full ``State`` death snapshot."""
+    labels = {WORKSPACE_LABEL: wid}
+    if record_id is not None:
+        labels[RECORD_LABEL_KEY] = record_id
+    c = FakeContainer(name, status=status, labels=labels,
+                      finished_at=finished_at or _iso(60))
+    c.attrs["State"].update({"ExitCode": exit_code, "OOMKilled": oom_killed})
+    return c
+
+
+# NOTE: the repo's ``log()`` (``agent/logging/unified.py``) writes to a Rich
+# console on STDERR and never reaches stdlib logging, so ANY caplog assertion
+# on it is vacuous and green.  Every sweep test below therefore patches the
+# module's ``log`` and asserts on its calls instead.
+def _run_receipt_sweep(containers, *, list_error=None, append_side_effect=None):
+    """Run ``sweep_exited_container_receipts`` against a fake daemon.
+
+    Returns ``(result, ledger_rows, append_mock)``.  ``ledger_rows`` records
+    every control-ledger alarm the sweep emitted (``agent.control_ledger`` is
+    the channel a manager can call without importing the web layer).
+    """
+    client = FakeClient(containers, list_error=list_error)
+    rows = []
+
+    def _fake_record(kind, **kw):
+        rows.append({"kind": kind, **kw})
+
+    with mock.patch("docker.from_env", return_value=client), \
+            mock.patch.object(container_manager, "append_event",
+                              side_effect=append_side_effect) as append, \
+            mock.patch("agent.control_ledger.record", side_effect=_fake_record), \
+            mock.patch.object(container_manager, "log") as logmock:
+        result = container_manager.sweep_exited_container_receipts()
+    return result, rows, append, logmock
+
+
+def test_startup_corpse_sweep_records_the_attributable_and_alarms_on_the_stale():
+    good = _corpse("good", "ws1", record_id="rec-good", exit_code=137,
+                   oom_killed=True)
+    stale = _corpse("stale", "ws1", record_id="rec-gone", exit_code=1,
+                    oom_killed=False)
+
+    def _append(ws, record_id, event_type, actor, **payload):
+        if record_id == "rec-gone":
+            raise RecordNotFound(f"record not found: {ws}/{record_id}")
+        return None
+
+    result, rows, append, _log = _run_receipt_sweep(
+        [good, stale], append_side_effect=_append)
+
+    assert result["receipts"] == {"recorded": 1, "audit_only": 1, "refused": 0}
+    assert result["receipted"] == 2
+    assert append.call_count == 2
+    # The startup sweep NEVER removes a corpse: only the TTL sweep destroys.
+    assert good.remove_calls == [] and stale.remove_calls == []
+
+    warnings = [c.args[2] for c in _log.call_args_list if c.args[0] == "WARNING"]
+    assert len(warnings) == 1, warnings
+    text = warnings[0]
+    assert "name='stale'" in text
+    assert "docker_id='stale'" in text
+    assert "exit_code=1" in text
+    assert "oom_killed=False" in text
+    assert "rec-gone" in text
+
+    alarms = [r for r in rows if r["kind"] == "container.unattributed_death"]
+    assert len(alarms) == 1, rows
+    extra = alarms[0]["extra"]
+    assert extra["name"] == "stale"
+    assert extra["docker_id"] == "stale"
+    assert extra["record_id"] == "rec-gone"
+    assert extra["exit_code"] == 1
+    assert extra["oom_killed"] is False
+    assert extra["reason"]
+
+
+def test_startup_corpse_sweep_never_touches_a_running_container():
+    running = _corpse("live", "ws1", record_id="rec-live", status="running",
+                      exit_code=0, oom_killed=False, finished_at="")
+
+    result, rows, append, _log = _run_receipt_sweep([running])
+
+    assert result["receipts"] == {"recorded": 0, "audit_only": 0, "refused": 0}
+    assert result["receipted"] == 0
+    assert append.call_count == 0
+    assert running.remove_calls == []
+    assert rows == []
+    assert [c for c in _log.call_args_list if c.args[0] == "WARNING"] == []
+
+
+def test_startup_corpse_sweep_soft_fails_when_the_daemon_is_gone():
+    result, rows, append, _log = _run_receipt_sweep(
+        [], list_error=RuntimeError("daemon down"))
+    assert result["receipts"] == {"recorded": 0, "audit_only": 0, "refused": 0}
+    assert "daemon down" in result["detail"]
+    assert append.call_count == 0
+    assert rows == []
+
+
+def test_startup_hook_survives_a_sweep_that_raises(monkeypatch):
+    from web_ui.backend import server
+
+    def _boom(*a, **kw):
+        raise RuntimeError("sweep exploded")
+
+    logged = []
+
+    def _fake_log(level, component, message, **kw):
+        logged.append((level, component, message))
+
+    monkeypatch.setattr(container_manager, "sweep_exited_container_receipts",
+                        _boom)
+    monkeypatch.setattr(server, "log", _fake_log, raising=False)
+    server._sweep_exited_container_receipts()  # must not raise
+
+    warnings = [m for lvl, _c, m in logged if lvl == "WARNING"]
+    assert any("exit-receipt sweep skipped" in m for m in warnings), warnings
+    assert any("sweep exploded" in m for m in warnings), warnings
+
+
+def test_startup_sweep_reaches_its_audit_tail_with_a_real_corpse():
+    """End-to-end: ONE real corpse must be inspected, receipted and AUDITED.
+
+    Guards the tail of ``sweep_exited_container_receipts`` -- a module-level
+    ``_audit`` lookup that a soft-failing early return (docker SDK missing,
+    daemon error) would never reach, so a NameError there would otherwise be
+    reported by the server wrapper as a harmless "skipped".
+    """
+    corpse = _corpse("solo", "ws1", record_id="rec-solo", exit_code=0,
+                     oom_killed=False)
+    audits = []
+
+    with mock.patch.object(container_manager, "_audit",
+                           side_effect=lambda *a: audits.append(a)):
+        result, rows, append, logmock = _run_receipt_sweep([corpse])
+
+    assert "docker SDK not installed" not in result["detail"]
+    assert result["inspected"] == 1
+    assert result["receipted"] == 1
+    assert result["receipts"] == {"recorded": 1, "audit_only": 0, "refused": 0}
+    assert append.call_count == 1
+    assert corpse.remove_calls == []
+    # A HEALTHY corpse (record present, append succeeds) emits ZERO warnings.
+    assert [c for c in logmock.call_args_list if c.args[0] == "WARNING"] == []
+    assert audits, "sweep never reached its audit tail"
+    assert audits[0][0] == "CONTAINER_EXIT_RECEIPT_SWEEP"
+
+
+def test_startup_sweep_alarms_on_a_corpse_with_no_record_label():
+    """No record LABEL is the classic unattributed death: same evidence."""
+    nameless = _corpse("unlabelled", "ws1", record_id=None, exit_code=3,
+                       oom_killed=True)
+
+    result, rows, append, logmock = _run_receipt_sweep([nameless])
+
+    assert result["receipts"] == {"recorded": 0, "audit_only": 1, "refused": 0}
+    assert result["receipted"] == 1
+    assert append.call_count == 0
+    assert nameless.remove_calls == []
+
+    warnings = [c.args[2] for c in logmock.call_args_list if c.args[0] == "WARNING"]
+    assert len(warnings) == 1, warnings
+    assert "name='unlabelled'" in warnings[0]
+    assert "record_id=None" in warnings[0]
+    assert "no container record label" in warnings[0]
+
+    alarms = [r for r in rows if r["kind"] == "container.unattributed_death"]
+    assert len(alarms) == 1, rows
+    assert alarms[0]["extra"]["record_id"] == "unknown"
+    assert alarms[0]["extra"]["exit_code"] == 3
+    assert alarms[0]["extra"]["oom_killed"] is True
