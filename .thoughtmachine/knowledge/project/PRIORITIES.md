@@ -834,7 +834,12 @@ below was read at `c89cb56b`; anything not read there is marked **UNVERIFIED**.
   - **Related drift (same file family).** `tests/test_worker_pause_deadlock.py:44-46` justifies `PROMPT_BUDGET = 1.0` as "an order of magnitude below the 10s FileLock timeout" while the status publish budget is now 3 x 0.5 s, and its docstring cites `worker_thread.py:5304-5323` where HEAD is 6392-6479.
   - **Done means:** an explicit recorded decision on whether a context-save lock timeout propagates, retries or is swallowed, with the code matching the decision.
 
-<<<<<<< HEAD
+- **C121: no startup enforcement of dependency versions, so a violated requirements range installs and runs unnoticed.** **Open.**
+  - **Label.** `agent/config/loader.py:454` is `def validate_config`, the only function that turns a raw config dict into a validated `AgentConfig`, and it has no production caller: the census is `agent/config/__init__.py:13` (re-export) and `:27` (`__all__`), plus three test files (`tests/test_bridge_permissions_sync.py:29`, `tests/test_config_merging.py:28`, `tests/smoke_test_config.py:110`). Every call site is a test.
+  - **The health check has the same shape.** `agent/startup_health_check.py:334-339` is an `if __name__ == '__main__':` guard that calls `run_health_check(verbose=True)` at `:336`, so the checks run only when someone types `python -m agent.startup_health_check`. Nothing that starts the application runs them.
+  - **Measured 2026-12-01:** .venv holds openai 2.54.0, which satisfies the declared range, so nothing is violated today - the defect is the missing tripwire. The declared range is `openai>=1.0.0,<3` at `requirements.txt:5`.
+  - **Done means:** startup compares each installed distribution version against the range declared in `requirements.txt` and refuses to start with a named error listing every violated range; a test asserts the refusal for an out-of-range install and the pass for the current one.
+
 ## Filed Gen 72 — the vault checker cannot see the configuration audit log, and one REST call can move it out of the vault (measured 2026-12-01)
 
 **Numbering (measured).** Read on branch `kb/gen72-reconcile` (cut from `origin/dev@c1d30960`): **C119 is the last filed entry in this file**. C120 is allocated only in code comments (`tools/workspace/inflight_journal.py:180`) and C121 is filed on branch `docs/security-truth`, not on `dev` — so these five are filed as C122-C126, after the C121 that has not merged yet, and the numbering stays unique when it does.
@@ -875,11 +880,3 @@ below was read at `c89cb56b`; anything not read there is marked **UNVERIFIED**.
   - **Contrast inside the same toolset.** `log` refuses ambiguous revision input outright ("Error: log takes ONE revision selector; got … Pass only one of branch/ref/commit.", `tools/git_info_tool.py:1994-2010`), and the only other per-parameter refusal on the write surface is `push` rejecting `force=True` (`tools/git_write_tool.py:1265-1269`): nothing refuses a parameter an operation cannot honour.
   - **Untested.** The verb is exercised only by `tests/test_git_tool_verbs.py`, and every call there passes `commit=` (`:937`, `:1074`); no test passes `ref=` (`test_restore_path_refuses_unresolvable_rev`, `:972`).
   - **Done means:** `restore_path` honours `ref` (with `commit` as the documented alias) or refuses `ref` when it cannot, refuses conflicting `ref`/`commit` the way `log` does, and a test asserts `ref="<older sha>"` restores that revision's bytes rather than HEAD's.
-=======
-- **C121: no startup enforcement of dependency versions, so a violated requirements range installs and runs unnoticed.** **Open.**
-  - **Label.** `agent/config/loader.py:454` is `def validate_config`, the only function that turns a raw config dict into a validated `AgentConfig`, and it has no production caller: the census is `agent/config/__init__.py:13` (re-export) and `:27` (`__all__`), plus three test files (`tests/test_bridge_permissions_sync.py:29`, `tests/test_config_merging.py:28`, `tests/smoke_test_config.py:110`). Every call site is a test.
-  - **The health check has the same shape.** `agent/startup_health_check.py:334-339` is an `if __name__ == '__main__':` guard that calls `run_health_check(verbose=True)` at `:336`, so the checks run only when someone types `python -m agent.startup_health_check`. Nothing that starts the application runs them.
-  - **Measured 2026-12-01:** .venv holds openai 2.54.0, which satisfies the declared range, so nothing is violated today - the defect is the missing tripwire. The declared range is `openai>=1.0.0,<3` at `requirements.txt:5`.
-  - **Done means:** startup compares each installed distribution version against the range declared in `requirements.txt` and refuses to start with a named error listing every violated range; a test asserts the refusal for an out-of-range install and the pass for the current one.
-
->>>>>>> origin/dev

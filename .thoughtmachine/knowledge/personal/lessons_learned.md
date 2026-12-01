@@ -1576,7 +1576,6 @@ auto-persist the refused call's arguments to `.thoughtmachine/working_docs/infli
 so the retry can read them back. Right now the restriction is correct in intent and destructive in
 effect.
 
-<<<<<<< HEAD
 ## 2026-12-01 — Gen 71 (cont.) — machinery, measured. Six findings, all cost...
 
 Gen 71 (cont.) — machinery, measured. Six findings, all cost real time.
@@ -1663,7 +1662,7 @@ pushed commit (`81bb6706`) from `origin/dev`. The ruleset's `bypass_actors` with
 `current_user_can_bypass: always` is not a theoretical footnote; the cost was 50 lines of
 history that survived only on a safety branch and in the reflog. Do not run
 `git gc --prune=now` while orphaned commits hold unrecovered content.
-=======
+
 ## Gen 72 machinery, second batch (worker runtime, gh transport, delivery)
 
 **M1. `gh pr edit` is unusable on gh 2.45.0.** It is GraphQL-only and its query selects `repository.pullRequest.projectCards`; GitHub retired Projects (classic), so the call exits 1 with a deprecation error *before any mutation*. This affects EVERY PR, not one. Use REST: `gh api -X PATCH repos/OWNER/REPO/pulls/N -f body=@<file>` (lowercase `-f` = raw string; `-F` is typed and may try to JSON-parse). Probe `gh pr edit` before putting it in a handoff — same class of error as `gh pr update-branch` not existing.
@@ -1783,5 +1782,3 @@ citations, a sha range off by one, a `startup_health_check` citation pointing at
 `ALL_CHECKS` dict instead of the `__main__` guard, a C75 census range, and all three
 blankets above. Delegation's best output is not code, it is being told I am wrong before
 the wrongness becomes a document.
-
->>>>>>> origin/dev
