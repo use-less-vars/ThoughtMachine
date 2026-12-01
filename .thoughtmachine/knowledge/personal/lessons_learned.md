@@ -1782,3 +1782,94 @@ citations, a sha range off by one, a `startup_health_check` citation pointing at
 `ALL_CHECKS` dict instead of the `__main__` guard, a C75 census range, and all three
 blankets above. Delegation's best output is not code, it is being told I am wrong before
 the wrongness becomes a document.
+
+Numbering note: the section below is numbered M16-M23 by the session that wrote it. Those numbers are per-batch, not global — this file already carries `M1-M8` and `M1-M7` batches, and this is a third, independent series.
+## M16–M20 — worker-runtime faults measured in gen 72 (dispatch 022/023)
+
+**M16 — a wall-kill leaves a ZOMBIE worker, and the agent cannot kill it.** After
+three consecutive `got no reply within 400s` kills, `Worker action=inspect` reported:
+`instance_id: 1, has_runtime_handle: true, child_exists: true, child_pid: 675658,
+child_alive: true, orphaned: true`, while `CheckSystem running_workers` reported the
+SAME worker as `status: killed, alive: true, last_heartbeat: null,
+conversation_length: 0`. The process survives the kill; the registration does not.
+Every later dispatch therefore goes to a live process that services nothing -> 400 s
+hang -> "stopped cooperatively" -> process survives -> repeat. Three wasted calls
+(~20 min) before inspecting instead of retrying.
+**Field that names it: `orphaned: true`.** Diagnose with `Worker action=inspect` FIRST
+when two consecutive dispatches hang; never retry a third time blind.
+**Recovery that works (agent-side):** `Worker action=reset` -> `{"status": "reset",
+"freed_slot": true, "message": "Worker 'default' was already stopped; state files
+removed."}` then spawn. Test the revived runtime with a deliberately tiny job before
+trusting it with real work.
+**Recovery that does NOT work:** `spawn(force=True)`. It raised
+`StaleWorkerFence: registry has recorded a newer epoch (expected epoch=4, observed
+epoch=202)` and left a phantom registry entry `default2` with `instance_id: null,
+has_runtime_handle: false`. `kill`/`resume` are operator-only, so `reset` is the only
+recovery surface the agent owns.
+
+**M17 — the wall is elastic and is NOT the requested timeout.** Requested 120 -> killed
+at 125.7 s; requested 240 -> killed at 400 s; requested 300 -> killed at 360 s;
+requested 340 -> killed at 402 s; requested 560 -> killed at 360 s. A >600 s request is
+REFUSED outright by `agent.config.defaults.HARD_TIMEOUT` (good behaviour — name it).
+Practical budget: assume ~300–400 s of wall regardless of what you ask for, and brief
+for <=250 s of work.
+
+**M18 — a killed call can still land its writes, so re-read the tree before
+concluding "nothing happened".** After a kill, `git status` showed nothing new; minutes
+later the SAME command showed `PRIORITIES.md` and `docs/DISPATCH_022_MEASURED.md`
+modified. The killed worker's writes post-dated my status read. Consequence: never
+re-dispatch a killed worker's task on the strength of one `git status` — and when the
+late writes DO appear, read them before committing, because a kill truncates mid-edit.
+Both late files turned out complete and correct.
+
+**M19 — per-file pytest LOOPS are what blow the wall; one invocation is the pattern.**
+`grep -l ... | while read f; do pytest $f; done` over ~15 files pays ~10-20 s of import
+cost each and dies at the wall with nothing reported. `pytest -q file1 file2 ...` costs
+one import. `tests/test_container_*.py` = 994 passed, 1 skipped in 70 s in ONE call;
+the same coverage as 56 separate calls is unaffordable. When a per-file breakdown is
+genuinely required, get it from `-v` tails in a single run, not from a shell loop.
+
+**M20 — two small API traps that cost a call each.** `git_read operation=show_file`
+takes **`path`**, not `file_path` (passing `file_path` fails with `path is required for
+show_file operation`). `git_write` requires the explicit `operation` key — omitting it
+returns a pydantic validation error listing every valid field. Also: repo `log()`
+writes to a Rich stderr console and never reaches stdlib `logging`, so any `caplog`
+assertion on it is VACUOUS AND GREEN — patch the module's `log` and count calls. That
+is a second instance of the counter-not-raise law: a green that cannot fail is not a
+pass.
+
+**M21 — the layer of a green must be named.** `host_bash` was banned all session and
+the worker's `push` was denied by `network:banned`, so every test run executed inside
+the TM container whose `/workspace` is a mount of the repo. Same working-tree bytes,
+different interpreter/env — reported as such, never as "passes on host". The operator
+must run `git push` and `gh`.
+
+## M22 — `FileSearchTool` output is not file bytes
+
+`FileSearchTool` renders matched text wrapped in `**…**` (display emphasis). A worker that
+treats that as literal markdown will fail `ApplyEdits` block-match twice, on text that
+looks byte-correct. Cost observed: two failed edits before the third attempt succeeded.
+Confirm literal bytes with `sed … | cat -A` or a preview tool before editing markdown that
+contains any emphasis. General form of the law: **a tool's rendered output is a view, not
+the artifact — never edit against a view.** Same family as "measure at the moment you
+depend on it" and as the `caplog`-is-vacuous finding: an instrument that shows you
+something other than the thing itself will make you confidently wrong.
+
+## M23 — a regression band scoped by filename prefix is a band scoped by luck
+
+CI went red on `tests/test_wave10a_unavailable_reason.py` after a change to
+`tools/container_control.py`, because the local band was `tests/test_container_*.py` —
+which excludes `test_wave10a_*` **by construction**. The single group I had explicitly
+declared "unverified" in the handoff was the one that failed. Two bands, one green
+(994 passed) and one green (1330 passed), both blind to the break.
+
+Rule: scope the band by **what the change touches**, not by what the file is called. For a
+changed signature, the correct band is every file that CALLS the changed symbol
+(`grep -rn '\.status(' tests/`), not every file whose name shares a prefix. And when a
+declared-unverified group is the one that fails, that is not bad luck — it is the band
+telling you it was drawn around the wrong thing.
+
+Corollary found in the same pass: a stub that tolerates a keyword (`**kw`) hides a contract
+change exactly as well as no test at all. Make stubs take the parameter **explicitly**
+(`lambda cid, deep=False:`) and pin the call with `assert_called_once_with(..., deep=True)`.
+A stub that merely does not crash is not evidence that the caller asks for the right thing.

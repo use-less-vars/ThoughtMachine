@@ -542,3 +542,4 @@ web_ui/frontend/.dist-build-stamp
 # agent scratch: local notes, PR bodies written for --body-file, never code
 .scratch/
 .thoughtmachine/pr/
+!docs/GEN72_SESSION_REPORT.md
