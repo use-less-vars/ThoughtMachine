@@ -23,6 +23,7 @@ import pytest
 from agent.events import EventBus, EventType, create_event  # noqa: F401
 from tools.workspace import worker as worker_module
 from tools.workspace.worker import Worker, WorkerThread
+from tools.workspace.command_channel import write_command
 from tools.workspace.worker_registry import WorkerRegistry
 from web_ui.backend import workspace_routes
 
@@ -159,6 +160,59 @@ def test_paused_manually_true_only_for_manual_only_pause(tmp_path, monkeypatch):
     assert _wait_until(lambda: _status()["paused_manually"] is False)
 
 
+def test_a_stale_resume_command_cannot_clear_the_manual_only_latch(tmp_path, monkeypatch):
+    """The operator latch must not depend on WHEN the run loop happens to poll.
+
+    A plain-pause cycle leaves ``"resume"`` in command.json.  The ``pause``
+    TOOL action decides on the operator latch and the worker writes its own
+    ``"pause"`` command afterwards, so the channel still held that stale resume
+    while the latch was already visible.  One ``_poll_command()`` in that window
+    ran the channel ``resume`` branch -> ``_release_manual_only_pause()`` and
+    wiped the latch: the worker then parked with ``status == "paused"`` and
+    ``_manual_only_pause`` False (the CI failure this pins).
+
+    The interleaving is PLANTED, not raced for: the poll is driven at exactly
+    the adversarial point -- after the tool's decision, before ``pause()`` --
+    so this is a deterministic invariant, not another timing test.
+    """
+    thread = _spawn_worker(tmp_path, monkeypatch, "w1", "sess-pm-stale")
+    thread._save_context = lambda: None
+    worker_dir = WorkerRegistry.worker_dir(tmp_path, "sess-pm-stale", "w1")
+    assert _wait_until(lambda: (worker_dir / "status.json").exists())
+
+    # The bad state, deliberately planted: the channel still holds the resume a
+    # previous plain-pause cycle wrote.
+    write_command(
+        worker_dir, "resume", thread._fence(),
+        control_seq=thread._next_control_seq(),
+    )
+
+    real_pause = thread.pause
+
+    def _pause_after_one_poll(*args, **kwargs):
+        # Exactly what the run loop does on every iteration while unparked.
+        thread._poll_command()
+        return real_pause(*args, **kwargs)
+
+    monkeypatch.setattr(thread, "pause", _pause_after_one_poll)
+
+    tool = Worker(
+        action="pause",
+        worker_name="w1",
+        worker_query="manual_only",
+        session_id="sess-pm-stale",
+    )
+    result = tool._action_pause([])
+    assert result["manual_only"] is True
+    # The poll above must not have been able to clear what the operator asked for.
+    assert thread._manual_only_pause is True
+    # ... and the command the worker actually wrote is the pause, so a later
+    # poll agrees with the latch instead of undoing it.
+    thread._poll_command()
+    assert thread._manual_only_pause is True
+    assert _wait_until(lambda: thread.status == "paused")
+
+
 def test_get_workers_returns_templates_without_tray_fields(tmp_path, monkeypatch):
     def _use_tmp_workspace(monkeypatch, tmp_path):
         monkeypatch.setattr(workspace_routes, "_workspace_dir", lambda ws_id: tmp_path)
@@ -228,3 +282,66 @@ def test_get_workers_returns_templates_without_tray_fields(tmp_path, monkeypatch
     for entry in result:
         for key in runtime_keys:
             assert key not in entry, f"{key} leaked into template: {entry}"
+
+
+def test_parked_worker_can_never_report_ready(tmp_path, monkeypatch):
+    """A worker that HOLDS the park must never publish ``status == "ready"``.
+
+    ``status == "paused"`` used to be written only at park ENTRY -- the outer
+    loop's ``_PARK_SENTINEL`` branch and its after-turn twin -- i.e. on an EDGE.
+    The park itself is a LEVEL (``_park_event``), so a ``pause()`` that re-sets
+    the level while the EXITING park hold is still unwinding produces no edge at
+    all: the worker stays parked with ``status == "ready"`` for as long as the
+    park lasts, and the tray shows a paused worker as ready.
+
+    The interleaving is PLANTED, not raced for.  The input queue is drained
+    first, so no wake-up marker can ever arrive to manufacture that edge, and
+    then the losing state is written directly.  Only a level-driven re-assert
+    can heal it.
+    """
+    thread = _spawn_worker(tmp_path, monkeypatch, "w1", "sess-park")
+    assert _wait_until(lambda: thread.status == "ready")
+
+    # Park it, and let the park settle (status is written at park ENTRY).
+    thread.pause()
+    assert _wait_until(lambda: thread.status == "paused"), (
+        f"pause() never parked the worker (status={thread.status!r})"
+    )
+
+    # Drain EVERY queued wake-up marker: from here on no edge can arrive, so a
+    # status that is only repaired at park entry can never be repaired at all.
+    while True:
+        try:
+            thread._input_queue.get_nowait()
+        except queue.Empty:
+            break
+
+    # The losing interleaving, written directly: park level SET, resume flag
+    # CLEAR, status left at "ready" -- exactly what the park exit leaves behind
+    # when a pause re-sets the level before the hold re-tests its condition.
+    # The planted "ready" is deliberately NOT asserted: the worker is free to
+    # heal it at any instant after this line, and asserting it would race.
+    thread.status = "ready"
+    thread._park_event.set()
+    thread._resume_event.clear()
+    assert thread._park_event.is_set(), "the planted park level did not stick"
+
+    # The invariant: a worker holding the park converges on "paused" with NO
+    # further edge required.
+    assert _wait_until(lambda: thread.status == "paused", timeout=5.0), (
+        "parked-but-ready divergence: _park_event is set but status stayed "
+        f"{thread.status!r} (expected 'paused') with no wake-up marker queued"
+    )
+
+    # ... and the mirror the tray reads must agree.
+    path = WorkerRegistry.worker_dir(tmp_path, "sess-park", "w1") / "status.json"
+
+    def _mirror_status():
+        return json.loads(path.read_text(encoding="utf-8"))["runtime_status"]
+
+    assert _wait_until(lambda: _mirror_status() == "paused", timeout=5.0), (
+        f"status.json still reports {_mirror_status()!r} while the worker is parked"
+    )
+    # Nothing resumed it: the worker must still be parked.
+    assert thread._park_event.is_set(), "the worker left the park during the repair"
+

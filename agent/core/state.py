@@ -4,6 +4,7 @@ from typing import Optional, Dict, Any, Iterable, List
 from dataclasses import dataclass, field
 import typing
 from agent import events as ev
+from agent.control_ledger import record, root_here
 from agent.logging import log
 from thoughtmachine.timeout_constants import (
     SOFT_BUDGET_FALLBACK_SECONDS,
@@ -585,6 +586,9 @@ class AgentState:
             f'event=restriction-set reason={reason} state_id={id(self)} '
             f'restrictions_active={self.restrictions_active} '
             f'restriction_reason={self.restriction_reason}')
+        record("restriction_set", reason=reason,
+               outcome="noop" if already else "applied",
+               root=root_here())
         return not already
 
     def clear_restriction(self, reason: Optional[str] = None) -> bool:
@@ -607,12 +611,27 @@ class AgentState:
         was_pending = bool(getattr(self, 'restrictions_pending', False))
         was_reason = getattr(self, 'restriction_reason', None)
         if not was_active and not was_pending and was_reason is None:
+            record("restriction_release", outcome="noop",
+                   root=root_here(),
+                   extra={"was_active": was_active,
+                          "was_pending": was_pending,
+                          "was_reason": was_reason})
             return False
         if reason is not None and was_reason != reason:
+            # The silent refusal: until this line, a subsystem that tried to
+            # release a restriction it did not own left no witness anywhere.
+            record("restriction_release", outcome="refused", reason=reason,
+                   root=root_here(),
+                   extra={"owner": was_reason, "requested": reason})
             return False
         self.restrictions_active = False
         self.restrictions_pending = False
         self.restriction_reason = None
+        record("restriction_release", outcome="applied", reason=reason,
+               root=root_here(),
+               extra={"was_active": was_active,
+                      "was_pending": was_pending,
+                      "owner": was_reason})
         return True
 
     def get_allowed_tools(self) -> List[str]:

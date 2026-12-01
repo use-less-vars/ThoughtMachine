@@ -84,6 +84,7 @@ from agent.config.service import create_agent_config_service
 from agent.controller import AgentController
 from agent.core.message import is_system_notice_text, make_system_notice
 from agent.logging import log
+from agent.control_ledger import record, root_here, scope
 
 # Import event system for security prompt forwarding
 try:
@@ -2083,74 +2084,116 @@ class WebAgentBridge:
 
     def pause(self) -> None:
         """Request the agent to pause after the current turn and pause all workers."""
-        if self._controller is not None:
-            self._controller.pause()
-        else:
-            if not self.is_running:
-                return
-            self._park_event.clear()
-            if self._agent is not None:
-                self._agent.request_pause()
-        # Pause all workers for this session
-        if WORKER_BUS_AVAILABLE and _worker_registry is not None:
-            with _registry_lock:
-                for key, thread in list(_worker_registry.items()):
-                    if len(key) >= 3:
-                        sid, wname, _iid = key
-                    else:
-                        sid, wname = key
-                    if sid == self._session_id:
-                        # Reading mode makes a pause safe even mid async job:
-                        # the worker's agent is restricted to Respond and
-                        # concludes its turn instead of being truncated, so
-                        # there is nothing to skip here any more.
-                        try:
-                            # Operator (Pause button) pause: operator-OWNED --
-                            # a later query must not silently release it.
-                            thread.pause(manual_only=True)
-                            log('INFO', 'server.bridge', f'Worker paused: {wname}')
-                        except Exception as exc:
-                            log('WARNING', 'server.bridge', f'Failed to pause worker {wname}: {exc}')
+        workspace_id = self._workspace_id or (
+            _resolve_workspace_id(self._workspace_path) if self._workspace_path else None
+        )
+        controller = self._controller is not None
+        workers_paused = 0
+        workers_failed: List[str] = []
+        with scope(workspace_id=workspace_id, session_id=self._session_id,
+                   actor="operator"):
+            if controller:
+                self._controller.pause()
+            else:
+                if not self.is_running:
+                    # Nothing was paused, and the ledger says so: an operator
+                    # press on an idle session is a receipt, not a silence.
+                    record("pause", target=f"session:{self._session_id}",
+                           outcome="noop", root=root_here(),
+                           extra={"controller": controller,
+                                  "workers_paused": 0,
+                                  "workers_failed": [],
+                                  "skipped": "not_running"})
+                    return
+                self._park_event.clear()
+                if self._agent is not None:
+                    self._agent.request_pause()
+            # Pause all workers for this session
+            if WORKER_BUS_AVAILABLE and _worker_registry is not None:
+                with _registry_lock:
+                    for key, thread in list(_worker_registry.items()):
+                        if len(key) >= 3:
+                            sid, wname, _iid = key
+                        else:
+                            sid, wname = key
+                        if sid == self._session_id:
+                            # Reading mode makes a pause safe even mid async job:
+                            # the worker's agent is restricted to Respond and
+                            # concludes its turn instead of being truncated, so
+                            # there is nothing to skip here any more.
+                            try:
+                                # Operator (Pause button) pause: operator-OWNED --
+                                # a later query must not silently release it.
+                                thread.pause(manual_only=True)
+                                workers_paused += 1
+                                log('INFO', 'server.bridge', f'Worker paused: {wname}')
+                            except Exception as exc:
+                                workers_failed.append(wname)
+                                log('WARNING', 'server.bridge', f'Failed to pause worker {wname}: {exc}')
+            record("pause", target=f"session:{self._session_id}",
+                   outcome="applied", root=root_here(),
+                   extra={"controller": controller,
+                          "workers_paused": workers_paused,
+                          "workers_failed": workers_failed})
 
     def resume(self) -> None:
         """Resume a paused agent and all its workers."""
-        if self._controller is not None:
-            self._controller.resume()
-        else:
-            self._park_event.set()
-            if self._agent is not None:
-                # Resume is the owner-scoped release of the 'pause'-owned
-                # reading mode (enter_reading_mode()'s counterpart).  Tolerate
-                # doubles that predate the verb -- the legacy flag below is
-                # still the belt-and-braces clear the checkpoint reads.
-                try:
-                    self._agent.leave_reading_mode('pause')
-                except AttributeError:
-                    pass
-                self._agent._pause_requested = False
-        # Resume all workers for this session
-        if WORKER_BUS_AVAILABLE and _worker_registry is not None:
-            with _registry_lock:
-                for key, thread in list(_worker_registry.items()):
-                    if len(key) >= 3:
-                        sid, wname, _iid = key
-                    else:
-                        sid, wname = key
-                    if sid == self._session_id:
-                        try:
-                            # resume() returns False when a stop is already in
-                            # flight; the thread will die without ever
-                            # listening, so do not log a resume that did not
-                            # happen.
-                            outcome = thread.resume()
-                        except Exception as exc:
-                            log('WARNING', 'server.bridge', f'Failed to resume worker {wname}: {exc}')
+        workspace_id = self._workspace_id or (
+            _resolve_workspace_id(self._workspace_path) if self._workspace_path else None
+        )
+        controller = self._controller is not None
+        workers_resumed = 0
+        workers_refused: List[str] = []
+        workers_failed: List[str] = []
+        with scope(workspace_id=workspace_id, session_id=self._session_id,
+                   actor="operator"):
+            if controller:
+                self._controller.resume()
+            else:
+                self._park_event.set()
+                if self._agent is not None:
+                    # Resume is the owner-scoped release of the 'pause'-owned
+                    # reading mode (enter_reading_mode()'s counterpart).  Tolerate
+                    # doubles that predate the verb -- the legacy flag below is
+                    # still the belt-and-braces clear the checkpoint reads.
+                    try:
+                        self._agent.leave_reading_mode('pause')
+                    except AttributeError:
+                        pass
+                    self._agent._pause_requested = False
+            # Resume all workers for this session
+            if WORKER_BUS_AVAILABLE and _worker_registry is not None:
+                with _registry_lock:
+                    for key, thread in list(_worker_registry.items()):
+                        if len(key) >= 3:
+                            sid, wname, _iid = key
                         else:
-                            if outcome is False:
-                                log('WARNING', 'server.bridge',
-                                    f'Worker {wname} refused to resume (stop already in flight)')
+                            sid, wname = key
+                        if sid == self._session_id:
+                            try:
+                                # resume() returns False when a stop is already in
+                                # flight; the thread will die without ever
+                                # listening, so do not log a resume that did not
+                                # happen.
+                                outcome = thread.resume()
+                            except Exception as exc:
+                                workers_failed.append(wname)
+                                log('WARNING', 'server.bridge', f'Failed to resume worker {wname}: {exc}')
                             else:
-                                log('INFO', 'server.bridge', f'Worker resumed: {wname}')
+                                if outcome is False:
+                                    workers_refused.append(wname)
+                                    log('WARNING', 'server.bridge',
+                                        f'Worker {wname} refused to resume (stop already in flight)')
+                                else:
+                                    workers_resumed += 1
+                                    log('INFO', 'server.bridge', f'Worker resumed: {wname}')
+            record("resume", target=f"session:{self._session_id}",
+                   outcome="refused" if workers_refused else "applied",
+                   root=root_here(),
+                   extra={"controller": controller,
+                          "workers_resumed": workers_resumed,
+                          "workers_refused": workers_refused,
+                          "workers_failed": workers_failed})
 
     def _count_session_workers(self) -> int:
         """Count the live worker threads of THIS session (read-only).

@@ -1550,6 +1550,22 @@ async def lifespan(app: FastAPI):
         app.state.worker_stale_watchdog = None
         log('WARNING', 'server', f'Stale watchdog startup skipped: {exc}')
 
+    # ── Control-plane ledger → WebSocket frames ─────────────────────────────
+    # web_ui owns the TRANSPORT half of the ledger: one in-process sink turns
+    # each appended record into a ``control_event`` frame for the session that
+    # owns it (agent/control_ledger.py cannot emit a frame itself).  install()
+    # is idempotent process-wide, so a second call installs nothing and returns
+    # False — a duplicate registration would deliver every record twice.
+    # Best-effort: a UI that cannot publish a frame must still serve.
+    try:
+        from web_ui.backend.control_event_sink import install as install_control_event_sink
+        if install_control_event_sink():
+            log('INFO', 'server', 'Control-event sink installed (ledger → control_event frames)')
+        else:
+            log('INFO', 'server', 'Control-event sink already installed; no second registration')
+    except Exception as exc:
+        log('WARNING', 'server', f'Control-event sink install skipped: {exc}')
+
     yield
     log('INFO', 'server', 'Server shutting down.')
 

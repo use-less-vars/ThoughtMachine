@@ -28,6 +28,7 @@ from typing import Any, Callable, ClassVar, Dict, List, Literal, Optional, Union
 from pydantic import Field, PrivateAttr, field_validator, model_validator
 from pydantic.json_schema import SkipJsonSchema
 
+from agent.control_ledger import record, root_here, scope
 from tools.base import ToolBase
 from tools.workspace.command_channel import (
     CommandFence,
@@ -82,6 +83,12 @@ from agent.config.defaults import (
     WORKER_MAX_RETRIES,
 )
 
+# Control-plane ledger: imported eagerly, at module import time.  It cannot
+# close an import cycle with this module -- ``agent/control_ledger.py`` imports
+# only the stdlib and resolves its vault root inside its own functions -- which
+# was verified by importing the two modules in both orders.
+from agent import control_ledger
+
 # Module constants that live in worker.py's import section; duplicated here so
 # the moved code binds its own module globals (values identical).
 WORKER_DEFAULT_MAX_RUNTIME_S: Optional[float] = None
@@ -93,6 +100,14 @@ _NO_SESSION_KEY = "<no-session>"
 # consumed after ``resume()`` (that clears ``_park_event``) read as STOP and
 # silently drop every query queued behind it.
 _PARK_SENTINEL: Any = object()
+
+# Irreversible END states of a worker's life.  They outrank the park LEVEL:
+# ``_reassert_parked_status`` re-derives the parked status from ``_park_event``
+# on every park-hold tick, and a helper that exists to restore an invariant must
+# never write ``"paused"``/``"detached"`` over one of these (kill() sets
+# ``_stop_event`` at :3297 and ``"killed"`` at :3298, so a parked worker that
+# has been killed is ``"killed"``, forever).
+_TERMINAL_WORKER_STATUSES = frozenset({"killed", "error", "completed"})
 
 # Reply-wait granularity for ``WorkerThread.send_query``.  The wait is taken one
 # slice at a time so a pause / turn-cancel raised while the CALLER is blocked in
@@ -3387,54 +3402,74 @@ class WorkerThread(threading.Thread):
         keeps every existing caller unchanged -- a proxied / join-target pause
         in particular must stay auto-resumable.
         """
-        wlm = getattr(self, "_wlm", None)
-        if self._wlm_flag_enabled() and wlm is not None:
-            try:
-                wlm.pause()
-            except Exception as exc:
-                log("WARNING", "tools.worker",
-                    f"WLM pause delegation failed for worker '{self.worker_name}': {exc}")
-        self._park_event.set()
-        self._resume_event.clear()
-        if manual_only or getattr(self, "_manual_only_pause", False):
-            # Recorded here, not at the caller: every reader of the marker (query
-            # routing, status files, spawn dedupe) must see an operator pause.
-            try:
-                self._manual_only_pause = True
-            except Exception:
-                pass
-            # ... and recorded SESSION-scoped too, so the latch has a release
-            # path that survives this thread object (``_manual_only_pause``
-            # alone would otherwise live and die with it).  The attribute test
-            # above is load-bearing, not belt-and-braces: the ``pause`` TOOL
-            # action stamps the marker itself and then calls ``pause()`` with
-            # no kwarg, so a kwarg-only test here would leave that latch with
-            # no release path at all.
-            _record_manual_only_pause(
-                getattr(self, "session_id", None) or _NO_SESSION_KEY,
-                self.worker_name,
-                getattr(self, "instance_id", 1) or 1,
+        was_paused = self._park_event.is_set()
+        _worker_name = self.worker_name
+        _session_id = getattr(self, 'session_id', None)
+        _instance_id = getattr(self, 'instance_id', 1)
+        _actor = ("operator" if (manual_only or getattr(self, "_manual_only_pause", False))
+                  else "system:worker_control")
+        with scope(workspace_id=getattr(self, 'workspace_id', None),
+                   session_id=_session_id, worker_name=_worker_name,
+                   instance_id=_instance_id, actor=_actor):
+            wlm = getattr(self, "_wlm", None)
+            if self._wlm_flag_enabled() and wlm is not None:
+                try:
+                    wlm.pause()
+                except Exception as exc:
+                    log("WARNING", "tools.worker",
+                        f"WLM pause delegation failed for worker '{self.worker_name}': {exc}")
+            self._park_event.set()
+            self._resume_event.clear()
+            # Write a PAUSE command for cross-process signalling (fenced, for the
+            # same reason as stop(): an unaddressed payload is quarantined, and a
+            # best-effort return value never changes this method's control flow).
+            # Bumped immediately before the write -- see _next_control_seq().
+            #
+            # ORDER IS LOAD-BEARING: this write must happen BEFORE the manual-only
+            # latch below becomes visible.  The channel can still hold the
+            # "resume" a previous plain-pause cycle wrote, and any _poll_command()
+            # that reads it runs the channel "resume" branch ->
+            # _release_manual_only_pause(), which clears the latch.  Publishing
+            # the pause first means no poll can ever observe a stale resume
+            # against a freshly-set latch.
+            control_seq = self._next_control_seq()
+            write_command(
+                self._worker_dir, "pause", self._fence(), control_seq=control_seq
             )
-        # Reading mode: a paused worker's agent must stop calling tools and
-        # conclude with a Respond, exactly like the main agent's Pause button.
-        # Guarded -- _agent is None before spawn and after teardown.
-        agent = getattr(self, "_agent", None)
-        if agent is not None:
-            try:
-                agent.enter_reading_mode("pause")
-            except Exception as exc:
-                log("WARNING", "tools.worker",
-                    f"enter_reading_mode failed for worker '{self.worker_name}': {exc}")
-        # Write a PAUSE command for cross-process signalling (fenced, for the
-        # same reason as stop(): an unaddressed payload is quarantined, and a
-        # best-effort return value never changes this method's control flow).
-        # Bumped immediately before the write -- see _next_control_seq().
-        control_seq = self._next_control_seq()
-        write_command(
-            self._worker_dir, "pause", self._fence(), control_seq=control_seq
-        )
-        # Unblock the input queue wait so it can check the pause event
-        self._input_queue.put(_PARK_SENTINEL)
+            if manual_only or getattr(self, "_manual_only_pause", False):
+                # Recorded here, not at the caller: every reader of the marker (query
+                # routing, status files, spawn dedupe) must see an operator pause.
+                try:
+                    self._manual_only_pause = True
+                except Exception:
+                    pass
+                # ... and recorded SESSION-scoped too, so the latch has a release
+                # path that survives this thread object (``_manual_only_pause``
+                # alone would otherwise live and die with it).  The attribute test
+                # above is load-bearing, not belt-and-braces: ``_action_pause``
+                # stamps the marker directly for a thread whose loop is not
+                # running, and a caller may have set it before calling pause().
+                _record_manual_only_pause(
+                    getattr(self, "session_id", None) or _NO_SESSION_KEY,
+                    self.worker_name,
+                    getattr(self, "instance_id", 1) or 1,
+                )
+            # Reading mode: a paused worker's agent must stop calling tools and
+            # conclude with a Respond, exactly like the main agent's Pause button.
+            # Guarded -- _agent is None before spawn and after teardown.
+            agent = getattr(self, "_agent", None)
+            if agent is not None:
+                try:
+                    agent.enter_reading_mode("pause")
+                except Exception as exc:
+                    log("WARNING", "tools.worker",
+                        f"enter_reading_mode failed for worker '{self.worker_name}': {exc}")
+            # Unblock the input queue wait so it can check the pause event
+            self._input_queue.put(_PARK_SENTINEL)
+            record("worker_pause", target=_worker_name,
+                   outcome="noop" if was_paused else "applied",
+                   root=root_here(),
+                   extra={"manual_only": bool(manual_only)})
 
     def resume(self) -> bool:
         """Resume a paused worker.
@@ -3450,67 +3485,82 @@ class WorkerThread(threading.Thread):
         A DETACHED worker (status ``"detached"``) IS revivable: PHASE 2.1a
         makes ``stop`` a detach, so resume() is the supported way back.
         """
-        if self._stop_event.is_set() or self.status == "killed":
-            log("WARNING", "tools.worker",
-                f"Refusing to resume worker '{self.worker_name}': worker has been "
-                f"killed (status={self.status})")
-            return False
-        wlm = getattr(self, "_wlm", None)
-        if self._wlm_flag_enabled() and wlm is not None:
-            try:
-                wlm.resume()
-            except Exception as exc:
+        _worker_name = self.worker_name
+        _session_id = getattr(self, 'session_id', None)
+        _instance_id = getattr(self, 'instance_id', 1)
+        _actor = ("operator" if getattr(self, "_manual_only_pause", False)
+                  else "system:worker_control")
+        with scope(workspace_id=getattr(self, 'workspace_id', None),
+                   session_id=_session_id, worker_name=_worker_name,
+                   instance_id=_instance_id, actor=_actor):
+            if self._stop_event.is_set() or self.status == "killed":
                 log("WARNING", "tools.worker",
-                    f"WLM resume delegation failed for worker '{self.worker_name}': {exc}")
-        # Cancel any stale pause command left by pause() while the worker was
-        # busy (it would re-pause the worker on the next poll).  This MUST
-        # happen before _park_event.clear(): the pause park loop exits as soon
-        # as the event is cleared, so the channel must already be settled
-        # before the worker can wake and poll it again.  Symmetric with the
-        # stop()/pause() command writes.
-        #
-        # The old code UNLINKED the live command.json here.  That is now
-        # forbidden (the producer must never delete the live path -- it is
-        # exactly the read/unlink race), and claim-then-discard would be
-        # CONTENT-BLIND deletion: it would just as happily eat a pending
-        # 'kill' an operator wrote while this worker was busy.  So the stale
-        # pause is cancelled by the channel's own means instead: a fenced
-        # 'resume' command, which atomically REPLACES the pause (no window in
-        # which the channel is empty) and is idempotent -- the poller's
-        # 'resume' branch mirrors this method.  It is also fenced to THIS
-        # incarnation, so a leftover one is quarantined, never obeyed, by a
-        # future incarnation with a different epoch.
-        # Bumped immediately before the write -- see _next_control_seq().
-        control_seq = self._next_control_seq()
-        write_command(
-            self._worker_dir, "resume", self._fence(), control_seq=control_seq
-        )
-        self._park_event.clear()
-        self._resume_event.set()
-        # UNIT C: the worker is now actually running again, so the manual-only
-        # marker is stale.  Clear it so later queries/spawns do not treat this
-        # worker as manually paused (the REST fast-path resume reaches this
-        # method directly; the agent-facing ``resume`` action that used to be
-        # the only other place clearing the marker no longer exists).
-        self._manual_only_pause = False
-        # PHASE 2.1a: a resumed worker is no longer detached — clear the
-        # detach markers and lift the detached registration.
-        self._detach_requested = False
-        self._detached_at = None
-        self._set_detached_registration(False)
-        # Reading mode: release the 'pause'-owned restriction (owner-scoped, so a
-        # 'token'/'timeout'/'turn' restriction survives).  Only reached after the
-        # kill guard above, so a refused resume never lifts the restriction.
-        agent = getattr(self, "_agent", None)
-        if agent is not None:
-            try:
-                agent.leave_reading_mode("pause")
-            except Exception as exc:
-                log("WARNING", "tools.worker",
-                    f"leave_reading_mode failed for worker '{self.worker_name}': {exc}")
-        self.status = "ready"
-        self._write_status_file()
-        return True
+                    f"Refusing to resume worker '{self.worker_name}': worker has been "
+                    f"killed (status={self.status})")
+                record("worker_resume", target=_worker_name,
+                       outcome="refused", root=root_here(),
+                       extra={"reason": "killed_or_stop_in_flight",
+                              "status": self.status})
+                return False
+            wlm = getattr(self, "_wlm", None)
+            if self._wlm_flag_enabled() and wlm is not None:
+                try:
+                    wlm.resume()
+                except Exception as exc:
+                    log("WARNING", "tools.worker",
+                        f"WLM resume delegation failed for worker '{self.worker_name}': {exc}")
+            # Cancel any stale pause command left by pause() while the worker was
+            # busy (it would re-pause the worker on the next poll).  This MUST
+            # happen before _park_event.clear(): the pause park loop exits as soon
+            # as the event is cleared, so the channel must already be settled
+            # before the worker can wake and poll it again.  Symmetric with the
+            # stop()/pause() command writes.
+            #
+            # The old code UNLINKED the live command.json here.  That is now
+            # forbidden (the producer must never delete the live path -- it is
+            # exactly the read/unlink race), and claim-then-discard would be
+            # CONTENT-BLIND deletion: it would just as happily eat a pending
+            # 'kill' an operator wrote while this worker was busy.  So the stale
+            # pause is cancelled by the channel's own means instead: a fenced
+            # 'resume' command, which atomically REPLACES the pause (no window in
+            # which the channel is empty) and is idempotent -- the poller's
+            # 'resume' branch mirrors this method.  It is also fenced to THIS
+            # incarnation, so a leftover one is quarantined, never obeyed, by a
+            # future incarnation with a different epoch.
+            # Bumped immediately before the write -- see _next_control_seq().
+            control_seq = self._next_control_seq()
+            write_command(
+                self._worker_dir, "resume", self._fence(), control_seq=control_seq
+            )
+            self._park_event.clear()
+            self._resume_event.set()
+            # UNIT C: the worker is now actually running again, so the manual-only
+            # marker is stale.  Clear it so later queries/spawns do not treat this
+            # worker as manually paused (the REST fast-path resume reaches this
+            # method directly; the agent-facing ``resume`` action that used to be
+            # the only other place clearing the marker no longer exists).
+            self._manual_only_pause = False
+            # PHASE 2.1a: a resumed worker is no longer detached — clear the
+            # detach markers and lift the detached registration.
+            self._detach_requested = False
+            self._detached_at = None
+            self._set_detached_registration(False)
+            # Reading mode: release the 'pause'-owned restriction (owner-scoped, so a
+            # 'token'/'timeout'/'turn' restriction survives).  Only reached after the
+            # kill guard above, so a refused resume never lifts the restriction.
+            agent = getattr(self, "_agent", None)
+            if agent is not None:
+                try:
+                    agent.leave_reading_mode("pause")
+                except Exception as exc:
+                    log("WARNING", "tools.worker",
+                        f"leave_reading_mode failed for worker '{self.worker_name}': {exc}")
+            self.status = "ready"
+            self._write_status_file()
+            record("worker_resume", target=_worker_name,
+                   outcome="applied", root=root_here(),
+                   extra={"status": self.status})
+            return True
 
     # ── PHASE 2.1b: detached-worker FIFO query queue ──────────────────
 
@@ -5369,6 +5419,11 @@ class WorkerThread(threading.Thread):
                     raw = self._input_queue.get(timeout=2.0)
                 except queue.Empty:
                     self._heartbeat_tick()
+                    # LEVEL, not edge: a pause that lands after the park exit
+                    # overwrote the status -- or whose wake-up sentinel the
+                    # park-exit drain ate -- has no entry edge left to write
+                    # "paused", so re-derive it from the level on every tick.
+                    self._reassert_parked_status()
                     continue
                 if self._stop_event.is_set():
                     break
@@ -5417,6 +5472,10 @@ class WorkerThread(threading.Thread):
                         self.last_heartbeat = datetime.now(timezone.utc).isoformat()
                         # Block until resumed (or stopped)
                         while self._park_event.is_set() and not self._stop_event.is_set():
+                            # LEVEL, not edge: re-derive "paused" HERE, so a
+                            # pause() that re-set the level while this hold was
+                            # unwinding cannot leave a parked worker "ready".
+                            self._reassert_parked_status()
                             # DEAF-PARK FIX: a parked worker must still notice
                             # cross-process control.  Without this poll a
                             # command.json 'kill' (the ONLY terminating action,
@@ -5644,7 +5703,22 @@ class WorkerThread(threading.Thread):
                 self._timeout_triggered = False
 
                 try:
-                    reply = self._run_tool_loop(query)
+                    # Control-plane scope for this turn.  worker_name /
+                    # session_id / instance_id / workspace_id / query_id are
+                    # all in hand here and nowhere else in one place, so the
+                    # turn opens the scope ONCE and every control action taken
+                    # inside it inherits the actor without threading five
+                    # arguments down the stack.  A new thread does NOT inherit
+                    # this scope (see agent/control_ledger.py); a turn run
+                    # elsewhere must open its own.
+                    with control_ledger.scope(
+                        workspace_id=self.workspace_id,
+                        session_id=self.session_id,
+                        worker_name=self.worker_name,
+                        instance_id=self.instance_id,
+                        query_id=self._current_query_id,
+                    ):
+                        reply = self._run_tool_loop(query)
                 finally:
                     # Execution tracking (default-on): the in-flight tool
                     # calls have completed (or the loop was interrupted) —
@@ -5735,6 +5809,10 @@ class WorkerThread(threading.Thread):
 
                     # Block until resumed (or stopped)
                     while self._park_event.is_set() and not self._stop_event.is_set():
+                        # LEVEL, not edge (same as the park loop above): a pause
+                        # that lands mid-exit must not leave this hold -- and the
+                        # status it publishes -- saying "ready".
+                        self._reassert_parked_status()
                         # DEAF-PARK FIX (same as the park loop above): poll for
                         # a cross-process command while parked, so 'kill'
                         # terminates and 'stop' detaches instead of both being
@@ -6398,6 +6476,52 @@ class WorkerThread(threading.Thread):
             stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
             with open(target, "a", encoding="utf-8") as f:
                 f.write(f"{stamp} {message}\n")
+        except Exception:
+            pass
+
+    def _reassert_parked_status(self) -> None:
+        """Re-derive the parked status from the park LEVEL, not from an edge.
+
+        ``status == "paused"`` is written when a park is ENTERED -- the outer
+        loop's ``_PARK_SENTINEL`` branch and its after-turn twin.  The park
+        itself is a level (``_park_event``), so a ``pause()`` that re-sets the
+        level while an EXITING park hold is still unwinding produces no entry
+        edge at all, and a worker that IS parked keeps reporting ``"ready"``
+        (in memory and in ``status.json``) for as long as the park lasts.
+        The run loop calls this on every park-hold iteration and on every idle
+        tick, so the level wins and no divergence outlives one tick.
+
+        Idempotent by construction: it returns unless the recorded status
+        disagrees with the published level.  It publishes no event -- the park
+        transition was already announced at entry, and a second ``worker_paused``
+        would duplicate it.
+
+        Invariant: **terminal statuses outrank the park level: a parked worker
+        is ``"paused"``, but a parked worker that has been killed is
+        ``"killed"``, forever.**  ``"killed"``, ``"error"`` and
+        ``"completed"`` are irreversible end states (``kill()`` sets
+        ``_stop_event`` before it writes ``"killed"``), so this helper -- whose
+        only job is to restore an invariant -- must never rewrite them.  It is a
+        check-then-act with no lock shared with ``kill()``/``detach()``, so the
+        stop latch is re-read IMMEDIATELY before the assignment: that shrinks
+        the losing window to the assignment itself, and a ``kill()`` that has
+        already latched is always observed.
+        """
+        if self._stop_event.is_set() or not self._park_event.is_set():
+            return
+        if self.status in _TERMINAL_WORKER_STATUSES:
+            return
+        parked = "detached" if self._detach_requested else "paused"
+        if self.status == parked:
+            return
+        # Re-read the latch IMMEDIATELY before the assignment: ``kill()`` sets
+        # ``_stop_event`` (:3297) before it writes ``"killed"`` (:3298), so a
+        # kill that has latched must win even if this call passed both guards.
+        if self._stop_event.is_set():
+            return
+        self.status = parked
+        try:
+            self._write_status_file()
         except Exception:
             pass
 
@@ -10176,22 +10300,25 @@ class Worker(ToolBase):
                     continue
                 if not want_all:
                     continue
-                if manual_only:
-                    # Recorded BEFORE the liveness test, and not at the caller:
-                    # the operator's latch must be true even when the thread's
-                    # loop happens not to be running at this instant.
-                    try:
-                        thread._manual_only_pause = True
-                    except Exception:
-                        pass
                 alive = bool(getattr(thread, "is_alive", lambda: True)())
                 if not alive:
+                    if manual_only:
+                        # Stamp the latch HERE, and only here: no loop will run
+                        # pause() for this thread, so this is the only chance --
+                        # and with no loop there is also no poll that could
+                        # consume a stale resume and clear it again.  A LIVE
+                        # thread gets the latch from pause(), which publishes the
+                        # "pause" command BEFORE making the latch visible.
+                        try:
+                            thread._manual_only_pause = True
+                        except Exception:
+                            pass
                     log("WARNING", "tools.worker",
                         f"pause requested for worker '{key[1]}' but its loop is not "
                         f"alive \u2014 operator intent recorded, loop not running")
                     continue
                 try:
-                    thread.pause()
+                    thread.pause(manual_only=manual_only)
                 except Exception:
                     pass
                 paused_workers.append({
