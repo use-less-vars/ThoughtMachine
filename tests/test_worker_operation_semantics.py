@@ -1511,6 +1511,16 @@ def test_command_file_kill_terminates_and_rejects_queued_work(tmp_path, monkeypa
     thread._poll_command()
 
     assert not cmd.exists()
+    # A parked worker's own park-hold poll (worker_thread.py:5468) is a SECOND
+    # consumer of command.json, so the command written above can legitimately be
+    # claimed and applied on the WORKER thread while this one is still returning
+    # from its own poll -- the effect is ASYNCHRONOUS (M1, pre-existing; the
+    # deaf-park poll is a required feature, not a bug).  Wait for the effect
+    # instead of sampling once right after the hand-rolled poll.  The assertion
+    # below is unchanged: a kill that never lands still fails, naming the value
+    # it actually reached.  ``assert not cmd.exists()`` above stays as it is --
+    # the command must still be consumed, by whichever consumer wins the claim.
+    assert _wait_until(lambda: thread.status == "killed"), thread.status
     assert thread.status == "killed"
     assert thread._stop_event.is_set()
     assert thread._detach_requested is False
@@ -1552,6 +1562,16 @@ def _drive_command(tmp_path, monkeypatch, name, session_id, action):
     cmd = _write_command_file(thread, action)
     thread._poll_command()
     assert not cmd.exists()
+    if action == "stop":
+        # Same second-consumer race (M1): when the WORKER wins the claim, its
+        # registration write (:4235) is still in flight when we get here, so a
+        # single sample can read the pre-registration ``False`` -- that is the
+        # ``(stop_registered, kill_registered) == (False, False)`` CI variant.
+        # Registration (:4235) precedes the status flip (:4236), so waiting for
+        # the status proves the registration landed.  The kill arm needs no
+        # wait: it clears a registration (:3343) this worker never took, so
+        # ``False`` is already the settled value there.
+        assert _wait_until(lambda: thread.status == "detached"), thread.status
     # Sampled HERE: resume() legitimately lifts the detach registration
     # (worker_thread.py:1645-1650), so post-resume reads cannot see it.
     registered = is_worker_detached(thread.owner_identity)
@@ -1583,6 +1603,12 @@ def test_command_stop_and_kill_diverge_from_the_same_starting_state(tmp_path, mo
     }
 
     # ── divergent outcomes ──
+    # Both outcomes are produced on the WORKER thread when the worker wins the
+    # command claim, so each is an effect to WAIT for (M1), not to sample.  The
+    # original comparison is kept EXACTLY as written below: a worker that lands
+    # anywhere else still fails here, on the value it actually reached.
+    assert _wait_until(lambda: stop_thread.status == "detached"), stop_thread.status
+    assert _wait_until(lambda: kill_thread.status == "killed"), kill_thread.status
     assert (stop_thread.status, kill_thread.status) == ("detached", "killed")
     assert stop_thread._stop_event.is_set() is False
     assert kill_thread._stop_event.is_set() is True
@@ -1760,6 +1786,116 @@ def test_command_file_kill_is_seen_while_parked(tmp_path, monkeypatch):
     assert ctx_file.is_file(), "run()'s finally must still persist the context"
     assert thread.resume() is False, "a killed worker is not revivable"
     _retire_thread(thread)
+
+
+# ══════════════════════════════════════════════════════════════════════════
+# M2 falsifier: ``_reassert_parked_status`` is MONOTONE
+#
+# The helper re-derives the parked status from the park LEVEL on every park-hold
+# tick.  It is check-then-act with no lock shared with ``kill()``/``detach()``,
+# so a kill that lands between its guard and its assignment used to be
+# OVERWRITTEN with "paused" -- a parked worker that had been killed reported a
+# park level, i.e. the helper clobbered an IRREVERSIBLE state.  These two tests
+# are the falsifier: both pass only if the helper is monotone.
+# ══════════════════════════════════════════════════════════════════════════
+
+
+def _idle_worker_thread(tmp_path, name, session_id):
+    """A REAL ``WorkerThread`` that is NEVER started.
+
+    The helper under test touches only in-memory state plus ``status.json``, so
+    no run loop is needed -- and an unstarted thread cannot race the assertions
+    (the whole point of a falsifier is that its red/green verdict is
+    deterministic).  It is deliberately not registered in
+    ``worker_module._worker_registry``, so there is nothing to reap either.
+    """
+    return WorkerThread(
+        name=name,
+        definition={"name": name, "system_prompt": "You are a test worker."},
+        agent_config={},
+        workspace_dir=tmp_path,
+        session_id=session_id,
+        container_manager=None,
+        max_container_count=4,
+        max_token_usage=None,
+        max_runtime_s=None,
+    )
+
+
+def test_reassert_parked_status_never_overwrites_a_terminal_status(tmp_path):
+    """M2: a TERMINAL status outranks the park level.
+
+    ``kill()`` sets ``_stop_event`` (worker_thread.py:3297) and then writes
+    "killed" (:3298).  A park hold that is already unwinding can call the helper
+    with the park level SET and -- if the preemption lands in the right place --
+    rewrite "killed" as "paused".  A helper whose whole job is restoring an
+    invariant must never clobber an irreversible state, so this must be a
+    no-op: the worker is parked, but it is a parked worker that has been KILLED,
+    and it stays "killed" forever.
+    """
+    thread = _idle_worker_thread(tmp_path, "w1", "sess-reassert-terminal")
+    thread._park_event.set()
+    assert thread._stop_event.is_set() is False, "the kill latch must be CLEAR here"
+    thread._detach_requested = False
+    thread.status = "killed"
+
+    thread._reassert_parked_status()
+
+    assert thread.status == "killed", (
+        "_reassert_parked_status overwrote a TERMINAL status: a parked worker "
+        "that has been killed must stay 'killed' forever, but the park level "
+        f"rewrote it to {thread.status!r}"
+    )
+
+
+class _LatchOnSecondProbe(threading.Event):
+    """A ``_stop_event`` that answers CLEAR once and LATCHED thereafter.
+
+    ``kill()`` sets the latch (:3297) BEFORE it writes "killed" (:3298), so the
+    losing interleaving is precisely: the helper's entry guard reads the latch
+    clear, the kill lands, and the assignment writes "paused" over a terminal
+    status.  "First probe clear, every later probe latched" reproduces that
+    interleaving exactly -- deterministically, with no threads and no sleeps --
+    so the re-check immediately before the assignment MUST observe it.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.probes = 0
+
+    def is_set(self):
+        self.probes += 1
+        return self.probes > 1
+
+
+def test_reassert_parked_status_observes_a_latch_that_lands_mid_call(tmp_path):
+    """M2: the stop latch is re-read IMMEDIATELY before the assignment.
+
+    Terminal-status early-return alone is not enough: a kill can land AFTER the
+    helper's entry guard and BEFORE its assignment, and in that window the
+    status it is about to overwrite is not terminal yet -- so the helper must
+    re-read the latch and yield.  Reads the latch exactly as ``kill()`` latches
+    it, and asserts the helper publishes NOTHING once the latch is observed.
+    """
+    thread = _idle_worker_thread(tmp_path, "w1", "sess-reassert-latch")
+    thread._park_event.set()
+    thread._detach_requested = False
+    thread.status = "ready"
+    latch = _LatchOnSecondProbe()
+    thread._stop_event = latch
+
+    thread._reassert_parked_status()
+
+    assert latch.probes >= 2, (
+        "the helper read the stop latch only at entry; a kill that lands while "
+        "the helper is running is then missed and its terminal status is "
+        f"overwritten (probes={latch.probes})"
+    )
+    assert thread.status == "ready", (
+        "the helper published the park level after observing the kill latch: a "
+        "latched stop must win, but the status became "
+        f"{thread.status!r}"
+    )
 
 
 def test_command_file_detach_is_seen_while_parked(tmp_path, monkeypatch):

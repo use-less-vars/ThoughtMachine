@@ -101,6 +101,14 @@ _NO_SESSION_KEY = "<no-session>"
 # silently drop every query queued behind it.
 _PARK_SENTINEL: Any = object()
 
+# Irreversible END states of a worker's life.  They outrank the park LEVEL:
+# ``_reassert_parked_status`` re-derives the parked status from ``_park_event``
+# on every park-hold tick, and a helper that exists to restore an invariant must
+# never write ``"paused"``/``"detached"`` over one of these (kill() sets
+# ``_stop_event`` at :3297 and ``"killed"`` at :3298, so a parked worker that
+# has been killed is ``"killed"``, forever).
+_TERMINAL_WORKER_STATUSES = frozenset({"killed", "error", "completed"})
+
 # Reply-wait granularity for ``WorkerThread.send_query``.  The wait is taken one
 # slice at a time so a pause / turn-cancel raised while the CALLER is blocked in
 # it lands within one slice instead of at the deadline (300 s + 60 s grace) --
@@ -6475,11 +6483,29 @@ class WorkerThread(threading.Thread):
         disagrees with the published level.  It publishes no event -- the park
         transition was already announced at entry, and a second ``worker_paused``
         would duplicate it.
+
+        Invariant: **terminal statuses outrank the park level: a parked worker
+        is ``"paused"``, but a parked worker that has been killed is
+        ``"killed"``, forever.**  ``"killed"``, ``"error"`` and
+        ``"completed"`` are irreversible end states (``kill()`` sets
+        ``_stop_event`` before it writes ``"killed"``), so this helper -- whose
+        only job is to restore an invariant -- must never rewrite them.  It is a
+        check-then-act with no lock shared with ``kill()``/``detach()``, so the
+        stop latch is re-read IMMEDIATELY before the assignment: that shrinks
+        the losing window to the assignment itself, and a ``kill()`` that has
+        already latched is always observed.
         """
         if self._stop_event.is_set() or not self._park_event.is_set():
             return
+        if self.status in _TERMINAL_WORKER_STATUSES:
+            return
         parked = "detached" if self._detach_requested else "paused"
         if self.status == parked:
+            return
+        # Re-read the latch IMMEDIATELY before the assignment: ``kill()`` sets
+        # ``_stop_event`` (:3297) before it writes ``"killed"`` (:3298), so a
+        # kill that has latched must win even if this call passed both guards.
+        if self._stop_event.is_set():
             return
         self.status = parked
         try:
