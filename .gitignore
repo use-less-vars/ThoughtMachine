@@ -167,6 +167,15 @@ docs/*
 # contents.
 !docs/architecture/
 !docs/architecture/**
+# Onboarding handbook (Gen 68, 2026-12-01): public tier, ships with the repo. Both lines
+# are required, for the same reason as the `docs/architecture/` pair above: `docs/*`
+# excludes the `docs/onboarding/` DIRECTORY itself, and git cannot re-include files
+# beneath an excluded directory — the directory negation lets git descend, `**`
+# re-includes the contents.
+!docs/onboarding/
+!docs/onboarding/**
+# Dated direction/rulings document for 2026-12-01 — public tier, ships with the repo.
+!docs/DIRECTION_2026-12-01.md
 # First-read machine model doc (wave 2026-10-20): public tier, ships with the repo.
 !docs/ARCHITECTURE_MACHINE_MODEL.md
 !docs/audit_resource_container_isolation_2026_08_13.md

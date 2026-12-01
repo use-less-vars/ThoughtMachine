@@ -530,6 +530,12 @@ moved verbatim, only their position moved. They are still open unless the body s
   imports another tool") is violated 12 times in shipped code, and the only instrument that would
   catch it is parked in a scratch directory where nothing runs it. Pending operator ruling on
   whether the invariant is still wanted before anyone activates the guard.
+  **Ruling (Infra 68, 2026-12-01):** the invariant is still wanted. C75 stays open, and the
+  tool-wrapping guarantee is banded ASPIRATIONAL until the guard is un-parked and the count of
+  rule (a) sites is zero. Activation means moving the guard to `tests/test_tool_no_wrapping.py`
+  and landing it green in the same PR - not loosening the rule to fit the tree. Until then,
+  treat "wrapping is guarded" as unproven; the public statement of the band is
+  `docs/GUARANTEES.md`, entry "Tool wrapping".
 - **C77** — `web_ui/backend/tests/test_bridge_dedup.py` poisons `sys.modules` at collection, causing real-bridge tests to skip.
   **Correction (Gen 67, re-read 2026-11-24 at `3d0be36d` — source read plus file history).** The
   poisoning is real; the consequence in the second clause is not. `:38-70` builds a 21-key patch map
