@@ -54,7 +54,7 @@
 # check names are absent from REQUIRED_CHECKS, so that red does not block a
 # merge -- but a green run now means the jobs passed.
 # ---------------------------------------------------------------------------
-name: Platform Matrix (macOS, advisory)
+name: Platform Matrix (macOS)
 
 on:
   push:

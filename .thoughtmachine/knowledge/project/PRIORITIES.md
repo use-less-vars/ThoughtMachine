@@ -828,3 +828,9 @@ below was read at `c89cb56b`; anything not read there is marked **UNVERIFIED**.
   - **Related drift (same file family).** `tests/test_worker_pause_deadlock.py:44-46` justifies `PROMPT_BUDGET = 1.0` as "an order of magnitude below the 10s FileLock timeout" while the status publish budget is now 3 x 0.5 s, and its docstring cites `worker_thread.py:5304-5323` where HEAD is 6392-6479.
   - **Done means:** an explicit recorded decision on whether a context-save lock timeout propagates, retries or is swallowed, with the code matching the decision.
 
+- **C121: no startup enforcement of dependency versions, so a violated requirements range installs and runs unnoticed.** **Open.**
+  - **Label.** `agent/config/loader.py:454` is `def validate_config`, the only function that turns a raw config dict into a validated `AgentConfig`, and it has no production caller: the census is `agent/config/__init__.py:13` (re-export) and `:27` (`__all__`), plus three test files (`tests/test_bridge_permissions_sync.py:29`, `tests/test_config_merging.py:28`, `tests/smoke_test_config.py:110`). Every call site is a test.
+  - **The health check has the same shape.** `agent/startup_health_check.py:334-339` is an `if __name__ == '__main__':` guard that calls `run_health_check(verbose=True)` at `:336`, so the checks run only when someone types `python -m agent.startup_health_check`. Nothing that starts the application runs them.
+  - **Measured 2026-12-01:** .venv holds openai 2.54.0, which satisfies the declared range, so nothing is violated today - the defect is the missing tripwire. The declared range is `openai>=1.0.0,<3` at `requirements.txt:5`.
+  - **Done means:** startup compares each installed distribution version against the range declared in `requirements.txt` and refuses to start with a named error listing every violated range; a test asserts the refusal for an out-of-range install and the pass for the current one.
+

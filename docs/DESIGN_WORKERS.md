@@ -236,6 +236,12 @@ What this document cannot claim, stated as plainly as the claims it can:
 4. **The job registry is in-memory and per-process.** Section 5d. Consequence: after a crash nothing is findable, and `job_status` for a pre-crash job answers "Job not found" (`worker_thread.py:9449-9451`) with the same words it uses for a job that never existed. Those two facts should not read identically.
 5. **Nothing in this document is implemented except W5's first half.** W12 is already engineered (`:6804-6809`, `:6861-6877`); W5's handle-derived half landed in PR #494. W1–W4 and W6–W11 are rulings against measured behaviour, not descriptions of it.
 
+### Environment fact - the worker container has no `git` binary
+
+The worker's execution container has no `git` binary. `git` is absent from `PATH` and there is no `/usr/lib/git-core`: measured in the executor container on 2026-12-01, `git: command not found`, exit 127. Git therefore reaches a worker only through `GitReadTool` and `GitWriteTool`, which run git via their own containerized backend and report `execution_mode: containerized`.
+
+Two consequences. A brief that tells a worker to run `git commit`, `git push` or `git log` in a shell will fail with 127 - the worker edits files and the orchestrator commits. And history search by content is unavailable: the read surface exposes no pickaxe (`-S`), so "when was X removed" cannot be answered from inside a worker either.
+
 One further scope note: this document rules on *verbs and objects*, not on the substrate. `worker_runtime.py`, `worker_runtime_process.py` and the IPC protocol were read only where a claim above needed them; the resource half of the same worker (containers, reclaim, ceilings) lives in `docs/DESIGN_RESOURCES.md` and is referenced, never restated.
 
 ---
