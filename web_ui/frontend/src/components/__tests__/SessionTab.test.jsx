@@ -1225,3 +1225,419 @@ describe('SessionTab — host_bash danger badge', () => {
     expect(badge()).toBeNull();
   });
 });
+
+// ────────────────────────────────────────────────────────────────────────────
+// The composer never loses a typed query (ack-gated draft)
+//
+// The textarea used to be cleared the instant Run was clicked, so a query the
+// server refused, dropped, or never received vanished with no way to retry it.
+// The draft now survives until a `query_accepted` for THAT send arrives, and
+// every unhappy path (rejected / blocked / unconfirmed) leaves it in place.
+// These tests drive the real composer (QueryBar) through the real socket.
+// ────────────────────────────────────────────────────────────────────────────
+
+function queryInput() {
+  return screen.getByPlaceholderText(/Enter your query/);
+}
+
+function sentQueries(ws) {
+  return sentCommands(ws).filter(
+    (c) => c.command === 'start_session' || c.command === 'continue_session'
+  );
+}
+
+/* A tab with a loaded session, i.e. `sessionReady` — which is what enables the
+ * Run button (a fresh tab shows 'Connecting…' until session_loaded arrives). */
+async function loadedTab(props = {}) {
+  const utils = renderTab(props);
+  const ws = await connectWs();
+  act(() =>
+    ws.receive({
+      type: 'session_loaded',
+      session_id: 'sess-1',
+      session_name: 'Ack Session',
+      config: { mode: 'custom', workspace_path: '/tmp/x' },
+    })
+  );
+  // While the tab is still connecting the button reads 'Connecting…', so a
+  // button *named* Run is exactly the proof that session_loaded landed. (It is
+  // not enough for it to be enabled: Run stays disabled while the composer is
+  // empty and the session is idle.)
+  await waitFor(() => {
+    expect(screen.getByRole('button', { name: /Run/ })).toBeInTheDocument();
+  });
+  return { ...utils, ws };
+}
+
+function typeQuery(text) {
+  fireEvent.change(queryInput(), { target: { value: text } });
+}
+
+function clickRun() {
+  fireEvent.click(screen.getByRole('button', { name: /Run/ }));
+}
+
+describe('SessionTab — the composer never loses a typed query', () => {
+  it('C1 accepted → the composer is empty after the ack', async () => {
+    const { ws } = await loadedTab();
+    typeQuery('hello');
+    clickRun();
+
+    const send = sentQueries(ws).pop();
+    expect(send.command).toBe('continue_session');
+    expect(send.query).toBe('hello');
+    // The send is stamped so the server's echo can be attributed to it.
+    expect(send.client_msg_id).toMatch(/^q-/);
+    // Nothing is cleared before the confirmation arrives.
+    expect(queryInput()).toHaveValue('hello');
+
+    act(() =>
+      ws.receive({
+        type: 'query_accepted',
+        client_msg_id: send.client_msg_id,
+        session_id: 'sess-1',
+      })
+    );
+
+    expect(queryInput()).toHaveValue('');
+    expect(screen.queryByTestId('query-send-notice')).not.toBeInTheDocument();
+  });
+
+  it('C2 rejected(no_active_session) → the text is still there and the reason is shown', async () => {
+    const { ws } = await loadedTab();
+    typeQuery('hello');
+    clickRun();
+    const send = sentQueries(ws).pop();
+
+    act(() =>
+      ws.receive({
+        type: 'query_rejected',
+        client_msg_id: send.client_msg_id,
+        reason: 'no_active_session',
+        session_id: 'sess-1',
+      })
+    );
+
+    expect(queryInput()).toHaveValue('hello');
+    const notice = screen.getByTestId('query-send-notice');
+    expect(notice).toHaveTextContent(/Session is not connected on the server/);
+    expect(notice).toHaveTextContent(/your message was not sent/);
+  });
+
+  it('C3 blocked (stale session) → the text is still there', async () => {
+    const { ws } = await loadedTab();
+    // A load_error flips the tab into the stale-session state, where every
+    // sendCommand is refused without touching the socket.
+    act(() =>
+      ws.receive({ type: 'session_loaded', session_id: 'sess-1', load_error: true })
+    );
+
+    const before = sentQueries(ws).length;
+    typeQuery('hello');
+    clickRun();
+
+    // Not a single query reached the wire...
+    expect(sentQueries(ws)).toHaveLength(before);
+    // ...and the composer still holds what the operator typed.
+    expect(queryInput()).toHaveValue('hello');
+    expect(screen.getByTestId('query-send-notice')).toHaveTextContent(
+      /no longer available on the server/
+    );
+  });
+
+  it('C4 a late ack does not wipe text typed after the send', async () => {
+    const { ws } = await loadedTab();
+    typeQuery('hello');
+    clickRun();
+    const send = sentQueries(ws).pop();
+    expect(send.query).toBe('hello');
+
+    // The operator keeps typing while the ack is in flight.
+    typeQuery('hello world');
+
+    act(() =>
+      ws.receive({
+        type: 'query_accepted',
+        client_msg_id: send.client_msg_id,
+        session_id: 'sess-1',
+      })
+    );
+
+    // The ack belongs to 'hello'; the newer draft must survive it untouched.
+    expect(queryInput()).toHaveValue('hello world');
+  });
+
+  it('C5 no ack within the timeout → text still present, unconfirmed state shown', async () => {
+    vi.useFakeTimers();
+    try {
+      renderTab();
+      // Flush the mount-effect stagger timer (see the reconnect tests above).
+      act(() => vi.advanceTimersByTime(0));
+      const ws = lastWs();
+      act(() => ws.open());
+      act(() =>
+        ws.receive({
+          type: 'session_loaded',
+          session_id: 'sess-1',
+          session_name: 'Ack Session',
+          config: { mode: 'custom', workspace_path: '/tmp/x' },
+        })
+      );
+
+      typeQuery('hello');
+      clickRun();
+      expect(sentQueries(ws).pop().query).toBe('hello');
+      expect(screen.queryByTestId('query-send-notice')).not.toBeInTheDocument();
+
+      // 10 s of silence from the server.
+      act(() => vi.advanceTimersByTime(10001));
+
+      expect(queryInput()).toHaveValue('hello');
+      expect(screen.getByTestId('query-send-notice')).toHaveTextContent(
+        /No confirmation from the server/
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Reconnect ordering: a queued query is replayed only AFTER the new connection
+// has a session.
+//
+// The queue used to be drained in ws.onopen, i.e. BEFORE load_session went out
+// (that send is deliberately deferred by one tick). A `continue_session` queued
+// while the socket was down therefore reached a connection whose backend bridge
+// had no session yet, and the server answered CASE 3 — query_rejected /
+// "No active session -- your message was not sent". The queue is now flushed
+// from the session_loaded handler (which also carries a fresh new_session
+// reply), with a 3000 ms safety timer for a confirmation that never arrives.
+// These tests drive the real composer and the same socket harness as C1–C5.
+// ─────────────────────────────────────────────────────────────────────────────
+describe('SessionTab — a queued query is replayed only after the session loads', () => {
+  const SESSION_LOADED = {
+    type: 'session_loaded',
+    session_id: 'sess-1',
+    session_name: 'Reconnect Session',
+    config: { mode: 'custom', workspace_path: '/tmp/x' },
+    // Warm caches: a tab that was connected before the drop already holds
+    // these, so the reconnected socket sends nothing at all before
+    // load_session (the provider/tool requests are skipped when cached).
+    providers: [{ id: 'openai', name: 'openai' }],
+    tools: [{ name: 'echo', description: 'echo back' }],
+  };
+
+  /* Connect, load the session, drop the socket, then have the operator hit Run.
+   * The query cannot go out on a closed socket, so SessionTab queues it and
+   * (sendCommand clears the pending reconnect timer) opens a replacement
+   * connection immediately — which is still CONNECTING when we return. */
+  function dropAndQueueOne(text) {
+    renderTab({ sessionId: 'sess-1' });
+    act(() => vi.advanceTimersByTime(0)); // mount-effect stagger (even at 0 ms)
+    const ws1 = lastWs();
+    act(() => ws1.open());
+    act(() => vi.advanceTimersByTime(0)); // one-tick load_session deferral
+    act(() => ws1.receive(SESSION_LOADED));
+    expect(sentCommands(ws1).filter((c) => c.command === 'load_session')).toHaveLength(1);
+
+    act(() => ws1.close(1006)); // unexpected drop
+    typeQuery(text);
+    clickRun();
+    const ws2 = lastWs();
+    return { ws1, ws2 };
+  }
+
+  it('R1: load_session is the first frame after open; the queued query goes out only after session_loaded', async () => {
+    vi.useFakeTimers();
+    try {
+      const { ws1, ws2 } = dropAndQueueOne('survive the drop');
+      expect(ws2).not.toBe(ws1);
+      // The query reached neither socket: it is queued, and the composer says so.
+      expect(sentQueries(ws1)).toHaveLength(0);
+      expect(sentQueries(ws2)).toHaveLength(0);
+      expect(screen.getByTestId('query-send-notice')).toHaveTextContent(/Queued/);
+
+      act(() => ws2.open());
+      act(() => vi.advanceTimersByTime(0)); // load_session deferral
+
+      // 1. The FIRST frame on the new connection is load_session (not the queue).
+      expect(sentCommands(ws2).map((c) => c.command)).toEqual(['load_session']);
+      expect(sentCommands(ws2)[0].session_id).toBe('sess-1');
+
+      // 2. The queued query is still NOT on the wire: the server has no session
+      //    for this connection until it answers session_loaded.
+      expect(sentQueries(ws2)).toHaveLength(0);
+
+      // 3. Confirmation arrives → the queue is replayed, in order, after it.
+      act(() => ws2.receive(SESSION_LOADED));
+      const frames = sentCommands(ws2);
+      expect(frames.map((c) => c.command)).toEqual(['load_session', 'continue_session']);
+      expect(frames[1]).toMatchObject({
+        command: 'continue_session',
+        query: 'survive the drop',
+        session_id: 'sess-1',
+      });
+      expect(frames[1].client_msg_id).toMatch(/^q-/);
+
+      // 4. Replayed exactly once: a second confirmation finds an empty queue.
+      act(() => ws2.receive(SESSION_LOADED));
+      expect(sentQueries(ws2)).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('R2: no session_loaded ever arrives → the 3000 ms safety timer replays the queue anyway', async () => {
+    vi.useFakeTimers();
+    try {
+      const { ws2 } = dropAndQueueOne('never stranded');
+      act(() => ws2.open());
+      act(() => vi.advanceTimersByTime(0));
+      expect(sentCommands(ws2).map((c) => c.command)).toEqual(['load_session']);
+      expect(sentQueries(ws2)).toHaveLength(0);
+
+      // One millisecond short of the safety window: still queued, not sent.
+      act(() => vi.advanceTimersByTime(2999));
+      expect(sentQueries(ws2)).toHaveLength(0);
+
+      // Past it: replayed on the open connection rather than stranded. If the
+      // server really has no session, it refuses the query and the composer's
+      // notice reports it — a visible rejection, not a silent loss.
+      act(() => vi.advanceTimersByTime(1));
+      const queries = sentQueries(ws2);
+      expect(queries).toHaveLength(1);
+      expect(queries[0]).toMatchObject({ command: 'continue_session', query: 'never stranded' });
+
+      // And only once — the timer is not re-armed by its own flush.
+      act(() => vi.advanceTimersByTime(15000));
+      expect(sentQueries(ws2)).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('R3: empty queue → load_session still goes out on open (no regression)', async () => {
+    renderTab({ sessionId: 'sess-1' });
+    const ws = await connectWs();
+    await waitFor(() => {
+      const loads = sentCommands(ws).filter((c) => c.command === 'load_session');
+      expect(loads).toHaveLength(1);
+      expect(loads[0].session_id).toBe('sess-1');
+    });
+    // Nothing was ever queued, so nothing is replayed on top of the load.
+    expect(sentQueries(ws)).toHaveLength(0);
+  });
+
+  it('R4: stale session → nothing is sent on open and the queue is never flushed', async () => {
+    vi.useFakeTimers();
+    try {
+      const { ws2 } = dropAndQueueOne('stale query');
+      act(() => ws2.open());
+      act(() => vi.advanceTimersByTime(0));
+      expect(sentCommands(ws2).map((c) => c.command)).toEqual(['load_session']);
+
+      // The load fails: the id no longer exists (backend restart).
+      act(() => ws2.receive({ type: 'session_loaded', session_id: 'sess-1', load_error: true }));
+      expect(sentQueries(ws2)).toHaveLength(0); // not replayed behind the stale gate
+
+      // Drop again and reconnect: the tab KNOWS the session is dead, so the
+      // open must skip load_session AND the queue flush (raw ws.send would
+      // bypass the stale gate in sendCommand).
+      act(() => ws2.close(1006));
+      act(() => vi.advanceTimersByTime(6000)); // safety timer + reconnect jitter
+      const ws3 = lastWs();
+      expect(ws3).not.toBe(ws2);
+      expect(ws3.sent).toHaveLength(0);
+
+      act(() => ws3.open());
+      act(() => vi.advanceTimersByTime(0));
+      act(() => vi.advanceTimersByTime(6000)); // past any safety window
+      expect(ws3.sent).toHaveLength(0);
+      expect(sentQueries(ws3)).toHaveLength(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+// ──────────────────────────────────────────────────────────────────────────────
+// The tab's OWN channel, surfaced as three states ('connecting' | 'open' |
+// 'down'). Before this slice the tab learned its channel was gone only after a
+// send failed; these four pin the standing report, and that a reconnect attempt
+// stays 'down' (there is no channel until a socket is actually open again).
+// ──────────────────────────────────────────────────────────────────────────────
+const CONNECTING_TEXT = 'Connecting to the session channel\u2026'
+const DOWN_TEXT =
+  'Session channel disconnected \u2014 reconnecting. Your message will be queued and sent when the connection returns.'
+
+function channelStrip() {
+  return screen.queryByTestId('composer-connection-notice')
+}
+
+describe('SessionTab — the tab reports its own channel state', () => {
+  it('S1: before the socket opens, the composer strip says it is connecting', () => {
+    vi.useFakeTimers()
+    try {
+      renderTab()
+      // Flush the mount-effect stagger timer that defers the first connection.
+      act(() => vi.advanceTimersByTime(0))
+      expect(lastWs()).toBeTruthy()          // a socket exists ...
+      expect(lastWs().readyState).toBe(MockWebSocket.CONNECTING) // ... not open yet
+      expect(channelStrip()).toBeInTheDocument()
+      expect(channelStrip().textContent).toBe(CONNECTING_TEXT)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('S2: once the socket is open, the strip is gone', async () => {
+    renderTab()
+    await connectWs()
+    expect(channelStrip()).not.toBeInTheDocument()
+  })
+
+  it('S3: an unexpected close (1006) shows the disconnected text — including while reconnecting', () => {
+    vi.useFakeTimers()
+    try {
+      renderTab({ sessionId: 'sess-1' })
+      act(() => vi.advanceTimersByTime(0))
+      const ws1 = lastWs()
+      act(() => ws1.open())
+      expect(channelStrip()).not.toBeInTheDocument()
+
+      const before = MockWebSocket.instances.length
+      act(() => ws1.close(1006))
+      expect(channelStrip()).toBeInTheDocument()
+      expect(channelStrip().textContent).toBe(DOWN_TEXT)
+
+      // A reconnect attempt does NOT flip the strip back to 'connecting': there
+      // is still no open channel, and claiming one would be the UI lying.
+      act(() => vi.advanceTimersByTime(5000))
+      expect(MockWebSocket.instances.length).toBeGreaterThan(before)
+      expect(channelStrip().textContent).toBe(DOWN_TEXT)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('S4: a successful reopen clears the strip again', () => {
+    vi.useFakeTimers()
+    try {
+      renderTab({ sessionId: 'sess-1' })
+      act(() => vi.advanceTimersByTime(0))
+      const ws1 = lastWs()
+      act(() => ws1.open())
+      act(() => ws1.close(1006))
+      expect(channelStrip()).toBeInTheDocument()
+
+      act(() => vi.advanceTimersByTime(5000))
+      const ws2 = lastWs()
+      expect(ws2).not.toBe(ws1)
+      act(() => ws2.open())
+      expect(channelStrip()).not.toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})

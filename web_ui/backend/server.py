@@ -1797,6 +1797,27 @@ async def _reject_websocket(ws: WebSocket, reason: str) -> None:
         log('WARNING', 'server.ws', f'ws.close failed during rejection: {exc}')
 
 
+def _resolve_ws_session_id(bridge: Any) -> Optional[str]:
+    """Resolve the session id to stamp on a query ack frame.
+
+    Best-effort by design: the ack is additive and must never depend on the
+    agent thread having published anything yet, so this reads ONLY state the
+    bridge already holds — the live (or not-yet-started loaded) session's id,
+    then the id the bridge bound to itself.  Returns ``None`` when neither is
+    resolvable, which is the normal case for a freshly started session: the
+    controller path of ``WebAgentBridge.start()`` hands the session to the
+    agent thread and binds its id later, asynchronously.
+    """
+    if bridge is None:
+        return None
+    session = getattr(bridge, "session", None)
+    session_id = getattr(session, "session_id", None)
+    if session_id:
+        return str(session_id)
+    session_id = getattr(bridge, "_session_id", None)
+    return str(session_id) if session_id else None
+
+
 @app.websocket("/ws")
 async def websocket_endpoint(ws: WebSocket, project: Optional[str] = None):
     # ── Handshake guards (BEFORE accept) ────────────────────────────────
@@ -1976,6 +1997,13 @@ async def websocket_endpoint(ws: WebSocket, project: Optional[str] = None):
                         })
                         continue
                     await ws.send_json({"type": "status_message", "text": "Session started."})
+                    # Additive ack so the client can correlate this turn with
+                    # the query it sent (client_msg_id is echoed verbatim).
+                    await send_event({
+                        "type": "query_accepted",
+                        "client_msg_id": msg.get("client_msg_id"),
+                        "session_id": _resolve_ws_session_id(bridge),
+                    })
 
                 elif command == "continue_session":
                     query = msg.get("query", "")
@@ -2030,6 +2058,18 @@ async def websocket_endpoint(ws: WebSocket, project: Optional[str] = None):
                                 "type": "status_message",
                                 "text": f"⚠ Failed to start loaded session: {exc}",
                             })
+                            await send_event({
+                                "type": "query_rejected",
+                                "client_msg_id": msg.get("client_msg_id"),
+                                "session_id": _resolve_ws_session_id(bridge),
+                                "reason": "continue_failed",
+                            })
+                        else:
+                            await send_event({
+                                "type": "query_accepted",
+                                "client_msg_id": msg.get("client_msg_id"),
+                                "session_id": _resolve_ws_session_id(bridge),
+                            })
                         continue
 
                     # Case 2: Agent is already running — continue normally
@@ -2051,6 +2091,18 @@ async def websocket_endpoint(ws: WebSocket, project: Optional[str] = None):
                                 "type": "status_message",
                                 "text": f"⚠ Failed to continue: {exc}",
                             })
+                            await send_event({
+                                "type": "query_rejected",
+                                "client_msg_id": msg.get("client_msg_id"),
+                                "session_id": _resolve_ws_session_id(bridge),
+                                "reason": "continue_failed",
+                            })
+                        else:
+                            await send_event({
+                                "type": "query_accepted",
+                                "client_msg_id": msg.get("client_msg_id"),
+                                "session_id": _resolve_ws_session_id(bridge),
+                            })
                         continue
 
                     # Case 3: Nothing to continue (e.g. a cold start where the
@@ -2070,6 +2122,14 @@ async def websocket_endpoint(ws: WebSocket, project: Optional[str] = None):
                             "Start a session, then resend:\n"
                             f"{query}"
                         ),
+                    })
+                    # Additive ack: the drop above is not silent to a client
+                    # that correlates turns by client_msg_id.
+                    await send_event({
+                        "type": "query_rejected",
+                        "client_msg_id": msg.get("client_msg_id"),
+                        "session_id": msg.get("session_id") or _resolve_ws_session_id(bridge),
+                        "reason": "no_active_session",
                     })
 
                 elif command == "pause_session":

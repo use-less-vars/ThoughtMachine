@@ -56,6 +56,18 @@ export function redactCommandForLog(envelope) {
 }
 const CONFIG_PANEL_DEFAULT_WIDTH = 280
 
+/* ── Reconnect replay: how long a queued command waits for the session ──
+ * A command queued while the socket was down is replayed only once the NEW
+ * connection has a session (session_loaded), because the backend's per-
+ * connection bridge holds no session until load_session / new_session has
+ * been processed. If that confirmation never arrives (server dead, load_error,
+ * a session that no longer exists), the queue must not strand, so a timer
+ * armed on open replays it anyway. 3000 ms is a short, human-scale grace
+ * period: well inside the composer's own 10 s 'No confirmation' notice, and
+ * long enough for a healthy backend to answer load_session on a local socket.
+ */
+const PENDING_REPLAY_SAFETY_MS = 3000
+
 // ── Fix 3a: stable empty array + memoized equality for sessionMessages ──
 // SessionTab re-renders on ANY store slice change (status, tokens, etc.);
 // without a stable messages reference, React.memo(ChatPanel) is defeated and
@@ -120,11 +132,28 @@ function SessionTab({ sessionId, tabId, hubReady, staggerMs = 0, loadOnConnect =
   const closedRef = useRef(false)  // prevent double-close
   const tabConnectingRef = useRef(false)  // prevent StrictMode duplicate
   const pendingCommandsRef = useRef([])  // queued commands for retry
+  // Reconnect replay: armed in ws.onopen while commands are queued, cleared
+  // by the flush (see flushPendingCommands).
+  const pendingReplayTimerRef = useRef(null)
   const connectSessionWsRef = useRef(null)  // ref to avoid circular deps in sendCommand
-  const [wsConnected, setWsConnected] = useState(false)
+  /* The tab's own channel, as ONE three-state value: 'connecting' (this
+   * component has not had its socket open yet), 'open', 'down' (closed;
+   * a reconnect attempt stays 'down' so the UI never claims a channel it
+   * does not have). `wsConnected` is DERIVED from it, never stored: a
+   * second stored copy of the same channel is exactly how the UI starts
+   * lying -- one write updates the boolean and not the state, or vice
+   * versa. */
+  const [connectionState, setConnectionState] = useState('connecting')
+  const wsConnected = connectionState === 'open'
   const [defaultConfigSaveStatus, setDefaultConfigSaveStatus] = useState(null) // null | 'ok' | 'error'
   const [securityPrompt, setSecurityPrompt] = useState(null) // null | { request_id, tool_name, capabilities, ... }
   const [containerRebuildResult, setContainerRebuildResult] = useState(null) // null | { status, buildLog }
+  /* The latest query_accepted / query_rejected frame, handed DOWN to QueryBar,
+   * which owns the composer draft: a send is confirmed only by an ack
+   * correlated on client_msg_id. The frames arrive here because this component
+   * owns the socket; a fresh object per frame is what makes the consumer's
+   * effect fire. */
+  const [queryOutcome, setQueryOutcome] = useState(null) // null | { client_msg_id, outcome, reason }
   const [sessionReady, setSessionReady] = useState(false) // true after session_loaded confirms session is ready
   // Fix 3b: stale-session recovery (backend restart). staleSessionRef gates
   // sendCommand (must be a ref — sendCommand is a []-deps callback); the state
@@ -326,6 +355,12 @@ function SessionTab({ sessionId, tabId, hubReady, staggerMs = 0, loadOnConnect =
   // ── sendCommand — sends over this tab's WebSocket with auto-queue ───
   // If the WS is not OPEN, the command is queued and resent once the
   // connection is re-established.
+  //
+  // Returns what actually happened to the envelope, so a caller that owns a
+  // draft (QueryBar) can tell "gone" from "waiting" from "refused":
+  //   'sent'    — handed to an OPEN socket
+  //   'queued'  — socket not OPEN, stashed in pendingCommandsRef for reconnect
+  //   'blocked' — stale session, nothing was sent and nothing will be
   const sendCommandRef = useRef(null)
   const sendCommand = useCallback((command, payload = {}) => {
     // Fix 3b: stale session — block ALL further commands (load_more, rename,
@@ -337,7 +372,7 @@ function SessionTab({ sessionId, tabId, hubReady, staggerMs = 0, loadOnConnect =
       setStaleClickPulse(true)
       if (staleClickPulseTimerRef.current) clearTimeout(staleClickPulseTimerRef.current)
       staleClickPulseTimerRef.current = setTimeout(() => setStaleClickPulse(false), 400)
-      return
+      return 'blocked'
     }
     const ws = wsRef.current
     if (!ws || ws.readyState !== WebSocket.OPEN) {
@@ -349,7 +384,7 @@ function SessionTab({ sessionId, tabId, hubReady, staggerMs = 0, loadOnConnect =
         reconnectTimeoutRef.current = null
       }
       connectSessionWsRef.current?.()
-      return
+      return 'queued'
     }
     console.log(`[SessionTab] Sending command: ${command}`, JSON.stringify(redactCommandForLog({ command, ...payload })))
     ws.send(JSON.stringify({ command, ...payload }))
@@ -362,8 +397,43 @@ function SessionTab({ sessionId, tabId, hubReady, staggerMs = 0, loadOnConnect =
     if (command === 'start_session' || command === 'continue_session') {
       setScrollToBottomKey(k => k + 1)
     }
+    return 'sent'
   }, [])
   sendCommandRef.current = sendCommand
+
+  // ── Pending-command replay (reconnect ordering) ───────────────────────────
+  // sendCommand queues an envelope when the socket is not OPEN. That queue is
+  // replayed ONLY on a connection whose backend bridge already has a session,
+  // i.e. after the session_loaded reply to load_session / new_session, or from
+  // the safety timer armed in ws.onopen if no such reply ever arrives. Both
+  // paths go through here; it reads refs only, so a stale closure is harmless.
+  const cancelPendingReplay = () => {
+    if (pendingReplayTimerRef.current) {
+      clearTimeout(pendingReplayTimerRef.current)
+      pendingReplayTimerRef.current = null
+    }
+  }
+
+  const flushPendingCommands = (reason) => {
+    cancelPendingReplay()
+    const ws = wsRef.current
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      // Nothing to replay on: KEEP the queue (clearing it here would lose the
+      // commands for good) — the next open re-arms the safety timer.
+      console.warn(`[SessionTab] Pending queue kept (${reason}): socket not open`)
+      return
+    }
+    const pending = pendingCommandsRef.current
+    pendingCommandsRef.current = []
+    for (const cmd of pending) {
+      console.log(`[SessionTab] Sending queued command (${reason}): ${cmd.command}`)
+      try {
+        ws.send(JSON.stringify({ command: cmd.command, ...cmd.payload }))
+      } catch (err) {
+        console.warn(`[SessionTab] queued command send failed (socket closed): ${cmd.command}`, err.message)
+      }
+    }
+  }
 
   // ── WebSocket lifecycle with auto-reconnect ────────────────────────────
   const reconnectTimeoutRef = useRef(null)
@@ -418,7 +488,7 @@ function SessionTab({ sessionId, tabId, hubReady, staggerMs = 0, loadOnConnect =
 
     ws.onclose = (e) => {
       tabConnectingRef.current = false
-      setWsConnected(false)
+      setConnectionState('down')
       // Fix 4b: reset one-shot guards so a reconnect can send load_session
       // again (the connection is fresh; the per-connection dedup restarts).
       loadSentRef.current = false
@@ -438,7 +508,7 @@ function SessionTab({ sessionId, tabId, hubReady, staggerMs = 0, loadOnConnect =
     ws.onopen = () => {
       console.log(`[SessionTab ${sessionId || 'new'}] WS onopen, isActive=${isActiveRef.current}, loadOnConnect=${loadOnConnectRef.current}, sessionId=${sessionIdRef.current}`)
       tabConnectingRef.current = false
-      setWsConnected(true)
+      setConnectionState('open')
 
       // Fix 3b: stale session — don't re-load the dead session or re-drain
       // queued commands on reconnect (raw ws.send below bypasses sendCommand).
@@ -447,16 +517,19 @@ function SessionTab({ sessionId, tabId, hubReady, staggerMs = 0, loadOnConnect =
         return
       }
 
-      // Drain any commands that were queued while disconnected
-      const pending = pendingCommandsRef.current
-      pendingCommandsRef.current = []
-      for (const cmd of pending) {
-        console.log(`[SessionTab] Sending queued command: ${cmd.command}`)
-        try {
-          wsRef.current?.send(JSON.stringify({ command: cmd.command, ...cmd.payload }))
-        } catch (err) {
-          console.warn(`[SessionTab] queued command send failed (socket closed): ${cmd.command}`, err.message)
-        }
+      // Reconnect ordering: queued commands are NOT drained here. Replaying
+      // them now would put them on a connection whose backend bridge has no
+      // session yet (load_session / new_session is only sent a tick below), and
+      // the server answers that with "No active session — your message was
+      // not sent". The queue is flushed from the session_loaded handler
+      // instead; the timer armed here is the safety net for a confirmation
+      // that never arrives (server dead, load_error, dead session id).
+      if (pendingCommandsRef.current.length > 0) {
+        cancelPendingReplay()
+        pendingReplayTimerRef.current = setTimeout(() => {
+          pendingReplayTimerRef.current = null
+          flushPendingCommands('no session confirmation')
+        }, PENDING_REPLAY_SAFETY_MS)
       }
 
       // Register sendCommand with parent (use ref to avoid stale closure)
@@ -540,6 +613,7 @@ function SessionTab({ sessionId, tabId, hubReady, staggerMs = 0, loadOnConnect =
       if (reconnectTimeoutRef.current) {
         clearTimeout(reconnectTimeoutRef.current)
       }
+      cancelPendingReplay()
       try {
         wsRef.current?.close()
       } catch {
@@ -1007,6 +1081,14 @@ function SessionTab({ sessionId, tabId, hubReady, staggerMs = 0, loadOnConnect =
             onNewSession?.(msg.session_id, msg.session_name)
           }
         }
+        // The connection now HAS a session (this reply is the only proof the
+        // backend bridge can accept a query), so anything queued while it was
+        // down can be replayed — in order, once. A fresh tab's new_session
+        // reply lands here too, so both confirmation types flush here. The
+        // error paths above (load_error, stale/replacement) break out before
+        // this line: their queue is replayed by the safety timer instead, so a
+        // dead session never swallows it silently.
+        flushPendingCommands('session_loaded')
         break
 
       case 'providers_list':
@@ -1267,6 +1349,25 @@ function SessionTab({ sessionId, tabId, hubReady, staggerMs = 0, loadOnConnect =
           { mode: 'replace' }
         )
         useStore.getState().clearSessionError(msg.session_id || currentSessionIdRef.current)
+        break
+
+      /* Query acknowledgement (additive server frames). The composer's send is
+       * confirmed or refused here and routed down to QueryBar, which decides
+       * what happens to the draft. Correlated STRICTLY by client_msg_id, never
+       * by session_id: the frame's session_id is best-effort by contract (a
+       * freshly started session reports None), while client_msg_id is the
+       * client's own and unique per send. */
+      case 'query_accepted':
+      case 'query_rejected':
+        if (!msg.client_msg_id) {
+          console.warn('[SessionTab] Query ack without client_msg_id, ignoring:', msg.type)
+          break
+        }
+        setQueryOutcome({
+          client_msg_id: msg.client_msg_id,
+          outcome: msg.type === 'query_accepted' ? 'accepted' : 'rejected',
+          reason: msg.reason ?? null,
+        })
         break
 
       default:
@@ -1539,10 +1640,14 @@ function SessionTab({ sessionId, tabId, hubReady, staggerMs = 0, loadOnConnect =
             mode={mode}
             sessionId={currentSessionId}
             sessionReady={sessionReady}
+            connectionState={connectionState}
             /* The loaded session's own workspace, else the route's: a fresh
              * session has no id yet, so this is the only way the server can
              * place a first-turn pasted image durably. */
             workspaceId={workspaceId || routeWorkspaceId}
+            /* Ack channel: query_accepted / query_rejected for the composer's
+             * sends, correlated by client_msg_id. */
+            queryOutcome={queryOutcome}
           />
         </div>
         {/* Session list is rendered by App, not per-tab */}
