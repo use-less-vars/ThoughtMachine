@@ -133,6 +133,7 @@ from thoughtmachine.workspace_capabilities import (
     git_shadow_mask_path,
 )
 from thoughtmachine.container_record import (
+    append_event,
     attach_container,
     ContainerRecordError,
     consumes_workspace_slot,
@@ -5724,6 +5725,19 @@ _SWEEP_SKIP_DETAIL_CAP = 8  # keep startup log lines bounded
 # container may be mid-rebuild by the recovery path).
 _SWEEP_PROTECTED_STATES = ("creating", "error")
 
+# Death receipt (dispatch-022 lifecycle observability).  An EXITED container's
+# ``State`` carries the only durable account of HOW it died: ``ExitCode`` (137
+# = the SIGKILL/OOM signature), ``OOMKilled`` and ``FinishedAt``.  The sweep
+# used ``FinishedAt`` for its TTL predicate and DISCARDED the other two right
+# before ``remove(force=True)``, so the cause of death vanished with the corpse.
+# The receipt is now appended to the container's RECORD -- the durable ledger --
+# BEFORE the destroy: never remove a corpse whose death has not been recorded.
+_EXIT_RECEIPT_EVENT = "container.exited"
+_EXIT_RECEIPT_ACTOR = "infra.container_manager.sweep"
+#: Skip category counted when a required receipt could not be written (the
+#: destroy is then REFUSED, so a fixed category keeps ``detail`` bounded).
+_EXIT_RECEIPT_SKIP = "exit receipt not recorded"
+
 
 def _container_lifecycle_class(container) -> str:
     """Best-effort lifecycle class of a live ``container`` object.
@@ -5821,7 +5835,14 @@ def sweep_exited_workspace_containers(registered_workspace_ids=None,
 
         {"removed": int, "skipped": int, "detail": str, "dry_run": bool,
          "removed_registered": int, "removed_orphan": int,
-         "removed_containers": [container name or id, ...]}
+         "removed_containers": [container name or id, ...],
+         "receipts": {"recorded": int, "audit_only": int, "refused": int}}
+
+    ``receipts`` counts the THREE exit-receipt outcomes per removed container:
+    ``recorded`` (appended to the record), ``audit_only`` (no record to append
+    to -- the death evidence rides the ``CONTAINER_DESTROY`` audit) and
+    ``refused`` (append failed for any other reason, so the destroy was
+    refused and the container kept for a later sweep).
     """
     result = {
         "removed": 0,
@@ -5831,6 +5852,7 @@ def sweep_exited_workspace_containers(registered_workspace_ids=None,
         "removed_registered": 0,
         "removed_orphan": 0,
         "removed_containers": [],
+        "receipts": {"recorded": 0, "audit_only": 0, "refused": 0},
     }
 
     if max_age_s_by_class is None:
@@ -5901,7 +5923,8 @@ def sweep_exited_workspace_containers(registered_workspace_ids=None,
             continue
 
         try:
-            finished_at = ((container.attrs or {}).get("State") or {}).get("FinishedAt") or ""
+            state = (container.attrs or {}).get("State") or {}
+            finished_at = state.get("FinishedAt") or ""
             ts = datetime.fromisoformat(finished_at.replace("Z", "+00:00")).timestamp()
         except Exception:
             _note_skip("FinishedAt unparseable")
@@ -5942,8 +5965,63 @@ def sweep_exited_workspace_containers(registered_workspace_ids=None,
         if not decision.destroys:
             _note_skip(f"lifecycle {decision.action}")
             continue
+        # Death receipt FIRST (``_EXIT_RECEIPT_EVENT``): read from the SAME
+        # ``State`` snapshot the TTL predicate used -- no extra daemon call --
+        # and written to the record BEFORE the destroy.  The outcome is
+        # THREE-valued, because "the record is gone" and "the record could not
+        # be written" are different facts:
+        #   * append succeeded      -> ``recorded``, destroy proceeds;
+        #   * ``RecordNotFound``    -> ``audit_only``: the record was already
+        #     GC'd, so there is nothing to attach the receipt to.  The death
+        #     evidence (exit_code / oom_killed / finished_at) rides the
+        #     ``CONTAINER_DESTROY`` audit instead and the corpse is STILL
+        #     reaped -- refusing here would pin every exited container whose
+        #     record was swept first, forever;
+        #   * any other failure     -> ``refused``: the container stays for a
+        #     later sweep instead of vanishing with its evidence.
+        record_id = (labels or {}).get(RECORD_LABEL_KEY)
+        exit_code = state.get("ExitCode")
+        if not isinstance(exit_code, int):
+            exit_code = None
+        oom_killed = state.get("OOMKilled")
+        if not isinstance(oom_killed, bool):
+            oom_killed = None
+        receipts = result["receipts"]
+        if record_id:
+            try:
+                append_event(
+                    wid, str(record_id), _EXIT_RECEIPT_EVENT,
+                    _EXIT_RECEIPT_ACTOR,
+                    exit_code=exit_code,
+                    oom_killed=oom_killed,
+                    finished_at=finished_at,
+                )
+            except RecordNotFound:
+                # No record to carry the receipt: record the death on the
+                # destroy audit only (never refuse on a stale label).
+                receipts["audit_only"] += 1
+                log("WARNING", "docker.container_manager",
+                    f"Exited container {name!r} has no record "
+                    f"{record_id!r} to record its exit receipt on; "
+                    f"recording the death on the destroy audit only and "
+                    f"removing the container")
+            except Exception as exc:
+                receipts["refused"] += 1
+                log("WARNING", "docker.container_manager",
+                    f"Refusing to remove exited container {name!r}: its exit "
+                    f"receipt could not be recorded on record "
+                    f"{record_id!r}: {type(exc).__name__}: {exc}")
+                _note_skip(_EXIT_RECEIPT_SKIP)
+                continue
+            else:
+                receipts["recorded"] += 1
+        else:
+            # Record-less container (legacy / unregistered): nothing to append
+            # to, so the destroy audit is the only receipt that can exist.
+            receipts["audit_only"] += 1
         emit_destroy_audit(_audit, "container_manager.ttl_sweep", container,
-                           reason=ttl_reason)
+                           reason=ttl_reason, exit_code=exit_code,
+                           oom_killed=oom_killed, finished_at=finished_at)
         try:
             container.remove(force=True)
         except Exception as exc:
@@ -5956,11 +6034,16 @@ def sweep_exited_workspace_containers(registered_workspace_ids=None,
             result["removed_orphan"] += 1
         result["removed_containers"].append(name)
 
+    detail_parts = []
     if skip_counts:
         parts = ", ".join(f"{cat}: {cnt}" for cat, cnt in sorted(skip_counts.items()))
         if len(parts) > _SWEEP_SKIP_DETAIL_CAP * 40:
             parts = parts[:_SWEEP_SKIP_DETAIL_CAP * 40] + "…"
-        result["detail"] = f"skipped ({parts})"
+        detail_parts.append(f"skipped ({parts})")
+    detail_parts.append(
+        "receipts (recorded: {recorded}, audit_only: {audit_only}, "
+        "refused: {refused})".format(**result["receipts"]))
+    result["detail"] = "; ".join(detail_parts)
 
     _audit("CONTAINER_SWEEP",
            f"removed={result['removed']} skipped={result['skipped']} "
