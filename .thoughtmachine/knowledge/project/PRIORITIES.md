@@ -852,3 +852,9 @@ below was read at `c89cb56b`; anything not read there is marked **UNVERIFIED**.
   - **The inconsistency.** Adoption paths already verify the `thoughtmachine.workspace_id` label (C116), and `thoughtmachine.container_type` exists (`agent/config/defaults.py:147-149`). So the product trusts a label for one ownership decision and a string for another.
   - **Severity today.** Visibility only — nothing kills, adopts or re-workspaces off the name match, and the failure direction is hiding, not exposure.
   - **Done means:** the ownership decision for ephemeral rows consults the label, states what it does when the label and the name disagree, and a test covers the disagreeing case.
+
+- **C130: `container.unattributed_death` reaches the ledger and the log and is rendered nowhere — the alarm is durable but invisible.** **Open.**
+  - **Label.** `infra/container_manager.py:5879` `_alarm_unattributed_death` emits ONE WARNING plus ONE `container.unattributed_death` control-ledger row (event name `:5874`) for every exited container whose death no record can carry (`:6011` no record label, `:6029` `RecordNotFound`). `control_event` has **zero** consumers in `web_ui/frontend/src` (measured: 0 matches), so no UI surface ever reads that row.
+  - **The gap.** The write side is complete and tested; the read side does not exist. The operator learns of an unattributed death only by grepping the log, which is exactly the surface the ledger row was added to outlive.
+  - **Severity.** Durable but invisible — the record survives restarts and is never shown. Visibility only: nothing kills, adopts or re-workspaces off it.
+  - **Done means:** a real consumer of `control_event` frames (the first consumer of the #531 frame contract) renders a "Warning: Unattributed Container Death" banner from those frames, a test asserts the banner appears on the frame, and the banner carries a dismiss control that does not silence the ledger row.

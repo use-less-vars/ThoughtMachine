@@ -185,3 +185,89 @@ RED evidence was produced for every change by neutering the new behaviour,
 observing the failure, restoring from a workspace backup and verifying byte
 identity by sha256. Full suite: **not run** — 56 container test files (987 passed, 1 skipped) and a
 63-file lifecycle band (1146 passed) were. That is declared, not verified.
+
+## SLICE D, implemented
+
+This section replaces item 4 of *Specified, measured, NOT implemented* ("recordless
+corpses now *counted* but not prevented"). Slice D is not proposed any more: it is on
+the branch. Every offset below was re-measured against the **current working tree**
+(`fix/dispatch022-lifecycle-observability`), not carried over from planning notes; the
+counts in "Verifying this branch" above are superseded by the ones at the end of this
+section.
+
+**The constant.** `CONTAINER_DEEP_PROBE_TTL_SECONDS = 30`, `agent/config/defaults.py:272`
+with its comment block at `:266-271`, imported once at `infra/container_manager.py:196`
+– READ. It sits last in the container timing group, after `STOP_TIMEOUT = 10` (`:265`).
+There is **no** receipt-specific constant in `defaults.py` (MEASURED: every module-level
+assignment in that file); the receipt vocabulary is deliberately module-private to the
+sweep – `_EXIT_RECEIPT_EVENT = "container.exited"` (`infra/container_manager.py:5862`),
+`_EXIT_RECEIPT_ACTOR` (`:5863`), `_EXIT_RECEIPT_SKIP = "exit receipt not recorded"`
+(`:5866`), `_SWEEP_SKIP_DETAIL_CAP = 8` (`:5848`), and the alarm's own triple
+`_UNATTRIBUTED_DEATH_EVENT` / `_ACTOR` / `_ROOT` (`:5874`, `:5875`, `:5876`).
+
+**The shared exit receipt and its two alarm routes.** `_record_exit_receipt`
+(`:5975`) is the ONE writer, and it carries the same three-valued outcome table shown
+under "What shipped on this branch". The two routes into `audit_only` are now
+indistinguishable in evidence, not just in count: no record label at all
+(`:6006-6016`, alarm at `:6011`) and `RecordNotFound` on the append (`:6025-6034`, alarm
+at `:6029`). Both call `_alarm_unattributed_death` (`:5879`), which emits ONE WARNING
+(`:5888-5891`) and ONE `control_ledger.record` row (`:5895-5911`); a failing ledger
+write adds a SECOND WARNING rather than swallowing the death (`:5913-5916`).
+
+**The startup sweep and its audit tail.** `sweep_exited_container_receipts` (`:6272`)
+is READ-ONLY with respect to containers – nothing is removed, stopped or exec'd – and it
+runs BEFORE the destructive sweeps so a corpse about to be reaped has its cause of
+death written first. Its terminal side-effect is the audit line
+`_audit("CONTAINER_EXIT_RECEIPT_SWEEP", ...)` at `:6368-6370`, the last statements
+before `return result` (`:6371`). The destructive sibling
+`sweep_exited_workspace_containers` (`:6047`) shares the same helper at `:6234`, so the
+two can never disagree about what a death looks like.
+
+**The server wrapper and its `lifespan` call site.** `_sweep_exited_container_receipts`
+(`web_ui/backend/server.py:729`) logs the result, raises the aggregate ALARM when
+`receipts["audit_only"] > 0` (`:750-757`), and swallows its own failures (`:758-760`). It
+is called once, from `lifespan`, at `server.py:1530`, inside a deliberate outer
+`try/except` (`:1529-1536`) whose comment (`:1524-1528`) states it is defence-in-depth
+that fires only if the lazy import or the call itself explodes. The destructive
+`_sweep_exited_workspace_containers()` follows immediately at `:1541`.
+
+**Test counts, MEASURED here with `python3 -m pytest -q -p no:warnings`, per file:**
+
+| target | tail line |
+|---|---|
+| `tests/test_container_sweep.py` | `24 passed in 3.61s` |
+| `tests/test_container_status_shallow.py` | `15 passed in 2.98s` |
+| `tests/test_wave10a_status_no_exec.py` | `4 passed in 3.23s` |
+| `tests/test_bridge_stop_semantics.py` | `12 passed in 2.63s` |
+| `tests/test_container_*.py` (glob) | `994 passed, 1 skipped in 36.01s` |
+
+### Findings for the engineer
+
+1. **`_audit` looked unbound in the new module-level sweep.** It is a PARAMETER named
+   `_audit` in `sweep_exited_workspace_containers` (`infra/container_manager.py:6047`)
+   and a module-level lambda at `:105`. `sweep_exited_container_receipts` takes no such
+   parameter, so the call at `:6368` resolves to the lambda – it resolved correctly.
+   **But nothing tested the tail.** No test asserted that `CONTAINER_EXIT_RECEIPT_SWEEP`
+   reached the audit log, and a `NameError` there would have been swallowed by the
+   wrapper's blanket handler (`server.py:758-760`) and surfaced only as
+   `Startup exit-receipt sweep skipped: ...` – an ordinary-looking WARNING for a lost
+   audit record. Absence of a failure is not evidence that the last line executes:
+   assert the terminal side-effect by name, not by the absence of an exception.
+2. **`audit_only` had two contracts under one counter.** The no-record-label route
+   alarmed per corpse; the `RecordNotFound` route only bumped the counter. Same counter,
+   different evidence – an operator reading `audit_only: 3` could not tell which deaths
+   carried a name, a docker id, an exit code and a reason, and which carried nothing.
+   Both routes now alarm, with the same payload fields.
+3. **`caplog` against this repo's `log()` is vacuous and green.** `log()` writes to a
+   Rich stderr console and never reaches stdlib `logging`, so a `caplog` assertion on
+   any WARNING above passes because it observes nothing, not because nothing was said.
+   Patch the module's `log` and assert on the calls. This is the second instance of the
+   counter-not-raise law from "The test that was green on the wrong tree": **a green
+   that cannot fail is not a pass.**
+
+One channel note, not a new finding: `_emit_oom_event` (`:1116-1140`) early-returns when
+it cannot resolve a record id (`:1136-1137`), so it structurally CANNOT carry an
+unattributed death – the recordless corpse is exactly the case that channel is
+blind to. That is why the alarm is a ledger row plus a WARNING, and it is the same
+mechanism "The retraction" already establishes; it is referenced here only as the
+reason for the channel choice, not re-argued.
