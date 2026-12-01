@@ -12,7 +12,7 @@ Docker daemon).
 """
 
 import json
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import infra.container_manager as cm_mod
 from infra.container_manager import ContainerManager, _ComputedContainerConfig
@@ -126,7 +126,7 @@ def test_describe_container_surfaces_unavailable_reason(monkeypatch):
 
 def test_status_tool_missing_container_has_null_unavailable_reason():
     manager = _make_manager(_FakeContainer())
-    manager.status = lambda cid: {"status": "missing", "container_id": "p1"}
+    manager.status = lambda cid, deep=False: {"status": "missing", "container_id": "p1"}
     tool = ContainerStatusTool(container_id="p1")
     with patch.object(ContainerStatusTool, "_make_manager", return_value=manager):
         result = json.loads(tool.execute())
@@ -134,3 +134,21 @@ def test_status_tool_missing_container_has_null_unavailable_reason():
     assert result["success"] is True
     assert result["status"] == "missing"
     assert result["unavailable_reason"] is None
+
+
+def test_status_tool_asks_for_a_deep_probe():
+    """The tool's documented contract is DEEP: it must ask for it exactly once.
+
+    A stub (or an implementation) that tolerates ``deep=False`` would let the
+    ``installed_packages`` / ``disk_usage`` / ``recent_commands`` contract rot
+    with the suite green.  ``assert_called_once_with`` pins both the arity and
+    the VALUE of the kwarg.
+    """
+    manager = _make_manager(_FakeContainer())
+    status = Mock(return_value={"status": "missing", "container_id": "p1"})
+    manager.status = status
+    tool = ContainerStatusTool(container_id="p1")
+    with patch.object(ContainerStatusTool, "_make_manager", return_value=manager):
+        tool.execute()
+
+    status.assert_called_once_with("p1", deep=True)

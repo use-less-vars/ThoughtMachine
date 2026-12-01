@@ -393,8 +393,8 @@ def _real_manager(monkeypatch, vault):
     manager.list_containers = lambda: [{"name": NAME,
                                         "container_id": DOCKER_ID,
                                         "status": "running"}]
-    manager.status = lambda container_id: {"status": "running",
-                                           "id": container_id}
+    manager.status = lambda container_id, deep=False: {"status": "running",
+                                                       "id": container_id}
     manager.remove = lambda container_id, keep_record=False, **kw: {
         "status": "removed", "container_id": container_id}
 
