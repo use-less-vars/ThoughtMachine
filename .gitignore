@@ -141,6 +141,9 @@ config_snapshot.json
 
 # Local working docs — not part of the repo
 docs/*
+!docs/SECURITY_BOUNDARY.md
+!docs/GUARANTEES.md
+!docs/DESIGN_AUTHORITY_RECONCILER.md
 # Resource evidence base for docs/DESIGN_RESOURCES.md: `docs/*` excludes the
 # `docs/evidence/` DIRECTORY itself, so git cannot descend into it without this.
 !docs/evidence/
