@@ -544,3 +544,8 @@ web_ui/frontend/.dist-build-stamp
 .scratch/
 .thoughtmachine/pr/
 !docs/GEN72_SESSION_REPORT.md
+
+# Turn/tool state-machine design doc (branch docs/design-state-machine): public
+# tier, ships with the repo -- `docs/*` above is a catch-all, so the negation is
+# required or the file is never versioned and vanishes on the next clone.
+!docs/DESIGN_STATE_MACHINE.md
