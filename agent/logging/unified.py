@@ -25,6 +25,9 @@ Console output filtering logic:
     If TM_LOG_TAGS is set:
         Show only logs where tag matches (supports wildcard '*' for all tags)
         Level must be >= TM_LOG_LEVEL
+    Exception: control-plane diagnostic tags (see CONTROL_PLANE_TAG_PREFIXES)
+        always reach the console at their own level -- a control decision is
+        never allowed to degrade into silence.
 
 All logs are always written to JSONL file (AgentLogger) regardless of console filtering.
 """
@@ -231,11 +234,30 @@ def _is_component_debug_enabled(tag: str) -> bool:
         
     return False
 
+# Control-plane diagnostic tags that ALWAYS reach the console, at their own
+# level, regardless of CURRENT_LOG_LEVEL or the TM_LOG_TAGS filter.  A control
+# decision that cannot be observed is a control that cannot do its job, and it
+# must report that loudly rather than degrade into silence.  Matched as tag
+# prefixes, so [CONTROL_PLANE_STATE] / [CONTROL_PLANE_PAUSE] /
+# [CONTROL_PLANE_GATE] / [CONTROL_PLANE_RESTART] / [CONTROL_PLANE_CONTROLLER]
+# are all covered (call sites pass the bracketed marker as the tag).
+CONTROL_PLANE_TAG_PREFIXES = frozenset({"[CONTROL_PLANE", "CONTROL_PLANE"})
+
+
+def _is_control_plane_tag(tag: str) -> bool:
+    """True when `tag` carries a control-plane diagnostic marker."""
+    if not tag:
+        return False
+    return any(tag.startswith(prefix) for prefix in CONTROL_PLANE_TAG_PREFIXES)
+
+
 def _should_log_to_console(level: LogLevel, tag: str) -> bool:
     """
     Determine if a log should be printed to console.
     
     Logic:
+    0. Control-plane diagnostic tags: always show (see
+        CONTROL_PLANE_TAG_PREFIXES) -- bypasses everything below.
     1. If TM_LOG_TAGS is empty (default):
         - Show WARNING, ERROR, CRITICAL regardless of tag
         - Don't show DEBUG, INFO (unless TM_LOG_LEVEL is DEBUG/INFO? Actually default shows WARNING+)
@@ -243,6 +265,10 @@ def _should_log_to_console(level: LogLevel, tag: str) -> bool:
         - Show only logs where tag matches one of the patterns
         - Level must be >= TM_LOG_LEVEL
     """
+    # Control-plane diagnostic override: never silent, at its own level.
+    if _is_control_plane_tag(tag):
+        return True
+
     # Component-specific debug override
     if _is_component_debug_enabled(tag):
         return True
