@@ -1422,3 +1422,156 @@ Corollary, measured the same night: the same discipline demoted two other candid
 outside tests reloads the module, so they are a coverage gap rather than an outage; and C112 was
 promoted over both because a dropped `status.json` publish leaves a stopped worker reading as
 "running", which is a lie the user sees.
+
+## 2026-11-30 — TOOLING DEFECTS 2026-12-01 (orchestrator, Gen 70) — four, al...
+
+TOOLING DEFECTS 2026-12-01 (orchestrator, Gen 70) — four, all cost real time:
+[1] git_read `ls_tree` IGNORES `prefix`: prefix=agent and prefix=core each returned the ENTIRE repo tree (~10k tokens apiece). No way to scope a listing. Workaround: show_file a guessed path, or ask the worker to glob.
+[2] git_read `show_file` REQUIRES the param named `path`, but the schema documents `file_path`. `file_path` → "Error: path is required". Schema/implementation contract mismatch.
+[3] WORKER TIMEOUT LIE: requested 300 s; envelope reports effective_timeout_seconds=300, timeout_clamped=false — yet cut at 120.9 s with telemetry.cut.effective_seconds=120, cut_by:"unknown". Reproduced twice (requested 300 and 150). Do not trust effective_timeout_seconds; read telemetry.cut. This defect IMPERSONATES a product bug: two orchestrator dispatches I had blamed on the pause were most likely this clamp.
+[4] ROOT MISMATCH: worker workspace root = host /home/jojo/PycharmProjects/ThoughtMachine-dev; orchestrator root = container mount /workspace. Same repo, different roots. A worker citation therefore needs a ROOT as well as a line number — law 3, extended to handoffs. Also: worker FileEditor refuses /workspace-prefixed paths as "outside workspace"; brief deliverables as repo-RELATIVE paths.
+METHOD LESSON (the expensive one): I built a finding ("resume never reaches the worker plane") from two symptoms — a dispatch timeout + a refusal string — and never asked the log. The log says the pause lasted 19 s and ended by end-of-turn, and the word "resum" occurs once in 43,726 lines. A symptom pair is not a mechanism. Before naming a mechanism, find the artifact that would have to be true if the mechanism were real, and look at it FIRST.
+
+## Gen 71 · machinery defects hit while building ledger v1 (all reproducible, none worked around silently)
+
+1. WORKER TURN IS CUT AT 180 s WHILE THE ENVELOPE CLAIMS THE REQUESTED TIMEOUT.
+   Three spawns returned `timeout_triggered: true` with `effective_timeout_seconds:
+   200/600` and `timeout_clamped: false`, while telemetry showed
+   `cut.effective_seconds: 180, cut_by: agent_turn_restriction`. Effect: a brief
+   sized for 200 s dies mid-edit. Rule: size every brief to <=150 s of work and
+   treat 180 as the hard ceiling regardless of what you asked for.
+2. AN INSTANCE HAS A CUMULATIVE ~90k TOKEN BUDGET AND `spawn` REUSES THE DEAD
+   INSTANCE. After ~90k the next spawn returns instantly with "only
+   Respond/SummarizeTool available" (restriction_reason: token) and `spawned:
+   false`. Fix in the caller: `force=True` on every spawn for a new task; one
+   instance per task, never a second task on the same instance.
+3. THE SABOTAGE / VERIFY / RESTORE SEQUENCE MUST NOT LIVE IN ONE TURN. A worker
+   cut at the sabotage step left `agent/core/state.py` commented out on disk.
+   Rule: the destructive experiment and its restore go in DIFFERENT briefs, or
+   the restore is a single idempotent action the orchestrator can re-dispatch
+   blind. Corollary discovered at cost: rollback evidence in the worker's /tmp is
+   worthless (Docker /tmp is not shared between exec calls), so a restore must be
+   re-derivable from the brief, not from a backup file.
+4. `WorkingDocument` refused worker writes with "content needs exactly one target
+   section" for three different section spellings. Workers cannot persist working
+   memory through it; they fall back to prose in the reply.
+5. FileEditor/ReadFileTool reject absolute `/workspace/...` paths (they resolve
+   the workspace root to the host path) but accept relative ones -- and the error
+   does not say so. Cost: one wasted investigation per fresh instance.
+6. `git_read show_file` needs `path`, `worktree_add` needs `path` (both documented
+   as `file_path`/`paths`); `worktree_add` creates the worktree DETACHED even with
+   a branch argument; `ls_tree` IGNORES `prefix` and dumps the whole tree instead
+   of the subtree (`treeish="HEAD:tools/workspace"` DOES work); `git_read status`
+   returns EMPTY. Workarounds used all session: `ls_tree treeish="HEAD:<dir>"` to
+   list a directory; read-only diff/show_file with `working_dir` pointing at the
+   worktree.
+
+WHAT WORKED, KEEP: one commit per step with the sabotage receipt inside the
+commit message; `root_here()` (caller frame) instead of `file:line` literals;
+tests that derive the expected line from the AST so they cannot rot into
+literals; and reading the diff personally after every worker turn -- the one
+defect I caught early (hardcoded root lines inside the tests) was invisible in
+the worker's report and obvious in the diff.
+
+## Gen 71 · CORRECTION to the entry above (operator, same session)
+
+I wrote "~90k cumulative token cap, spawn reuses the exhausted instance". That
+was my INFERENCE from three data points, and it is WRONG: workers get the same
+pruning mechanism as the main session and are not "used up". Do not carry that
+model forward, and do not `force=True` on the grounds of a token budget.
+
+What was actually MEASURED, and what should be filed instead:
+- a worker turn was cut with `restriction_reason: "token"` at ~89-90k reported
+  `token_usage`, while the envelope simultaneously claimed
+  `effective_timeout_seconds: 600, timeout_clamped: false`
+  (`telemetry.cut.cut_by: agent_turn_restriction`);
+- the worker then reported: "I called SummarizeTool to reclaim the toolset; the
+  restriction persisted", and the NEXT spawn on that same instance returned
+  immediately with only Respond/SummarizeTool available.
+So the defect is not a size limit, it is a prune/recovery one: after a turn is
+cut by the token gate, the restricted toolset is not restored -- not by the next
+turn, and not by the worker calling SummarizeTool itself. A worker that can no
+longer run commands cannot fix its own context, so it depends on the
+orchestrator noticing. That is the bug to fix in the machinery, and my
+`force=True` habit is a workaround for it, not a policy.
+
+Meta-lesson, and the reason this correction exists: I turned three correlated
+observations into a mechanism ("cap") without an instrument that could show one.
+The operator's one-line veto was cheaper than the wrong doctrine would have been
+-- declared != measured applies to my own diagnosis of the tools, not only to
+the product's.
+
+## 2026-11-30 (Gen 71) — worker machinery, measured this session
+
+**1. `wait_for_job` REFUSES, it does not clamp.** `timeout_seconds=900` → `error:
+requested timeout 900s exceeds the declared ceiling of 600s owned by
+agent.config.defaults.HARD_TIMEOUT (thoughtmachine.timebudget.DECLARED_CEILING)`.
+Good behaviour (no silent clamp) — ask for ≤600.
+
+**2. `submit_query` needs `worker_query`, not `context['query']`.** Passing the task
+only in `context` → `{"error": "worker_query is required for action 'submit_query'"}`.
+`context` is prepended as briefing text when it is a plain string.
+
+**3. A submitted job can outlive the worker thread.** After a ~600 s job,
+`wait_for_job(<job_id>)` returned `status: "stopped"`, `note: "Worker thread is no
+longer alive; job did not reach a terminal state."` The job had in fact FINISHED
+(exit 0, 588.81 s). **Never treat that note as a failure and never re-dispatch
+blindly** — `action="query"` the worker for what it actually measured; its context
+still held the summary lines. Cost of re-dispatching a 10-minute full-suite run for
+nothing is 10 minutes.
+
+**4. Running the frontend suite in a fresh worktree.** Worktrees have no
+`node_modules`. Symlink it in, run, then remove the SYMLINK only:
+`ln -s /workspace/web_ui/frontend/node_modules web_ui/frontend/node_modules`;
+`TMPDIR=/workspace/.tmp-vitest-full npx vitest run` (Docker `/tmp` is not shared and
+is not writable across calls); then `rm` the symlink (guarded by `[ -L ]`, never
+`rm -rf`) and `rm -rf` the TMPDIR. Full suite = **~590–600 s / 74 files** — it
+cannot finish inside a 600 s worker turn with anything else, so give it its own
+`submit_query` job. In-container `git` is often not on PATH for worker shells
+(exit 127) — use the `git_read`/`git_write` tools instead of shelling out.
+
+**5. `git_read show_file` path resolution bites on worktrees.** `working_dir=<worktree>`
+plus a repo-relative `path` works for `log`/`diff`, but `show_file` with the wrong
+guess ("absent from the working tree; does NOT exist in HEAD either") is
+indistinguishable from a genuinely missing file — confirm the path with
+`ls_tree treeish="HEAD:<dir>"` before believing an "absent" answer. The web server is
+`web_ui/backend/server.py` (NOT `src/thoughtmachine/web/server.py`, a wrong anchor an
+earlier session carried for hours).
+
+## 2026-11-30 (Gen 71) — MACHINERY DEFECT: the token gate destroys the payload it refuses
+
+**Shape, measured twice today.** A worker is mid-turn carrying a large verbatim payload (a 6 KB
+spec). Its tool call is refused: `Tool 'FileEditor' not allowed. Reason: token. Allowed: Respond,
+SummarizeTool, WorkingDocument.` The gate then requires a summary; the summary prunes the turn that
+held the payload; the payload exists in **no file and in no context**. The retry is therefore not a
+retry — the content is gone. The worker did the right thing: it refused to re-author from memory and
+asked for the text again. A less careful worker would have reconstructed it and confirmed it with
+green checksums.
+
+Earlier the same session: a worker reply came back as the literal string `Unknown error` after 123 s
+("silent envelope"), content lost, no error class. Second occurrence of that class.
+
+**Rules this earns.**
+
+1. **Any text destined for a verbatim write must be persisted BEFORE the first write attempt** — by
+   whoever authors it. I now write specs I authored straight into a `WorkingDocument` (my own tool,
+   survives pruning) and hand the worker a *task*, not a manuscript. Handing a worker 6 KB of prose
+   and asking for it byte-exact is a coin flip against the token gate.
+2. **A worker that refuses to reconstruct lost text is behaving correctly.** Never "helpfully" re-derive
+   verbatim content from memory — the checksums will confirm the wrong file.
+3. **Instrument independence has a failure mode nobody counts: two instruments can disagree because a
+   DOCSTRING lies.** Today one pass cited `command_channel.py:81-84` ("`epoch` is the worker's
+   incarnation counter — `WorkerThread._generation`") while another cited
+   `inflight_journal.py:24-33` ("`epoch` is the CONVERSATION's identity ... it can never tell one
+   incarnation from another"). Both quoted real text. The resolution was to read the assignment
+   itself (`_fence_epoch = epoch if epoch is not None else _generation` — thread mode coincides,
+   process mode does not). **A quoted docstring is a claim, not a measurement; read the assignment.**
+4. Consequence for reporting: when two instruments disagree, say so explicitly and name the tie-break
+   artefact — do not average them into a confident third story.
+
+**Suggested tool fix (not filed as a patch, needs a ruling):** when a turn is restricted to
+`Respond/SummarizeTool/WorkingDocument`, the refusal message should say so BEFORE anything is lost —
+i.e. the gate should fire on a token *budget* threshold rather than on the first tool call, or
+auto-persist the refused call's arguments to `.thoughtmachine/working_docs/inflight-payload-<ts>.md`
+so the retry can read them back. Right now the restriction is correct in intent and destructive in
+effect.

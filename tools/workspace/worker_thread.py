@@ -3955,9 +3955,21 @@ class WorkerThread(threading.Thread):
         (nothing to remove is success) and fenced: a record belonging to
         another incarnation is left alone -- that is the successor's evidence,
         not ours to erase.  Never raises.
+
+        The incarnation number handed over is ``self._generation`` -- the same
+        number ``_journal_write`` stamps into ``record.generation`` (C63-4),
+        re-allocated per spawn -- because that, not the fence epoch, is what
+        separates this incarnation from a dead predecessor of the SAME
+        conversation (C120).  ``getattr`` degrades to ``None`` for a
+        duck-typed/mocked worker exactly as the write path does; the gate then
+        refuses rather than guessing, which is the fail-closed direction.
         """
         try:
-            reason = clear_inflight(self._worker_dir, self._fence())
+            reason = clear_inflight(
+                self._worker_dir,
+                self._fence(),
+                generation=getattr(self, "_generation", None),
+            )
         except Exception as exc:
             log("WARNING", "tools.worker",
                 f"[journal] clear failed for worker '{self.worker_name}': {exc}")

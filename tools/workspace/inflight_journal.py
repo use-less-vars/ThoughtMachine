@@ -176,6 +176,17 @@ _REFUSAL_OTHER_INCARNATION_REASON = (
     "refused: record belongs to another incarnation (generation %r != %r)"
 )
 
+#: Reason :func:`clear_inflight` reports when the record on disk belongs to a
+#: DIFFERENT incarnation (C120). Distinct from the write refusal above on
+#: purpose: the log then says WHICH OPERATION declined -- a write that keeps a
+#: dead predecessor's record, or a clear that refuses to delete it -- and the
+#: status is carried because the gate never fires for a ``cancelled`` husk
+#: (anyone may clear that one: it is terminal and never resurrected).
+_REFUSAL_CLEAR_OTHER_INCARNATION_REASON = (
+    "refused: cannot clear a record belonging to another incarnation "
+    "(generation %r != %r, status=%r)"
+)
+
 #: Reasons :func:`adopt_inflight` reports. Stable, greppable strings: the caller
 #: logs them and moves on, and dropping a job because of one is a bug.
 _ADOPT_NOTHING_REASON = "refused: nothing to adopt (no inflight record)"
@@ -910,8 +921,13 @@ def read_inflight_unfenced(
     return record, axes, None
 
 
-def clear_inflight(worker_dir: Path, fence: CommandFence) -> Optional[str]:
-    """Delete the journal record iff it is fenced to *fence*.
+def clear_inflight(
+    worker_dir: Path,
+    fence: CommandFence,
+    *,
+    generation: int,
+) -> Optional[str]:
+    """Delete the journal record iff *fence* AND *generation* own it.
 
     Returns ``None`` when the record was removed OR when there was nothing to
     remove (idempotent), otherwise a short reason. Never raises.
@@ -920,8 +936,31 @@ def clear_inflight(worker_dir: Path, fence: CommandFence) -> Optional[str]:
     incarnation must not be able to clear a live record -- and a corrupt one is
     left intact too: with no fence to compare there is nothing to authorise the
     delete, and the file is the evidence. That is the same "report, do not
-    delete" rule the read path follows, and it is why the fence removes the
-    need for a high-water map here.
+    delete" rule the read path follows.
+
+    *generation* is the CALLER's OWN incarnation number -- the number this
+    worker stamps into ``InflightRecord.generation`` when it writes a record
+    (``WorkerThread._generation``). It is REQUIRED and defaulted to nothing on
+    purpose: the fence alone cannot decide ownership, because ``epoch`` is the
+    CONVERSATION's number and is inherited VERBATIM by every incarnation of it
+    (module docstring; :func:`record_incarnation`). In PROCESS mode a
+    successor's fence therefore MATCHES its dead predecessor's record, and a
+    clear that authorised on the fence alone would unlink the only on-disk
+    evidence of a turn that can still be replayed. A default would let a caller
+    silently skip the check, and a control that cannot do its job must refuse.
+
+    WHO MAY BE CLEARED. A record that is WORK IN PROGRESS -- ``inflight``,
+    ``recoverable``, ``adopted``, or a status this module does not know -- is
+    cleared only by the incarnation that wrote it: when the author incarnation
+    can be established and differs from *generation*, the clear is REFUSED in
+    the same shape as the write refusal (both numbers and the status are
+    named) and the file stays BYTE-IDENTICAL. A ``cancelled`` husk is cleared
+    by whoever is here now: it is terminal, never resurrected, and removing it
+    destroys no evidence. A record that names no incarnation at all -- a LEGACY
+    payload with no ``generation`` field and no int ``epoch`` axis, so
+    :func:`record_incarnation` returns ``None`` -- falls back to the fence
+    rule, which is the pre-split behaviour and the only honest reading of a
+    record that claims no owner.
     """
     target = journal_path(worker_dir)
     data, read_reason = _read_payload(target)
@@ -943,6 +982,45 @@ def clear_inflight(worker_dir: Path, fence: CommandFence) -> Optional[str]:
             % (fence.worker_name, fence.instance_id, fence.epoch, reason)
         )
         return reason
+
+    # -- the INCARNATION gate (C120) --------------------------------------
+    # Checked AFTER the fence, so a record addressed elsewhere keeps reporting
+    # the fence vocabulary it always did; this gate fires exactly where the
+    # fence is silent -- two incarnations of the SAME conversation.
+    status = data.get("status")
+    if status != STATUS_CANCELLED:
+        stored = InflightRecord.from_payload(data)
+        if stored is not None:
+            author = record_incarnation(stored, _raw_fence_axes(data))
+        else:
+            # Unusable record (unknown/invalid status, bad field): its own
+            # recorded ``generation`` still names an author when it is there,
+            # otherwise the legacy epoch rule does -- an unreadable record is
+            # the strongest case for NOT deleting evidence we cannot read.
+            raw_generation = data.get("generation")
+            author = (
+                raw_generation
+                if type(raw_generation) is int
+                else record_incarnation(None, _raw_fence_axes(data))
+            )
+        if author is not None and author != generation:
+            _warn(
+                "Refused to clear an inflight journal record belonging to "
+                "another incarnation (worker '%s', instance_id=%s, "
+                "generation %r != %r, status=%r)"
+                % (
+                    fence.worker_name,
+                    fence.instance_id,
+                    author,
+                    generation,
+                    status,
+                )
+            )
+            return _REFUSAL_CLEAR_OTHER_INCARNATION_REASON % (
+                author,
+                generation,
+                status,
+            )
 
     try:
         target.unlink(missing_ok=True)

@@ -78,10 +78,29 @@ _MAX_SLUG_LEN = 64
 class CommandFence:
     """Identity of the worker incarnation a command is addressed to.
 
-    ``epoch`` is the worker's incarnation counter -- ``WorkerThread._generation``,
-    which is re-allocated on every spawn and persisted alongside
-    ``status.json``. It is NOT a second counter: a fence epoch that could
-    drift from the worker's real generation would reject valid commands.
+    ``epoch`` is NOT unconditionally the worker's incarnation counter -- and
+    believing it was is how two audits of this seam disagreed (C120). It
+    depends on the substrate the worker runs on:
+
+    * THREAD mode hands no epoch, so ``WorkerThread.__init__`` sets
+      ``_fence_epoch = _generation``: here, and ONLY here, ``epoch`` does
+      track ``WorkerThread._generation`` and is re-allocated on every spawn
+      and persisted alongside ``status.json``.
+    * PROCESS mode hands the CONVERSATION's epoch. That number is FIXED for
+      the life of the conversation and is inherited VERBATIM by every
+      incarnation of it, so in this mode ``epoch`` cannot tell one incarnation
+      from another at all: a dead predecessor's command or journal record and
+      its successor's carry the SAME ``epoch``.
+
+    The incarnation's own identity is therefore a different number: the
+    journal record's payload-level ``generation``
+    (``tools.workspace.inflight_journal.record_incarnation``), which advances
+    on every spawn. Anything that must separate two incarnations of one
+    conversation -- ownership of an in-flight turn, above all -- gates on
+    ``generation`` and treats this fence as AUTHORIZATION and FRAMING only.
+    Within one incarnation the four axes below are still the whole claim; a
+    fence epoch that drifted from its own worker's real generation would
+    reject valid commands.
 
     Frozen so a fence can be shared with the thread that owns it without
     the payload it was written from silently changing underneath.
