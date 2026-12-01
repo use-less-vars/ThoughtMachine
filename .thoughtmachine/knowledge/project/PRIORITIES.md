@@ -530,6 +530,12 @@ moved verbatim, only their position moved. They are still open unless the body s
   imports another tool") is violated 12 times in shipped code, and the only instrument that would
   catch it is parked in a scratch directory where nothing runs it. Pending operator ruling on
   whether the invariant is still wanted before anyone activates the guard.
+  **Ruling (Infra 68, 2026-12-01):** the invariant is still wanted. C75 stays open, and the
+  tool-wrapping guarantee is banded ASPIRATIONAL until the guard is un-parked and the count of
+  rule (a) sites is zero. Activation means moving the guard to `tests/test_tool_no_wrapping.py`
+  and landing it green in the same PR - not loosening the rule to fit the tree. Until then,
+  treat "wrapping is guarded" as unproven; the public statement of the band is
+  `docs/GUARANTEES.md`, entry "Tool wrapping".
 - **C77** — `web_ui/backend/tests/test_bridge_dedup.py` poisons `sys.modules` at collection, causing real-bridge tests to skip.
   **Correction (Gen 67, re-read 2026-11-24 at `3d0be36d` — source read plus file history).** The
   poisoning is real; the consequence in the second clause is not. `:38-70` builds a 21-key patch map
@@ -827,4 +833,10 @@ below was read at `c89cb56b`; anything not read there is marked **UNVERIFIED**.
   - **Why filed rather than fixed with C112.** `context.json` is a durable payload, not a mirror; C112's retry rests on the payload being re-derivable and the file being advisory. Losing a context save is a different severity and the right answer may be to propagate rather than retry.
   - **Related drift (same file family).** `tests/test_worker_pause_deadlock.py:44-46` justifies `PROMPT_BUDGET = 1.0` as "an order of magnitude below the 10s FileLock timeout" while the status publish budget is now 3 x 0.5 s, and its docstring cites `worker_thread.py:5304-5323` where HEAD is 6392-6479.
   - **Done means:** an explicit recorded decision on whether a context-save lock timeout propagates, retries or is swallowed, with the code matching the decision.
+
+- **C121: no startup enforcement of dependency versions, so a violated requirements range installs and runs unnoticed.** **Open.**
+  - **Label.** `agent/config/loader.py:454` is `def validate_config`, the only function that turns a raw config dict into a validated `AgentConfig`, and it has no production caller: the census is `agent/config/__init__.py:13` (re-export) and `:27` (`__all__`), plus three test files (`tests/test_bridge_permissions_sync.py:29`, `tests/test_config_merging.py:28`, `tests/smoke_test_config.py:110`). Every call site is a test.
+  - **The health check has the same shape.** `agent/startup_health_check.py:334-339` is an `if __name__ == '__main__':` guard that calls `run_health_check(verbose=True)` at `:336`, so the checks run only when someone types `python -m agent.startup_health_check`. Nothing that starts the application runs them.
+  - **Measured 2026-12-01:** .venv holds openai 2.54.0, which satisfies the declared range, so nothing is violated today - the defect is the missing tripwire. The declared range is `openai>=1.0.0,<3` at `requirements.txt:5`.
+  - **Done means:** startup compares each installed distribution version against the range declared in `requirements.txt` and refuses to start with a named error listing every violated range; a test asserts the refusal for an out-of-range install and the pass for the current one.
 
