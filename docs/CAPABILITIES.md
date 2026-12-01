@@ -253,9 +253,11 @@ These are factual, present-tense limitations — not roadmap items.
    since commit `b2203217` ("...add a gating macOS launcher preflight"), and the other three
    — `macos-suite`, `macos-install-smoke`, `macos-docker-probe`
    (`platform-matrix-macos.yml`) — gate too: their job-level `continue-on-error: true` was
-   removed, so a red job fails that workflow's run. None of the four is in
-   `REQUIRED_CHECKS`, so a red blocks no merge; it is now visible in the run conclusion
-   instead of hidden. What stays weak is only the installer itself inside
+   removed, so a red job fails that workflow's run. Only the launcher preflight blocks a
+   merge: `macOS launcher preflight (gating)` is one of the 13 required contexts in
+   `ENFORCED_CHECKS`. The other three are in neither array, so a red from them blocks no
+   merge, though it is now visible in the run conclusion instead of hidden. What stays weak
+   is only the installer itself inside
    `macos-install-smoke`: its exit status is swallowed, and the tolerance is paid for by
    the next step, which tests the interpreter it was handed by importing `uvicorn` and
    `web_ui.backend.server` — the module the launch step is about to run — and installs into the

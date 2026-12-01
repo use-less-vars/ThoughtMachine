@@ -9,23 +9,31 @@ already run and passed CI on origin.
 
 ## What runs on a PR
 
-There are four workflows, all in `.github/workflows/`. Every one of them triggers
-on `pull_request` (all PRs, any base branch) and on `push` limited to `dev` and
-`master`:
+There are **six** workflows, all in `.github/workflows/`. Nineteen jobs between them
+report twenty-two check-run names (`unit-tests` expands over four matrix values).
+Thirteen of those names are required contexts in the repository ruleset; that list
+lives in `docs/BRANCH_PROTECTION.md`, measured from the ruleset API, and it is the only
+file to trust for membership.
+
+Every workflow triggers on `pull_request` and on `push` limited to `dev` and `master`,
+with one exception: `contract-gate.yml` runs only for PRs whose **base is `dev`**, plus
+`workflow_dispatch`.
 
 | Workflow | Jobs | Notes |
 | --- | --- | --- |
+| `contract-gate.yml` | `contract-gate`, `mutation-gate` | both gating; reports `Contract gate (docs/CONTRACTS.md)` (`:44`) and `Mutation gate (contracts)` (`:148`); PRs into `dev` only, plus dispatch |
 | `cross-platform-smoke.yml` | `linux-install`, `windows-smoke`, `macos-launcher` | all gating |
-| `platform-matrix.yml` | `ubuntu-suite`, `linux-install-smoke`, `windows-import-smoke`, `windows-thin-pytest`, `web-ui-backend-suite`, `web-ui-frontend-suite` | 5 gating, 1 advisory (`web-ui-backend-suite`; `docs/CONTRACTS.md` records it as blocking since C91) |
-| `python-version-matrix.yml` | `unit-tests` (Python 3.11–3.14), `installer-contract`, `windows-python-314` | all gating |
 | `first_start_ci.yml` | `first-start` | gating |
+| `platform-matrix.yml` | `ubuntu-suite`, `linux-install-smoke`, `linux-e2e-auth`, `windows-import-smoke`, `windows-thin-pytest`, `web-ui-backend-suite`, `web-ui-frontend-suite` | 7 jobs, all gating |
+| `platform-matrix-macos.yml` | `macos-suite`, `macos-install-smoke`, `macos-docker-probe` | all gating; none of the three is a required context |
+| `python-version-matrix.yml` | `unit-tests` (Python 3.11–3.14), `installer-contract`, `windows-python-314` | all gating |
 
-`platform-matrix-macos.yml` holds `macos-suite`, `macos-install-smoke` and
-`macos-docker-probe`. All three gate — the job-level `continue-on-error` was
-removed — and none is in `REQUIRED_CHECKS`, so a red macOS job fails
-`platform-matrix-macos.yml`'s run without blocking a merge. This table's counts
-predate that split, and predate `contract-gate.yml`, which it does not list
-at all.
+All three macOS jobs gate — the job-level `continue-on-error` was removed — and none is
+a required context, so a red macOS job fails `platform-matrix-macos.yml`'s run without
+blocking a merge. The same is true of the six names in
+`scripts/apply_branch_protection.sh`'s `PROPOSED_NOT_ENFORCED` array: they run, they can
+be red, and the ruleset does not gate on them (`docs/BRANCH_PROTECTION.md` lists them by
+name).
 
 So a PR on any branch is covered by the workflows above. A **push** to any branch other than
 `dev` or `master` runs nothing at all — which is the reason for the push-then-merge
@@ -40,11 +48,14 @@ same ref.
 apart:
 
 - **Advisory job**: `continue-on-error: true` in the workflow file. Its failure is
-  recorded but does not fail the workflow run.
-- **Required status check**: GitHub branch protection. That configuration lives in
-  the repository's GitHub settings, not in the tree, so **which checks are actually
-  required cannot be determined from this repository**. What follows is only what
-  the YAML enforces.
+  recorded but does not fail the workflow run. **This has no instance in the tree** —
+  `grep -rn 'continue-on-error' .github/workflows/` returns only comments, every macOS
+  job that carried it has lost it, and no job here can go red while concluding green.
+  The category stays defined only because older prose refers to it.
+- **Required status check**: a repository ruleset (or classic branch protection). That
+  configuration lives in GitHub's settings, not in the tree, so which checks are
+  **required** cannot be read off the YAML — it is measured with `gh api` and recorded
+  in `docs/BRANCH_PROTECTION.md`. What follows here is only what the YAML enforces.
 
 Gating (a failure fails its own workflow run):
 
@@ -59,11 +70,11 @@ Gating (a failure fails its own workflow run):
   `macos-docker-probe` (gating since the job-level `continue-on-error` was
   removed; none of the three is in `REQUIRED_CHECKS`).
 
-Advisory (`continue-on-error: true`, never fails its workflow):
-
-- `platform-matrix.yml` — `web-ui-backend-suite` is advisory, for an
-  unrelated reason: `web_ui/backend/tests/` is outside the main `testpaths`, so it
-  is collected and run as a separate advisory suite.
+There is no advisory job in the tree, so the list above is the complete set of gating
+jobs. `web-ui-backend-suite` — formerly the one advisory job, because
+`web_ui/backend/tests/` sits outside the main `testpaths` and is run as a separate suite
+— now gates its workflow; what it does **not** do is gate a merge, since it is not one
+of the thirteen required contexts.
 
 ## What each job proves, and what it does not
 
