@@ -1,5 +1,5 @@
 # tools/git_info_tool.py
-from typing import Any, ClassVar, Literal, Optional, List, Union
+from typing import Any, ClassVar, Dict, Literal, Optional, List, Tuple, Union
 from pydantic import Field
 import codecs
 import logging
@@ -62,6 +62,73 @@ _MAX_HOOK_ANCESTOR_STEPS = 8
 #: A capped list must never read as the whole change set: the renderer then
 #: reports ``complete: false`` and says how many paths it withheld.
 _NAME_ONLY_MAX_PATHS = 2000
+
+#: Arguments that ROUTE a read call rather than describe what it asks for.
+#: ``operation`` selects the verb, ``working_dir`` the repository, and
+#: ``workspace_id``/``tool`` are injected/registry plumbing (``tool`` is the
+#: tool's own name field). None of them is an unhonoured argument.
+_GIT_ROUTING_FIELDS = frozenset({
+    "operation", "working_dir", "workspace_id", "tool",
+})
+
+#: The arguments each READ verb actually honours.  A field the caller sets
+#: explicitly but this table does not list for its verb is REFUSED (see
+#: ``GitReadTool._unhonoured_args``) instead of being silently dropped -- an
+#: accepted-then-ignored argument produces an answer that looks scoped and is
+#: not, which is the failure mode this table exists to prevent.  ``show_file``
+#: also honours ``token_limit`` (through ``_show_file_default_span``).
+_GIT_OPERATION_FIELDS: Dict[str, frozenset] = {
+    "status": frozenset(),
+    "diff": frozenset({"commit1", "commit2", "file_path", "name_only"}),
+    "diff_cached": frozenset({"file_path", "commit1"}),
+    "log": frozenset({
+        "author", "branch", "commit", "file_path", "grep", "max_count",
+        "ref", "since", "until",
+    }),
+    "branch": frozenset({"all_branches", "pattern"}),
+    "branch_list": frozenset({"all_branches"}),
+    "show": frozenset({
+        "commit", "file_path", "format", "line_start", "line_end",
+    }),
+    "remote": frozenset(),
+    "blame": frozenset({"file_path", "line_start", "line_end", "ref"}),
+    "config": frozenset({"config_name"}),
+    "rev_parse": frozenset({"ref", "abbrev"}),
+    "show_ref": frozenset({"pattern"}),
+    "for_each_ref": frozenset({"format", "prefix"}),
+    "ls_tree": frozenset({"path", "recursive", "treeish"}),
+    "cat_file": frozenset({"object", "type"}),
+    "merge_base": frozenset({"a", "b", "is_ancestor"}),
+    "stash_list": frozenset(),
+    "reflog": frozenset({"limit", "ref"}),
+    "show_file": frozenset({
+        "source", "ref", "path", "line_start", "line_end", "token_limit",
+    }),
+}
+
+#: Field-name mix-ups worth naming in the refusal: the caller reached for the
+#: argument that means this, but named it for a DIFFERENT verb.  A refusal that
+#: only says "not honoured" leaves the caller to guess; these say what to pass.
+_GIT_FIELD_HINTS: Dict[Tuple[str, str], str] = {
+    ("show", "ref"): "a scoped file read takes commit=<revision>",
+    ("show", "treeish"): "a scoped file read takes commit=<revision>",
+    ("show", "path"): "a scoped file read takes file_path=",
+    ("diff", "ref"): "a comparison takes commit1=/commit2=",
+    ("diff", "a"): "a comparison takes commit1=/commit2=",
+    ("diff", "b"): "a comparison takes commit1=/commit2=",
+    ("diff", "commit"): "a comparison takes commit1=/commit2=",
+    ("diff", "treeish"): "a comparison takes commit1=/commit2=",
+    ("rev_parse", "commit"): "a revision read takes ref=",
+    ("reflog", "commit"): "a revision read takes ref=",
+    ("ls_tree", "ref"): "a tree listing takes treeish=",
+    ("ls_tree", "commit"): "a tree listing takes treeish=",
+    ("cat_file", "ref"): "an object read takes object=",
+    ("cat_file", "commit"): "an object read takes object=",
+    ("merge_base", "commit1"): "a merge base takes a=/b=",
+    ("merge_base", "commit2"): "a merge base takes a=/b=",
+    ("show_ref", "prefix"): "a ref listing takes pattern=",
+    ("for_each_ref", "pattern"): "a ref listing takes prefix=",
+}
 
 
 class GitUnavailableError(FileNotFoundError):
@@ -717,6 +784,37 @@ class GitReadTool(ToolBase):
         except (ValueError, TypeError):
             return working_dir
 
+    def _unhonoured_args(self) -> List[str]:
+        """Fields the caller explicitly set that this operation does not honour.
+
+        Explicitly-set means ``model_fields_set``: the silent fallback this
+        guards against IS a default, so a value-vs-default comparison could
+        never see it.  Intersected with the tool's own declared fields because
+        ``model_fields_set`` also carries ToolBase-injected plumbing
+        (session_id, effective_permissions, ...) and plain attribute
+        assignments.  Returns [] for an unknown operation so the existing
+        "Unknown operation" error is never preempted.
+        """
+        accepted = _GIT_OPERATION_FIELDS.get(self.operation)
+        if accepted is None:
+            return []
+        explicit = (
+            set(self.model_fields_set) & _GIT_READ_OWN_FIELDS
+        ) - _GIT_ROUTING_FIELDS
+        return sorted(explicit - accepted)
+
+    def _unhonoured_args_refusal(self, offenders: List[str]) -> str:
+        """Render the refusal for unhonoured arguments (``Error: <verb>: ...``)."""
+        parts = []
+        for field in offenders:
+            hint = _GIT_FIELD_HINTS.get((self.operation, field))
+            parts.append(f"{field} ({hint})" if hint else field)
+        return (
+            f"Error: {self.operation}: does not honour {', '.join(parts)}; "
+            f"see the operation list for the arguments it takes. "
+            f"Nothing was run."
+        )
+
     def execute(self) -> str:
         # Reset per-call runtime state (tool instances may be reused).
         self._resource_manager = None
@@ -724,6 +822,16 @@ class GitReadTool(ToolBase):
         self._resolved_workspace_id = None
         self._last_execution_mode = None
         self._last_failure_reason = None
+
+        # Refuse arguments this operation does not honour BEFORE anything is
+        # resolved or run: an accepted-then-ignored argument yields an answer
+        # that looks scoped and is not, and the refusal must not depend on the
+        # repository being readable.
+        _unhonoured = self._unhonoured_args()
+        if _unhonoured:
+            return self._truncate_output(
+                self._unhonoured_args_refusal(_unhonoured)
+            )
 
         try:
             # Determine working directory
@@ -2156,6 +2264,18 @@ class GitReadTool(ToolBase):
         # Same belt-and-suspenders as _git_diff: --no-ext-diff guarantees
         # external diff drivers can never render diffs.
         args = ["diff", "--cached", "--no-ext-diff", "--no-textconv"]
+        if self.commit1:
+            # ``commit1`` used to be advertised by this verb and then dropped
+            # from the invocation: a staged diff "against main" was really
+            # index-vs-HEAD wearing a scoped label. It now travels as its own
+            # argv element, AFTER the fixed flags and BEFORE any ``--`` path
+            # separator, validated first so a ``-...`` value can never be read
+            # as a flag. With ``commit1`` unset the argv is byte-identical to
+            # what it always was.
+            try:
+                args.append(self._validate_git_ref(self.commit1, field="commit1"))
+            except ValueError as e:
+                return self._truncate_output(f"Error: {e}")
         rels: List[str] = []
         if self.file_path:
             try:
@@ -2168,7 +2288,8 @@ class GitReadTool(ToolBase):
                 args.extend(rels)
         rc, stdout, stderr = self._run_git_capture(repo_root, args)
         verdict = self._diff_verdict_line(
-            rc, stdout, stderr, self._diff_scope(rels), "index-vs-HEAD",
+            rc, stdout, stderr, self._diff_scope(rels),
+            f"index-vs-{self.commit1 or 'HEAD'}",
         )
         if rc != 0:
             body = f"Git command failed (exit code {rc}):\n{stderr}"
@@ -2962,3 +3083,12 @@ class GitReadTool(ToolBase):
 # class name; the canonical identifier is now ``GitReadTool`` with the stable
 # tool name ``git_read``.
 GitInfoTool = GitReadTool
+
+#: The read tool's OWN declared fields -- its user-facing surface minus the
+#: ``ToolBase`` plumbing (session_id, effective_permissions, token_limit, ...).
+#: ``model_fields_set`` mixes the two together (plumbing is injected by
+#: ``ToolExecutor`` and also recorded there), so the unhonoured-argument check
+#: must be intersected with this set or every real call would be refused.
+_GIT_READ_OWN_FIELDS = (
+    frozenset(GitReadTool.model_fields) - frozenset(ToolBase.model_fields)
+)
