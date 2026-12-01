@@ -468,14 +468,15 @@ open item below.
 | `.github/workflows/cross-platform-smoke.yml` — "Cross-Platform Smoke" | `linux-install`, `windows-smoke`, `macos-launcher` | 3 of 3 | — |
 | `.github/workflows/first_start_ci.yml` — "First-Start CI" | `first-start` | 1 of 1 | — |
 | `.github/workflows/platform-matrix.yml` — "Platform Matrix" | `ubuntu-suite`, `linux-install-smoke`, `linux-e2e-auth`, `windows-import-smoke`, `windows-thin-pytest`, `web-ui-backend-suite`, `web-ui-frontend-suite` | 7 of 7 | — |
-| `.github/workflows/platform-matrix-macos.yml` — "Platform Matrix (macOS, advisory)" | `macos-suite`, `macos-install-smoke`, `macos-docker-probe` | 3 of 3 | — |
+| `.github/workflows/platform-matrix-macos.yml` — "Platform Matrix (macOS)" | `macos-suite`, `macos-install-smoke`, `macos-docker-probe` | 3 of 3 | — |
 | `.github/workflows/python-version-matrix.yml` — "Python Version Matrix" | `unit-tests` (matrix over `python-version`), `installer-contract`, `windows-python-314` | 3 of 3 | — |
 
 The advisory column is empty as of this revision: no job in any of the six files carries
-`continue-on-error`. The three macOS jobs did until their job-level mask was removed; the workflow
-file still carries "(macOS, advisory)" as its own display name, but the three job `name:` values no
-longer end in "(advisory)" — that suffix went with the mask, so the check-run contexts are plain
-job names, not a claim that the jobs can be ignored.
+`continue-on-error`. The three macOS jobs did until their job-level mask was removed; that suffix
+went with the mask, so the check-run contexts are plain job names, not a claim that the jobs can be
+ignored. The workflow's own display name carried it too until 2026-12-01, when it was dropped at
+`.github/workflows/platform-matrix-macos.yml:57` - the file name still says `-macos`, which is what
+it is.
 
 What the trigger blocks and job names add to that table:
 
@@ -510,13 +511,13 @@ What the trigger blocks and job names add to that table:
 which **eleven** are unique check contexts — `Unit tests - Python 3.12` is stored twice — and
 **Contract Gate is among the required set**. This is no longer an attribution: it is re-derivable by
 anyone with `gh`, which is what makes it a measurement. That supersedes the count this section
-previously carried. The eighteen contexts enumerated from the tree
-(`scripts/apply_branch_protection.sh:78-96`, `docs/BRANCH_PROTECTION.md` — the declared-contexts
+previously carried. The nineteen contexts enumerated from the tree (13 enforced, 6 proposed)
+(`scripts/apply_branch_protection.sh:103-120`, `ENFORCED_CHECKS`; `:129-136`, `PROPOSED_NOT_ENFORCED`; `docs/BRANCH_PROTECTION.md` — the declared-contexts
 table) are what the script *declares*, not what the server stores. Historical, and kept rather than
 deleted because it is not reconstructible from the checkout: the push rejections at `a869255d` and
 `544bd407` reported
 `remote: Bypassed rule violations for refs/heads/dev: - 10 of 10 required status checks are expected.`
-The eleven context names, and the seven names `REQUIRED_CHECKS` asks for that the ruleset does not
+The eleven context names, and the seven names the old `REQUIRED_CHECKS` array asked for that the ruleset did not
 enforce, are recorded in `docs/BRANCH_PROTECTION.md` alongside the command that produced them. Still
 open: whether the ruleset blocks the *merge button* — a bypassable direct push is a different rule.
 The operator's raw paste is quoted verbatim, in stored order with its duplicate intact,

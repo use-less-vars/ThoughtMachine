@@ -1576,6 +1576,7 @@ auto-persist the refused call's arguments to `.thoughtmachine/working_docs/infli
 so the retry can read them back. Right now the restriction is correct in intent and destructive in
 effect.
 
+<<<<<<< HEAD
 ## 2026-12-01 — Gen 71 (cont.) — machinery, measured. Six findings, all cost...
 
 Gen 71 (cont.) — machinery, measured. Six findings, all cost real time.
@@ -1662,3 +1663,125 @@ pushed commit (`81bb6706`) from `origin/dev`. The ruleset's `bypass_actors` with
 `current_user_can_bypass: always` is not a theoretical footnote; the cost was 50 lines of
 history that survived only on a safety branch and in the reflog. Do not run
 `git gc --prune=now` while orphaned commits hold unrecovered content.
+=======
+## Gen 72 machinery, second batch (worker runtime, gh transport, delivery)
+
+**M1. `gh pr edit` is unusable on gh 2.45.0.** It is GraphQL-only and its query selects `repository.pullRequest.projectCards`; GitHub retired Projects (classic), so the call exits 1 with a deprecation error *before any mutation*. This affects EVERY PR, not one. Use REST: `gh api -X PATCH repos/OWNER/REPO/pulls/N -f body=@<file>` (lowercase `-f` = raw string; `-F` is typed and may try to JSON-parse). Probe `gh pr edit` before putting it in a handoff — same class of error as `gh pr update-branch` not existing.
+
+**M2. A worker instance accumulates token_usage ACROSS spawns in a session, and at the cap the guard strips every tool.** Symptom: `Tool 'DockerCodeRunner' not allowed. Reason: token. Allowed: Respond, SummarizeTool, WorkingDocument.` — the worker can only write prose, and it will (correctly) report that it did nothing rather than fake edits. Detect via `restriction_reason: "token"` or `cut_by: "agent_turn_restriction"` in telemetry. Remedy: `Worker(action="spawn", force=True)`, which parks this session's instance and starts a clean one; the vault's other sessions are untouched.
+
+**M3. `WorkerQueryTimeout` with `spawned: true` and NO reply does not mean no work.** A 541s process-mode timeout produced zero response text, yet the worker had completed every edit in its brief. NO REPLY IS NOT NO WORK — measure the tree (`git status`, `git diff --stat`) before re-dispatching, or you will dispatch the same edits twice. The timeout note even says it: "It is registered and can be retried via action='query'."
+
+**M4. host_bash has a ~120s foreground cap and runs /bin/sh (dash).** `PIPESTATUS` fails with "Bad substitution"; process substitution in `<( )` is a syntax error. Long test runs must detach and be polled, or be split. A `pytest -k` selection that takes >120s can never produce a summary line in one call — plan receipts around that instead of discovering it.
+
+**M5. A worker that refuses to improvise around a broken mandated command is doing its job.** When `gh pr edit` failed, the worker wrote the corrected artifact to disk, named the failing layer, printed the exact REST alternative, and did NOT run it. The orchestrator then authorized the transport explicitly. Do not reward improvisation; do authorize the alternate transport in writing so the next step is instruction, not invention.
+
+**M6. Delivery shape: the PR body is an artifact that can drift from the diff.** A body authored before a fifth file was added said "Three files" while listing four and shipping five. In a PR whose subject is counts that lie, that is not a cosmetic defect. Re-derive the counts in the body from `changedFiles`/`commits` at publish time.
+
+**M7. `--delete-branch` and branch deletion when worktrees own the names**: merge succeeds, deletion fails, and the error reads like a merge failure. Omit it.
+
+**M8. Squash merges mean `git branch -d` will refuse** (the branch commits are not ancestors of dev). Removing the worktree is the cleanup: `git worktree remove .worktrees/<name>`.
+
+## Gen 72 — machinery batch 3 (delivery path, invisible docs, measurement traps)
+
+**M1. Two working docs were invisible to git and nobody noticed for a session.**
+`.gitignore:143` is `docs/*` with ~25 selective `!` negations. New docs
+(`SECURITY_BOUNDARY.md`, `GUARANTEES.md`, `DESIGN_AUTHORITY_RECONCILER.md`) were
+committed to disk and never reached git, because a new file under `docs/` is
+ignored until negated. `git status --short` is silent about ignored files, so
+the omission looks like "nothing to commit". ALWAYS `git check-ignore -v <path>`
+on a new doc, and if a `git_write commit` reports fewer files than expected,
+suspect the ignore rule, not the tool.
+Worse instance found in the same sweep: `docs/onboarding/NEW_ENGINEER_HANDBOOK.md`
+(1,500+ lines, cited by PRIORITIES and by the CDD stanza) **is not in the repo at
+all** — `git show HEAD:docs/onboarding` → `fatal: path exists on disk, but not in
+'HEAD'`. `docs/ONBOARDING.md` IS tracked. Two onboarding docs, one of them
+invisible to everyone who clones.
+
+**M2. The executor container's interpreter is not the project's interpreter.**
+`python -c "import openai"` in the sandbox reports **3.40.0** — that is the
+executor image's own `/usr/local/bin/python3` (3.12.15). The project venv holds
+**2.54.0**. Worse: `.venv/bin/python` run *inside* the container reports
+`ModuleNotFoundError: No module named 'openai'`, because `.venv/bin/python3`
+resolves to the container's python 3.13 while the packages sit in `lib/python3.12`.
+A phantom missing dependency. **Rule: version claims for the project must be read
+from disk evidence — `.venv/lib/python3.X/site-packages/<pkg>-<ver>.dist-info/METADATA`
+or `<pkg>/_version.py` — never from `import` inside the sandbox.** Two agents
+disagreed (3.40.0 vs 2.54.0) and both were "measuring"; only one was measuring
+the project.
+
+**M3. `host_bash` + `network` can be banned mid-session, which severs delivery.**
+Observed: `effective_permissions` flipped to `host_bash: banned`,
+`network: banned`, `ci: banned` (origin `executor-disk`), partway through a
+session that had already pushed five PRs. Consequence: `git_write push` →
+"requires network:outbound, but the effective grant is network:banned". Work can
+be authored and committed locally but not delivered. Probe `CheckSystem
+effective_permissions` BEFORE promising a PR; if banned, say so and hand the
+operator the branch + a prepared PR body rather than discovering it at the end.
+
+**M4. Worker token wall recurs at roughly 45 tool calls / ~87k tokens.**
+Three spawns this session: 265s/50 calls OK; 306s/46 calls OK; 316s/45 calls cut
+mid-job (`restriction_reason: token`, tools reduced to Respond/SummarizeTool).
+Cumulative across spawns on the same instance → remedy `spawn(force=True)` for a
+fresh budget. Mitigation that works: order the brief as "measure and REPORT
+first, then apply edits", and tell the worker to stop writing and report state
+when near the wall — a half-written doc is worse than an unapplied edit. Also
+order edits by value: the worker that died had done the verification for all four
+jobs and applied only the first.
+
+**M5. `git_read` cannot answer history-by-content, and neither can a worker.**
+No pickaxe (`-S`); no `git` binary in either the workspace container or the
+executor sandbox (measured: `git: command not found`, exit 127; no
+`/usr/lib/git-core`). So "when did we remove X" is unanswerable for both the
+orchestrator and any worker. Don't brief a worker to `git log -S`.
+
+**M6. `git_read ls_tree` with `path` set prints the tree entry, not its contents.**
+`ls_tree(path="docs", treeish="HEAD")` returned the single line `040000 tree …
+docs`. `ls_tree(path="docs/", recursive=true)` returns the full file list — use
+the trailing slash and `recursive=true`.
+
+**M7. Delegation worked, and its best output was telling me I was wrong.**
+Three of my own supplied citations were wrong and workers corrected them:
+`agent/core/agent.py:596/:613` (real: `:604`, `:614`, `:956-960`), a sha range
+off by one (`:301-317` → `:300-315`), and `agent/startup_health_check.py:294-301`
+(the `ALL_CHECKS` dict, not the `__main__` guard, which is `:334-339`). The
+pattern that produced the corrections: a brief that says "verify this file:line
+before writing it; if it is wrong, correct it and SHOUT", plus asking for
+before/after text of every line touched. Without that instruction, a worker
+writes whatever the brief says and a wrong number becomes a document.
+
+## 2026-12-01 — ### Gen 72 — the one mistake I made three times in a single ...
+
+### Gen 72 — the one mistake I made three times in a single document (personal)
+
+**Pattern: I generalise from a partial reading, in a blanket clause, and the blanket is
+wrong by exactly the rows I did not check.** In `docs/DIRECTION_2026-12-01.md` the same
+sentence shape went wrong three times:
+
+1. "eight modules freeze the literal at import time" — the table listed seven modules
+   (eight *sites*; one module carries two).
+2. "and therefore ignore the override" — false for `agent/_log_root.py`, which reads
+   `THOUGHTMACHINE_VAULT_ROOT` at `:29-31` and only falls back at `:32`.
+3. "The rest do not read the override at all" — false for
+   `thoughtmachine/vault_repair.py:236-239`, same override-then-fallback shape.
+
+Each was caught by a worker only because the brief said "verify every file:line before
+writing it, and SHOUT if the brief is wrong". Without that clause all three would have
+shipped as authoritative text in a document whose subject is that controls must not
+silently become something else.
+
+**Rule adopted.** A quantifier over a list (`all`, `the rest`, `every`, `none`) is a
+claim with a count behind it, and the count must be produced by the same instrument that
+wrote the surrounding text. Write the per-row measurement FIRST, then phrase the sentence
+from the measured table — never phrase the sentence from the rows that happened to be
+salient. Where a per-row check is unavailable, the sentence must not quantifier at all:
+name the examples and say nothing about the others.
+
+**Corollary for briefs.** "Verify and shout" is the highest-value line I can put in a
+brief. It has now corrected, in one session: two of my `agent/core/agent.py` line
+citations, a sha range off by one, a `startup_health_check` citation pointing at the
+`ALL_CHECKS` dict instead of the `__main__` guard, a C75 census range, and all three
+blankets above. Delegation's best output is not code, it is being told I am wrong before
+the wrongness becomes a document.
+
+>>>>>>> origin/dev

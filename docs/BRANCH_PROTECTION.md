@@ -3,20 +3,25 @@
 Two different mechanisms carry the name in this file, and they are kept apart on
 purpose:
 
-* **What the script asks for.** `scripts/apply_branch_protection.sh` (`REQUIRED_CHECKS`)
-  targets the **classic** branch-protection endpoint, which answers 404 on this repo.
-  On this host the script is *intended*, not *effective*.
+* **What the script compares against.** `scripts/apply_branch_protection.sh`
+  (`ENFORCED_CHECKS`, the thirteen names required today) is a **read-only verifier**:
+  `--verify` reads the live ruleset and fails when the two disagree, and every write path
+  (`--apply`, `--unprotect`) refuses, because the classic endpoint it used to target
+  answers 404 on this repo and a ruleset rewrite is an operator action.
 * **What actually blocks a merge.** A repository ruleset, `24214086`. Every membership
   claim in this file is measured against that ruleset — never derived from
-  `REQUIRED_CHECKS`, never derived by subtracting from a count.
+  `ENFORCED_CHECKS`, never derived by subtracting from a count.
 
-Dates, because these lists drift faster than the file: the ruleset readings are the
-operator's `gh api` reads of 2026-11-19 and 2026-11-21; the workflow-side mapping (which
-job reports which context, on which runner, under which trigger) was read off the tree
-at `1c4dc622` — the value `git rev-parse origin/dev` returned, not a remembered sha — on
-2026-11-23. Re-run the instrument rather than trusting the lists below.
+Dates, because these lists drift faster than the file: the ruleset readings are `gh api`
+reads of 2026-11-19, 2026-11-21 and 2026-12-01; the workflow-side mapping (which job
+reports which context, on which runner, under which trigger) was read off the tree at
+`1c4dc622` — the value `git rev-parse origin/dev` returned, not a remembered sha — on
+2026-11-23, and re-read off the tree at `648b16c5` on 2026-12-01. The ruleset itself
+changed between the last two readings (see the note under the block below), so every
+count quoted here carries the date it was measured. Re-run the instrument rather than
+trusting the lists below.
 
-## Enforced on `dev` today: 13 stored entries, 12 unique contexts
+## Enforced on `dev` today: 13 stored entries, 13 unique contexts
 
 Classic protection 404s on this repo, so the only surface that answers this question is
 the repository ruleset. The instrument — run it rather than trusting the list below:
@@ -27,71 +32,61 @@ gh api repos/:owner/:repo/rulesets/24214086 --jq '.rules[] |
   .parameters.required_status_checks[].context'
 ```
 
-That returns **thirteen** entries for **twelve** unique contexts. The order below is the
-order the call returns, not an order anyone chose: it is neither alphabetical nor
-grouped by workflow.
+That returns **thirteen** entries for **thirteen** unique contexts (reading of
+2026-12-01; the 2026-11-21 reading returned thirteen entries for twelve, see below). The
+order below is the order the call returns, not an order anyone chose — as it happens the
+current order *is* the ASCII sort of the names, which is a property of the last write to
+the ruleset and not something this file may rely on.
 
-**Verbatim, stored order, duplicate intact** — the reading of 2026-11-21. Every name is
+**Verbatim, stored order, no duplicate** — the reading of 2026-12-01. Every name is
 copied; nothing in the block was inferred from a count.
 
 ```
-Ubuntu - full test suite
-Linux - install/startup smoke (blocking)
-Linux install + check-only + backend smoke
-macOS launcher preflight (gating)
-Install + check-only
-Unit tests - Python 3.11
-Unit tests - Python 3.12
-Unit tests - Python 3.12
-Unit tests - Python 3.13
-Installer version-contract assertions
-Contract gate (docs/CONTRACTS.md)
-Unit tests - Python 3.14
-web-ui-frontend-suite
-```
-
-**The duplicate, explained by measurement rather than by counting.** `Unit tests -
-Python 3.12` is stored twice, adjacent to itself at positions 7 and 8. It is not two
-jobs: the only producer of that literal string in the tree is ONE job,
-`python-version-matrix.yml:39` (`unit-tests`, `runs-on` at `:40`),
-whose `name:` interpolates `matrix.python-version` over the list at `:44` —
-`['3.11', '3.12', '3.13', '3.14']`, a single `3.12`. So the ruleset stores two entries
-that name **one** check run; the second is a duplicate of a context *string*, not a
-second required job, and GitHub matches both entries to the same run. The consequence
-for readers is the reason this paragraph exists: the ruleset page renders **twelve**
-rows because the UI de-duplicates, the API returns **thirteen** entries, and neither
-number is the membership. Only the API reading is authoritative.
-
-De-duplicated and sorted, the twelve contexts — the same twelve, spelled the way
-`scripts/apply_branch_protection.sh:75-96` spells them (the `REQUIRED_CHECKS` array
-opens at `:75` and its last entry is `:96`):
-
-```
 Contract gate (docs/CONTRACTS.md)
 Install + check-only
 Installer version-contract assertions
-Linux install + check-only + backend smoke
 Linux - install/startup smoke (blocking)
-macOS launcher preflight (gating)
+Linux install + check-only + backend smoke
+Mutation gate (contracts)
 Ubuntu - full test suite
 Unit tests - Python 3.11
 Unit tests - Python 3.12
 Unit tests - Python 3.13
 Unit tests - Python 3.14
+macOS launcher preflight (gating)
 web-ui-frontend-suite
 ```
+
+**What changed between the two readings, stated rather than counted.** The 2026-11-21
+reading stored `Unit tests - Python 3.12` twice, adjacent to itself, and did not store
+`Mutation gate (contracts)` — thirteen entries, twelve unique contexts, with one of the
+thirteen contexts the ruleset requires today simply absent. The 2026-12-01 reading
+stores thirteen entries and thirteen unique contexts: the duplicate is gone and
+`Mutation gate (contracts)` is present. Nothing in the tree explains a ruleset edit, so
+the honest statement is that the ruleset was rewritten between the two reads. The lesson
+survives the fix: only the API reading is authoritative — the ruleset page de-duplicates
+what the API repeats, so a count taken off the page and a count taken off the API
+disagree the moment an entry is stored twice, and neither count is the membership.
+
+There is no second, de-duplicated list to carry any more: the stored order above *is*
+the sort order, so one list is both. It is spelled exactly as
+`scripts/apply_branch_protection.sh` spells it — the `ENFORCED_CHECKS` array opens at
+`:103` and closes at `:120`. The six contexts that run but stop no merge sit in a
+**separate** array, `PROPOSED_NOT_ENFORCED` at `:129-136`, so that a verifier cannot
+compare against them by accident.
 
 ### Each enforced context, mapped to the one job that reports it
 
-Twelve of twelve **matched**; **zero orphaned** — no stored context lacks a producer in
+Thirteen of thirteen **matched**; **zero orphaned** — no stored context lacks a producer in
 this tree, so no required check here is a name no job will ever report.
 
 | check-run name (verbatim) | workflow | job id | runs-on |
 | --- | --- | --- | --- |
-| Contract gate (docs/CONTRACTS.md) | `contract-gate.yml:39` | contract-gate (`:38`) | ubuntu-latest (`:40`) |
+| Contract gate (docs/CONTRACTS.md) | `contract-gate.yml:44` | contract-gate (`:43`) | ubuntu-latest (`:45`) |
 | Install + check-only | `first_start_ci.yml:43` | first-start (`:42`) | ubuntu-latest (`:44`), container `debian:13` (`:45`) |
 | Installer version-contract assertions | `python-version-matrix.yml:159` | installer-contract (`:158`) | ubuntu-latest (`:160`) |
 | Linux install + check-only + backend smoke | `cross-platform-smoke.yml:44` | linux-install (`:43`) | ubuntu-latest (`:45`) |
+| Mutation gate (contracts) | `contract-gate.yml:148` | mutation-gate (`:147`) | ubuntu-latest (`:149`) |
 | Linux - install/startup smoke (blocking) | `platform-matrix.yml:113` | linux-install-smoke (`:112`) | ubuntu-latest (`:114`) |
 | macOS launcher preflight (gating) | `cross-platform-smoke.yml:254` | macos-launcher (`:253`) | **macos-latest** (`:255`) |
 | Ubuntu - full test suite | `platform-matrix.yml:68` | ubuntu-suite (`:67`) | ubuntu-latest (`:69`) |
@@ -104,8 +99,9 @@ this tree, so no required check here is a name no job will ever report.
 The four `Unit tests - Python 3.x` names are ONE job whose `name:` interpolates the
 matrix, so adding or dropping a version in `python-version-matrix.yml` changes the
 required set — and editing that matrix without editing the ruleset un-gates a version
-silently. The duplicate entry above is what a ruleset looks like when the same name is
-written twice by hand; it is not evidence of a fifth version.
+silently. A duplicated row here is what a ruleset looks like when the same name is written
+twice by hand (the 2026-11-21 reading had exactly that); it is never evidence of a
+fifth version.
 
 ### Can each of them report on a PR?
 
@@ -119,7 +115,7 @@ Measured triggers, every workflow this table touches:
 | `platform-matrix.yml` | `push: branches [dev, master]` + `pull_request:` | `:49-51` |
 | `python-version-matrix.yml` | `push: branches [dev, master]` + `pull_request:` | `:29-31` |
 
-All twelve required contexts therefore report on a pull request. One of them is
+All thirteen required contexts therefore report on a pull request. One of them is
 branch-filtered: `contract-gate.yml` runs only for PRs whose **base is `dev`** (plus
 manual dispatch), so a PR opened against any other base leaves
 `Contract gate (docs/CONTRACTS.md)` at "Expected" — which only matters for the merge
@@ -127,25 +123,27 @@ into `dev`, where it does run.
 
 ## Measured absence: the nine job names the ruleset does not require
 
-The tree has 18 jobs producing 21 check-run names (`unit-tests` yields four). Twelve are
-required, above; the other nine are measured absent from the thirteen stored entries.
-The `note` column distinguishes *declared but not enforced* from *deliberately out*.
+The tree has 19 jobs producing 22 check-run names (`unit-tests` yields four), measured off
+the tree at `648b16c5` on 2026-12-01. Thirteen are required, above; the other nine are
+measured absent from the thirteen stored entries. The `note` column distinguishes
+*proposed but not enforced* (named in `PROPOSED_NOT_ENFORCED`) from *deliberately out*
+(in neither list).
 
 | check-run name (verbatim) | workflow | job id | runs-on | note |
 | --- | --- | --- | --- | --- |
-| Linux - auth e2e (browser) | `platform-matrix.yml:180` | linux-e2e-auth (`:179`) | ubuntu-latest (`:181`) | in `REQUIRED_CHECKS`, **not** enforced |
-| web-ui-backend-suite | `platform-matrix.yml:442` | web-ui-backend-suite (`:441`) | ubuntu-latest (`:443`) | in `REQUIRED_CHECKS`, **not** enforced |
-| Windows - import smoke | `platform-matrix.yml:347` | windows-import-smoke (`:346`) | windows-latest (`:348`) | in `REQUIRED_CHECKS`, **not** enforced |
-| Windows - thin pytest slice | `platform-matrix.yml:383` | windows-thin-pytest (`:382`) | windows-latest (`:384`) | in `REQUIRED_CHECKS`, **not** enforced |
-| Windows Python 3.14 gate proof | `python-version-matrix.yml:235` | windows-python-314 (`:234`) | windows-latest (`:236`) | in `REQUIRED_CHECKS`, **not** enforced |
-| Windows venv + smoke script | `cross-platform-smoke.yml:124` | windows-smoke (`:123`) | windows-latest (`:125`) | in `REQUIRED_CHECKS`, **not** enforced |
+| Linux - auth e2e (browser) | `platform-matrix.yml:180` | linux-e2e-auth (`:179`) | ubuntu-latest (`:181`) | in `PROPOSED_NOT_ENFORCED`, **not** enforced |
+| web-ui-backend-suite | `platform-matrix.yml:442` | web-ui-backend-suite (`:441`) | ubuntu-latest (`:443`) | in `PROPOSED_NOT_ENFORCED`, **not** enforced |
+| Windows - import smoke | `platform-matrix.yml:347` | windows-import-smoke (`:346`) | windows-latest (`:348`) | in `PROPOSED_NOT_ENFORCED`, **not** enforced |
+| Windows - thin pytest slice | `platform-matrix.yml:383` | windows-thin-pytest (`:382`) | windows-latest (`:384`) | in `PROPOSED_NOT_ENFORCED`, **not** enforced |
+| Windows Python 3.14 gate proof | `python-version-matrix.yml:235` | windows-python-314 (`:234`) | windows-latest (`:236`) | in `PROPOSED_NOT_ENFORCED`, **not** enforced |
+| Windows venv + smoke script | `cross-platform-smoke.yml:124` | windows-smoke (`:123`) | windows-latest (`:125`) | in `PROPOSED_NOT_ENFORCED`, **not** enforced |
 | macOS - full test suite | `platform-matrix-macos.yml:75` | macos-suite (`:74`) | macos-latest (`:76`) | deliberately out |
 | macOS - install/startup smoke | `platform-matrix-macos.yml:133` | macos-install-smoke (`:132`) | macos-latest (`:134`) | deliberately out |
 | macOS - Docker availability probe | `platform-matrix-macos.yml:310` | macos-docker-probe (`:309`) | macos-latest (`:311`) | deliberately out |
 
 ## The declared-versus-enforced gap, now by name
 
-Six of the eighteen names `REQUIRED_CHECKS` asks for are not in the ruleset:
+Six of the thirteen names `PROPOSED_NOT_ENFORCED` records are not in the ruleset:
 `Linux - auth e2e (browser)`, `web-ui-backend-suite`, `Windows - import smoke`,
 `Windows Python 3.14 gate proof`, `Windows - thin pytest slice`, and
 `Windows venv + smoke script`. Every one of those is a check that runs, can go red, and
@@ -175,8 +173,23 @@ workflow text. They are *not* dormant: `platform-matrix-macos.yml:52-54` says so
 own header — *"No job here is advisory: a red macOS job fails this workflow's run. The
 three check names are absent from REQUIRED_CHECKS, so that red does not block a merge --
 but a green run now means the jobs passed."* No job in any of the six workflows carries
-`continue-on-error`, so all 21 names gate their own workflow run and nine of them stop
-no merge.
+`continue-on-error`, so all 22 names gate their own workflow run and nine of them stop
+no merge (22 names − 13 enforced = 9).
+
+## Two facts that live outside the tables
+
+`platform-matrix-macos.yml:57` gives its workflow the name **Platform Matrix (macOS,
+advisory)**. A required context is matched against the **job** name, never the workflow
+name, and no job name in that file contains "advisory" — nor does any of the thirteen
+stored contexts, nor any of the twenty-two check-run names. The word is cosmetic: the
+workflow's three jobs gate their own run (a red job fails it) and none of them is
+required.
+
+Second, `strict_required_status_checks_policy` is **false** on ruleset 24214086 (reading
+of 2026-12-01). A PR whose branch is behind `dev` is therefore not held at "BEHIND" as a
+blocking state — the up-to-date requirement cannot stop a merge here. The old payload's
+`strict: false` intended exactly this; the difference is that this is a field of the
+stored ruleset rather than an intent in a script.
 
 ## What a required context is
 
@@ -191,7 +204,7 @@ Every name in the tables above matches that rule against a real job — includin
 `Install + check-only`, whose job runs inside `container: debian:13` on
 `ubuntu-latest` (`first_start_ci.yml:44-45`) and whose context is still the bare job
 name, and `Contract gate (docs/CONTRACTS.md)`, whose parenthetical is part of the job's
-`name:` (`contract-gate.yml:39`), not a workflow prefix.
+`name:` (`contract-gate.yml:44`), not a workflow prefix.
 
 ## How the names were measured
 
@@ -204,9 +217,18 @@ gh api repos/use-less-vars/ThoughtMachine/commits/<PR #401 head sha>/check-runs 
   --jq '.check_runs[].name'
 ```
 
-That prints one bare name per reported check run. The reading of 2026-11-18 returned
-21 distinct names on PR #401; the tree at `1c4dc622` holds 18 jobs and, because
-`unit-tests` expands over four matrix values, 21 check-run names. `gh pr checks <n>`
+That prints one bare name per reported check run. Two readings, each with its date and
+the tree it was taken against:
+
+* **Dated historical measurement** — 2026-11-18, tree `1c4dc622`: 21 distinct names on
+  PR #401, and the tree holds 18 jobs producing 21 check-run names, because `unit-tests`
+  expands over four matrix values.
+* **Current reading** — 2026-12-01, tree `648b16c5`: 19 jobs producing 22 check-run
+  names, corroborated by `gh api
+  repos/use-less-vars/ThoughtMachine/commits/481a7dbc/check-runs --jq .total_count`
+  returning `22`; the ruleset requires thirteen of them.
+
+`gh pr checks <n>`
 is **not** usable for this: it prints a grouped
 `<workflow> / <job>` display form, and contexts derived from that display name
 checks no job ever reports. Every name in this file is either read from that response
@@ -229,52 +251,93 @@ things:
 * **required but absent** → the rule can never be satisfied: every PR sits at
   "Expected — waiting for status to be reported", and with
   `enforce_admins: true` only `--unprotect` gets past it. Exits **1**. Measured
-  today: this direction is empty — all twelve stored contexts have a producer.
-* **present but not required** → a check runs that protection does not gate on.
+  2026-12-01: this direction is empty — all thirteen stored contexts have a producer.
+* **present but not enforced** → a check runs that the ruleset does not gate on.
   Informational: the nine names above are *meant* to appear here, and so is every
   newly added job. Exits **0**.
 
-Exit 2 is a usage error (file missing or unreadable). Run it after any job
-rename, and after any change to `REQUIRED_CHECKS`.
+Exit 2 is a usage error (file missing or unreadable). This is the **offline** half of
+the check; `--verify` (also the default, with no argument) is the **live** half, reading
+the ruleset directly. Run both after any job rename, and after any change to
+`ENFORCED_CHECKS` — a change there that the ruleset has not had applied is exactly the
+mismatch `--verify` exists to report.
 
-## Policy chosen in the payload
+## Policy — measured on the ruleset, not built into a payload
 
-This section is about the **classic** payload the script builds, which this host does
-not answer with — read it as intent, not as the ruleset's settings.
+There is no payload to read any more — the script writes nothing and the classic endpoint
+this repo answers with is a 404. Everything below is a stored field of ruleset
+**24214086**, reading of 2026-12-01.
 
-`enforce_admins: true` — no admin bypass, which is the point, and also its
-cost: a maintainer's own direct push to `dev` is rejected like anyone else's, so
-the normal loop is branch → PR → green checks → merge. `required_approving_
-review_count: 0` (a PR is required, a second human is not — a PR author cannot
-approve their own PR, so `1` plus `enforce_admins` deadlocks a single-maintainer
-repo), `strict: false` (no "branch must be up to date" churn on a long CI),
-force-push and deletion denied, stale reviews dismissed, conversation resolution
-required, linear history off, `lock_branch: false`, `allow_fork_syncing: false`.
+* **Required status checks** — thirteen contexts; the block at the top of this file is
+  the list.
+* **`strict_required_status_checks_policy: false`** — no "branch must be up to date"
+  churn on a long CI. A PR that is behind is not a PR that is blocked.
+* **Enforcement** — `enforcement: active`, `target: branch`, and the only ref covered is
+  `refs/heads/dev`. All thirteen entries report under `integration_id` 15368 (GitHub
+  Actions).
+* **`required_approving_review_count: 0`** — a PR is required, a second human is not.
+  A PR author cannot approve their own PR, so `1` on a single-maintainer repo with no
+  admin bypass deadlocks the repo.
+* **Conversation resolution** — `required_review_thread_resolution: true`.
+* **Reviews** — `dismiss_stale_reviews_on_push: false`, `require_code_owner_review:
+  false`, `require_last_push_approval: false`.
+* **History** — the `deletion` and `non_fast_forward` rules are both present: deleting
+  `dev` and force-pushing to it are refused.
+* **`allowed_merge_methods: [merge, squash, rebase]`** — all three.
+* **Bypass is NOT closed.** `bypass_actors` holds
+  `{actor_type: RepositoryRole, actor_id: 5, bypass_mode: always}`: repository admins
+  can push to `dev` and can merge a PR with red required checks, always, with no
+  override recorded. This is a **measured gap** between what earlier revisions of this
+  file claimed (`enforce_admins: true`, "no admin bypass, which is the point") and what
+  the host actually stores. Read the field, not the intent.
 
-`lock_branch` and `allow_fork_syncing` are newer keys than the rest of the
-payload. On an API (or GitHub Enterprise version) that does not know them the
-PUT answers **422 Invalid request** rather than ignoring them; drop those two
-lines from `build_payload` and retry — the rest of the rule is unaffected.
+Historical note, still true of the classic API: old payloads carried `lock_branch: false`
+and `allow_fork_syncing: false`, which were newer keys than the rest. On a host that does
+not know them the PUT answers **422 Invalid request** rather than ignoring them; drop
+those two lines from `build_payload` and retry. Nothing on this repo reaches that code
+path any more.
 
-## Applying and verifying
+## Verifying — and the write paths that refuse
 
-Both commands below address classic branch protection. On this repo that endpoint
-answers 404, so read them as the intended path for a host where it does not; the
-list enforced today comes from the ruleset instrumented at the top of this file.
+`--verify` — the default mode, also what no arguments runs — is the live half: it reads
+ruleset 24214086 and compares its required contexts to `ENFORCED_CHECKS` as a **set**, in
+both directions, printing the count it measured.
 
 ```
-scripts/apply_branch_protection.sh            # print payload + command, change nothing
-scripts/apply_branch_protection.sh --apply    # PUT it (needs gh + an admin token)
-gh api repos/use-less-vars/ThoughtMachine/branches/dev/protection \
-  --jq '.required_status_checks.contexts[]'   # after: read back what is enforced
+scripts/apply_branch_protection.sh            # same as --verify
+scripts/apply_branch_protection.sh --verify
+gh api repos/:owner/:repo/rulesets/24214086 \
+  --jq '.rules[] | select(.type=="required_status_checks") |
+        .parameters.required_status_checks[].context'   # the raw reading it compares to
 ```
 
-Emergency hatch: `--unprotect --apply` runs
-`gh api --method DELETE .../protection`, dropping reviews, required checks,
-`enforce_admins`, force-push and deletion protection at once. Reserve it for a
-required check that cannot go green (renamed job, dead runner, outage) and
-re-apply afterwards — with `enforce_admins: true` nobody merges past a stuck
-check without it.
+Exit codes, and what each one licenses you to conclude:
+
+* **0** — the two sets are equal (2026-12-01: prints `13 required context(s)` then
+  `PASS`).
+* **1** — they differ; the absent and the extra names are printed by name.
+* **2** — usage error.
+* **3** — a write path was asked for. `--apply` and `--unprotect` both refuse.
+* **4** — a layer was unobservable (no `gh` on `PATH`, ruleset read failed or 404). The
+  script names the layer rather than reporting a mismatch it did not measure. An empty
+  response from a read is never treated as a pass.
+
+Why `--apply` refuses instead of writing: the classic endpoint it used to target answers
+**404** on this repo, so a PUT there would add a *parallel* protection rule that nothing
+on the ruleset side knows about — a second, silently diverging gate. Rewriting a ruleset
+is an operator action and this script does not implement it. The operator path, shown for
+reference only:
+
+```
+gh api repos/:owner/:repo/rulesets/24214086 --jq .        # read before writing
+# OPERATOR ONLY — not implemented by scripts/apply_branch_protection.sh
+gh api --method PUT repos/:owner/:repo/rulesets/24214086 --input <body.json>
+```
+
+The old `--unprotect --apply` (`DELETE .../protection`) removed nothing that blocks a
+merge today: that endpoint 404s, and the ruleset is what gates the branch. The emergency
+hatch for a required check that cannot go green is an operator ruleset edit, not a script
+flag.
 
 ## Corrections kept, so the next reader can tell a measurement from a derivation
 
@@ -285,13 +348,16 @@ check without it.
    which is why the conservative call was made; the ruleset reading overrode it.
 2. The previous revision's table carried a `gating` column that read **required** for
    every name in `REQUIRED_CHECKS`. That was a restatement of the script's intent
-   dressed as enforcement, and it was wrong for six names. The column is replaced by
+   dressed as enforcement, and it was wrong for six names — the six now kept in
+   `PROPOSED_NOT_ENFORCED`, which is documentation, not a gate. The column is replaced by
    measured membership, one row per check-run name, with the job that produces it.
 3. An even earlier revision reconstructed membership by subtracting from a count. It
    landed on the right eleven names, which is exactly why it is recorded here: a good
    guess and a transcript are indistinguishable in the output and only the transcript
-   survives the next ruleset edit. Membership is now quoted, and the count — 13 stored,
-   12 unique — is stated next to the evidence that the two numbers differ.
+   survives the next ruleset edit. Membership is now quoted, and both readings are stated side by side: 13 stored entries
+   for 13 unique contexts on 2026-12-01, and 13 stored for 12 unique on 2026-11-21 — the
+   earlier reading is where a required context (`Mutation gate (contracts)`) was missing
+   from the list this file carried.
 
 Unverifiable from here: per-name conclusions and trigger behaviour can only be
 confirmed against live runs, and the 422 behaviour described above depends on
