@@ -271,6 +271,18 @@ _EXEC_OOM_ACTOR = "infra.container_manager.exec"
 _STOP_GRACE_SECONDS = 5
 _REMOVE_GRACE_SECONDS = 1
 
+# Status deep-probe cache TTL (seconds).  ``status(deep=True)`` is the ONLY path
+# that execs inside the target container (``pip list``, ``du -sh``, the usage-log
+# tail); the plain ``status()`` path is daemon-only.  A deep result is cached per
+# ``(container_id, State.StartedAt)`` -- so a restart (new StartedAt) or a
+# recreated container (new id) never serves a stale probe -- and expires after
+# this many seconds.  The cache is dropped explicitly by
+# ``invalidate_deep_probe()``, which ``exec()`` and the stop path call.
+_DEEP_PROBE_TTL_SECONDS = 30
+# Reason reported in ``status()``'s ``deep_probe`` block when nothing was probed.
+_DEEP_PROBE_SHALLOW_REASON = "shallow status: deep probe not requested (pass deep=True)"
+_DEEP_PROBE_NOT_RUNNING_REASON = "container is not running: no live state to probe"
+
 # Start-path drift admission (mirrors the exec-path memo above): ``start()`` no
 # longer MUTATES a drifted container (no remove/recreate).  A container whose
 # live isolation differs from the resolved policy but is NOT more permissive is
@@ -868,6 +880,11 @@ class ContainerManager:
 
         # In-memory registry: container name -> container id (per-manager).
         self._containers = {}
+
+        # Deep-probe cache: (container_id, State.StartedAt) ->
+        # {"ts": monotonic, "fields": {...}, "errors": {...}}.  Populated ONLY
+        # by ``status(deep=True)``; see ``_DEEP_PROBE_TTL_SECONDS``.
+        self._deep_probe_cache = {}
 
         # Borrow the shared decision helpers from docker_executor —
         # single source of truth, imported once (never reloaded).
@@ -2599,6 +2616,12 @@ class ContainerManager:
                 "exit_code": 1,
             }
 
+        # An exec was ADMITTED: whatever the deep-probe cache holds for this
+        # container is now suspect (packages, disk usage and the usage-log tail
+        # can all change), so drop it BEFORE the command runs -- a concurrent
+        # poller must never be served a pre-command probe as if it were fresh.
+        self.invalidate_deep_probe(container_id)
+
         # Ensure the requested working directory exists (writable by agent)
         if workdir != "/workspace":
             # Route through the single host-id source of truth: on Windows
@@ -3765,6 +3788,10 @@ class ContainerManager:
         passes :data:`_REMOVE_GRACE_SECONDS` because it force-removes the
         container on the very next line.
         """
+        # The container's live state is going away: drop its deep-probe cache
+        # entry (covers stop(), remove() and the stop half of restart(), all of
+        # which route through here).
+        self.invalidate_deep_probe(container_id)
         try:
             container.reload()
         except Exception as e:
@@ -3970,8 +3997,28 @@ class ContainerManager:
         """
         _reap_bound_record(self.workspace_id, container)
 
-    def status(self, container_id):
-        """Report container status; NEVER raises."""
+    def status(self, container_id, deep=False):
+        """Report container status; NEVER raises.
+
+        Two paths, because this is a POLLED read (the container list refresh
+        and the status tool both call it):
+
+        * ``deep=False`` (default) -- DAEMON-ONLY.  Zero container execs: the
+          status/uptime/memory/note/OOM facts come from the container attrs and
+          ``client.stats``, and ``running_processes`` from the passive
+          ``container.top()`` (``GET /containers/{id}/top``, never a shell in
+          the target).  The exec-derived fields (``installed_packages``,
+          ``disk_usage``, ``recent_commands``) are reported as ``None`` --
+          UNPROBED, never ``[]``/``0`` -- and ``deep_probe`` says why.
+        * ``deep=True`` -- also execs ``pip list``, ``du -sh`` and the usage-log
+          tail inside the target.  Results are cached per
+          ``(container_id, State.StartedAt)`` for ``_DEEP_PROBE_TTL_SECONDS``;
+          ``invalidate_deep_probe()`` (called by ``exec()`` and the stop path)
+          drops it.
+
+        When a deep probe FAILS its field stays ``None`` and the failure is
+        named in ``introspection_errors`` (only present when non-empty).
+        """
         try:
             container = self.client.containers.get(container_id)
         except NotFound:
@@ -4019,11 +4066,57 @@ class ContainerManager:
             "oom_killed": bool((container.attrs.get("State") or {}).get("OOMKilled")),
         }
 
-        # Phase 6: live introspection only for running containers. Every probe
-        # is best-effort via _exec_checked(); failures never raise and are
-        # reported in introspection_errors (only present when non-empty).
-        if container.status == "running":
-            introspection_errors = []
+        # Deep (exec-derived) fields are UNPROBED on the cheap path: reported as
+        # None, never as an empty list/zero that would claim "we looked and
+        # found nothing". ``deep_probe`` carries the reason.
+        result["installed_packages"] = None
+        result["disk_usage"] = None
+        result["recent_commands"] = None
+        result["deep_probe"] = {
+            "performed": False,
+            "cached": False,
+            "reason": _DEEP_PROBE_SHALLOW_REASON,
+        }
+
+        if container.status != "running":
+            result["deep_probe"]["reason"] = _DEEP_PROBE_NOT_RUNNING_REASON
+            return result
+
+        # Process enumeration is a PASSIVE daemon read: ``container.top()``
+        # issues ``GET /containers/{id}/top`` and never execs a shell
+        # inside the target. The old /proc shell probe was an execution
+        # path on a read tool (and was not recorded in ``recent_commands``).
+        # It issues NO exec, so it stays on the cheap path.
+        _process_scan_failed = False
+        try:
+            result["running_processes"] = self._parse_top(container.top())
+        except Exception:
+            _process_scan_failed = True
+
+        if not deep:
+            if _process_scan_failed:
+                result["introspection_errors"] = ["process scan failed"]
+            return result
+
+        # ── Deep probe (opt-in): the exec-derived fields ───────────────────────
+        # Every probe is best-effort via _exec_checked(); failures never raise
+        # and are named in introspection_errors (only present when non-empty).
+        # Cached per (container id, StartedAt) for _DEEP_PROBE_TTL_SECONDS so a
+        # caller that asks for depth does not exec on every tick.
+        cache = getattr(self, "_deep_probe_cache", None)
+        if cache is None:  # managers built via __new__ (tests) have no __init__
+            cache = {}
+            self._deep_probe_cache = cache
+        cache_key = (container_id, started_at)
+        now = time.monotonic()
+        entry = cache.get(cache_key)
+        if entry is not None and (now - entry["ts"]) < _DEEP_PROBE_TTL_SECONDS:
+            result.update(entry["fields"])
+            probe_errors = entry["errors"]
+            result["deep_probe"] = {"performed": True, "cached": True, "reason": ""}
+        else:
+            probe_fields = {}
+            probe_errors = {}
 
             exit_code, stdout = (
                 self._exec_checked(container, "pip list --format=json") or (None, "")
@@ -4032,25 +4125,16 @@ class ContainerManager:
                 try:
                     packages = json.loads(stdout)
                     if isinstance(packages, list):
-                        result["installed_packages"] = [
+                        probe_fields["installed_packages"] = [
                             {"name": p.get("name"), "version": p.get("version")}
                             for p in packages if isinstance(p, dict)
                         ]
                     else:
-                        introspection_errors.append("pip list returned non-list JSON")
+                        probe_errors["pip"] = "pip list returned non-list JSON"
                 except (ValueError, TypeError):
-                    introspection_errors.append("pip list JSON unparseable")
+                    probe_errors["pip"] = "pip list JSON unparseable"
             else:
-                introspection_errors.append("pip list failed")
-
-            # Process enumeration is a PASSIVE daemon read: ``container.top()``
-            # issues ``GET /containers/{id}/top`` and never execs a shell
-            # inside the target. The old /proc shell probe was an execution
-            # path on a read tool (and was not recorded in ``recent_commands``).
-            try:
-                result["running_processes"] = self._parse_top(container.top())
-            except Exception:
-                introspection_errors.append("process scan failed")
+                probe_errors["pip"] = "pip list failed"
 
             exit_code, stdout = (
                 self._exec_checked(
@@ -4060,16 +4144,62 @@ class ContainerManager:
             )
             if exit_code == 0:
                 disk = self._parse_disk_usage(stdout)
-                result["disk_usage"] = disk if disk else stdout.strip()
+                probe_fields["disk_usage"] = disk if disk else stdout.strip()
             else:
-                introspection_errors.append("du failed")
+                probe_errors["du"] = "du failed"
 
-            result["recent_commands"] = self.container_history(container_id, tail=20)
+            probe_fields["recent_commands"] = self.container_history(
+                container_id, tail=20
+            )
 
-            if introspection_errors:
-                result["introspection_errors"] = introspection_errors
+            # Bound the cache by TTL: keys for restarted/recreated containers
+            # are pruned on every store, so the dict cannot grow unbounded.
+            for _stale in [k for k, v in cache.items()
+                           if (now - v["ts"]) >= _DEEP_PROBE_TTL_SECONDS]:
+                cache.pop(_stale, None)
+            cache[cache_key] = {"ts": now, "fields": probe_fields,
+                                "errors": probe_errors}
+
+            result.update(probe_fields)
+            result["deep_probe"] = {"performed": True, "cached": False, "reason": ""}
+
+        # Stable report order (pip, process, du): the order the probes are
+        # documented in, whether they just ran or came back from the cache.
+        introspection_errors = []
+        if probe_errors.get("pip"):
+            introspection_errors.append(probe_errors["pip"])
+        if _process_scan_failed:
+            introspection_errors.append("process scan failed")
+        if probe_errors.get("du"):
+            introspection_errors.append(probe_errors["du"])
+        if introspection_errors:
+            result["introspection_errors"] = introspection_errors
 
         return result
+
+    def invalidate_deep_probe(self, container_id=None):
+        """Drop cached ``status(deep=True)`` results; NEVER raises.
+
+        The explicit invalidation entry point for the deep-probe cache.  Called
+        by :meth:`exec` (any command may change packages, disk usage or the
+        usage-log tail) and by the stop path (the container's live state is
+        gone).  ``container_id=None`` clears every entry; otherwise only that
+        container's entries are dropped.
+        """
+        cache = getattr(self, "_deep_probe_cache", None)
+        if cache is None:
+            self._deep_probe_cache = {}
+            return
+        try:
+            if container_id is None:
+                cache.clear()
+                return
+            for key in [k for k in cache if k[0] == container_id]:
+                cache.pop(key, None)
+        except Exception as e:  # pragma: no cover - defensive, never raises
+            log("WARNING", "docker.container_manager",
+                f"invalidate_deep_probe failed for {container_id!r}: "
+                f"{type(e).__name__}: {e}")
 
     def _exec_checked(self, container, command, timeout=10):
         """Run ``command`` in ``container``; return (exit_code, stdout_str) or None.
