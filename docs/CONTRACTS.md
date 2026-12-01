@@ -510,13 +510,13 @@ What the trigger blocks and job names add to that table:
 which **eleven** are unique check contexts — `Unit tests - Python 3.12` is stored twice — and
 **Contract Gate is among the required set**. This is no longer an attribution: it is re-derivable by
 anyone with `gh`, which is what makes it a measurement. That supersedes the count this section
-previously carried. The eighteen contexts enumerated from the tree
-(`scripts/apply_branch_protection.sh:78-96`, `docs/BRANCH_PROTECTION.md` — the declared-contexts
+previously carried. The nineteen contexts enumerated from the tree (13 enforced, 6 proposed)
+(`scripts/apply_branch_protection.sh:103-120`, `ENFORCED_CHECKS`; `:129-136`, `PROPOSED_NOT_ENFORCED`; `docs/BRANCH_PROTECTION.md` — the declared-contexts
 table) are what the script *declares*, not what the server stores. Historical, and kept rather than
 deleted because it is not reconstructible from the checkout: the push rejections at `a869255d` and
 `544bd407` reported
 `remote: Bypassed rule violations for refs/heads/dev: - 10 of 10 required status checks are expected.`
-The eleven context names, and the seven names `REQUIRED_CHECKS` asks for that the ruleset does not
+The eleven context names, and the seven names the old `REQUIRED_CHECKS` array asked for that the ruleset did not
 enforce, are recorded in `docs/BRANCH_PROTECTION.md` alongside the command that produced them. Still
 open: whether the ruleset blocks the *merge button* — a bypassable direct push is a different rule.
 The operator's raw paste is quoted verbatim, in stored order with its duplicate intact,
