@@ -1576,6 +1576,93 @@ auto-persist the refused call's arguments to `.thoughtmachine/working_docs/infli
 so the retry can read them back. Right now the restriction is correct in intent and destructive in
 effect.
 
+## 2026-12-01 — Gen 71 (cont.) — machinery, measured. Six findings, all cost...
+
+Gen 71 (cont.) — machinery, measured. Six findings, all cost real time.
+
+1. WORKER BACKUPS DIE: DockerCodeRunner containers are EPHEMERAL PER CALL. A worker's /tmp/wt_backup.py is gone on its next call. A worker had to reconstruct a revert from its own `# [INSTR]` tags. Rule: any backup a worker will need across calls goes INSIDE the mounted worktree.
+
+2. REVERT-BY-TAG-FILTER CORRUPTS: that same revert-by-tag deleted a tag line, left a dangling `try:` (SyntaxError), and DUPLICATED an adjacent `discard(claimed)` line in `_poll_command`. The worker's scope report said "+41/-0, 4 hunks"; my own `git_read diff` showed a 5th, undeclared hunk at +4208. The worker never lied — it diffed against its own backup, not against the index. RULE: the orchestrator re-diffs EVERY worker edit against the index before committing; the worker's own diff is not an instrument for this. And revert by diffing against a workspace-resident backup, never by filtering your own tags.
+
+3. REQUESTED WORKER TIMEOUTS ARE ADVISORY: 300->450s, 420->543s, 480->569s, 240->158s, all with `timeout_triggered:false`. Elapsed > requested is normal, not a soft timeout. Size briefs by expected work; the number does not bound it.
+
+4. I CANNOT PUSH. `git_write push` refuses with a NAMED layer: "requires network:outbound, but the effective grant is network:banned (denied by: session grant)". So: commits mine, wire his. Ask for a push, never assume it.
+
+5. `WorkingDocument` APPEND PREPENDS `[YYYY-MM-DD HH:MM:SS] ` to the value. Any "copy this section verbatim to a file" brief must say strip-or-keep, or the timestamp lands in a PR body. (Worker stripped it and documented both comparisons — good behaviour to ask for.)
+
+6. FLAKES COME IN LAYERS: fixing one converts the signature, not always the redness. Baseline the UNFIXED tree with the SAME instrument before accepting "my change caused this". Instrument here: `git_write stash_push` on the worktree, run the loop, `stash_pop`. Result: 4/10 failures pre-fix vs 3/10 post — same assertion, so not a regression, and not a cure either. Two real bugs sat under one flaky name (latch cleared by a stale channel `resume`; parked worker reporting `ready`), plus a third residual test-order sensitivity ~10% (2/21) that neither fix cures.
+
+API gotchas: `git_read show_file` needs `path=`, NOT `file_path=`; `git_write stash_push` requires a `message`.
+
+## Gen 72 machinery lessons (orchestrator <-> operator <-> worker), 2026-12-01
+
+**L1. Never emit a container path in a host command.** `/workspace` is the orchestrator container's mount point; it does not exist on the operator's host as an absolute path. I shipped `git -C /workspace/.worktrees/control-plane-ledger push` and it died with `fatal: cannot change to ...` — the push silently did not happen and the *subsequent* `gh pr checks` reported 4 reds on a STALE tree (previous remote tip, without the fix). Cost: one operator round trip plus a near-miss where I almost diagnosed the wrong tree. Fix: derive the path (`cd "$HOME/<repo>" && git rev-parse --show-toplevel`) or, better, use a repo-relative path from a directory the operator is already standing in (`git -C .worktrees/<name> ...`). Applies to every brief handed to a worker too: state the container-vs-host path mapping explicitly.
+
+**L2. `gh pr checks <n> --watch` exits IMMEDIATELY with "no checks reported" if no runs are registered yet.** It does not wait for checks to appear, only for existing ones to finish. A push is followed by a few seconds of registration. Probe with `gh run list --branch <b> --limit 6` first (shows queued runs), then watch. Otherwise you will read a normal race as a broken pipeline.
+
+**L3. Workflow-level `gh run list` conclusions are a summary layer; required contexts are JOB names.** Read the job table (`gh pr checks <n>`) before claiming CI is green. A ✓ list of 6 workflows is consistent with 22/22 jobs, but it is not the same measurement.
+
+**L4. Never put an unprobed interface command in a block the operator must run.** `gh pr update-branch` does not exist in his gh build. I shipped it; he pasted it; it failed. Probe the subcommand surface first.
+
+**L5. `gh pr merge --delete-branch` fails when the agent's own git worktrees own the branch names.** Merging succeeds, deletion fails, and the error reads like a merge failure. Omit `--delete-branch` when worktrees hold the branch.
+
+**L6. `git_write push` refuses with a named layer** (`requires network:outbound, effective grant network:banned`) — commits are the orchestrator's, the wire is the operator's. Don't re-derive this each session; delegate the push to a worker with host_bash, or hand the operator a repo-relative command.
+
+**L7. Tool-surface asymmetries that cost a call each time:** `git_read show_file` takes `path=`, NOT `file_path=`; `git_write stash_push` REQUIRES `message`; there is no rebase/merge/update-branch in `git_write`.
+
+**L8. Diff against the index, never against the worker's backup.** A worker's self-reported "only N hunks" has been wrong before; the undeclared 5th hunk shows up only in `git diff` against the staged index.
+
+**L9. `WorkingDocument` append prepends a `[YYYY-MM-DD HH:MM:SS] ` stamp** to the content. Any "copy this verbatim" brief must rule on strip-or-keep, or the pasted text carries a timestamp the worker has to guess about.
+
+**L10. Ephemeral per-call containers destroy `/tmp` backups.** A "back it up and restore it" receipt must write the backup into the workspace (tracked or working_docs), not `/tmp`.
+
+**L11. A test file can be racy BY CONSTRUCTION when a second consumer legitimately owns the resource.** `command.json` has two consumers — the caller's `_poll_command()` and the parked worker's own park-hold poll (required by the deaf-park fix). When the worker wins the claim, the caller's poll is a no-op, the existence-assert passes, and the test then samples state the worker hasn't written yet. The fix is to wait for the EFFECT before asserting (bounded `_wait_until`), with zero deletions in the diff — never to loosen the assertion. A green achieved by removing or weakening the check is a control that cannot do its job.
+
+**L12. Never truncate a failing test's output.** Piping a red run through `tail -6` destroyed the only traceback for an intermittent failure, leaving a node id and a duration and no assertion — i.e. an unfalsifiable flake report. Use `--tb=long` and tee to a durable path, or capture nothing and admit it.
+
+**L13. A flake that does not fire is not a flake that is fixed.** One green run of a 10-30% flake is the arithmetic expectation 70-90% of the time. Four divergent ratios in one session (4/10, 10/10, 2/21, 1/3) are the honest record; the 10/10 was the outlier that nearly produced a false "fixed" claim.
+
+**L14. Worker timeouts are advisory, not enforced as requested.** Observed 300->450s, 420->543s, 480->569s, 600->646s. A `status: final` with `elapsed_seconds` at or past the requested timeout is likely a SOFT timeout (tools restricted, forced to Respond) — treat its output as partial and check whether the work it claims was actually done.
+
+**L15. Cheap delegation wins where it counts.** The merge itself (host_bash probe -> preflight -> conditional merge -> remote verification) took one worker spawn, 41s, 1 turned into 6 ordered steps with an explicit STOP rule for every non-clean mergeState. The orchestrator never needed shell access.
+
+## 2026-12-01 - Gen 72 (cont.) - four frictions that cost the operator time
+
+**1. `lsof -ti:PORT` is not a listener query, and I killed his browser with it.** Given
+`lsof -ti:8000 | xargs -r kill` to clear a stuck port, the output of
+`lsof -ti:8000 | xargs -r ps -o pid,etime,cmd -p` showed TWO pids: the backend
+(`python -m web_ui.backend.server --serve-frontend`) and `/snap/firefox/.../firefox`.
+`lsof -ti:PORT` lists every process holding that port, listener AND client. Use
+`lsof -ti:PORT -sTCP:LISTEN` or `ss -ltnp 'sport = :PORT'`, which name the listener and
+its command line. A restart instruction that cannot distinguish a leaked listener from
+the instance the operator is using is a footgun, not a convenience.
+
+**2. The KB file is a merge hazard, and it cost three separate frictions in one session.**
+`.thoughtmachine/knowledge/personal/lessons_learned.md` is append-heavy and written by
+multiple sessions on multiple branches, so: (a) it blocked `git checkout dev` with
+"local changes would be overwritten"; (b) it blocked a rebase on the first of three
+commits; (c) two of those three kb commits turned out to be duplicates of content already
+upstream (git said "patch contents already upstream" in its own words). Every branch
+appends at the same tail, so conflicts are structural, not bad luck. Rule: never let a
+routine KB write ride in a feature PR; when rebasing over it, expect the tail conflict
+and check whether the incoming patch is a duplicate BEFORE resolving. Structural fix:
+dated per-session files under a directory, so no two sessions ever write the same file.
+
+**3. A linked worktree makes `.git/<state>` look like a missing directory.** In
+`~/PycharmProjects/ThoughtMachine-dev`, `.git` is an 84-byte gitfile, so
+`ls .git/CHERRY_PICK_HEAD` answers "Not a directory" - which reads like a path problem
+and not like "no cherry-pick in progress". Use `git rev-parse --git-dir` before probing
+state files, or `git status` (it prints the in-progress banner itself).
+
+**4. The merge gate's named bypass has now produced a receipt: a force-push deleted
+history.** In one minute, `dev` accepted a direct push bypassing "13 of 13 required
+status checks are expected" and "Changes must be made through a pull request", then a
+force-push bypassing "Cannot force-push to this branch" - and that force-push removed a
+pushed commit (`81bb6706`) from `origin/dev`. The ruleset's `bypass_actors` with
+`current_user_can_bypass: always` is not a theoretical footnote; the cost was 50 lines of
+history that survived only on a safety branch and in the reflog. Do not run
+`git gc --prune=now` while orphaned commits hold unrecovered content.
+
 ## Gen 72 machinery, second batch (worker runtime, gh transport, delivery)
 
 **M1. `gh pr edit` is unusable on gh 2.45.0.** It is GraphQL-only and its query selects `repository.pullRequest.projectCards`; GitHub retired Projects (classic), so the call exits 1 with a deprecation error *before any mutation*. This affects EVERY PR, not one. Use REST: `gh api -X PATCH repos/OWNER/REPO/pulls/N -f body=@<file>` (lowercase `-f` = raw string; `-F` is typed and may try to JSON-parse). Probe `gh pr edit` before putting it in a handoff — same class of error as `gh pr update-branch` not existing.
@@ -1695,4 +1782,3 @@ citations, a sha range off by one, a `startup_health_check` citation pointing at
 `ALL_CHECKS` dict instead of the `__main__` guard, a C75 census range, and all three
 blankets above. Delegation's best output is not code, it is being told I am wrong before
 the wrongness becomes a document.
-
