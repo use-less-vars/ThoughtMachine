@@ -22,6 +22,7 @@ from agent.core.agent import Agent
 from agent.core.llm_client import _to_canonical_tool_call
 from agent.core.stream_events import Done, TextDelta, ToolCallComplete
 from agent.core.tool_executor import _stopped_tool_content
+from agent.core.turn_demand import Demand, Disposition
 
 
 def _tool_call_event(name: str, arguments: dict, call_id: str) -> ToolCallComplete:
@@ -41,8 +42,15 @@ class _ScriptedLLM:
         self._turns = [list(turn) for turn in turns]
         self.calls = 0
         self.closed = False
+        # Per-call request capture, recorded BEFORE a turn is selected: this is
+        # what the model was actually handed on call N, which is how the report
+        # turn's notice and tool menu are inspected.
+        self.message_log = []
+        self.tool_log = []
 
     async def stream_completion(self, messages, tools=None, **kwargs):
+        self.message_log.append(list(messages))
+        self.tool_log.append(tools)
         index = min(self.calls, len(self._turns) - 1)
         self.calls += 1
         try:
@@ -168,3 +176,172 @@ def test_every_committed_tool_call_id_is_answered():
 
     # A sweep whose count can be zero proves nothing.
     assert checked == 2, checked
+
+
+# ── Report turn: a halt that OWES a report is granted exactly one more turn ──
+#
+# Ceiling: a halt whose composed demand is TERMINAL_WITH_REPORT (or
+# TERMINAL_WITH_RECEIPT) is not terminal -- the turn loop re-enters ONCE for a
+# fresh report generation, and never more than once per query.  A RESUMABLE
+# halt (a user stop) owes nothing and must cost exactly one LLM call.
+
+
+def _halt_once_after(events_before_halt):
+    """halt_check that fires TRUE exactly once, then never again.
+
+    The report turn must not be halted at its own first event, so the guard is
+    one-shot by construction: unlike ``_halt_after`` (which fires on every poll
+    once its counter passes), this one latches after the single True.
+    """
+
+    polls = {"n": 0}
+
+    def halt_check():
+        polls["n"] += 1
+        return polls["n"] == events_before_halt + 1
+
+    return halt_check
+
+
+def _budget_demand_seam(monkeypatch):
+    """Compose a TOKEN-BUDGET halt where the agent composes a stop.
+
+    The mid-stream seam supplies only ``stop``/``paused``, so a budget halt has
+    no wire into it yet.  Spelling the budget as ``token_budget=(stop or paused)``
+    -- deliberately NOT also ``stop=True``, because stop OUTRANKS the budget in
+    ``compose_demand`` and would compose as RESUMABLE -- turns the same halt into
+    TERMINAL_WITH_REPORT, which is the disposition under test.
+
+    Returns the list of composed demands, in call order.
+    """
+
+    from agent.core import agent as agent_module
+
+    real_compose_demand = agent_module.compose_demand
+    seen = []
+
+    def _compose_demand(*, stop=False, paused=False):
+        demand = real_compose_demand(paused=paused, token_budget=stop or paused)
+        seen.append(demand)
+        return demand
+
+    monkeypatch.setattr(agent_module, "compose_demand", _compose_demand)
+    return seen
+
+
+_HALTING_STREAM = [TextDelta(text="Par"), TextDelta(text="tial"), Done()]
+_REPORT_STREAM = [TextDelta(text="Report: "), TextDelta(text="done."), Done()]
+
+
+def _report_notices(agent):
+    """Every kind='report_required' notice in history."""
+    return [
+        message
+        for message in agent.conversation
+        if (message.get("metadata") or {}).get("kind") == "report_required"
+    ]
+
+
+def _run_report_query(session_id, turns, halt_check, max_turns=None):
+    config_kwargs = {"api_key": "test-key", "enable_logging": False}
+    if max_turns is not None:
+        config_kwargs["max_turns"] = max_turns
+    agent = Agent(config=AgentConfig(**config_kwargs), session_id=session_id)
+    llm = _ScriptedLLM(turns)
+    agent.llm_client.stream_completion = llm.stream_completion
+    agent.halt_check = halt_check
+    events = list(agent.process_query("do the thing"))
+    return agent, llm, events
+
+
+def test_budget_halt_is_granted_one_report_turn(monkeypatch):
+    """TERMINAL_WITH_REPORT: the halt re-enters once, and the report turn reads why."""
+    demands = _budget_demand_seam(monkeypatch)
+    agent, llm, events = _run_report_query(
+        session_id="budget-report-turn",
+        turns=[_HALTING_STREAM, _REPORT_STREAM],
+        halt_check=_halt_once_after(2),
+    )
+
+    # compose_demand runs on EVERY stream event, so the RUN compositions are
+    # recorded too; the halt is the single STOP it composed.
+    halts = [demand for demand in demands if demand.demand is Demand.STOP]
+    assert len(halts) == 1, demands
+    halt_demand = halts[0]
+    assert halt_demand.disposition is Disposition.TERMINAL_WITH_REPORT, halt_demand
+    assert halt_demand.detail == "token budget exhausted: report required", halt_demand
+
+    # Two calls: the halted generation, then the report generation it earned.
+    assert llm.calls == 2, llm.calls
+
+    notices = _report_notices(agent)
+    assert len(notices) == 1, notices
+    notice = notices[0]
+    assert notice["role"] == "user", notice
+    assert notice["is_system_notification"] is True, notice
+    assert notice["content"].startswith("[System Notice:"), notice["content"]
+    assert "token budget exhausted: report required" in notice["content"], notice["content"]
+
+    # The report turn's REQUEST carries that notice: it is delivered at the top
+    # of the iteration, before messages are built.
+    second_request = "\n".join(
+        str(message.get("content") or "") for message in llm.message_log[1]
+    )
+    assert "token budget exhausted: report required" in second_request, second_request
+
+    assert events[-1]["type"] == "agent_responded", events[-1]
+
+    # No-op invariant only: whether the allow-list is populated belongs to a
+    # separate restriction mechanism.  When it is EMPTY (unrestricted) the report
+    # turn must be handed the full menu, never an empty one.
+    if not agent.state.get_allowed_tools():
+        assert llm.tool_log[1] == agent.llm_client.format_tools(agent.tool_definitions)
+
+
+def test_user_stop_halt_owes_no_report(monkeypatch):
+    """RESUMABLE: a user stop is terminal for the query -- no notice, one call."""
+    agent, llm, events = _run_report_query(
+        session_id="user-stop-no-report",
+        turns=[_HALTING_STREAM, _REPORT_STREAM],
+        halt_check=_halt_after(2),
+    )
+
+    assert llm.calls == 1, llm.calls
+    assert _report_notices(agent) == [], agent.conversation
+    types = [event["type"] for event in events]
+    assert types.count("interrupted") == 1, types
+    assert events[-1]["type"] == "interrupted", events[-1]
+
+
+def test_report_turn_cannot_loop(monkeypatch):
+    """One-shot guard: a halt that keeps firing still buys exactly one report turn."""
+    _budget_demand_seam(monkeypatch)
+    agent, llm, events = _run_report_query(
+        session_id="report-turn-one-shot",
+        turns=[_HALTING_STREAM, _REPORT_STREAM, _REPORT_STREAM],
+        halt_check=_halt_after(1),
+    )
+
+    # Turn 0 halts and arms the report; turn 1 halts AGAIN, but the grant is
+    # already spent, so the halt stays terminal.  Two calls, not three.
+    assert llm.calls == 2, llm.calls
+    assert len(_report_notices(agent)) == 1, _report_notices(agent)
+    assert events[-1]["type"] == "interrupted", events[-1]
+
+
+def test_report_not_granted_on_last_allowed_turn(monkeypatch):
+    """No turn remains: the halt stays terminal instead of promising a report it cannot run."""
+    _budget_demand_seam(monkeypatch)
+    agent, llm, events = _run_report_query(
+        session_id="report-turn-last-turn",
+        turns=[_HALTING_STREAM, _REPORT_STREAM],
+        halt_check=_halt_after(1),
+        max_turns=1,
+    )
+
+    assert llm.calls == 1, llm.calls
+    assert _report_notices(agent) == [], agent.conversation
+    types = [event["type"] for event in events]
+    assert types.count("interrupted") == 1, types
+    assert events[-1]["type"] == "interrupted", events[-1]
+
