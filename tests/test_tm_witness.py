@@ -293,10 +293,86 @@ def _pid_gone(pid):
     return False
 
 
+#: A throwaway supervisor for the capability probe below: it arms
+#: PR_SET_PDEATHSIG=SIGKILL in its OWN child, reports "armed", then waits to be
+#: SIGKILLed.  Nothing here touches the witness.
+_PDEATHSIG_PROBE_SOURCE = '''
+import subprocess, sys, time
+
+child = (
+    "import ctypes, os, sys, time\\n"
+    "libc = ctypes.CDLL(None, use_errno=True)\\n"
+    "if libc.prctl(1, 9, 0, 0, 0) != 0:\\n"
+    "    print('prctl-failed', flush=True)\\n"
+    "    sys.exit(3)\\n"
+    "print('armed', flush=True)\\n"
+    "time.sleep(60)\\n"
+)
+proc = subprocess.Popen([sys.executable, "-c", child], stdout=subprocess.PIPE, text=True)
+print("child %d" % proc.pid, flush=True)
+print("state %s" % (proc.stdout.readline().strip() or "no-output"), flush=True)
+time.sleep(60)
+'''
+
+
+def _pdeathsig_observable(tmp_path):
+    """Is PR_SET_PDEATHSIG HONOURED here, or merely ACCEPTED?
+
+    Probed against libc directly, never through the witness: a throwaway
+    supervisor arms PR_SET_PDEATHSIG=SIGKILL in its own child, is then SIGKILLed
+    itself, and we watch whether the child really goes away.  An environment that
+    accepts the prctl and never delivers the signal makes the capability
+    unobservable -- a fact about THIS container, not about the code.
+    """
+    probe = tmp_path / "pdeathsig_probe.py"
+    probe.write_text(_PDEATHSIG_PROBE_SOURCE)
+    supervisor = subprocess.Popen(
+        [sys.executable, str(probe)],
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+    )
+    child_pid = None
+    state = None
+    try:
+        deadline = time.time() + 10.0
+        while time.time() < deadline:
+            line = supervisor.stdout.readline()
+            if not line:
+                break
+            parts = line.split()
+            if len(parts) == 2 and parts[0] == "child":
+                child_pid = int(parts[1])
+            elif len(parts) == 2 and parts[0] == "state":
+                state = parts[1]
+                break
+        if child_pid is None or state != "armed":
+            return False
+        supervisor.kill()  # SIGKILL the probe's supervisor: nothing catchable
+        supervisor.wait(timeout=10)
+        return bool(_wait_for(lambda: _pid_gone(child_pid), timeout=3.0, interval=0.05))
+    finally:
+        if supervisor.poll() is None:
+            supervisor.kill()
+            supervisor.wait(timeout=10)
+        if child_pid is not None:
+            try:
+                os.kill(child_pid, signal.SIGKILL)
+            except OSError:
+                pass
+
+
 @LINUX_ONLY
 def test_child_dies_with_the_witness_even_on_sigkill(tmp_path):
     """If kill_thoughtmachine.sh SIGKILLs the witness, the backend must not be
     left behind holding the port.  Remove the prctl() call and this fails."""
+    # Capability-gated, never skipped for convenience: where PDEATHSIG is not
+    # OBSERVABLE (probed directly against libc, below) the guarantee is
+    # unverified HERE -- which is not the same claim as "it passed".
+    if not _pdeathsig_observable(tmp_path):
+        pytest.skip(
+            "PR_SET_PDEATHSIG is not observable in this environment (tested: child "
+            "survived the supervisor's SIGKILL); the guarantee is unverified HERE, "
+            "not disproven"
+        )
     ledger = tmp_path / "pdeath.jsonl"
     argv = [
         sys.executable, str(WITNESS),
@@ -853,3 +929,354 @@ def test_unsupported_host_is_refused_before_anything_is_forked(tmp_path, capsys)
             assert not marker.exists(), (
                 "the command ran although the witness cannot supervise: %r" % (marker,)
             )
+
+
+# --------------------------------------------------------------------------- #
+# memory / cgroup sampling -- the only evidence a SIGKILL can leave behind
+# --------------------------------------------------------------------------- #
+#: The interval a sampling test runs at.  Small on purpose: the sampler takes its
+#: first sample IMMEDIATELY and then one per interval, so a short-lived child at
+#: the production 10.0 s interval would only ever leave ONE sample behind and the
+#: ring/bounding claims would be vacuously true.
+SAMPLE_INTERVAL_SMALL = 0.05
+
+#: A child that simply lives for ~3 s: long enough for several samples to land at
+#: SAMPLE_INTERVAL_SMALL, short enough to keep the suite fast.  Any extra argv
+#: (the marker the other child needs) is ignored.
+SLEEPER_SOURCE = '''
+import time
+
+time.sleep(3.0)
+'''
+
+#: How a launched witness has a module CONSTANT patched.  The witness runs in its
+#: own process, so `monkeypatch` in this one cannot reach it: the constant is
+#: seeded into the witness process' module namespace before `main()` runs, which
+#: is what a monkeypatch *is* -- just on the other side of the process boundary.
+#: Nothing else is replaced: the fork, the child, the signals, the sampler and
+#: the ledger are all the real thing.
+LAUNCHER_TEMPLATE = '''
+import sys
+
+sys.path.insert(0, %(scripts)r)
+import tm_witness
+
+tm_witness.__dict__.update(%(overrides)r)
+# `Sampler.__init__` binds `SAMPLE_INTERVAL_S` as a PYTHON DEFAULT at import time,
+# so patching the module constant alone would never reach the sampler the
+# supervisor constructs (`Sampler(child_pid)` uses the bound default).  The
+# default is re-bound FROM the patched constant so the constant is what runs.
+tm_witness.Sampler.__init__.__defaults__ = (
+    tm_witness.SAMPLE_INTERVAL_S, tm_witness.SAMPLE_BUFFER, None,
+)
+sys.argv = %(argv)r
+raise SystemExit(tm_witness.main())
+'''
+
+
+def _start_patched(tmp_path, overrides, ledger=None, target=None):
+    """Start the real witness with module constants patched (see LAUNCHER_TEMPLATE)."""
+    ledger = pathlib.Path(ledger) if ledger is not None else tmp_path / "ledger.jsonl"
+    if target is None:
+        target = _write_script(tmp_path, "child.py", CHILD_SOURCE)
+    marker = tmp_path / "marker.txt"
+    argv = [
+        str(WITNESS),
+        "--ledger", str(ledger),
+        "--",
+        sys.executable, str(target), str(marker),
+    ]
+    launcher = tmp_path / "launcher.py"
+    launcher.write_text(LAUNCHER_TEMPLATE % {
+        "scripts": str(REPO_ROOT / "scripts"),
+        "overrides": dict(overrides),
+        "argv": argv,
+    })
+    proc = subprocess.Popen(
+        [sys.executable, str(launcher)],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )
+    return proc, ledger, marker
+
+
+def _finish(proc):
+    """Wait for the witness, killing it only if it overran (never as a happy path)."""
+    try:
+        proc.wait(timeout=25)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=10)
+    return proc
+
+
+@LINUX_ONLY
+def test_sampler_records_real_samples(tmp_path):
+    """A living child leaves a real RSS trajectory, and the ring stays bounded."""
+    sleeper = _write_script(tmp_path, "sleeper.py", SLEEPER_SOURCE)
+    ledger = tmp_path / "sampled.jsonl"
+    proc, _l, _m = _start_patched(
+        tmp_path, {"SAMPLE_INTERVAL_S": SAMPLE_INTERVAL_SMALL}, ledger=ledger, target=sleeper,
+    )
+    assert _wait_for(lambda: _events(_records(ledger), "birth")), (
+        "no birth record; stderr=%r" % (proc.stderr.read() if proc.poll() is not None else "",)
+    )
+    _finish(proc)
+
+    records = _records(ledger)
+    exits = _events(records, "exit")
+    assert exits, "no exit record for a child that slept 3 s: %r" % (records,)
+    exit_record = exits[-1]
+
+    taken = exit_record["samples_taken"]
+    assert isinstance(taken, int), "samples_taken is not an int: %r" % (taken,)
+    assert taken >= 2, (
+        "a 3 s child sampled every %ss must leave several samples, got %r"
+        % (SAMPLE_INTERVAL_SMALL, taken)
+    )
+    assert exit_record["sample_errors"] == 0, (
+        "the sampler reported errors while the child was alive: %r / %r"
+        % (exit_record["sample_errors"], exit_record["first_sample_error"])
+    )
+    rss_peak = exit_record["rss_kb_peak"]
+    assert isinstance(rss_peak, int) and rss_peak > 0, (
+        "rss_kb_peak is not a positive int (None/0 would be a failed measurement): %r" % (rss_peak,)
+    )
+    last = exit_record["last_samples"]
+    assert isinstance(last, list) and last, "last_samples is not a non-empty list: %r" % (last,)
+    assert len(last) <= 12, "last_samples ring is unbounded: %d entries" % (len(last),)
+    assert len(last) <= tm_witness.SAMPLE_BUFFER, (
+        "last_samples carries %d entries, more than SAMPLE_BUFFER=%d"
+        % (len(last), tm_witness.SAMPLE_BUFFER)
+    )
+    # The ring is not the whole run: it really did discard older samples.
+    assert taken > len(last), (
+        "expected the %d-taken ring to have dropped samples, got %d of %d"
+        % (taken, len(last), taken)
+    )
+    assert all(isinstance(entry.get("ts"), str) for entry in last), last
+
+
+@LINUX_ONLY
+def test_unreadable_cgroup_is_null_with_a_reason(tmp_path, monkeypatch):
+    """An unreadable hierarchy yields null WITH a reason -- never a claimed 0."""
+    missing = tmp_path / "no-such-cgroup-mount"
+    assert not missing.exists()
+    monkeypatch.setattr(tm_witness, "CGROUP_MOUNT", str(missing))
+
+    # (a) directly: `mount` defaults resolve CGROUP_MOUNT at CALL time.
+    direct = tm_witness.discover_cgroup(os.getpid())
+    assert direct["mount"] == str(missing)
+    assert direct["readable"] is False, "a non-existent mount was reported readable"
+    assert direct["oom"] is None, "unreadable oom was turned into %r" % (direct["oom"],)
+    assert direct["oom_kill"] is None, "unreadable oom_kill became a claimed %r" % (direct["oom_kill"],)
+    assert direct["memory_max_bytes"] is None, (
+        "unreadable memory.max became a claimed %r" % (direct["memory_max_bytes"],)
+    )
+    assert isinstance(direct["reason"], str) and direct["reason"].strip(), (
+        "an unreadable cgroup must carry a reason, got %r" % (direct["reason"],)
+    )
+
+    # (b) the same through a REAL run: the birth record must carry the nulls.
+    quick = _write_script(tmp_path, "quick.py", QUICK_SOURCE)
+    ledger = tmp_path / "nocgroup.jsonl"
+    proc, _l, _m = _start_patched(
+        tmp_path, {"CGROUP_MOUNT": str(missing)}, ledger=ledger, target=quick,
+    )
+    _finish(proc)
+
+    records = _records(ledger)
+    births = _events(records, "birth")
+    assert births, "no birth record: %r" % (records,)
+    cgroup = births[-1]["cgroup"]
+    assert cgroup["mount"] == str(missing)
+    assert cgroup["readable"] is False, "birth cgroup claimed readable with no hierarchy"
+    assert cgroup["oom"] is None, "birth cgroup oom is %r, not null" % (cgroup["oom"],)
+    assert cgroup["oom_kill"] is None, "birth cgroup oom_kill is %r, not null" % (cgroup["oom_kill"],)
+    assert cgroup["memory_max_bytes"] is None, (
+        "birth cgroup memory_max_bytes is %r, not null" % (cgroup["memory_max_bytes"],)
+    )
+    assert isinstance(cgroup["reason"], str) and cgroup["reason"].strip(), (
+        "unreadable birth cgroup carries no reason: %r" % (cgroup["reason"],)
+    )
+
+    # ...and a counter neither side could read must not become a delta of 0.
+    exits = _events(records, "exit")
+    assert exits, "no exit record: %r" % (records,)
+    assert exits[-1]["oom_kill_delta"] is None, (
+        "unreadable counters produced a delta of %r" % (exits[-1]["oom_kill_delta"],)
+    )
+    assert isinstance(exits[-1]["oom_kill_delta_reason"], str), exits[-1]
+
+
+def test_oom_kill_delta_arithmetic():
+    """The delta is arithmetic on two readable counters, and null on anything else."""
+    assert tm_witness.oom_kill_delta({"oom_kill": 3}, {"oom_kill": 5}) == (2, None)
+    assert tm_witness.oom_kill_delta({"oom_kill": 7}, {"oom_kill": 7}) == (0, None)
+
+    delta, reason = tm_witness.oom_kill_delta(
+        {"oom_kill": None, "reason": "birth unreadable"}, {"oom_kill": 5},
+    )
+    assert delta is None, "a null birth counter produced a delta of %r" % (delta,)
+    assert isinstance(reason, str) and reason.strip(), "no reason for the null delta"
+    assert "birth unreadable" in reason, reason
+
+    delta, reason = tm_witness.oom_kill_delta(
+        {"oom_kill": 3}, {"oom_kill": None, "reason": "exit unreadable"},
+    )
+    assert delta is None, "a null exit counter produced a delta of %r" % (delta,)
+    assert isinstance(reason, str) and "exit unreadable" in reason, reason
+
+    # A missing side is null too: absence is not zero either.
+    delta, reason = tm_witness.oom_kill_delta({}, {"oom_kill": 1})
+    assert delta is None and isinstance(reason, str) and reason.strip(), (delta, reason)
+
+
+def _post_mortem(birth_cgroup_path, shutdown, delta, delta_reason=None):
+    """A birth + exit pair shaped like the ledger's, for evaluate_previous_run."""
+    birth = {
+        "event": "birth", "ts": "2026-01-01T00:00:00+00:00", "run_id": "prior-run",
+        "boot_id": "boot-x", "pid": 4242, "ppid": 1, "sid": 4242, "pgid": 4242,
+        "argv": ["fake"], "cwd": "/", "git_head": None, "python": "3.12.3",
+        "uptime_s": 1.0,
+        "cgroup": {
+            "path": birth_cgroup_path, "mount": "/sys/fs/cgroup", "readable": True,
+            "oom": 0, "oom_kill": 0, "memory_max_bytes": 512 * 1024 * 1024, "reason": None,
+        },
+    }
+    exit_record = {
+        "event": "exit", "ts": "2026-01-01T00:00:02+00:00", "run_id": "prior-run",
+        "returncode": -int(signal.SIGKILL), "signaled_by": int(signal.SIGKILL),
+        "duration_s": 2.0, "shutdown": shutdown, "dirty_shutdown": True,
+        "oom_kill_delta": delta, "oom_kill_delta_reason": delta_reason,
+        "rss_kb_peak": 4096, "rss_kb_last": 4096, "samples_taken": 3,
+        "sample_errors": 0, "first_sample_error": None, "psi_full_avg10_peak": 0.0,
+        "last_samples": [],
+    }
+    return [birth, exit_record]
+
+
+def test_verdict_oom_kill_when_the_counter_moved():
+    """A killed run whose cgroup oom_kill counter rose is an OOM kill -- as EVIDENCE."""
+    cgroup_path = "/sys/fs/cgroup/my.slice/tm-witness.scope"
+    records = _post_mortem(cgroup_path, "killed", 1)
+    record = tm_witness.evaluate_previous_run(records, "boot-x", "new-run")
+    assert record is not None, "no verdict for a killed prior run"
+    assert record["verdict"] == "oom_kill", record
+    assert record["prior_run_id"] == "prior-run"
+
+    evidence = record["evidence"]
+    assert isinstance(evidence, str) and evidence.strip(), "the verdict carries no evidence"
+    assert "1" in evidence, "the evidence does not name the delta: %r" % (evidence,)
+    assert "rose by 1" in evidence, "the evidence does not say the counter rose: %r" % (evidence,)
+    assert cgroup_path in evidence, "the evidence does not name the cgroup path: %r" % (evidence,)
+    # The caveat is the point: this is circumstantial, not proof.
+    lowered = evidence.lower()
+    assert "whole cgroup" in lowered, (
+        "the evidence does not say the counter is cgroup-wide: %r" % (evidence,)
+    )
+    assert "not proof" in lowered, "the evidence claims proof: %r" % (evidence,)
+    assert "uncatchable" in lowered, (
+        "the evidence does not say SIGKILL is uncatchable: %r" % (evidence,)
+    )
+
+
+def test_verdict_stays_hard_kill_when_the_counter_did_not_move_or_is_unknown():
+    """delta 0 and delta null both stay hard_kill -- and null is never read as zero."""
+    unmoved = tm_witness.evaluate_previous_run(
+        _post_mortem("/sys/fs/cgroup/unmoved.scope", "killed", 0), "boot-x", "new-run",
+    )
+    assert unmoved is not None, "no verdict for an unmoved counter"
+    assert unmoved["verdict"] == "hard_kill_no_signal", unmoved
+    assert "did not move" in unmoved["evidence"], (
+        "the evidence does not say the counter stayed put: %r" % (unmoved["evidence"],)
+    )
+    assert "/sys/fs/cgroup/unmoved.scope" in unmoved["evidence"], unmoved["evidence"]
+
+    unknown = tm_witness.evaluate_previous_run(
+        _post_mortem(
+            "/sys/fs/cgroup/unknown.scope", "killed", None,
+            delta_reason="memory.events is unreadable at '/sys/fs/cgroup/unknown.scope'",
+        ),
+        "boot-x", "new-run",
+    )
+    assert unknown is not None, "a null delta produced no verdict"
+    assert unknown["verdict"] == "hard_kill_no_signal", unknown
+    assert unknown["verdict"] != "oom_kill", "an unreadable counter was read as an OOM kill"
+    lowered = unknown["evidence"].lower()
+    assert "unreadable" in lowered, (
+        "the evidence does not say the counters were unreadable: %r" % (unknown["evidence"],)
+    )
+    assert "neither confirmed nor ruled out" in lowered, (
+        "the evidence overstates what an unreadable counter proves: %r"
+        % (unknown["evidence"],)
+    )
+    assert "not a zero" in lowered, (
+        "the evidence does not distinguish null from zero: %r" % (unknown["evidence"],)
+    )
+    # The two cases are not the same claim: one ruled OOM out, the other did not.
+    assert unmoved["evidence"] != unknown["evidence"]
+
+
+@LINUX_ONLY
+def test_sigkilled_child_carries_the_new_fields_and_stops_the_sampler(tmp_path):
+    """A real SIGKILL leaves the sampler fields on BOTH records, and no live thread."""
+    ledger = tmp_path / "fields.jsonl"
+    proc, _l, _m = _start(tmp_path, ledger=ledger)
+    try:
+        birth = _wait_for(lambda: _events(_records(ledger), "birth"))
+        assert birth, "no birth record"
+        # Let at least one sample land before the death (the first one is immediate).
+        time.sleep(0.5)
+        os.kill(birth[0]["pid"], signal.SIGKILL)
+        _finish(proc)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=10)
+
+    records = _records(ledger)
+    exits = _events(records, "exit")
+    snapshots = _events(records, "snapshot")
+    assert exits, "no exit record after SIGKILL: %r" % (records,)
+    assert snapshots, "no death snapshot after SIGKILL: %r" % (records,)
+    for record in (exits[-1], snapshots[-1]):
+        event = record["event"]
+        assert "oom_kill_delta" in record, (
+            "%s record does not carry oom_kill_delta: %r" % (event, sorted(record))
+        )
+        delta = record["oom_kill_delta"]
+        assert delta is None or isinstance(delta, int), (
+            "%s record's oom_kill_delta is neither an int nor None: %r" % (event, delta)
+        )
+        assert "oom_kill_delta_reason" in record, "%s record has no delta reason" % (event,)
+        assert "samples_taken" in record, "%s record has no samples_taken" % (event,)
+        assert record["samples_taken"] >= 1, (
+            "%s record: the sampler took no sample at all (%r)" % (event, record["samples_taken"])
+        )
+        assert record["samples_taken"] == exits[-1]["samples_taken"], (
+            "exit and snapshot disagree about samples_taken"
+        )
+
+    # The sampler must not outlive the run: it is a daemon thread named as below.
+    assert not [t for t in threading.enumerate() if t.name == "tm-witness-sample"], (
+        "a tm-witness-sample thread is still alive after the witness exited"
+    )
+
+    # The pre-existing SIGKILL verdict stays exactly what it was; this container's
+    # counter does not move for an outside kill, so it must NOT read as an OOM kill.
+    quick = _write_script(tmp_path, "quick.py", QUICK_SOURCE)
+    proc2, _l2, _m2 = _start(tmp_path, ledger=ledger, target=quick)
+    _finish(proc2)
+
+    verdicts = _events(_records(ledger), "verdict")
+    assert verdicts, "restart emitted no verdict record"
+    assert verdicts[-1]["verdict"] == "hard_kill_no_signal", verdicts[-1]
+    assert verdicts[-1]["verdict"] != "oom_kill", verdicts[-1]
+    assert verdicts[-1]["prior_run_id"] == birth[0]["run_id"]
+    if exits[-1]["oom_kill_delta"] is not None:
+        assert exits[-1]["oom_kill_delta"] == 0, (
+            "this container moved its cgroup oom_kill counter (%r) without an OOM"
+            % (exits[-1]["oom_kill_delta"],)
+        )
+

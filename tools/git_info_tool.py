@@ -130,6 +130,78 @@ _GIT_FIELD_HINTS: Dict[Tuple[str, str], str] = {
     ("for_each_ref", "pattern"): "a ref listing takes prefix=",
 }
 
+#: Operations whose ``source:`` label CANNOT be derived into a single named
+#: layer, with the one-line reason printed instead of a plausible default.
+_UNNAMED_SOURCE_REASONS: Dict[str, str] = {
+    "show": (
+        "a show result is a commit patch or N scoped blob reads, "
+        "not one compared source"
+    ),
+}
+
+
+def _derive_source_label(
+    operation: Optional[str],
+    *,
+    commit1: Optional[str] = None,
+    commit2: Optional[str] = None,
+    ref: Optional[str] = None,
+    path: Optional[str] = None,
+    source: Optional[str] = None,
+) -> str:
+    """Return the ``source:`` label naming what was ACTUALLY compared.
+
+    The trailer used to print ONE constant for every ``diff``, so a commit
+    RANGE that compared two trees still claimed ``working-tree-vs-index``: a
+    measurement whose root was a rumour.  The label is now derived from the
+    operation AND the arguments that reached git:
+
+    * ``diff`` no commits -> ``working-tree-vs-index``
+    * ``diff`` commit1+commit2 -> ``<commit1>..<commit2>`` (as passed)
+    * ``diff`` one commit -> ``<commit>..working-tree``
+    * ``diff_cached`` -> ``index-vs-<commit1 or HEAD>``
+    * ``show_file`` committed -> ``<ref>:<path>`` (``HEAD:<path>`` if ref unset)
+    * ``show_file`` working -> ``working:<path>``
+
+    Anything else returns ``unknown (<one-line reason>)`` -- NEVER a plausible
+    default.
+
+    Pure function: no git call, no filesystem, no subprocess, so it is
+    testable without a ``git`` binary.
+    """
+
+    def _unknown(reason: str) -> str:
+        return f"unknown ({' '.join(str(reason).split()) or 'no reason available'})"
+
+    op = operation if isinstance(operation, str) else ""
+    c1 = commit1 if isinstance(commit1, str) and commit1 else None
+    c2 = commit2 if isinstance(commit2, str) and commit2 else None
+    if op == "diff":
+        if c1 and c2:
+            return f"{c1}..{c2}"
+        if c1:
+            return f"{c1}..working-tree"
+        if c2:
+            return f"{c2}..working-tree"
+        return "working-tree-vs-index"
+    if op == "diff_cached":
+        return f"index-vs-{c1 or 'HEAD'}"
+    if op == "show_file":
+        rel = path if isinstance(path, str) and path else None
+        if rel is None:
+            return _unknown("show_file without a resolved path names no source")
+        if source == "committed":
+            named_ref = ref if isinstance(ref, str) and ref else "HEAD"
+            return f"{named_ref}:{rel}"
+        if source == "working":
+            return f"working:{rel}"
+        return _unknown(
+            f"show_file source={source!r} is neither 'working' nor 'committed'"
+        )
+    if op in _UNNAMED_SOURCE_REASONS:
+        return _unknown(_UNNAMED_SOURCE_REASONS[op])
+    return _unknown(f"operation {op!r} has no derived compared source")
+
 
 class GitUnavailableError(FileNotFoundError):
     """The git executable could not be run (missing binary / unspawnable).
@@ -1994,8 +2066,13 @@ class GitReadTool(ToolBase):
         # An empty ``git diff`` is ambiguous on its own: "nothing changed" and
         # "the named path matched nothing" look IDENTICAL -- and so does a git
         # that failed to answer at all. The verdict line states which one it was.
+        # The label names the layer the ARGV actually compared: a commit range
+        # compares two trees, not the working tree against the index.
         verdict = self._diff_verdict_line(
-            rc, stdout, stderr, self._diff_scope(rels), "working-tree-vs-index",
+            rc, stdout, stderr, self._diff_scope(rels),
+            _derive_source_label(
+                "diff", commit1=self.commit1, commit2=self.commit2,
+            ),
         )
         if rc != 0:
             body = f"Git command failed (exit code {rc}):\n{stderr}"
@@ -2289,7 +2366,7 @@ class GitReadTool(ToolBase):
         rc, stdout, stderr = self._run_git_capture(repo_root, args)
         verdict = self._diff_verdict_line(
             rc, stdout, stderr, self._diff_scope(rels),
-            f"index-vs-{self.commit1 or 'HEAD'}",
+            _derive_source_label("diff_cached", commit1=self.commit1),
         )
         if rc != 0:
             body = f"Git command failed (exit code {rc}):\n{stderr}"
@@ -2866,7 +2943,14 @@ class GitReadTool(ToolBase):
             content if line_window is None
             else self._slice_line_window(content, line_window)
         )
-        header = f"source: working (path={rel}, read from disk"
+        # The label IS the source that was read: ``working:<path>`` (disk).
+        header = (
+            "source: "
+            + _derive_source_label(
+                "show_file", source="working", path=rel,
+            )
+            + " (read from disk"
+        )
         if truncated:
             header += (
                 f", first {_SHOW_FILE_MAX_READ_BYTES} bytes only: the file "
@@ -2987,8 +3071,13 @@ class GitReadTool(ToolBase):
         # ALWAYS name the origin: the default is no longer "what you already
         # had", so a reader must never have to guess whether it saw disk or
         # history (this line used to be emitted only for an explicit source).
+        # The label IS the source that was read: ``<ref>:<path>`` (history).
         header = (
-            f"source: committed (ref={ref}, from history not the working tree)\n"
+            "source: "
+            + _derive_source_label(
+                "show_file", source="committed", ref=ref, path=rel,
+            )
+            + " (committed blob, from history not the working tree)\n"
         )
         body = (
             stdout if line_window is None
