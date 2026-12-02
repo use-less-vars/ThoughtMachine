@@ -127,6 +127,11 @@ _RUNTIME_HANDLES_LOCK = threading.Lock()
 
 _LOGGER = logging.getLogger(__name__)
 
+#: The recovery action a stale-worker refusal names -- the operator's own wording,
+#: used verbatim at every fence so the refusal names the one action that works.
+#: Deliberately NOT paraphrased per-site: one sentence, one instruction.
+_STALE_WORKER_RECOVERY = "Stale worker instance detected. Use force=True to override."
+
 #: The "resolved runtime mode" notice (ITEM: promoting it to WARNING is only
 #: useful if it appears ONCE). The mode is resolved on every spawn by design
 #: ("read at spawn time", never memoised), so announcing it per resolution
@@ -1043,9 +1048,15 @@ class WorkerRuntimeHandle:
             self._instance_id,
         )
 
-    def _fence_message(self, reason: str, *, observed: Optional[int]) -> str:
+    def _fence_message(
+        self,
+        reason: str,
+        *,
+        observed: Optional[int],
+        recovery: Optional[str] = None,
+    ) -> str:
         """Describe *reason* with this handle's identity and both epochs."""
-        return (
+        message = (
             f"worker runtime handle is stale: {reason} "
             f"(session_id={self._session_id!r}, "
             f"worker_name={self._worker_name!r}, "
@@ -1053,6 +1064,9 @@ class WorkerRuntimeHandle:
             f"expected epoch={self._epoch!r}, "
             f"observed epoch={'unknown' if observed is None else observed!r})"
         )
+        if recovery is None:
+            return message
+        return f"{message}; recovery: {recovery}"
 
     def _assert_current(self) -> None:
         """Raise :class:`StaleWorkerFence` if this handle's incarnation is gone.
@@ -1093,6 +1107,11 @@ class WorkerRuntimeHandle:
         raises. Any other exception raised while checking is a bug in the
         check rather than evidence about the incarnation, so it is logged at
         DEBUG and the call proceeds.
+
+        A refusal names the recovery action (``force=True`` starts a fresh
+        incarnation) because an epoch comparison alone told the operator nothing
+        and cost real turns; the fence still refuses, and nothing about it
+        recovers automatically.
         """
         try:
             worker = self._worker
@@ -1105,7 +1124,9 @@ class WorkerRuntimeHandle:
             ):
                 raise StaleWorkerFence(
                     self._fence_message(
-                        "the worker's _generation moved", observed=observed
+                        "the worker's _generation moved",
+                        observed=observed,
+                        recovery=_STALE_WORKER_RECOVERY,
                     ),
                     expected_epoch=expected,
                     observed_epoch=observed,
@@ -1116,7 +1137,9 @@ class WorkerRuntimeHandle:
                 if callable(is_alive) and is_alive() is False:
                     raise StaleWorkerFence(
                         self._fence_message(
-                            "the worker is no longer alive", observed=observed
+                            "the worker is no longer alive",
+                            observed=observed,
+                            recovery=_STALE_WORKER_RECOVERY,
                         ),
                         expected_epoch=expected,
                         observed_epoch=observed,
@@ -1132,6 +1155,7 @@ class WorkerRuntimeHandle:
                         self._fence_message(
                             "the worker's runtime process is no longer alive",
                             observed=observed,
+                            recovery=_STALE_WORKER_RECOVERY,
                         ),
                         expected_epoch=expected,
                         observed_epoch=observed,
@@ -1142,7 +1166,9 @@ class WorkerRuntimeHandle:
             if isinstance(stored, int) and (expected is None or stored > expected):
                 raise StaleWorkerFence(
                     self._fence_message(
-                        "the registry has recorded a newer epoch", observed=stored
+                        "the registry has recorded a newer epoch",
+                        observed=stored,
+                        recovery=_STALE_WORKER_RECOVERY,
                     ),
                     expected_epoch=expected,
                     observed_epoch=stored,
