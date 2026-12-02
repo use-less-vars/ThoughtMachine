@@ -28,6 +28,9 @@ These tests exercise ``GitWriteTool._git_commit`` directly (bypassing the
 ``execute()`` validation layer) to lock down the internal policy gates.
 """
 
+import json
+import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -770,24 +773,33 @@ def test_worktree_add_requires_path(tmp_path):
 
 def test_worktree_add_defaults_base_to_head(tmp_path):
     tool = _write_tool(operation="worktree_add", path="wt")
-    raw = _RawRecorder((0, "", ""))
+    # The post-add verification reads the NEW worktree's HEAD back: the
+    # reported commit must be the resolved SHA, never the bare "HEAD".
+    sha = "0123456789abcdef0123456789abcdef01234567"
+    raw = _RawRecorder((0, "", ""), (0, f"{sha}\n", ""))
     add_calls = []
     tool._run_git_raw = raw  # noqa: SLF001
     tool._run_git = _branch_fake(add_calls, "ok")  # noqa: SLF001
 
     result = tool._git_worktree_add(tmp_path)
 
-    assert raw.calls == [["worktree", "list", "--porcelain"]]
+    assert raw.calls == [
+        ["worktree", "list", "--porcelain"],
+        ["-C", "wt", "rev-parse", "HEAD"],
+    ]
     assert add_calls == [
         ["rev-parse", "--abbrev-ref", "HEAD"],
         ["worktree", "add", "wt", "HEAD"],
     ]
-    assert result == f"Created worktree at 'wt' (base: HEAD)\n{_TRAILER}"
+    assert result == (
+        f"Created worktree at 'wt': DETACHED at {sha} (base: HEAD)\n{_TRAILER}"
+    )
 
 
 def test_worktree_add_explicit_base(tmp_path):
     tool = _write_tool(operation="worktree_add", path="wt", base="feat/y")
-    raw = _RawRecorder((0, "", ""))
+    sha = "89abcdef0123456789abcdef0123456789abcdef"
+    raw = _RawRecorder((0, "", ""), (0, f"{sha}\n", ""))
     add_calls = []
     tool._run_git_raw = raw  # noqa: SLF001
     tool._run_git = _branch_fake(add_calls, "ok")  # noqa: SLF001
@@ -795,7 +807,13 @@ def test_worktree_add_explicit_base(tmp_path):
     result = tool._git_worktree_add(tmp_path)
 
     assert add_calls == [["worktree", "add", "wt", "feat/y"]]
-    assert result == f"Created worktree at 'wt' (base: feat/y)\n{_TRAILER}"
+    assert raw.calls == [
+        ["worktree", "list", "--porcelain"],
+        ["-C", "wt", "rev-parse", "HEAD"],
+    ]
+    assert result == (
+        f"Created worktree at 'wt': DETACHED at {sha} (base: feat/y)\n{_TRAILER}"
+    )
 
 
 def test_worktree_add_already_registered_refused(tmp_path):
@@ -1367,4 +1385,320 @@ def test_run_git_surfaces_commit_stderr(monkeypatch):
     out3 = tool._run_git(Path("/workspace"), ["commit", "-m", "msg"])
     assert out3.startswith("Git command failed (exit code 1)")
     assert "boom" in out3
+
+
+
+# ---------------------------------------------------------------------------
+# worktree_add driven through the REAL git binary.
+#
+# ``_git_worktree_add`` used to accept ``branch`` and silently IGNORE it (only
+# ``base`` reached git), so asking for a branch could hand back a DETACHED
+# worktree at the workspace HEAD -- a different commit than requested. These
+# tests run the tool's own execution path (no monkeypatched git) over a
+# throwaway repository and assert the EXACT commits and paths involved.
+# ---------------------------------------------------------------------------
+
+_WT_GRANT = {"git": "write", "filesystem": "write"}
+_WT_WORKSPACE_ID = "wstest-worktree"
+
+_SKIP_NO_GIT = pytest.mark.skipif(
+    shutil.which("git") is None,
+    reason="git binary not available in CI sandbox",
+)
+
+
+def _real_git(repo, *args):
+    """Run the REAL git binary directly (test harness, never the tool)."""
+    proc = subprocess.run(
+        ["git", *args],
+        cwd=str(repo),
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return proc.stdout
+
+
+@pytest.fixture
+def host_git_backend(tmp_path):
+    """Throwaway vault that PERMITS host-resource git execution."""
+    vault = tmp_path / "vault"
+    ws_dir = vault / "workspaces" / _WT_WORKSPACE_ID
+    ws_dir.mkdir(parents=True)
+    (ws_dir / "config.json").write_text(
+        json.dumps({"allow_host_resources": True}), encoding="utf-8"
+    )
+    prior = os.environ.get("THOUGHTMACHINE_VAULT_ROOT")
+    os.environ["THOUGHTMACHINE_VAULT_ROOT"] = str(vault)
+    try:
+        yield _WT_WORKSPACE_ID
+    finally:
+        if prior is None:
+            os.environ.pop("THOUGHTMACHINE_VAULT_ROOT", None)
+        else:
+            os.environ["THOUGHTMACHINE_VAULT_ROOT"] = prior
+
+
+@pytest.fixture
+def worktree_repo(tmp_path):
+    """Real repo whose branch ``feat/target`` tip differs from HEAD's commit."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _real_git(repo, "init", "-q", "-b", "feat/base")
+    _real_git(repo, "config", "user.email", "test@example.com")
+    _real_git(repo, "config", "user.name", "Test")
+    (repo / "note.txt").write_text("x\n", encoding="utf-8")
+    _real_git(repo, "add", "note.txt")
+    _real_git(repo, "commit", "-q", "-m", "init")
+    _real_git(repo, "checkout", "-q", "-b", "feat/target")
+    (repo / "second.txt").write_text("y\n", encoding="utf-8")
+    _real_git(repo, "add", "second.txt")
+    _real_git(repo, "commit", "-q", "-m", "second")
+    _real_git(repo, "checkout", "-q", "feat/base")
+    return repo
+
+
+def _real_git_tool(workspace_id, repo, **overrides):
+    """GitWriteTool bound to a throwaway vault workspace + a REAL repository."""
+    params = {
+        "workspace_id": workspace_id,
+        "session_id": "sess-worktree-add",
+        "workspace_path": str(repo),
+        "session_permissions": _WT_GRANT,
+        "effective_permissions": _WT_GRANT,
+    }
+    params.update(overrides)
+    return GitWriteTool(**params)
+
+
+@_SKIP_NO_GIT
+def test_worktree_add_existing_branch_lands_on_that_branch(
+    host_git_backend, worktree_repo
+):
+    """(a) branch='feat/target' -> the worktree is AT feat/target's tip.
+
+    The requested tip is deliberately a DIFFERENT commit from the workspace
+    HEAD, so a HEAD-based (detached) worktree can never satisfy this test.
+    """
+    branch = "feat/target"
+    tip = _real_git(worktree_repo, "rev-parse", branch).strip()
+    head = _real_git(worktree_repo, "rev-parse", "HEAD").strip()
+    assert tip != head, "fixture: the requested commit must differ from HEAD"
+    tool = _real_git_tool(
+        host_git_backend,
+        worktree_repo,
+        operation="worktree_add",
+        path="wt",
+        branch=branch,
+    )
+
+    result = tool.execute()
+
+    target = worktree_repo / "wt"
+    assert target.is_dir()
+    assert _real_git(target, "rev-parse", "HEAD").strip() == tip
+    assert _real_git(target, "rev-parse", "--abbrev-ref", "HEAD").strip() == branch
+    assert tip in result
+    assert head not in result
+
+
+@_SKIP_NO_GIT
+def test_worktree_add_missing_branch_refused_creates_nothing(
+    host_git_backend, worktree_repo
+):
+    """(b) a branch that does not exist refuses and creates NOTHING."""
+    tool = _real_git_tool(
+        host_git_backend,
+        worktree_repo,
+        operation="worktree_add",
+        path="wt-missing",
+        branch="does/not/exist",
+    )
+
+    result = tool.execute()
+
+    assert result.startswith("Error:")
+    assert "does/not/exist" in result
+    target = worktree_repo / "wt-missing"
+    assert not target.exists()
+    listing = _real_git(worktree_repo, "worktree", "list", "--porcelain")
+    assert "wt-missing" not in listing
+    assert listing.count("worktree ") == 1  # only the primary is registered
+
+
+@_SKIP_NO_GIT
+def test_worktree_add_no_branch_is_detached_at_reported_sha(
+    host_git_backend, worktree_repo
+):
+    """(d) no branch -> DETACHED worktree, and the message names that sha."""
+    head = _real_git(worktree_repo, "rev-parse", "HEAD").strip()
+    tool = _real_git_tool(
+        host_git_backend,
+        worktree_repo,
+        operation="worktree_add",
+        path="wt-head",
+    )
+
+    result = tool.execute()
+
+    target = worktree_repo / "wt-head"
+    assert target.is_dir()
+    assert _real_git(target, "rev-parse", "--abbrev-ref", "HEAD").strip() == "HEAD"
+    assert _real_git(target, "rev-parse", "HEAD").strip() == head
+    assert head in result
+    assert "DETACHED at" in result
+
+
+@_SKIP_NO_GIT
+def test_worktree_add_branch_checked_out_elsewhere_refused(
+    host_git_backend, worktree_repo
+):
+    """(c) a branch held by another worktree refuses, naming that path."""
+    branch = "feat/base"  # checked out in the PRIMARY worktree (the repo root)
+    holder = str(worktree_repo.resolve())
+    tool = _real_git_tool(
+        host_git_backend,
+        worktree_repo,
+        operation="worktree_add",
+        path="wt-dup",
+        branch=branch,
+    )
+
+    result = tool.execute()
+
+    assert result.startswith("Error:")
+    assert branch in result
+    assert holder in result
+    assert not (worktree_repo / "wt-dup").exists()
+
+
+
+# ---------------------------------------------------------------------------
+# worktree_add: the same four behaviours pinned WITHOUT a git binary.
+#
+# The twins below drive ``_git_worktree_add`` with scripted git output, so the
+# branch-handling contract is provable in a sandbox that has no git binary (the
+# real-binary tests above skip there).  Every assertion is an exact string or
+# an exact argv list.
+# ---------------------------------------------------------------------------
+
+_BRANCH_SHA = "1111111111111111111111111111111111111111"
+_HEAD_SHA = "2222222222222222222222222222222222222222"
+
+
+def test_worktree_add_branch_argv_is_the_branch_not_head(tmp_path):
+    """(a) an EXISTING branch is what reaches `git worktree add`."""
+    branch = "feat/target"
+    tool = _write_tool(operation="worktree_add", path="wt", branch=branch)
+    raw = _RawRecorder(
+        (0, f"{_BRANCH_SHA}\n", ""),  # refs/heads/feat/target^{commit}
+        (0, "", ""),                  # worktree list --porcelain: no entries
+        (0, f"{_BRANCH_SHA}\n", ""),  # -C wt rev-parse HEAD (post-add check)
+    )
+    add_calls = []
+    tool._run_git_raw = raw  # noqa: SLF001
+    tool._run_git = _run_git_outputting(add_calls, "")  # noqa: SLF001
+
+    result = tool._git_worktree_add(tmp_path)
+
+    assert raw.calls == [
+        ["rev-parse", "--verify", "refs/heads/feat/target^{commit}"],
+        ["worktree", "list", "--porcelain"],
+        ["-C", "wt", "rev-parse", "HEAD"],
+    ]
+    assert add_calls == [["worktree", "add", "wt", branch]]
+    assert ["worktree", "add", "wt", "HEAD"] not in add_calls
+    assert result == (
+        f"Created worktree at 'wt': branch 'feat/target' checked out at "
+        f"{_BRANCH_SHA}\n{_TRAILER}"
+    )
+
+
+def test_worktree_add_missing_branch_fake_refused_without_any_add(tmp_path):
+    """(b) a branch that does not resolve refuses and issues NO add argv."""
+    tool = _write_tool(
+        operation="worktree_add", path="wt-missing", branch="does/not/exist"
+    )
+    raw = _RawRecorder((1, "", "fatal: Needed a single revision\n"))
+    add_calls = []
+    tool._run_git_raw = raw  # noqa: SLF001
+    tool._run_git = _run_git_outputting(add_calls, "")  # noqa: SLF001
+
+    result = tool._git_worktree_add(tmp_path)
+
+    assert raw.calls == [
+        ["rev-parse", "--verify", "refs/heads/does/not/exist^{commit}"],
+    ]
+    assert add_calls == []
+    assert result.startswith("Error:")
+    assert "'does/not/exist'" in result
+    assert "does not exist" in result
+    assert "no worktree was created and no fallback base (HEAD) was used" in result
+    assert result.endswith(_TRAILER)
+    assert not (tmp_path / "wt-missing").exists()
+
+
+def test_worktree_add_branch_held_elsewhere_fake_refused(tmp_path):
+    """(c) a branch already checked out elsewhere names the holding path."""
+    branch = "feat/target"
+    primary = str(tmp_path.resolve())
+    holder = str((tmp_path / "holder").resolve())
+    porcelain = (
+        f"worktree {primary}\n"
+        f"HEAD {_HEAD_SHA}\n"
+        "branch refs/heads/feat/base\n"
+        "\n"
+        f"worktree {holder}\n"
+        f"HEAD {_BRANCH_SHA}\n"
+        f"branch refs/heads/{branch}\n"
+        "\n"
+    )
+    tool = _write_tool(operation="worktree_add", path="wt", branch=branch)
+    raw = _RawRecorder(
+        (0, f"{_BRANCH_SHA}\n", ""),  # refs/heads/feat/target resolves
+        (0, porcelain, ""),           # worktree list --porcelain
+    )
+    add_calls = []
+    tool._run_git_raw = raw  # noqa: SLF001
+    tool._run_git = _run_git_outputting(add_calls, "")  # noqa: SLF001
+
+    result = tool._git_worktree_add(tmp_path)
+
+    assert raw.calls == [
+        ["rev-parse", "--verify", f"refs/heads/{branch}^{{commit}}"],
+        ["worktree", "list", "--porcelain"],
+    ]
+    assert add_calls == []
+    assert result.startswith("Error:")
+    assert f"branch {branch!r} is already checked out" in result
+    assert f"worktree at '{holder}'" in result
+    assert result.endswith(_TRAILER)
+
+
+def test_worktree_add_no_branch_fake_message_names_detached_sha(tmp_path):
+    """(d) no branch -> HEAD-based argv, and the message names the exact sha."""
+    tool = _write_tool(operation="worktree_add", path="wt")
+    raw = _RawRecorder(
+        (0, "", ""),                 # worktree list --porcelain: no entries
+        (0, f"{_HEAD_SHA}\n", ""),   # -C wt rev-parse HEAD (post-add check)
+    )
+    add_calls = []
+    tool._run_git_raw = raw  # noqa: SLF001
+    tool._run_git = _run_git_outputting(add_calls, "")  # noqa: SLF001
+
+    result = tool._git_worktree_add(tmp_path)
+
+    assert raw.calls == [
+        ["worktree", "list", "--porcelain"],
+        ["-C", "wt", "rev-parse", "HEAD"],
+    ]
+    assert add_calls == [
+        ["rev-parse", "--abbrev-ref", "HEAD"],
+        ["worktree", "add", "wt", "HEAD"],
+    ]
+    assert add_calls[-1][-1] == "HEAD"
+    assert result == (
+        f"Created worktree at 'wt': DETACHED at {_HEAD_SHA} (base: HEAD)\n"
+        f"{_TRAILER}"
+    )
 
