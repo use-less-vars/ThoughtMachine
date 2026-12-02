@@ -310,6 +310,25 @@ DECLARATIONS: Dict[str, Declaration] = {
         "record.  Accepted as a policy gate because the surface is read-only "
         "(`git remote get-url origin`).",
     ),
+    "tools/crash_forensics.py": Declaration(
+        1,
+        "debt",
+        "`subprocess.run` in `_boot_id_from_sysctl` has no grain check and "
+        "writes no host_port audit record: it runs inside the server process on "
+        "a fixed argv (`sysctl -n kern.boottime`), never through a shell and "
+        "never with agent input.  It is reached only when procfs is absent "
+        "(macOS/BSD), where it is the ONLY channel that yields a boot identity "
+        "-- without it a reboot is indistinguishable from a crash, which is the "
+        "evidence gap this module exists to close.  Blocked on the same missing "
+        "primitive as the other debt entries: there is no read-only host-syscall "
+        "port (host_run_async raises NotImplementedError), and the workspace "
+        "policy ceiling is not reachable here -- this module runs at server "
+        "start, before any workspace is in scope, so gating it there would "
+        "silently DELETE the boot identity on unconfigured workspaces. That "
+        "would degrade the evidence rather than gate the execution.  Exit "
+        "condition: spend it through a read-only host_resource primitive once "
+        "one exists.",
+    ),
     "tools/mcp_client.py": Declaration(
         1,
         "debt",
@@ -678,11 +697,16 @@ def test_declared_spawn_counts_match_the_tree_exactly(tree_findings):
     )
 
 
-def test_total_tools_spawn_surface_is_three(tree_findings):
-    """3 real spawns in tools/** today -- the census-visible population."""
+def test_total_tools_spawn_surface_is_four(tree_findings):
+    """4 real spawns in tools/** today -- the census-visible population.
+
+    The fourth is the macOS boot-identity read (`subprocess.run(['sysctl', '-n',
+    'kern.boottime'])` in `tools/crash_forensics.py`), declared as debt because
+    there is no read-only host-syscall port to spend it through.
+    """
     total = sum(len(findings) for findings in tree_findings.values())
-    assert total == 3, (
-        f"tools/** now carries {total} spawn sites, pinned 3: "
+    assert total == 4, (
+        f"tools/** now carries {total} spawn sites, pinned 4: "
         f"{ {path: [f.construct for f in findings] for path, findings in tree_findings.items() if findings} }"
     )
 
@@ -720,6 +744,7 @@ def test_debt_entries_name_the_host_run_async_blocker():
         if declaration.verdict == "debt"
     }
     assert set(debt) == {
+        "tools/crash_forensics.py",
         "tools/mcp_client.py",
         "tools/workspace/worker_execution.py",
     }, f"the debt set changed: {sorted(debt)}"
