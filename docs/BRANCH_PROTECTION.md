@@ -4,7 +4,9 @@ Two different mechanisms carry the name in this file, and they are kept apart on
 purpose:
 
 * **What the script compares against.** `scripts/apply_branch_protection.sh`
-  (`ENFORCED_CHECKS`, the thirteen names required today) is a **read-only verifier**:
+  (`ENFORCED_CHECKS`, fourteen names: the thirteen below plus `macOS - full test
+  suite`, promoted 2026-12-02 and **not yet** in the ruleset) is a **read-only
+  verifier**:
   `--verify` reads the live ruleset and fails when the two disagree, and every write path
   (`--apply`, `--unprotect`) refuses, because the classic endpoint it used to target
   answers 404 on this repo and a ruleset rewrite is an operator action.
@@ -69,11 +71,14 @@ what the API repeats, so a count taken off the page and a count taken off the AP
 disagree the moment an entry is stored twice, and neither count is the membership.
 
 There is no second, de-duplicated list to carry any more: the stored order above *is*
-the sort order, so one list is both. It is spelled exactly as
-`scripts/apply_branch_protection.sh` spells it — the `ENFORCED_CHECKS` array opens at
-`:103` and closes at `:120`. The six contexts that run but stop no merge sit in a
-**separate** array, `PROPOSED_NOT_ENFORCED` at `:129-136`, so that a verifier cannot
-compare against them by accident.
+the sort order, so one list is both. The thirteen names are spelled exactly as
+`scripts/apply_branch_protection.sh` spells them — the `ENFORCED_CHECKS` array opens at
+`:108` and closes at `:126`, and holds **fourteen** entries: the thirteen above plus
+`macOS - full test suite`, promoted 2026-12-02 into the list while ruleset 24214086
+still lacks it, so `--verify` reports it `MISSING` (exit 1) until an operator PUTs that
+context. The six contexts that run but stop no merge sit in a **separate** array,
+`PROPOSED_NOT_ENFORCED` at `:135-142`, so that a verifier cannot compare against them
+by accident. The two macOS names still deliberately out sit in neither array (`:145-155`).
 
 ### Each enforced context, mapped to the one job that reports it
 
@@ -126,8 +131,8 @@ into `dev`, where it does run.
 The tree has 19 jobs producing 22 check-run names (`unit-tests` yields four), measured off
 the tree at `648b16c5` on 2026-12-01. Thirteen are required, above; the other nine are
 measured absent from the thirteen stored entries. The `note` column distinguishes
-*proposed but not enforced* (named in `PROPOSED_NOT_ENFORCED`) from *deliberately out*
-(in neither list).
+*proposed but not enforced* (named in `PROPOSED_NOT_ENFORCED`), *promoted — in
+`ENFORCED_CHECKS` but not yet in the ruleset*, and *deliberately out* (in neither list).
 
 | check-run name (verbatim) | workflow | job id | runs-on | note |
 | --- | --- | --- | --- | --- |
@@ -137,7 +142,7 @@ measured absent from the thirteen stored entries. The `note` column distinguishe
 | Windows - thin pytest slice | `platform-matrix.yml:383` | windows-thin-pytest (`:382`) | windows-latest (`:384`) | in `PROPOSED_NOT_ENFORCED`, **not** enforced |
 | Windows Python 3.14 gate proof | `python-version-matrix.yml:235` | windows-python-314 (`:234`) | windows-latest (`:236`) | in `PROPOSED_NOT_ENFORCED`, **not** enforced |
 | Windows venv + smoke script | `cross-platform-smoke.yml:124` | windows-smoke (`:123`) | windows-latest (`:125`) | in `PROPOSED_NOT_ENFORCED`, **not** enforced |
-| macOS - full test suite | `platform-matrix-macos.yml:75` | macos-suite (`:74`) | macos-latest (`:76`) | deliberately out |
+| macOS - full test suite | `platform-matrix-macos.yml:75` | macos-suite (`:74`) | macos-latest (`:76`) | **promoted 2026-12-02**: in `ENFORCED_CHECKS`, **not** yet in ruleset 24214086 — `--verify` reports it MISSING until the operator PUTs it |
 | macOS - install/startup smoke | `platform-matrix-macos.yml:133` | macos-install-smoke (`:132`) | macos-latest (`:134`) | deliberately out |
 | macOS - Docker availability probe | `platform-matrix-macos.yml:310` | macos-docker-probe (`:309`) | macos-latest (`:311`) | deliberately out |
 
@@ -160,21 +165,40 @@ carried the failure until a human repaired it by hand (#426, `b8587e5`).
 
 Read off the thirteen stored entries: **one** macOS context is required,
 `macOS launcher preflight (gating)` (`cross-platform-smoke.yml:254`, `runs-on:
-macos-latest` at `:255`). The three names in `platform-matrix-macos.yml` are measured
-**absent** — those are the three macOS rows above.
+macos-latest` at `:255`). All three names in `platform-matrix-macos.yml` are measured
+**absent from the ruleset** — those are the three macOS rows above; one of them is now
+in `ENFORCED_CHECKS` (third paragraph below), the other two are still out.
 
 So "no macOS check is required" is false as stated, and this file does not say it. The
 measured statement is narrower and true: **the macOS-advisory workflow contributes
-nothing to the required set, while one macOS runner context does gate a merge.** The two
-facts are easy to collapse into each other, which is why both are written down.
+nothing to the ruleset's required set, while one macOS runner context does gate a
+merge.** The two facts are easy to collapse into each other, which is why both are
+written down.
 
-What keeps the three macOS names out is a recorded decision, not a reading of the
-workflow text. They are *not* dormant: `platform-matrix-macos.yml:52-54` says so in its
-own header — *"No job here is advisory: a red macOS job fails this workflow's run. The
-three check names are absent from REQUIRED_CHECKS, so that red does not block a merge --
-but a green run now means the jobs passed."* No job in any of the six workflows carries
-`continue-on-error`, so all 22 names gate their own workflow run and nine of them stop
-no merge (22 names − 13 enforced = 9).
+`macOS - full test suite` is **promoted** as of 2026-12-02: it is in `ENFORCED_CHECKS` in
+the script and is **not** in ruleset 24214086, so `--verify` reports it `MISSING` until
+an operator PUTs that context. The justification is measured, not argued. It passes on
+`dev`: run #425 (`Platform Matrix (macOS)`) went green in **15m33s**, so it does not gate
+a merge on a broken runner. It is a real suite and not a substrate probe: `-m "not docker
+and not e2e"` at `platform-matrix-macos.yml:102` deselects the Docker-marked tests at
+collection. And required-ness, not workflow correctness, is the fix: on PRs #551/#552 the
+macOS runs (#423/#424) sat **Queued** for over two hours under runner starvation, and a
+run that never gets a runner creates **no check-run at all** — `gh pr checks` counted 19
+with `0 pending` while the PR page said "All checks have passed". An unrequired check
+that never reports is invisible to the merge gate; a required one parks the PR at
+"Expected — waiting for status to be reported". The cost is named: a starved macOS queue
+now stalls merges instead of passing them.
+
+What keeps the other two macOS names out is a recorded decision, not a reading of the
+workflow text: `macOS - install/startup smoke` and `macOS - Docker availability probe`
+have as their subject a **named substrate gap** (Docker Desktop + VirtioFS on the hosted
+macOS runner), not a test suite. They are *not* dormant: `platform-matrix-macos.yml:52-54`
+says so in its own header — *"No job here is advisory: a red macOS job fails this
+workflow's run. The three check names are absent from REQUIRED_CHECKS, so that red does
+not block a merge -- but a green run now means the jobs passed."* No job in any of the six
+workflows carries `continue-on-error`, so all 22 names gate their own workflow run and
+nine of them stop no merge (22 names − 13 enforced by the ruleset = 9; with the script's
+14-name list, one of those nine stops a merge once the operator PUTs it).
 
 ## Two facts that live outside the tables
 
@@ -183,7 +207,8 @@ advisory)**. A required context is matched against the **job** name, never the w
 name, and no job name in that file contains "advisory" — nor does any of the thirteen
 stored contexts, nor any of the twenty-two check-run names. The word is cosmetic: the
 workflow's three jobs gate their own run (a red job fails it) and none of them is
-required.
+required by the ruleset (one, `macOS - full test suite`, is in `ENFORCED_CHECKS` pending
+the operator PUT).
 
 Second, `strict_required_status_checks_policy` is **false** on ruleset 24214086 (reading
 of 2026-12-01). A PR whose branch is behind `dev` is therefore not held at "BEHIND" as a
@@ -313,8 +338,10 @@ gh api repos/:owner/:repo/rulesets/24214086 \
 
 Exit codes, and what each one licenses you to conclude:
 
-* **0** — the two sets are equal (2026-12-01: prints `13 required context(s)` then
-  `PASS`).
+* **0** — the two sets are equal (2026-12-01: printed `13 required context(s)` then
+  `PASS`). Since the 2026-12-02 promotion the script's list holds 14 and the ruleset
+  still 13, so it prints `14 enforced context(s)` and exits **1**, naming
+  `macOS - full test suite` as `MISSING` — the intended state until the operator PUT.
 * **1** — they differ; the absent and the extra names are printed by name.
 * **2** — usage error.
 * **3** — a write path was asked for. `--apply` and `--unprotect` both refuse.

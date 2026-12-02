@@ -20,10 +20,13 @@
 # WHY THE CONTEXTS ARE HARD-CODED -- AND HOW THEY ARE KEPT HONEST
 #   GitHub matches a required status check by its CHECK-RUN NAME, which is the
 #   BARE job `name:` (the job id when `name:` is absent, matrix values
-#   interpolated) -- NOT "<workflow> / <job>". The 13 ENFORCED contexts below
-#   were MEASURED off ruleset 24214086 on 2026-12-01, not derived from the
-#   workflow files; the provenance, the per-name trigger and the names
-#   deliberately NOT enforced are documented in docs/BRANCH_PROTECTION.md.
+#   interpolated) -- NOT "<workflow> / <job>". Of the 14 ENFORCED contexts
+#   below, 13 were MEASURED off ruleset 24214086 on 2026-12-01 and one
+#   ("macOS - full test suite") is PROMOTED out of the macOS block below and is
+#   NOT in the ruleset yet, so --verify reports it MISSING until the operator
+#   adds it. None is derived from the workflow files; the provenance, the
+#   per-name trigger and the names deliberately NOT enforced are documented in
+#   docs/BRANCH_PROTECTION.md.
 #   Two ways this list rots: a renamed job silently un-gates the branch, and an
 #   enforced context that no job reports parks every PR at "Expected -- waiting
 #   for status to be reported" forever. `--verify` checks BOTH directions; run
@@ -76,8 +79,10 @@ RULESET_ID="${RULESET_ID:-24214086}"
 JQ_CONTEXTS='.rules[] | select(.type=="required_status_checks") | .parameters.required_status_checks[].context'
 
 # ---------------------------------------------------------------------------
-# ENFORCED_CHECKS: the 13 contexts ruleset 24214086 requires today, in the
-# order the ruleset stores them. MEASURED 2026-12-01:
+# ENFORCED_CHECKS: the 14 contexts this repo requires on `dev` -- the 13 that
+# ruleset 24214086 requires today, in the order the ruleset stores them
+# (MEASURED 2026-12-01), plus `macOS - full test suite`, PROMOTED below and not
+# yet in that ruleset (the gh command below still returns the measured 13):
 #
 #   gh api repos/<owner>/<repo>/rulesets/24214086 \
 #     --jq '.rules[] | select(.type=="required_status_checks") \
@@ -115,6 +120,7 @@ ENFORCED_CHECKS=(
   "Unit tests - Python 3.12"
   "Unit tests - Python 3.13"
   "Unit tests - Python 3.14"
+  "macOS - full test suite"                     # job macos-suite (platform-matrix-macos.yml) -- PROMOTED, see below
   "macOS launcher preflight (gating)"           # job macos-launcher (cross-platform-smoke.yml)
   "web-ui-frontend-suite"                       # job web-ui-frontend-suite (platform-matrix.yml)
 )
@@ -136,18 +142,33 @@ PROPOSED_NOT_ENFORCED=(
 )
 
 # ---------------------------------------------------------------------------
-# DELIBERATELY OUT OF BOTH LISTS -- the three macOS jobs of
-# platform-matrix-macos.yml (macos-suite :74, macos-install-smoke :132,
+# DELIBERATELY OUT OF BOTH LISTS -- the two remaining macOS jobs of
+# platform-matrix-macos.yml (macos-install-smoke :132,
 # macos-docker-probe :309). They carry no `continue-on-error`, so a red macOS
 # job FAILS that workflow's run -- gating within the workflow. They are neither
-# enforced nor proposed: the same runner was measured red on PR #401, and
-# requiring one of these would block a merge on that runner rather than on the
-# code. Promoting one is a decision for a measured green macOS run -- record it
-# in docs/BRANCH_PROTECTION.md first.
+# enforced nor proposed: their subject is a NAMED SUBSTRATE GAP (this runner's
+# install/startup and its Docker availability), not a test suite, and the same
+# runner was measured red on PR #401 -- requiring one of them would block a
+# merge on that runner rather than on the code.
 #
-#   "macOS - full test suite"
 #   "macOS - install/startup smoke"
 #   "macOS - Docker availability probe"
+#
+# PROMOTED OUT OF THIS BLOCK -- "macOS - full test suite" (macos-suite, :74) is
+# now in ENFORCED_CHECKS above. Not because the workflow was wrong: the check
+# is neither missing nor failing, it is QUEUED whenever macOS runners are
+# starved. The defect is that an UNRUN check is invisible to the merge gate
+# while it is unrequired -- on PRs #551/#552 the macOS runs sat Queued for over
+# two hours, no check was ever created, `gh pr checks` printed 19 checks and
+# "0 pending", and the PR page said "All checks have passed". A queued check
+# that never runs must not be able to render as a pass. Required-ness, not
+# workflow correctness, is the fix: it turns starvation into "Expected --
+# waiting for status to be reported" instead of silence.
+# The suite is measurable without Docker (`python -m pytest -m "not docker and
+# not e2e"`, platform-matrix-macos.yml:102) and passed on dev as run #425 in
+# 15m33s. Ruleset 24214086 does not require this context yet: the operator adds
+# it there and --verify reports it MISSING until then (add its row in
+# docs/BRANCH_PROTECTION.md as part of that change).
 # ---------------------------------------------------------------------------
 
 usage() {
@@ -298,7 +319,7 @@ verify_live() {
 #                           "Expected -- waiting for status to be reported".
 #                           -> FAILS (exit 1).
 #   present, not enforced   a check runs that the ruleset does not gate on.
-#                           Informational: the three macOS names and the
+#                           Informational: the two macOS names and the
 #                           PROPOSED_NOT_ENFORCED names are MEANT to land here,
 #                           and so does every new job.
 # ---------------------------------------------------------------------------
