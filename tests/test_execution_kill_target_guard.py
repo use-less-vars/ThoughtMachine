@@ -70,7 +70,10 @@ from pathlib import Path
 import pytest
 
 import tools.workspace.worker_execution as worker_execution_module
-from tools.workspace.worker_execution import ExecutionTracker
+from tools.workspace.worker_execution import (
+    ExecutionTracker,
+    UnreapedWorkerChildError,
+)
 from tools.workspace.worker_thread import WorkerThread
 
 
@@ -218,7 +221,13 @@ def _assert_refused(logs: _Logs, signals: _Signals, layer: str, pid) -> None:
 # ---------------------------------------------------------------------------
 
 def test_nested_arguments_pid_is_not_registered_as_kill_target(tmp_path, monkeypatch):
-    """``arguments={"pid": 4242}`` must not become the registered kill target."""
+    """``arguments={"pid": 4242}`` must not become the registered kill target.
+
+    Same root cause as the case-(B) test below: this event is a call START, so
+    nothing is registered and nothing is refused -- the injected number cannot
+    become a kill target because there is no record to be one.
+
+    """
     thread = _unstarted_thread(tmp_path)
     thread._agent = _InjectedPidAgent({"pid": 4242})
     thread._current_query_id = "q-inject"
@@ -229,12 +238,13 @@ def test_nested_arguments_pid_is_not_registered_as_kill_target(tmp_path, monkeyp
 
     execution_id = f"{thread.worker_name}:call-inject"
     registered = thread._execution_tracker._executions
-    assert execution_id in registered, (
-        "the tool call was not registered at all: " f"{registered!r}"
+    assert execution_id not in registered, (
+        "a tool call was registered with no usable handle (D1 refuses that), "
+        f"so this record must not exist at all: {registered[execution_id]!r}"
     )
-    assert registered[execution_id]["pid"] is None, (
-        "a pid carried by the tool's own ARGUMENTS was registered as the kill "
-        f"target of the in-flight execution: {registered[execution_id]!r}"
+    assert all(d.get("pid") != 4242 for d in registered.values()), (
+        "a pid carried by the tool's own ARGUMENTS became the kill target of "
+        f"an in-flight execution: {registered!r}"
     )
 
     thread._execution_tracker.kill_grace_seconds = 0.5
@@ -246,7 +256,73 @@ def test_nested_arguments_pid_is_not_registered_as_kill_target(tmp_path, monkeyp
     assert signals.kill == [], (
         f"teardown signalled a tool argument as a pid: {signals.kill!r}"
     )
-    assert any("has no pid" in m for m in logs.errors()), logs.errors()
+    # A record that names NO child at all (no pid and no live handle) is the
+    # normal "nothing was started" state: the sweep skips it silently.  The
+    # loud refusal now belongs to the state that must be impossible -- a LIVE
+    # child with no handle -- which ``register_live_child()`` makes
+    # unconstructible (see tests/test_worker_handle_atomic.py).
+    assert not any("has no pid" in m for m in logs.errors()), logs.errors()
+    assert not any("has no pid" in m for m in logs.warnings()), logs.warnings()
+
+
+# ---------------------------------------------------------------------------
+# 1b. the CONTRAST: a call-START event starts no child, so nothing is recorded
+# ---------------------------------------------------------------------------
+
+def test_call_start_event_registers_nothing_and_raises_nothing(tmp_path, monkeypatch):
+    """``tool_call`` with no pid is a call START, not a birth: case (B).
+
+    The event is emitted when the agent DECIDES to call a tool -- before any
+    child exists -- and the loop never learns a child pid from it.  Nothing was
+    born, so there is no kill target to record: the honest behaviour is to
+    register NOTHING and raise NOTHING (a refusal here would be a false alarm on
+    every normal call), while recording the reason ONCE at DEBUG so a real
+    absence stays traceable.  The call's own identity is untouched.
+    """
+    import tools.workspace.worker_thread as worker_thread_module
+
+    thread = _unstarted_thread(tmp_path)
+    thread._agent = _InjectedPidAgent({})
+    thread._current_query_id = "q-start"
+    signals = _Signals().install(monkeypatch)
+    logs = _Logs().install(monkeypatch)
+    worker_logged = []
+    monkeypatch.setattr(
+        worker_thread_module,
+        "log",
+        lambda level, component, message: worker_logged.append((level, str(message))),
+    )
+
+    thread._run_tool_loop("a query that calls a tool with no pid")
+
+    assert thread._execution_tracker._executions == {}, (
+        "a call-START event (no child born) created a kill-target record: "
+        f"{thread._execution_tracker._executions!r}"
+    )
+    assert thread._current_query_id == "q-start", (
+        "the skip disturbed the execution's own identity: "
+        f"{thread._current_query_id!r}"
+    )
+    assert logs.errors() == [], (
+        f"a normal call-START event was refused: {logs.errors()!r}"
+    )
+    assert logs.warnings() == [], (
+        f"a normal call-START event warned as if a handle were missing: "
+        f"{logs.warnings()!r}"
+    )
+    debug_lines = [
+        message for level, message in worker_logged
+        if level == "DEBUG" and "call-start event" in message
+    ]
+    assert debug_lines, (
+        "the reason nothing was registered was not recorded at DEBUG: "
+        f"{worker_logged!r}"
+    )
+
+    # And nothing names this call as a kill target at teardown either.
+    thread._execution_tracker.terminate_all("w1", None, None)
+    assert signals.kill == [], signals.kill
+    assert signals.killpg == [], signals.killpg
 
 
 # ---------------------------------------------------------------------------
@@ -263,10 +339,16 @@ def test_privileged_and_invalid_pids_are_refused(monkeypatch):
         tracker.kill_grace_seconds = 0.1
         tracker.add("e1", {"type": "subprocess", "pid": pid})
 
-        tracker.terminate_all("w1", None, None)
+        # A refusal is not a safe no-op -- the child keeps running -- so the
+        # sweep refuses LOUDLY instead of returning as if it were reaped.
+        with pytest.raises(UnreapedWorkerChildError):
+            tracker.terminate_all("w1", None, None)
 
         _assert_refused(logs, signals, layer, pid)
-        assert tracker.active_count() == 0
+        assert tracker.active_count() == 1, (
+            "the refused child was dropped from the tracker: a refusal must "
+            "keep the handle so the leak can still be named"
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -282,9 +364,14 @@ def test_own_pid_is_refused(monkeypatch):
     pid = os.getpid()
     tracker.add("e1", {"type": "subprocess", "pid": pid})
 
-    tracker.terminate_all("w1", None, None)
+    with pytest.raises(UnreapedWorkerChildError):
+        tracker.terminate_all("w1", None, None)
 
     _assert_refused(logs, signals, "self_pid", pid)
+    assert tracker.active_count() == 1, (
+        "the refused child was dropped from the tracker: a refusal must keep "
+        "the handle so the leak can still be named"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -612,9 +699,14 @@ def test_unknown_process_group_is_refused(monkeypatch):
     tracker.kill_grace_seconds = 0.1
     tracker.add("e1", {"type": "subprocess", "pid": 7070})
 
-    tracker.terminate_all("w1", None, None)
+    with pytest.raises(UnreapedWorkerChildError):
+        tracker.terminate_all("w1", None, None)
 
     _assert_refused(logs, signals, "unknown_process_group", 7070)
+    assert tracker.active_count() == 1, (
+        "the refused child was dropped from the tracker: a refusal must keep "
+        "the handle so the leak can still be named"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1472,22 +1564,38 @@ def test_unreadable_proc_state_degrades_toward_alive(monkeypatch, error):
 # 13. a subprocess record with NO pid: the refusal is REPORTED, not skipped
 # ---------------------------------------------------------------------------
 
-def test_subprocess_without_pid_reports_unterminated_child(monkeypatch):
-    """A ``subprocess`` record with NO pid must not be a silent skip.
+def test_subprocess_without_pid_on_a_live_child_raises(monkeypatch):
+    """A ``subprocess`` record naming a LIVE child with NO pid must RAISE.
 
     Nothing in the record names the child, so no signal channel can be PROVEN
-    to reach it -- the teardown genuinely cannot kill it.  That failure used to
-    be logged at WARNING as "skipping", which reads as "nothing to do" and
-    leaked a live child with no failure record.  It must be an ERROR naming
-    BOTH the worker and the execution and saying the child may outlive
-    shutdown, and nothing may be signalled in its place.
+    to reach it -- and a skip would read as "nothing to do" while the child
+    keeps running.  It used to be an ERROR line ("... has no pid ... it may
+    outlive shutdown"): a bug report, not a control.  It is now
+    ``UnreapedWorkerChildError`` naming BOTH the worker and the call id, with
+    nothing signalled in its place and the record left in the tracker.
     """
+    from tools.workspace.worker_execution import UnreapedWorkerChildError
+
+    class _LiveNoPid:
+        """A live child handle with no readable pid."""
+
+        @staticmethod
+        def is_alive() -> bool:
+            return True
+
     signals = _Signals().install(monkeypatch)
     logs = _Logs().install(monkeypatch)
     tracker = ExecutionTracker()
-    tracker.add("w1:live-child", {"type": "subprocess", "pid": None})
+    tracker.add("w1:live-child", {"type": "subprocess", "process": _LiveNoPid()})
 
-    tracker.terminate_all("w1", None, None)
+    with pytest.raises(UnreapedWorkerChildError) as excinfo:
+        tracker.terminate_all("w1", None, None)
+
+    message = str(excinfo.value)
+    assert "w1" in message, f"the refusal must name the worker: {message!r}"
+    assert "live-child" in message, (
+        f"the refusal must name the call id: {message!r}"
+    )
 
     assert signals.kill == [], (
         f"a no-pid record was signalled as a pid: {signals.kill!r}"
@@ -1495,16 +1603,9 @@ def test_subprocess_without_pid_reports_unterminated_child(monkeypatch):
     assert signals.killpg == [], (
         f"a no-pid record was signalled as a process group: {signals.killpg!r}"
     )
-    reported = [m for m in logs.errors() if "worker=w1" in m and "w1:live-child" in m]
-    assert reported, (
-        "the un-killable child was not reported at ERROR naming the worker and "
-        f"the execution; got errors {logs.errors()!r}"
+    assert not any("has no pid" in m for m in logs.errors()), logs.errors()
+    assert not any("has no pid" in m for m in logs.warnings()), logs.warnings()
+    assert tracker.active_count() == 1, (
+        "the unreapable record was forgotten instead of raised about"
     )
-    assert any("has no pid" in m for m in reported), reported
-    assert any("may outlive" in m for m in reported), (
-        f"the refusal did not say the child may outlive shutdown: {reported!r}"
-    )
-    assert logs.warnings() == [], (
-        f"the un-killable child was reported as a mere warning: {logs.warnings()!r}"
-    )
-    assert tracker.active_count() == 0
+

@@ -259,7 +259,11 @@ from thoughtmachine.timebudget import (
     TimeBudget,
     TimeBudgetExceeded,
 )
-from tools.workspace.worker_execution import ExecutionTracker
+from tools.workspace.worker_execution import (
+    ExecutionTracker,
+    WorkerHandleError,
+    WorkerHandleRegistrationError,
+)
 
 # Fail-closed default levels for permission categories a session profile does
 # not explicitly expose.  Used by _restrictive_merge() so a worker can never
@@ -372,6 +376,29 @@ def _on_worker_stale(worker_name: str, info: dict) -> None:
 
 
 _WORKER_LIFECYCLE_OBSERVER = None
+
+# Process-wide ledger of tracked children a worker could NOT release.  A
+# worker's _terminate_tracked_executions is best-effort BY DESIGN (it sits on
+# kill/stop paths that must never be gated by a tool call), but best-effort
+# must not mean silently forgotten: a child nobody reaped outlives its worker
+# with no owner left to name it.  Every unreapable child is recorded BOTH on
+# the thread (thread.unreaped_children) and here, so the last layer with a
+# shutdown hook -- WorkspaceLifecycleManager._terminate_all -- fails the
+# shutdown loudly instead of reporting a clean stop over a leaked process.
+_UNREAPED_CHILDREN: list = []
+
+
+def pop_unreaped_children() -> list:
+    """Return AND CLEAR the unreaped-child ledger.
+
+    This is the shutdown sweep's view: the ledger feeds exactly ONE loud
+    refusal, at the boundary that can still report an orphan. Draining on read
+    is deliberate -- a stale entry left behind would fail the NEXT sweep of an
+    otherwise healthy worker over a leak that was already reported.
+    """
+    children = list(_UNREAPED_CHILDREN)
+    _UNREAPED_CHILDREN.clear()
+    return children
 
 
 def _get_worker_lifecycle_observer():
@@ -2766,6 +2793,8 @@ class WorkerThread(threading.Thread):
         # tracker (see _get_wlm), so its terminate/clear transitions observe
         # the same executions.
         self._execution_tracker = ExecutionTracker()
+        # Children this worker could NOT release (mirrors _UNREAPED_CHILDREN).
+        self.unreaped_children: list = []
         # UNIT C: True when this worker was paused with the manual-only flag.
         # A later query must NOT auto-resume such a worker (see _action_spawn's
         # sole-paused path); it has to be resumed explicitly via the 'resume'
@@ -3378,10 +3407,16 @@ class WorkerThread(threading.Thread):
     def _terminate_tracked_executions(self) -> None:
         """Terminate in-flight executions in the default-on tracker.
 
-        Never raises. In flag-on mode the supervisor terminates through the
-        SAME tracker (see _get_wlm), so this is a safe no-op there; in
-        flag-off mode it terminates a blocking tool call so the thread can
-        observe the stop event and exit.
+        In flag-on mode the supervisor terminates through the SAME tracker (see
+        _get_wlm), so this is a safe no-op there; in flag-off mode it terminates
+        a blocking tool call so the thread can observe the stop event and exit.
+
+        A child the tracker REFUSES to reap (``WorkerHandleError``) does not
+        abort the stop -- the thread still has to die so the run loop can exit.
+        It is instead recorded (``self.unreaped_children`` plus the process-wide
+        ``_UNREAPED_CHILDREN`` ledger) and logged at ERROR, so the missing reap
+        surfaces at shutdown instead of vanishing. Any OTHER exception is a bug,
+        not a handle refusal, and propagates.
         """
         try:
             self._execution_tracker.terminate_all(
@@ -3390,9 +3425,15 @@ class WorkerThread(threading.Thread):
                 None,
                 session_id=self.session_id,
             )
-        except Exception as exc:
-            log("WARNING", "tools.worker",
-                f"Execution termination failed for worker '{self.worker_name}': {exc}")
+        except WorkerHandleError as exc:
+            leftovers = list(getattr(exc, "unreaped_executions", []) or [])
+            self.unreaped_children = [
+                {"worker": self.worker_name, **item} for item in leftovers
+            ]
+            _UNREAPED_CHILDREN.extend(self.unreaped_children)
+            log("ERROR", "tools.worker",
+                f"UNABLE TO REAP child(ren) of worker '{self.worker_name}': {exc}; "
+                f"unreaped={self.unreaped_children!r}")
 
     def pause(self, *, manual_only: bool = False) -> None:
         """Signal the worker to pause after completing its current task.
@@ -4994,19 +5035,56 @@ class WorkerThread(threading.Thread):
                             "container_exec" if (_container_id and _pid) else "subprocess"
                         )
                         _wlm_now = getattr(self, "_wlm", None)
-                        self._execution_tracker.register(
-                            worker_id=self.worker_name,
-                            query_id=(
-                                getattr(_wlm_now, "current_query_id", None)
-                                or self._current_query_id
-                            ),
-                            tool_call_id=event.get("tool_call_id"),
-                            tool_name=event.get("name") or event.get("tool_name"),
-                            container_id=_container_id,
-                            exec_id=_exec_id,
-                            pid=_pid,
-                            type=_exec_type,
-                        )
+                        if _exec_type == "subprocess" and (
+                            isinstance(_pid, bool)
+                            or not isinstance(_pid, int)
+                            or _pid <= 0
+                        ):
+                            # CASE (B) -- a call-START event, not a birth.  This
+                            # event is emitted when the agent DECIDES to call a
+                            # tool: it precedes (and is independent of) any
+                            # child existing, and this loop never learns a child
+                            # pid from it.  Nothing was born, so there is no
+                            # kill target to record and no leak to refuse:
+                            # storing a pid-less decoration would be useless at
+                            # teardown, and refusing here would be a FALSE ALARM
+                            # on every normal call.  DEBUG once, so a real
+                            # absence is still traceable; the call's own
+                            # identity (query_id/tool_call_id) is left
+                            # untouched on the event and in the journal write
+                            # below.
+                            if not getattr(self, "_no_pid_call_debugged", False):
+                                self._no_pid_call_debugged = True
+                                log("DEBUG", "tools.worker",
+                                    f"Execution tracking [worker={self.worker_name}]: "
+                                    f"tool_call {event.get('tool_call_id')!r} carried "
+                                    f"no top-level pid -- a call-start event starts "
+                                    f"no child, so no kill target is registered")
+                        else:
+                            self._execution_tracker.register(
+                                worker_id=self.worker_name,
+                                query_id=(
+                                    getattr(_wlm_now, "current_query_id", None)
+                                    or self._current_query_id
+                                ),
+                                tool_call_id=event.get("tool_call_id"),
+                                tool_name=event.get("name") or event.get("tool_name"),
+                                container_id=_container_id,
+                                exec_id=_exec_id,
+                                pid=_pid,
+                                type=_exec_type,
+                            )
+                    except WorkerHandleRegistrationError as exc:
+                        # A refusal from the BIRTH path is not a nuisance log
+                        # line: a child exists that nobody can name, so nothing
+                        # can reap it.  Downgrading it to WARNING is exactly the
+                        # swallow this invariant exists to kill -- name it and
+                        # let it out.
+                        log("ERROR", "tools.worker",
+                            f"Execution registration REFUSED for worker "
+                            f"'{self.worker_name}', tool "
+                            f"{(event.get('name') or event.get('tool_name'))!r}: {exc}")
+                        raise
                     except Exception as exc:
                         log("WARNING", "tools.worker",
                             f"Execution registration failed for worker "
@@ -7820,6 +7898,13 @@ class Worker(ToolBase):
         By default the search spans the entire registry, regardless of
         session_id.  When *session_id* is given the lookup is session-scoped.
 
+        LIVENESS-BLIND BY CONTRACT: no ``is_alive()`` filter is applied. A dead
+        predecessor must still be returned to force-replace, because its
+        ``_execution_tracker`` is reachable through the thread OBJECT even when
+        the thread can no longer run -- its tracked child, if any, is still out
+        there. Filtering on liveness here would make exactly those leaked
+        children unreachable.
+
         Returns a list of ``(session_key, thread)`` tuples.
         """
         registry = _WorkerRegistry.get_instance()
@@ -8112,6 +8197,53 @@ class Worker(ToolBase):
                 exc_info=True,
             )
 
+    def _reap_predecessor_executions(self, thread: Any, worker_label: str) -> None:
+        """Terminate a REPLACED instance's tracked executions before its successor.
+
+        THE CHOICE (and why it is this layer): the reap happens HERE, on the
+        predecessor's own ``_execution_tracker``, from the force-replace path,
+        immediately BEFORE ``thread.kill()`` -- not later, in
+        ``WorkerRuntimeHandle._ensure_process_runtime``, when the successor
+        forks its own child. ``_ensure_process_runtime`` holds only its own
+        worker object and has no route back to the instance it replaced, so
+        this force loop is the last layer that still has the predecessor in
+        hand. ``thread.kill()`` does call ``_terminate_tracked_executions()``
+        as well, but that call is deliberately best-effort (it swallows every
+        failure) and sits after the status write and the journal bookkeeping --
+        neither of which may gate it. Reaping FIRST and without a guard is what
+        turns "the predecessor's child is gone" into a precondition of the
+        replacement instead of a hope.
+
+        A refusal PROPAGATES (``WorkerHandleError``): no successor is created
+        while the instance it replaces still owns a child nobody can name --
+        such a child outlives its worker with no owner left to reap it, which
+        is exactly the leak this closes.
+
+        A predecessor with no tracker (a duck-typed double, a thread-mode
+        instance) tracked nothing, so there is no child to release.
+
+        LIVENESS: this layer is deliberately blind to whether the predecessor
+        thread is still alive. A DEAD predecessor is still returned by
+        ``_find_all_worker_threads`` because a dead thread object still owns the
+        ``_execution_tracker`` its child was registered in, and a child
+        outliving a dead parent is precisely the leak being closed.
+        """
+        tracker = getattr(thread, "_execution_tracker", None)
+        terminate_all = getattr(tracker, "terminate_all", None)
+        if not callable(terminate_all):
+            logger.debug(
+                "Force-spawn: stale worker '%s' has no execution tracker; "
+                "nothing was tracked to reap",
+                worker_label,
+            )
+            return
+        terminate_all(
+            getattr(thread, "worker_name", self.worker_name),
+            getattr(thread, "_container_manager", None),
+            None,
+            session_id=getattr(thread, "session_id", None),
+        )
+
     def _action_spawn(self, workers: list, ws_id: Optional[str]) -> dict:
         """Spawn a worker thread from its definition in workers.json."""
         # ── Commit 8: dispatcher-side duration instrumentation ──
@@ -8149,9 +8281,48 @@ class Worker(ToolBase):
                 self.worker_name, session_id=session_key
             )
             stopped_info = []
+            # ── D5: reap EVERY predecessor BEFORE any of them is killed ──
+            # The reap is a precondition of the WHOLE replacement, not of one
+            # iteration. Killing instance A and only then discovering that
+            # instance B cannot release its child would leave a half-replaced
+            # worker behind (A dead and unregistered, B alive) with no way
+            # back. So pass 1 only REAPS and collects failures: nothing is
+            # killed, joined or unregistered until every instance has answered.
+            reap_failures = []
+            for sid, thread in stale_instances:
+                worker_label = f"{self.worker_name} (session={sid})"
+                # The instance this spawn REPLACES must have released its
+                # tracked child before the successor can fork one: a child
+                # left behind here has no owner once this loop unregisters the
+                # thread. Refusal propagates -- the replacement does not happen
+                # (see _reap_predecessor_executions for why this layer).
+                try:
+                    self._reap_predecessor_executions(thread, worker_label)
+                except WorkerHandleError as exc:
+                    reap_failures.append((sid, exc))
+            if reap_failures:
+                _detail = "; ".join(f"{sid}: {exc}" for sid, exc in reap_failures)
+                logger.error(
+                    "Force-spawn: refusing to replace worker '%s' -- %d "
+                    "predecessor instance(s) could not release their tracked "
+                    "child(ren); NOTHING was killed or unregistered: %s",
+                    self.worker_name,
+                    len(reap_failures),
+                    _detail,
+                )
+                return {
+                    "error": (
+                        f"Cannot force-replace worker '{self.worker_name}': "
+                        f"{len(reap_failures)} predecessor instance(s) could "
+                        f"not release their tracked child: {_detail}"
+                    ),
+                }
+            # Pass 2: every predecessor released its child, so the replacement
+            # may proceed -- kill, join and unregister them.
             for sid, thread in stale_instances:
                 worker_label = f"{self.worker_name} (session={sid})"
                 logger.info("Force-spawn: killing stale worker '%s'", worker_label)
+
                 # Only a thread that is genuinely gone may be unregistered below:
                 # popping the entry of a live thread would orphan it (alive, but
                 # invisible to every registry lookup, so it can never be stopped,

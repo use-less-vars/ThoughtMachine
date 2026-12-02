@@ -132,6 +132,46 @@ _LOGGER = logging.getLogger(__name__)
 #: Deliberately NOT paraphrased per-site: one sentence, one instruction.
 _STALE_WORKER_RECOVERY = "Stale worker instance detected. Use force=True to override."
 
+
+def _stop_quietly(runtime: Any) -> None:
+    """Best-effort tear-down of a child we are refusing to own. Never raises."""
+    for name in ("kill", "terminate", "stop", "shutdown"):
+        action = getattr(runtime, name, None)
+        if callable(action):
+            try:
+                action()
+            except Exception:  # noqa: BLE001 - the refusal is what matters
+                pass
+            return
+
+
+def _register_live_child(worker: Any, worker_name: str, runtime: Any) -> None:
+    """Record the just-started child WITH its handle -- or refuse the spawn.
+
+    The child and its pid are registered in ONE step
+    (:meth:`ExecutionTracker.register_live_child`), so the state this whole
+    module is guarding against -- a live child the supervisor holds no handle
+    for, which shutdown therefore cannot reap -- cannot be constructed here.
+
+    A registration that fails REFUSES the spawn: the child is stopped (never
+    left running unowned) and the error propagates out of
+    ``_ensure_process_runtime``, which records it and keeps
+    ``_process_runtime`` unset.  Fail closed at spawn, not at shutdown.
+
+    A worker with no tracker (a duck-typed double, or thread mode where no
+    child exists) has nothing to register: nothing was started, so there is
+    no handle to lose.
+    """
+    tracker = getattr(worker, "_execution_tracker", None)
+    register_live_child = getattr(tracker, "register_live_child", None)
+    if not callable(register_live_child):
+        return
+    try:
+        register_live_child(worker_name, runtime)
+    except Exception:
+        _stop_quietly(runtime)
+        raise
+
 #: The "resolved runtime mode" notice (ITEM: promoting it to WARNING is only
 #: useful if it appears ONCE). The mode is resolved on every spawn by design
 #: ("read at spawn time", never memoised), so announcing it per resolution
@@ -1357,6 +1397,10 @@ class WorkerRuntimeHandle:
             try:
                 runtime = ProcessWorkerRuntime(self._spec, on_frame=self.on_frame)
                 runtime.start()
+                # The child exists from here on: it is registered WITH its
+                # handle in the same step, or this raises and the spawn is
+                # refused (no half-registered instance, no unowned child).
+                _register_live_child(self._worker, self._worker_name, runtime)
             except Exception as exc:  # noqa: BLE001 - recorded, then re-raised
                 # Recorded BEFORE re-raising: the caller may well swallow the
                 # exception (dispatch sites mirror it into an envelope), and a
