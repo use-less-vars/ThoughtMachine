@@ -7110,6 +7110,60 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+#: The armed crash instrument of this process (None until armed).
+_CRASH_FORENSICS = None
+
+
+def _install_crash_forensics(directory=None) -> dict:
+    """Arm faulthandler + the run sentinel for this process, and report deaths.
+
+    Returns ``{"fault_log", "sentinel", "postmortems"}`` when armed, or
+    ``{"unavailable": reason}`` when it could not be armed.  This never raises
+    and never refuses the boot: a missing instrument is a loud log line, not a
+    startup failure -- but it is never silent either.
+    """
+    global _CRASH_FORENSICS
+    try:
+        import atexit
+
+        from tools.crash_forensics import FaultCapture, RunSentinel, forensics_dir
+
+        target = forensics_dir() if directory is None else directory
+        # Order matters: read the PREVIOUS run's markers before this run writes
+        # its own.  Starting the sentinel first would make check_previous_run
+        # meet this very run's fresh marker (same pid, same boot) and, at best,
+        # skip it -- while the instrument we came for is the death receipt.
+        postmortems = RunSentinel.check_previous_run(target)
+        capture = FaultCapture.install(target)
+        sentinel = RunSentinel.start(target)
+        for report in postmortems:
+            log('ERROR', 'crash_forensics',
+                f"CRASH-POSTMORTEM verdict={report.get('verdict')} "
+                f"run_pid={report.get('run_pid')} "
+                f"file={report.get('postmortem_path')}")
+        if _CRASH_FORENSICS is None:
+
+            def _disarm() -> None:
+                try:
+                    sentinel.finish()
+                    capture.close()
+                except Exception as exc:  # clean shutdown must not raise
+                    log('ERROR', 'crash_forensics',
+                        f'CRASH-FORENSICS-UNAVAILABLE: {type(exc).__name__}: {exc}')
+
+            atexit.register(_disarm)
+        _CRASH_FORENSICS = {
+            'fault_log': str(capture.path),
+            'sentinel': sentinel,
+            'postmortems': postmortems,
+        }
+        return dict(_CRASH_FORENSICS)
+    except Exception as exc:
+        reason = f'{type(exc).__name__}: {exc}'
+        log('ERROR', 'crash_forensics', f'CRASH-FORENSICS-UNAVAILABLE: {reason}')
+        return {'unavailable': reason}
+
+
 def main():
     """Run the server via `python -m web_ui.backend.server`.
 
@@ -7121,6 +7175,10 @@ def main():
     The frontend can pass ?project=<path> as a URL query param to select
     which workspace/project to use (each tab's WebSocket sends it).
     """
+    # FIRST statement of the entry point: an early crash still leaves a start
+    # marker (and a fault dump) on disk for the next run to find and report.
+    _install_crash_forensics()
+
     import uvicorn
 
     args = build_parser().parse_args()
