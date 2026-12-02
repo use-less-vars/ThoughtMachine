@@ -1288,7 +1288,16 @@ class GitWriteTool(GitReadTool):
             return str(path)
 
     def _git_worktree_add(self, repo_root: Path) -> str:
-        """Create a linked git worktree (git worktree add <path> <base>)."""
+        """Create a linked git worktree (git worktree add <path> <branch>|<base>).
+
+        A caller-supplied ``branch`` names the branch the NEW worktree is
+        checked out on: it must EXIST (resolved to a commit before any
+        ``worktree add``) and it must not already be checked out in another
+        worktree, otherwise the operation refuses and creates nothing. With no
+        ``branch`` the worktree is based on ``base`` (default ``HEAD``) and is
+        therefore DETACHED; the success message always reports the commit the
+        new worktree ACTUALLY has, read back from the worktree itself.
+        """
         # git permission gate (fail closed): direct callers must also
         # pass the session git permission check.
         if not self._git_write_allowed():
@@ -1308,38 +1317,126 @@ class GitWriteTool(GitReadTool):
             return self._truncate_output(
                 f"Error: invalid worktree path: {self.path!r}"
             )
-        base = self.base or "HEAD"
-        if not self._is_valid_branch_ref(base):
-            return self._truncate_output(
-                f"Error: invalid base ref for worktree_add: {base!r}"
+        # A caller-supplied `branch` names the branch the NEW worktree must be
+        # checked out on. It used to be accepted and silently IGNORED (only
+        # `base` reached git), so a caller that asked for a branch could be
+        # handed a DETACHED worktree at the workspace HEAD -- a different
+        # commit than requested. The branch is therefore resolved BEFORE
+        # `git worktree add`, and a branch that does not resolve refuses the
+        # whole operation: there is NO silent fallback to the HEAD-based base.
+        branch = (self.branch or "").strip()
+        if branch:
+            try:
+                branch = self._validate_branch_name(branch)
+            except ValueError as e:
+                return self._with_mode(self._truncate_output(f"Error: {e}"))
+            branch_sha, branch_note = self._resolve_ref_sha(
+                repo_root, f"refs/heads/{branch}"
             )
-        # Detached-HEAD gate (fail closed): a worktree based on the DEFAULT
-        # (workspace HEAD) inherits whatever HEAD points at -- a dangling
-        # commit when detached. Refuse before probing/adding. An EXPLICIT
-        # non-HEAD base is honoured as-is.
-        if base == "HEAD" and self._is_detached_head(repo_root):
-            return self._truncate_output(_DETACHED_HEAD_ERROR)
-        # Probe the existing registrations ONCE (read-only). If a worktree is
-        # already registered at the target path, refuse without running
-        # `git worktree add` (which would fail or reuse the registration).
+            if not branch_sha:
+                return self._with_mode(self._truncate_output(
+                    f"Error: branch {branch!r} does not exist; no worktree was "
+                    "created and no fallback base (HEAD) was used. Create the "
+                    f"branch first (branch_create), then retry. ({branch_note})"
+                ))
+            base = branch
+        else:
+            base = self.base or "HEAD"
+            if not self._is_valid_branch_ref(base):
+                return self._truncate_output(
+                    f"Error: invalid base ref for worktree_add: {base!r}"
+                )
+            # Detached-HEAD gate (fail closed): a worktree based on the DEFAULT
+            # (workspace HEAD) inherits whatever HEAD points at -- a dangling
+            # commit when detached. Refuse before probing/adding. An EXPLICIT
+            # non-HEAD base is honoured as-is.
+            if base == "HEAD" and self._is_detached_head(repo_root):
+                return self._truncate_output(_DETACHED_HEAD_ERROR)
+        # Probe the existing registrations ONCE (read-only). The parse yields
+        # BOTH the path already registered at the target and the worktree
+        # currently holding the requested branch, so neither refusal needs a
+        # second git call. Refuse without running `git worktree add` (which
+        # would fail or reuse the registration).
         target_norm = self._resolved_worktree_path(target_abs)
+        existing_reg = None
+        holder = None
+        current = None
         probe_exit, probe_out, _probe_err = self._run_git_raw(
             repo_root, ["worktree", "list", "--porcelain"], timeout=30
         )
         if probe_exit == 0:
             for line in probe_out.splitlines():
                 if line.startswith("worktree "):
-                    existing = line[len("worktree "):].strip()
-                    if self._resolved_worktree_path(existing) == target_norm:
-                        return self._truncate_output(
-                            f"Error: a worktree is already registered at "
-                            f"'{rel}'; remove it before adding"
-                        )
-        output = self._run_git(repo_root, ["worktree", "add", rel, base])
+                    current = line[len("worktree "):].strip()
+                    if self._resolved_worktree_path(current) == target_norm:
+                        existing_reg = current
+                elif (
+                    branch
+                    and current is not None
+                    and line.strip() == f"branch refs/heads/{branch}"
+                ):
+                    holder = current
+        if existing_reg is not None:
+            return self._truncate_output(
+                f"Error: a worktree is already registered at "
+                f"'{rel}'; remove it before adding"
+            )
+        if holder is not None:
+            # git itself refuses this ("fatal: '<b>' is already checked out
+            # at '<path>'"); refusing up front keeps the caller's message
+            # readable and names the path HOLDING the branch.
+            return self._with_mode(self._truncate_output(
+                f"Error: branch {branch!r} is already checked out in the "
+                f"worktree at '{holder}'; git cannot check the same branch out "
+                f"twice, so no worktree was created at '{rel}'. Remove or "
+                "detach that worktree first"
+            ))
+        # Fixed argv: the requested branch, or the base ref when no branch was
+        # asked for. Never a caller-supplied flag.
+        args = ["worktree", "add", rel, branch] if branch else [
+            "worktree", "add", rel, base
+        ]
+        output = self._run_git(repo_root, args)
         if self._is_git_error_output(output):
+            # Surfaces git's own reason verbatim (e.g. the "already checked out
+            # at <path>" fatal when the pre-check could not run).
             return self._with_mode(self._truncate_output(output))
+        # Post-add verification: report the commit the new worktree ACTUALLY
+        # has, read back from the worktree itself -- never an assumption. This
+        # is what makes "same commit as requested" checkable by the caller.
+        sha_exit, sha_out, sha_err = self._run_git_raw(
+            repo_root, ["-C", rel, "rev-parse", "HEAD"], timeout=30
+        )
+        actual_sha = (sha_out or "").strip() if sha_exit == 0 else ""
+        if branch:
+            if not actual_sha:
+                detail = (sha_err or "").strip() or "no output from git"
+                return self._with_mode(self._truncate_output(
+                    f"Created worktree at '{rel}': branch '{branch}' checked "
+                    f"out (requested tip {branch_sha}), but the new worktree's "
+                    f"HEAD commit could not be read: {detail}"
+                ))
+            lines = [
+                f"Created worktree at '{rel}': branch '{branch}' checked out "
+                f"at {actual_sha}"
+            ]
+            if actual_sha != branch_sha:
+                # Never hide a mismatch: the worktree is at a DIFFERENT commit
+                # than the requested branch tip.
+                lines.append(
+                    f"WARNING: requested branch '{branch}' tip was "
+                    f"{branch_sha}, but the new worktree HEAD is {actual_sha}"
+                )
+            return self._with_mode(self._truncate_output("\n".join(lines)))
+        if not actual_sha:
+            detail = (sha_err or "").strip() or "no output from git"
+            return self._with_mode(self._truncate_output(
+                f"Created worktree at '{rel}': DETACHED (base: {base}), but the "
+                f"new worktree's HEAD commit could not be read: {detail}"
+            ))
         return self._with_mode(self._truncate_output(
-            f"Created worktree at '{rel}' (base: {base})"
+            f"Created worktree at '{rel}': DETACHED at {actual_sha} "
+            f"(base: {base})"
         ))
 
     def _git_worktree_remove(self, repo_root: Path) -> str:
