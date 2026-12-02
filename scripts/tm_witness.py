@@ -76,9 +76,38 @@ The death snapshot lists the processes still parented to this witness (pid,
 comm, argv from /proc/<pid>/cmdline) after a `SETTLE_WINDOW_S` settle, with
 zombies excluded: a pid that merely has not been reaped yet is not a leftover.
 `leftover_children` (which only ever reported already-dead pids) is gone.
+
+OOM attribution -- what this instrument can and cannot do
+--------------------------------------------------------
+A SIGKILL is uncatchable, so the only durable evidence of an OOM kill is
+circumstantial.  The witness therefore samples the child while it lives (every
+`SAMPLE_INTERVAL_S`, keeping the last `SAMPLE_BUFFER` samples: VmRSS/VmPeak/
+Threads, fd count, `/proc/pressure/memory`), and pins the child's cgroup v2
+membership and its `memory.events` counters at birth, re-reading the SAME
+cgroup directory after the death to get `oom_kill_delta`.
+
+    oom_kill_delta > 0 is EVIDENCE, NOT PROOF.  `memory.events` counts OOM
+    kills in the WHOLE cgroup, so another process in the same cgroup may have
+    been the victim; the kernel's own victim line (dmesg) is not read here,
+    because it is not reliably readable from a container.  Rising RSS and a
+    memory.pressure `full avg10` close to the death corroborate; they do not
+    prove either.
+
+What this instrument CAN do: say whether the cgroup's oom_kill counter moved
+over the run and by how much, how fast the child's RSS grew, how many threads
+and fds it held, and whether the counters were readable at all -- and it says
+"unreadable" (null PLUS a reason) rather than 0, because a failed read is not a
+zero and must never be read as "nothing was killed here".
+
+What it CANNOT do: attribute a SIGKILL.  SIGKILL is uncatchable, so there is no
+stack, no traceback and no signal provenance for it -- not from this witness and
+not from any other.  `hard_kill_no_signal` therefore stays the verdict whenever
+the counters did not move or could not be read; OOM is then neither confirmed
+nor ruled out.
 """
 
 import argparse
+import collections
 import ctypes
 import datetime
 import json
@@ -98,6 +127,18 @@ GRACE_WINDOW_S = 30.0
 # Time given to the kernel to finish tearing the child down before the death
 # snapshot enumerates survivors.
 SETTLE_WINDOW_S = 0.2
+# How often the memory sampler reads the child.  The FIRST sample is taken
+# immediately when the sampler starts, not one interval later: a child that dies
+# inside the first interval must still leave one sample behind.
+SAMPLE_INTERVAL_S = 10.0
+# Bounded ring of samples carried in the exit record.  Unbounded growth would put
+# a ledger record's size in the hands of the run's duration.
+SAMPLE_BUFFER = 12
+# Bounded join for the sampler thread after waitpid.
+SAMPLE_JOIN_TIMEOUT_S = 2.0
+# cgroup v2 unified mount point (the `0::<path>` hierarchy in /proc/<pid>/cgroup).
+CGROUP_MOUNT = "/sys/fs/cgroup"
+MEMORY_PRESSURE_PATH = "/proc/pressure/memory"
 ROTATE_BYTES_DEFAULT = 8 * 1024 * 1024
 KEEP_ARCHIVES_DEFAULT = 5
 READ_CAP_BYTES = 8 * 1024 * 1024
@@ -611,6 +652,9 @@ def evaluate_previous_run(records, current_boot_id, run_id=None):
     Returns a verdict record dict, or None when the previous run ended cleanly.
     - birth, no exit  -> "reboot" if the boot_id differs, else "hard_kill_no_signal"
     - exit killed by a signal we never witnessed -> "hard_kill_no_signal"
+    - exit SIGKILLed (shutdown == "killed") AND the cgroup memory.events
+      oom_kill counter rose by a positive delta -> "oom_kill", with the evidence
+      saying in the same breath that this is evidence and not proof
     """
     birth_index = None
     for index in range(len(records) - 1, -1, -1):
@@ -656,11 +700,42 @@ def evaluate_previous_run(records, current_boot_id, run_id=None):
                         "unavailable" % (prior_run_id,))
     else:
         killed_by = exit_record.get("signaled_by")
-        if killed_by is not None and killed_by not in seen_signos:
+        shutdown = exit_record.get("shutdown")
+        delta = exit_record.get("oom_kill_delta")
+        delta_reason = exit_record.get("oom_kill_delta_reason")
+        cgroup_path = (birth.get("cgroup") or {}).get("path")
+        killed = (shutdown == "killed")
+        if killed and isinstance(delta, int) and delta > 0:
+            # EVIDENCE, not proof: memory.events counts OOM kills in the WHOLE
+            # cgroup, and the kill itself stays uncatchable.
+            verdict = "oom_kill"
+            evidence = (
+                "run %s was SIGKILLed (signo %r) and the cgroup v2 memory.events "
+                "oom_kill counter for %r rose by %d over the run.  That is "
+                "EVIDENCE, NOT PROOF: memory.events counts OOM kills in the whole "
+                "cgroup, so another process in the same cgroup may have been the "
+                "victim -- and SIGKILL is uncatchable, so this death leaves no "
+                "stack, no traceback and no signal provenance either way."
+                % (prior_run_id, killed_by, cgroup_path, delta)
+            )
+        elif killed_by is not None and killed_by not in seen_signos:
             verdict = "hard_kill_no_signal"
             evidence = ("run %s exit record says killed by %s (signo %r) but no signal record "
                         "with that signo was witnessed: nobody we could see asked it to die"
                         % (prior_run_id, signal_name(killed_by), killed_by))
+            if killed and delta is None:
+                evidence += (
+                    "  The cgroup v2 memory.events counters were UNREADABLE (%s), so "
+                    "an OOM kill can be neither confirmed nor ruled out: a null "
+                    "delta is not a zero." % (delta_reason or "no reason recorded",)
+                )
+            elif killed:
+                evidence += (
+                    "  The cgroup v2 memory.events oom_kill counter for %r did not "
+                    "move (delta %r), so this cgroup's OOM killer did not take it; "
+                    "an outside SIGKILL leaves no provenance in either direction."
+                    % (cgroup_path, delta)
+                )
     if verdict is None:
         return None
     return {
@@ -671,6 +746,308 @@ def evaluate_previous_run(records, current_boot_id, run_id=None):
         "verdict": verdict,
         "evidence": evidence,
     }
+
+
+# --------------------------------------------------------------------------- #
+# memory / cgroup sampling -- the only evidence a SIGKILL can leave behind
+#
+# SIGKILL is uncatchable: no stack, no traceback, no signal provenance.  What it
+# can leave behind is a trajectory (RSS, threads, fds, PSI) and a cgroup OOM
+# counter that moved.  Both are recorded, and both are reported for what they
+# are: evidence, not proof.
+# --------------------------------------------------------------------------- #
+def read_status_fields(pid):
+    """VmRSS/VmPeak/Threads from /proc/<pid>/status, or None when unreadable.
+
+    None from the whole call means the status file is gone (the child has
+    exited); a single unparseable field is None on its own.  Neither is ever
+    turned into 0: a missing measurement is not a measurement of zero.
+    """
+    out = {"VmRSS": None, "VmPeak": None, "Threads": None}
+    try:
+        with open("/proc/%d/status" % int(pid), "r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                name, sep, rest = line.partition(":")
+                if not sep or name not in out:
+                    continue
+                token = rest.split()
+                if not token:
+                    continue
+                try:
+                    out[name] = int(token[0])
+                except ValueError:
+                    out[name] = None
+    except OSError:
+        return None
+    return out
+
+
+def count_fds(pid):
+    """How many file descriptors the child holds, or None when unreadable."""
+    try:
+        return len(os.listdir("/proc/%d/fd" % int(pid)))
+    except OSError:
+        return None
+
+
+def read_memory_pressure(path=None):
+    """`some avg10` / `full avg10` from /proc/pressure/memory, None when absent.
+
+    Host-wide on purpose: the question is what the machine was doing at the
+    moment of death, not a second opinion about the cgroup.
+    """
+    path = MEMORY_PRESSURE_PATH if path is None else path
+    out = {"some_avg10": None, "full_avg10": None}
+    text = _slurp(path)
+    if text is None:
+        return out
+    for line in text.splitlines():
+        parts = line.split()
+        if not parts or parts[0] not in ("some", "full"):
+            continue
+        for token in parts[1:]:
+            if not token.startswith("avg10="):
+                continue
+            try:
+                value = float(token[len("avg10="):])
+            except ValueError:
+                continue
+            out["%s_avg10" % parts[0]] = value
+    return out
+
+
+def read_unified_cgroup_path(pid):
+    """The `0::<path>` entry of /proc/<pid>/cgroup (cgroup v2), or None."""
+    text = _slurp("/proc/%d/cgroup" % int(pid))
+    if text is None:
+        return None
+    for line in text.splitlines():
+        if line.startswith("0::"):
+            return line[len("0::"):].strip() or None
+    return None
+
+
+def read_cgroup_memory(path, mount=None):
+    """memory.events (oom, oom_kill) and memory.max for the cgroup at `path`.
+
+    `mount` resolves CGROUP_MOUNT at CALL time, so a test can point the whole
+    resolution at a non-existent hierarchy without touching main().
+
+    Every unreadable value is None WITH a reason, never 0 and never silently
+    absent: `oom_kill: 0` is a positive claim that this cgroup has killed
+    nothing, and a failed read cannot make that claim.
+    """
+    mount = CGROUP_MOUNT if mount is None else mount
+    record = {
+        "path": path,
+        "mount": mount,
+        "readable": False,
+        "oom": None,
+        "oom_kill": None,
+        "memory_max_bytes": None,
+        "reason": None,
+    }
+    if not os.path.isdir(mount):
+        record["reason"] = (
+            "cgroup v2 mount %r is absent on this host: no unified hierarchy to read"
+            % (mount,)
+        )
+        return record
+    if not path:
+        record["reason"] = (
+            "the cgroup v2 path is unknown: /proc/<pid>/cgroup has no unified "
+            "'0::<path>' entry"
+        )
+        return record
+    directory = os.path.join(mount, str(path).lstrip("/"))
+    events = _slurp(os.path.join(directory, "memory.events"))
+    if events is None:
+        record["reason"] = "memory.events is unreadable at %r" % (directory,)
+        return record
+    counters = {}
+    for line in events.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[0] in ("oom", "oom_kill"):
+            try:
+                counters[parts[0]] = int(parts[1])
+            except ValueError:
+                continue
+    if not counters:
+        record["reason"] = (
+            "memory.events at %r carries no oom/oom_kill counter" % (directory,)
+        )
+        return record
+    record["readable"] = True
+    record["oom"] = counters.get("oom")
+    record["oom_kill"] = counters.get("oom_kill")
+    maximum = _slurp(os.path.join(directory, "memory.max"))
+    if maximum is None:
+        record["reason"] = "memory.max is unreadable at %r" % (directory,)
+    else:
+        token = maximum.strip()
+        if token.isdigit():
+            record["memory_max_bytes"] = int(token)
+        else:
+            # 'max' means "no limit".  None is the honest value, and the reason
+            # keeps it from looking like a failed read.
+            record["reason"] = "memory.max at %r is %r (no limit)" % (directory, token)
+    return record
+
+
+def discover_cgroup(pid, mount=None):
+    """The child's cgroup v2 membership and its memory counters, at birth."""
+    mount = CGROUP_MOUNT if mount is None else mount
+    return read_cgroup_memory(read_unified_cgroup_path(pid), mount)
+
+
+def oom_kill_delta(birth_cgroup, exit_cgroup):
+    """(oom_kill at exit - oom_kill at birth, reason) -- never a guessed int.
+
+    A null on either side yields (None, why): null is not 0, and a delta must
+    never be manufactured out of a failed read.
+    """
+    birth_cgroup = birth_cgroup or {}
+    exit_cgroup = exit_cgroup or {}
+    birth_value = birth_cgroup.get("oom_kill")
+    exit_value = exit_cgroup.get("oom_kill")
+    if birth_value is None or exit_value is None:
+        reasons = []
+        if birth_value is None:
+            reasons.append(
+                "at birth: %s"
+                % (birth_cgroup.get("reason") or "memory.events oom_kill is null",)
+            )
+        if exit_value is None:
+            reasons.append(
+                "at exit: %s"
+                % (exit_cgroup.get("reason") or "memory.events oom_kill is null",)
+            )
+        return None, "; ".join(reasons)
+    try:
+        return int(exit_value) - int(birth_value), None
+    except (TypeError, ValueError):
+        return None, "non-integer oom_kill counters: birth %r, exit %r" % (
+            birth_value, exit_value,
+        )
+
+
+class _ChildGone(OSError):
+    """The child's /proc entry is gone: there is nothing left to sample."""
+
+
+class Sampler(object):
+    """Bounded /proc sampler for the supervised child, on a daemon thread.
+
+    Started only AFTER the child pid is published -- the same rule as the signal
+    waiter, because fork() must happen while this process is still single
+    threaded.  Nothing here may reach the child's path: every read is wrapped, a
+    failure is COUNTED with its first message kept verbatim, and the thread never
+    outlives the bounded join in :meth:`stop`.
+    """
+
+    def __init__(self, pid, interval=SAMPLE_INTERVAL_S, buffer_size=SAMPLE_BUFFER,
+                 pressure_path=None):
+        self.pid = int(pid)
+        self.interval = float(interval)
+        self.buffer_size = int(buffer_size)
+        self.pressure_path = MEMORY_PRESSURE_PATH if pressure_path is None else pressure_path
+        self.stop_event = threading.Event()
+        self.samples = collections.deque(maxlen=self.buffer_size)
+        self.taken = 0
+        self.errors = 0
+        self.first_error = None
+        self.rss_kb_peak = None
+        self.psi_full_avg10_peak = None
+        self.thread = None
+
+    def sample(self):
+        """Take (and keep) one sample.  Raises _ChildGone when the child is gone."""
+        status = read_status_fields(self.pid)
+        if status is None:
+            raise _ChildGone("/proc/%d/status is unreadable" % (self.pid,))
+        pressure = read_memory_pressure(self.pressure_path)
+        entry = {
+            "ts": utc_now_iso(),
+            "rss_kb": status["VmRSS"],
+            "vm_peak_kb": status["VmPeak"],
+            "threads": status["Threads"],
+            "fds": count_fds(self.pid),
+            "psi_some_avg10": pressure["some_avg10"],
+            "psi_full_avg10": pressure["full_avg10"],
+        }
+        self.samples.append(entry)
+        self.taken += 1
+        rss = entry["rss_kb"]
+        if rss is not None and (self.rss_kb_peak is None or rss > self.rss_kb_peak):
+            self.rss_kb_peak = rss
+        full = entry["psi_full_avg10"]
+        if full is not None and (
+            self.psi_full_avg10_peak is None or full > self.psi_full_avg10_peak
+        ):
+            self.psi_full_avg10_peak = full
+        return entry
+
+    def _note_error(self, exc):
+        self.errors += 1
+        if self.first_error is None:
+            self.first_error = "%s: %s" % (type(exc).__name__, exc)
+
+    def _loop(self):
+        # Sample IMMEDIATELY, then every `interval`: a child that dies inside the
+        # first interval must still leave one sample behind.
+        while True:
+            try:
+                self.sample()
+            except _ChildGone as exc:
+                self._note_error(exc)
+                return
+            except BaseException as exc:  # noqa: BLE001 -- counted, never raised
+                self._note_error(exc)
+            if self.stop_event.wait(self.interval):
+                return
+
+    def _run(self):
+        try:
+            self._loop()
+        except BaseException as exc:  # noqa: BLE001 -- a sampler must never escape
+            self._note_error(exc)
+
+    def start(self):
+        self.thread = threading.Thread(
+            target=self._run, name="tm-witness-sample", daemon=True,
+        )
+        self.thread.start()
+        return self
+
+    def stop(self, timeout=SAMPLE_JOIN_TIMEOUT_S):
+        """Stop the sampler and join it with a BOUNDED timeout.
+
+        Returns True when the thread is gone.  A sampler that will not stop is
+        reported (False) rather than waited on for ever: a wedged /proc read must
+        never keep the exit record out of the ledger.
+        """
+        self.stop_event.set()
+        thread = self.thread
+        if thread is None:
+            return True
+        if thread is not threading.current_thread():
+            thread.join(float(timeout))
+        return not thread.is_alive()
+
+    def last_rss_kb(self):
+        return self.samples[-1]["rss_kb"] if self.samples else None
+
+    def stats(self):
+        """The exit-record fields, and nothing that is not evidence."""
+        return {
+            "rss_kb_peak": self.rss_kb_peak,
+            "rss_kb_last": self.last_rss_kb(),
+            "samples_taken": int(self.taken),
+            "sample_errors": int(self.errors),
+            "first_sample_error": self.first_error,
+            "psi_full_avg10_peak": self.psi_full_avg10_peak,
+            "last_samples": [dict(entry) for entry in self.samples],
+        }
 
 
 # --------------------------------------------------------------------------- #
@@ -940,6 +1317,10 @@ def main(argv=None):
         except OSError:
             return None
 
+    # The child's cgroup v2 membership, pinned at birth.  The cgroup DIRECTORY
+    # outlives the child, which is the whole point: /proc/<pid>/cgroup is gone
+    # the moment the pid is reaped, so the exit side re-reads THIS path.
+    birth_cgroup = discover_cgroup(child_pid)
     ledger.append({
         "event": "birth",
         "ts": utc_now_iso(),
@@ -954,6 +1335,7 @@ def main(argv=None):
         "git_head": read_git_head(),
         "python": sys.version.split()[0],
         "uptime_s": read_uptime_s(),
+        "cgroup": birth_cgroup,
     })
 
     # 3. publish the child pid, THEN start the waiter: any signal that arrived
@@ -963,6 +1345,12 @@ def main(argv=None):
         state["child_pid"] = child_pid
         pending = state["pending"]
         state["pending"] = []
+    # Created here, started BELOW: like the waiter, this thread may not exist yet
+    # at os.fork() time, or the fork would happen multi-threaded.
+    # The interval is passed EXPLICITLY: bound as a `__defaults__` value it would be
+    # frozen at import time, so SAMPLE_INTERVAL_S would be a tuning knob that
+    # cannot be turned (a monkeypatch, or a host-local override, would do nothing).
+    sampler = Sampler(child_pid, interval=SAMPLE_INTERVAL_S)
     waiter = threading.Thread(
         target=_signal_waiter, args=(ledger, run_id, mask, state),
         name="tm-witness-sigwait", daemon=True,
@@ -982,9 +1370,30 @@ def main(argv=None):
     for signo in pending:
         _record_forward(state, child_pid, signo)
 
+    # 4. the sampler LAST: the fork above is done (this process must have been
+    #    single-threaded for it) and the waiter already owns the blocked mask.
+    sampler.start()
+
     _pid, status = os.waitpid(child_pid, 0)
     exited_at = time.monotonic()
     duration = exited_at - started
+
+    # The child is reaped, so /proc/<pid> is already gone: stop the sampler
+    # before any further read, with a BOUNDED join -- a wedged /proc read must
+    # never keep the exit record out of the ledger.
+    if not sampler.stop():
+        sys.stderr.write(
+            "tm_witness: warning: the sampler did not stop within %ss; its last "
+            "samples are recorded as-is\n" % (SAMPLE_JOIN_TIMEOUT_S,)
+        )
+    sample_stats = sampler.stats()
+    # Re-read the SAME cgroup directory recorded at birth (it outlives the
+    # reaped pid) to get the oom_kill counter as it stands after the death.
+    exit_cgroup = read_cgroup_memory((birth_cgroup or {}).get("path"))
+    delta, delta_reason = oom_kill_delta(birth_cgroup, exit_cgroup)
+    memory_fields = dict(sample_stats)
+    memory_fields["oom_kill_delta"] = delta
+    memory_fields["oom_kill_delta_reason"] = delta_reason
 
     if os.WIFEXITED(status):
         returncode = os.WEXITSTATUS(status)
@@ -1008,6 +1417,7 @@ def main(argv=None):
         "duration_s": round(duration, 3),
         "shutdown": shutdown,
         "dirty_shutdown": dirty_shutdown,
+        **memory_fields,
     })
     # Let the kernel finish tearing the child down, then report who is STILL
     # alive: a process that has exited but not been reaped is not a leftover.
@@ -1023,6 +1433,7 @@ def main(argv=None):
         "duration_s": round(duration, 3),
         "live_children": live_children,
         "backend_startup_log": newest_startup_log(),
+        **memory_fields,
     })
     ledger.close()
 
