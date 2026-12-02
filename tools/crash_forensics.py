@@ -187,6 +187,22 @@ def read_boot_id() -> Optional[str]:
     return _boot_id_from_sysctl()
 
 
+def _parse_boottime(raw: bytes) -> Optional[str]:
+    """Parse ``sysctl -n kern.boottime`` output into ``<sec>.<usec>``.
+
+    The shape is ``{ sec = 1770000000, usec = 123456 } Mon Feb  2 ...``; the
+    trailing date is present on macOS and absent on some BSDs, so neither is
+    required. ``None`` -- never a placeholder -- when there is no sec/usec pair
+    to read: an unparseable boot time is unmeasurable, not "now".
+    """
+    if not raw:
+        return None
+    match = re.search(rb"sec\s*=\s*(\d+).*?usec\s*=\s*(\d+)", raw, re.DOTALL)
+    if match is None:
+        return None
+    return f"{int(match.group(1))}.{int(match.group(2))}"
+
+
 def _boot_id_from_sysctl() -> Optional[str]:
     """Boot identity from ``sysctl -n kern.boottime``; ``None`` if unavailable.
 
@@ -198,6 +214,9 @@ def _boot_id_from_sysctl() -> Optional[str]:
 
     A missing ``sysctl``, a non-zero exit, a timeout or unparseable output all
     mean "unmeasurable here" and therefore ``None``.
+
+    The parsing is separated out into :func:`_parse_boottime` so it can be
+    measured without executing a binary.
     """
     for executable in ("sysctl", "/usr/sbin/sysctl"):
         try:
@@ -213,12 +232,9 @@ def _boot_id_from_sysctl() -> Optional[str]:
             continue  # no such binary / cannot be run here: try the next one
         if completed.returncode != 0:
             continue  # this platform has no kern.boottime
-        match = re.search(
-            rb"sec\s*=\s*(\d+).*?usec\s*=\s*(\d+)", completed.stdout, re.DOTALL
-        )
-        if match is None:
-            continue
-        return f"{int(match.group(1))}.{int(match.group(2))}"
+        parsed = _parse_boottime(completed.stdout)
+        if parsed is not None:
+            return parsed
     return None
 
 
