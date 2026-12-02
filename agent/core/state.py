@@ -11,20 +11,21 @@ from thoughtmachine.timeout_constants import (
     TIMEOUT_WRITE_ESCAPE_TOOLS,
 )
 
-# The ONE write escape hatch set, shared by every restriction reason that grants
-# one. A restriction exists to protect a RESOURCE -- time, or the context window
-# -- and never to strand work that is already finished: a write is bounded
-# input, so letting a prepared edit reach disk costs almost nothing, while
-# refusing it loses an entire turn (the agent can only paste the patch into
-# chat). Reads and searches stay refused under every restriction reason: they
-# are exactly what grows the context and what a yielding agent keeps doing
-# instead of stopping.
+# The ONE write escape hatch set. Only the 'token' row grants it today: the
+# ceiling protects the CONTEXT WINDOW and must never strand work that is already
+# finished -- a write is bounded input, so letting a prepared edit reach disk
+# costs almost nothing, while refusing it loses an entire turn (the agent can
+# only paste the patch into chat). NO halt reason grants it: a halt (pause,
+# stop, timeout, turn-limit) spends its one grace generation on a single
+# Respond and takes no offer to continue. Reads and searches stay refused under
+# every restriction reason: they are exactly what grows the context and what a
+# yielding agent keeps doing instead of stopping.
 #
 # ``TIMEOUT_WRITE_ESCAPE_TOOLS`` (the constant this is derived from) keeps
 # working untouched: it is imported above, named in the docs, and pinned by
-# tests/test_state_timeout.py. This is the sorted tuple the rows below that
-# grant an escape hatch are built from -- there are no separate allow-list
-# branches left to keep in agreement.
+# tests/test_state_timeout.py. This is the sorted tuple the 'token' row is
+# built from -- there are no separate allow-list branches left to keep in
+# agreement.
 WRITE_ESCAPE_TOOLS: tuple[str, ...] = tuple(sorted(TIMEOUT_WRITE_ESCAPE_TOOLS))
 
 
@@ -49,22 +50,31 @@ class RestrictionRule:
 # allow-list in another. ``describe_allowed_tools()`` stays the ONLY place tool
 # names are turned into prose.
 #
-# Severities are DECLARED, not inferred from the number of tools: 'token' and
-# 'timeout' grant exactly the same extra tools today, so tool-count could never
-# order them, and a future reason granting a superset must still be able to say
-# it is the narrower one.
+# Severities are DECLARED, not inferred from the number of tools: every halt
+# reason ('timeout', 'pause', 'turn', 'stop') grants nothing beyond Respond, so
+# tool-count could never order them, and a future reason granting a superset
+# must still be able to say it is the narrower one.
 RESTRICTION_RULES: Dict[str, RestrictionRule] = {
     # Context ceiling: SummarizeTool frees the window, and the write escape
     # hatch lets an already-prepared edit reach disk before the summary lands
     # (reads/searches stay refused -- they are what grows the context).
     'token': RestrictionRule(('SummarizeTool',) + WRITE_ESCAPE_TOOLS, severity=10),
-    # Runtime budget spent: same grant as 'token' (yield, compact, dump the
-    # detail), narrower only because it is a hard stop, not a recoverable one.
-    'timeout': RestrictionRule(('SummarizeTool',) + WRITE_ESCAPE_TOOLS, severity=20),
+    # Runtime budget spent: a TIMEOUT IS A HALT. A halt spends its one grace
+    # generation on a single Respond and grants nothing else -- a summarise is
+    # an offer to continue, and a halted turn must not take it (summary belongs
+    # to the token ceiling, not to halting). The worker may summarise later,
+    # when the main agent re-queries it.
+    'timeout': RestrictionRule((), severity=20),
     # Externally paused: wait it out -- nothing to compact or land.
     'pause': RestrictionRule((), severity=30),
     # Turn exhausted: finish now.
     'turn': RestrictionRule((), severity=40),
+    # External stop: the fastest halt, and the most final of the known reasons
+    # -- so it declares the highest known severity. It has a row of its own so a
+    # stop can never fall through to UNKNOWN_RESTRICTION_RULE: a known reason
+    # reaching the fail-safe path makes the fail-safe load-bearing, and the next
+    # edit to the fail-safe would then silently rewrite stop.
+    'stop': RestrictionRule((), severity=50),
 }
 
 # The base set every rule is defined against: a restricted agent may always
@@ -642,18 +652,20 @@ class AgentState:
         is True the allow-list is chosen strictly by restriction_reason:
 
         - 'turn': Only Respond is allowed (agent must finish immediately).
-        - 'timeout': Respond + SummarizeTool + WRITE_ESCAPE_TOOLS.
-          The timeout restriction is RESOURCE MANAGEMENT, not salvage: the
-          agent must yield and compact, so no read tool is granted (read
-          access would let it keep investigating). The WRITE-only escape hatch
-          lets it dump verbatim working memory to disk first, so the detail
-          survives the summary.
+        - 'timeout': Only Respond is allowed. A timeout is a HALT: it spends
+          its one grace generation on a single Respond and takes no offer to
+          continue, so SummarizeTool and the write escape are refused here.
+          Summary is the token ceiling's mechanism and has nothing to do with
+          halting; a timed-out worker may summarise later, when the main agent
+          re-queries it.
         - 'pause': Only Respond is allowed (externally paused; wait it out).
+        - 'stop': Only Respond is allowed (the fastest, most final halt: no
+          grace respond, no compaction, no write escape).
         - 'token': Respond + SummarizeTool + WRITE_ESCAPE_TOOLS (SummarizeTool
           needed to reduce context). The ceiling protects the CONTEXT WINDOW,
           so reads and searches stay refused -- they are what grows it -- but a
           prepared write must still reach disk: refusing it strands a finished
-          turn. Same escape set as 'timeout', deliberately.
+          turn. This is the ONLY reason that grants the escape set.
         - anything else (unknown, None, empty string): Only Respond.
 
         Display-only: enforcement happens in ``is_tool_allowed()``. Both read

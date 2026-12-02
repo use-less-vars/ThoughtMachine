@@ -119,7 +119,7 @@ def test_clear_restriction_without_reason_on_idle_state_returns_false():
 
 
 # f) allow-list per reason -- unknown reasons must fail safe to Respond-only
-# ('timeout' is deliberately NOT here: it is the widened axis, pinned below.)
+# ('timeout' is a halt like the rest and is pinned separately below.)
 @pytest.mark.parametrize(
     'reason',
     ['turn', 'pause', 'something-unknown', '', None],
@@ -131,35 +131,31 @@ def test_allowed_tools_respond_only_for_non_token_reasons(reason):
     assert state.get_allowed_tools() == ['Respond']
 
 
-# f2) 'timeout' stops new WORK *and* further reading: Respond + SummarizeTool
-# + the single write-only escape hatch, from the single source of truth.
-def test_allowed_tools_timeout_reason_allows_respond_summarize_and_write_escape():
-    """Display and gate must agree on the timeout allow-list."""
+# f2) 'timeout' is a HALT: Respond alone, with no summarise and no escape
+# hatch -- compaction belongs to the token ceiling, not to halting.
+def test_allowed_tools_timeout_reason_allows_only_respond():
+    """Display and gate must agree on the halted timeout allow-list."""
     state = _state()
     state.restrictions_active = True
     state.restriction_reason = 'timeout'
 
-    expected = ['Respond', 'SummarizeTool'] + sorted(TIMEOUT_WRITE_ESCAPE_TOOLS)
-    assert state.get_allowed_tools() == expected
-    # Every advertised tool must actually pass the gate, and vice versa.
-    for name in expected:
-        assert state.is_tool_allowed(name) is True, name
+    assert state.get_allowed_tools() == ['Respond']
+    assert state.is_tool_allowed('Respond') is True
 
-    # The write-only hatch is the ONE thing this axis adds: it can dump working
-    # memory to disk, then the agent yields and compacts.
-    assert state.is_tool_allowed('WorkingDocument') is True
-    # Nothing that would let the agent keep INVESTIGATING is allowed -- the
-    # restriction is resource management, not salvage.
-    for refused in ('ReadFile', 'FileSearchTool', 'git_read',
-                    'ApplyEdits', 'ContainerExecTool'):
+    # Nothing that could continue the halted turn: no compaction, no write
+    # hatch, no read, no work tool.
+    for refused in ('SummarizeTool', 'WorkingDocument', 'ReadFile',
+                    'FileSearchTool', 'git_read', 'ApplyEdits',
+                    'ContainerExecTool'):
         assert state.is_tool_allowed(refused) is False, refused
 
 
 def test_allowed_tools_token_reason_allows_summarize():
     """'token' allows Respond, SummarizeTool and the WRITE escape hatch.
 
-    Same escape set as 'timeout': the ceiling protects the context window, not
-    the ability to land an already-prepared write. Reads/searches stay out.
+    'token' is the ONLY reason that grants the escape set: the ceiling protects
+    the context window, not the ability to land an already-prepared write.
+    Reads/searches stay out, and no halt reason inherits this set.
     """
     state = _state()
     state.restrict('token')

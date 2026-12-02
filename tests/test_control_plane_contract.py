@@ -402,34 +402,31 @@ class TestImplicitUnpauseOnNewQuery:
 
 
 # ────────────────────────────────────────────────────────────────────────────
-# 11b. timeout restriction: the ONLY grant is the write-only escape hatch
+# 11b. timeout restriction: a halt, so the ONLY grant is Respond
 # ────────────────────────────────────────────────────────────────────────────
 
-class TestTimeoutRestrictionGrantsOnlyWriteEscape:
-    def test_timeout_restriction_advertises_the_write_escape_hatch(self):
-        """A 'timeout' restriction grants nothing that can READ.
+class TestTimeoutRestrictionGrantsOnlyRespond:
+    def test_timeout_restriction_grants_only_respond(self):
+        """A 'timeout' restriction is a HALT: Respond and nothing else.
 
-        The soft budget being spent is RESOURCE MANAGEMENT, not salvage: the
-        agent must yield and compact, so read tools are refused -- a read grant
-        lets it keep investigating, which defeats the restriction. The single
-        escape hatch is write-only, so verbatim working memory survives the
-        summary it is about to write (rationale:
-        thoughtmachine/timeout_constants.py). SummarizeTool stays so compaction
-        still works. Enforcement and display must agree, because the rejection
-        prose (``Allowed:``) is rendered from ``get_allowed_tools()``.
+        A halt spends its one grace generation on a single Respond and grants
+        nothing else. Compaction is not an escape from a halt: summary belongs
+        to the token ceiling, and a timed-out worker summarises later, when the
+        main agent re-queries it. Nor is there a write hatch -- the halted turn
+        does not land new work. Enforcement and display must agree, because the
+        rejection prose (``Allowed:``) is rendered from ``get_allowed_tools()``.
         """
         agent = _make_agent()
         agent.state.restrict("timeout")
 
         allowed = agent.state.get_allowed_tools()
-        assert allowed == ["Respond", "SummarizeTool", "WorkingDocument"], (
+        assert allowed == ["Respond"], (
             f"unexpected timeout allow-list: {allowed}"
         )
 
-        # The hatch is advertised AND enforceable.
-        assert agent.state.is_tool_allowed("WorkingDocument") is True
-        # Neither read tools nor work tools survive this axis.
-        for refused in ("ReadFile", "FileSearchTool", "FileSummaryTool",
+        # No compaction, no write hatch, no read tool, no work tool.
+        for refused in ("SummarizeTool", "WorkingDocument", "ProgressReport",
+                        "ReadFile", "FileSearchTool", "FileSummaryTool",
                         "GlobTool", "DirectoryTreeTool", "CheckSystem",
                         "git_read", "ApplyEdits", "FileEditor",
                         "ContainerExecTool", "DockerCodeRunner", "Worker"):
@@ -462,10 +459,9 @@ class TestTimeoutRestrictionGrantsOnlyWriteEscape:
         # Same decision, rendered: the sentence IS the gate's allow-list.
         rendered = describe_allowed_tools(agent.state.get_allowed_tools())
         assert rendered in msg, f"warning must render the gate verbatim: {msg}"
-        assert (
-            "Only the following tools are available: "
-            "Respond, SummarizeTool, WorkingDocument."
-        ) in msg, f"pinned wording changed: {msg}"
+        assert "Only the Respond tool is available." in msg, (
+            f"pinned wording changed: {msg}"
+        )
         for read_tool in ("ReadFile", "git_read", "FileSearchTool"):
             assert read_tool not in msg, (
                 f"{read_tool} must not be advertised under a timeout: {msg}"
