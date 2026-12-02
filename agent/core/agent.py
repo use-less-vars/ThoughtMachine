@@ -741,6 +741,30 @@ class Agent:
         """
         return self._pause_epoch != self._turn_pause_epoch
 
+    def should_timeout_stream(self) -> bool:
+        """Return True when the state says a turn timeout is in force.
+
+        The time monitor decides that a turn has timed out; this predicate only
+        REPORTS the decision the monitor already recorded on ``self.state``.  It
+        is a pure read -- no clock is consulted, nothing is mutated and nothing
+        is consumed -- so polling it on every stream event can never itself
+        expire a turn.
+
+        The reason alone is not enough.  ``restrict()`` can set a restriction
+        reason without raising ``restrictions_active``, so requiring BOTH is
+        load-bearing, not redundant: an inactive restriction must never be read
+        as a halt.
+
+        A timeout is not resumable (``compose_demand`` maps it to
+        TERMINAL_WITH_RECEIPT with the detail 'turn timeout: not resumable,
+        receipt required'), and the halt path spends that grace as a fresh report
+        generation rather than by resuming the truncated turn.
+
+        Returns:
+            bool: True if restriction_reason is 'timeout' AND restrictions_active.
+        """
+        return self.state.restriction_reason == 'timeout' and self.state.restrictions_active
+
     def _drain_addendum_queue(self):
         """Yield every queued Tier-1 addendum notification exactly once.
 
@@ -1982,11 +2006,32 @@ class Agent:
                         # discarded, though: the halt commits them on the partial
                         # assistant message, each answered by a 'not executed'
                         # result, so the model keeps its own stated intent.
-                        # Only `stop` and `pause` are supplied today, and the token ceiling
-                        # must NEVER be wired in here: the ceiling is a RESTRICTION
-                        # (compaction: Respond + SummarizeTool + write escape), not a halt.
+                        # Only `stop`, `timeout` and `pause` are supplied. The token
+                        # ceiling must NEVER be wired in here: the ceiling is a
+                        # RESTRICTION (compaction: Respond + SummarizeTool + write
+                        # escape), not a halt. The turn budget is deliberately absent
+                        # for the same reason in the other direction: it narrows the
+                        # allow-list rather than halting, and the turn range already
+                        # guarantees termination.
+                        #
+                        # The report turn is exempt from the `timeout` halt, for
+                        # the same reason the pause wind-down gate above pins
+                        # `_turn_pause_epoch`: the very halt that earned the turn
+                        # must not cut its stream. A timeout is LATCHED -- a real
+                        # timer stays CRITICAL -- so the turn it earned would
+                        # re-halt on its own first stream event and, the grant
+                        # already being spent, produce EMPTY content. The
+                        # exemption is scoped to the report turn alone because
+                        # `report_turn` is loop-local and recomputed on every
+                        # iteration: the timeout is enforced again, unchanged,
+                        # from the very next turn. This is a control with a
+                        # ONE-TURN hole, not a control that stops working.
+                        # `stop` is deliberately NOT exempt (a user stop is
+                        # absolute) and neither is `paused` (it already has its
+                        # own epoch mechanism).
                         stream_demand = compose_demand(
                             stop=self.should_halt(),
+                            timeout=False if report_turn else self.should_timeout_stream(),
                             paused=self.should_pause_stream(),
                         )
                         if stream_demand.demand is Demand.STOP:

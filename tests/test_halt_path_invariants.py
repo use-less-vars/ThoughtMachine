@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from agent.config.models import AgentConfig
 from agent.core.agent import Agent
 from agent.core.llm_client import _to_canonical_tool_call
@@ -206,12 +208,14 @@ def _halt_once_after(events_before_halt):
 def _timeout_demand_seam(monkeypatch):
     """Compose a TIMEOUT halt where the agent composes a stop.
 
-    The mid-stream seam supplies only ``stop``/``paused``, so the timer has no
-    wire into it yet.  Spelling the halt as ``timeout=(stop or paused)``
-    -- deliberately NOT also ``stop=True``, because stop OUTRANKS the timeout in
-    ``compose_demand`` and would compose as RESUMABLE -- turns the same halt into
-    TERMINAL_WITH_RECEIPT, which owes the same one report turn, and is the
-    disposition under test.
+    The mid-stream seam is driven by a ``halt_check`` here, not by the state, so
+    the seam's own ``timeout`` argument is False on every poll.  Spelling the
+    halt as ``timeout=(stop or paused)`` -- deliberately NOT also ``stop=True``,
+    because stop OUTRANKS the timeout in ``compose_demand`` and would compose as
+    RESUMABLE -- turns the same halt into TERMINAL_WITH_RECEIPT, which owes the
+    same one report turn, and is the disposition under test.  An incoming
+    ``timeout`` is passed straight through, so the stub stays signature-faithful
+    to the real ``compose_demand``.
 
     Returns the list of composed demands, in call order.
     """
@@ -221,8 +225,11 @@ def _timeout_demand_seam(monkeypatch):
     real_compose_demand = agent_module.compose_demand
     seen = []
 
-    def _compose_demand(*, stop=False, paused=False):
-        demand = real_compose_demand(paused=paused, timeout=stop or paused)
+    def _compose_demand(*, kill=False, stop=False, timeout=False, paused=False):
+        demand = real_compose_demand(
+            timeout=timeout or stop or paused,
+            paused=paused,
+        )
         seen.append(demand)
         return demand
 
@@ -314,6 +321,143 @@ def test_user_stop_halt_owes_no_report(monkeypatch):
     assert events[-1]["type"] == "interrupted", events[-1]
 
 
+# ── Timeout wire: the state's own verdict, never a callable and never a clock ──
+#
+# The mid-stream seam now also asks the STATE whether a turn timeout is in force
+# (``should_timeout_stream()``).  These tests deliver that verdict from inside
+# the scripted stream -- the only place the monitor can change it mid-turn -- and
+# pin both the halt it produces and the fact that it stays silent otherwise.
+
+
+class _StateDrivenTimeoutLLM(_ScriptedLLM):
+    """Scripted stream that moves the agent's state between events.
+
+    ``_ScriptedLLM`` yields a static list, so it cannot arm the 'timeout'
+    restriction mid-turn the way ``update_time_state()`` does.  This subclass
+    arms it just BEFORE the ``arm_after_events``-th event is handed to the agent
+    (so the agent's own poll for that event already sees it) and, when
+    ``release_on_call`` is given, releases it at the top of that call exactly as
+    ``update_time_state()`` releases it when time returns to LOW.  No clock, no
+    threads, no sleeps: the state IS the signal.
+    """
+
+    def __init__(self, turns, *, arm_after_events=None, release_on_call=None):
+        super().__init__(turns)
+        self._arm_after_events = arm_after_events
+        self._release_on_call = release_on_call
+        self.state = None
+
+    def _arm(self):
+        self.state.restriction_reason = "timeout"
+        self.state.restrictions_active = True
+
+    def _release(self):
+        self.state.restrictions_active = False
+        self.state.restrictions_pending = False
+        self.state.restriction_reason = None
+
+    async def stream_completion(self, messages, tools=None, **kwargs):
+        index = self.calls
+        if self._release_on_call is not None and index == self._release_on_call:
+            self._release()
+        self.message_log.append(list(messages))
+        self.tool_log.append(tools)
+        self.calls += 1
+        try:
+            for position, event in enumerate(self._turns[index]):
+                if index == 0 and position == self._arm_after_events:
+                    self._arm()
+                yield event
+        finally:
+            self.closed = True
+
+
+def _run_state_driven_query(session_id, turns, **llm_kwargs):
+    agent = Agent(
+        config=AgentConfig(api_key="test-key", enable_logging=False),
+        session_id=session_id,
+    )
+    llm = _StateDrivenTimeoutLLM(turns, **llm_kwargs)
+    llm.state = agent.state
+    agent.llm_client.stream_completion = llm.stream_completion
+    events = list(agent.process_query("do the thing"))
+    return agent, llm, events
+
+
+_HALTING_WITH_TOOL_CALL = [
+    TextDelta(text="Wor"),
+    TextDelta(text="king"),
+    _tool_call_event("ReadFile", {"file_path": "a.txt"}, "call_1"),
+    Done(),
+]
+
+
+def test_wired_timeout_halts_mid_stream_and_grants_one_report_turn():
+    """Timeout in force mid-stream: one 'interrupted', two calls, timeout vocabulary."""
+    agent, llm, events = _run_state_driven_query(
+        session_id="timeout-wired-report-turn",
+        turns=[_HALTING_WITH_TOOL_CALL, _REPORT_STREAM],
+        # Armed from INSIDE the stream, before the 4th event: both deltas and the
+        # wire call land, then the timeout cuts the stream on the next poll.
+        arm_after_events=3,
+        # The report generation is unrestricted.  A real timer stays critical, so
+        # without this release the report turn would be halted on its own first
+        # event and never produce a report; the release models the monitor's own
+        # clear path (time back to LOW, state.py) so this test pins the HALT-path
+        # behaviour -- one interruption, one report turn -- and not the monitor.
+        release_on_call=1,
+    )
+
+    types = [event["type"] for event in events]
+    assert types.count("interrupted") == 1, types
+
+    # Two calls: the halted generation, then the report generation it earned.
+    assert llm.calls == 2, llm.calls
+
+    results = [message for message in agent.conversation if message.get("role") == "tool"]
+    assert len(results) == 1, results
+    content = results[0]["content"]
+    assert "timed out" in content, content
+    assert "Worker stopped" not in content, content
+
+
+def test_timeout_predicate_does_not_fire_without_the_state():
+    """Same stream, no timeout recorded: it runs to completion and costs one call."""
+    _agent, llm, events = _run_state_driven_query(
+        session_id="timeout-predicate-silent",
+        turns=[_HALTING_STREAM, _REPORT_STREAM],
+    )
+
+    assert llm.calls == 1, llm.calls
+    types = [event["type"] for event in events]
+    assert "interrupted" not in types, types
+
+
+@pytest.mark.parametrize(
+    "reason,active,expected",
+    [
+        ("timeout", True, True),
+        ("turn", True, False),
+        ("token", True, False),
+        ("stop", True, False),
+        (None, True, False),
+        # restrict() can set a reason without raising the active flag, so the
+        # flag alone gates the halt: an inactive restriction is not a timeout.
+        ("timeout", False, False),
+    ],
+    ids=["timeout", "turn", "token", "stop", "none", "timeout-inactive"],
+)
+def test_should_timeout_stream_reads_only_the_state(reason, active, expected):
+    agent = Agent(
+        config=AgentConfig(api_key="test-key", enable_logging=False),
+        session_id=f"timeout-predicate-{reason}-{active}",
+    )
+    agent.state.restriction_reason = reason
+    agent.state.restrictions_active = active
+
+    assert agent.should_timeout_stream() is expected, (reason, active)
+
+
 def test_timeout_halt_synthetic_tool_result_does_not_claim_a_stop(monkeypatch):
     """A TIMEOUT halt must not answer its tool calls in the stop vocabulary.
 
@@ -384,4 +528,38 @@ def test_report_not_granted_on_last_allowed_turn(monkeypatch):
     types = [event["type"] for event in events]
     assert types.count("interrupted") == 1, types
     assert events[-1]["type"] == "interrupted", events[-1]
+
+
+
+def test_still_active_timeout_report_turn_is_not_empty():
+    """A timer that STAYS critical must not eat the report turn it just earned.
+
+    Arm ``restriction_reason='timeout'`` from inside stream 1 and never release
+    it: a real monitor whose timer stays CRITICAL does exactly this.  The report
+    turn must still stream its text and answer, and the restriction must still be
+    armed afterwards -- proving the turn was exempted, not that the test released
+    the timeout.
+    """
+    report_stream = [
+        TextDelta(text="Report: "),
+        _tool_call_event("Respond", {"content": "Timed out. Partial work."}, "call_2"),
+        Done(),
+    ]
+    agent, llm, events = _run_state_driven_query(
+        session_id="timeout-still-active-report-turn",
+        turns=[_HALTING_WITH_TOOL_CALL, report_stream],
+        arm_after_events=3,
+    )
+
+    types = [event["type"] for event in events]
+    assert types.count("interrupted") == 1, types
+    assert llm.calls == 2, llm.calls
+
+    finals = [event for event in events if event["type"] == "agent_responded"]
+    assert finals, types
+    assert finals[-1]["content"], finals[-1]
+
+    # The restriction was never released: the fix, not the test, granted the turn.
+    assert agent.state.restriction_reason == "timeout", agent.state.restriction_reason
+    assert agent.state.restrictions_active is True, agent.state.restrictions_active
 
