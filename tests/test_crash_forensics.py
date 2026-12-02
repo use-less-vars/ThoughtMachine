@@ -5,14 +5,16 @@ the real ``faulthandler`` dump, and delivers real signals (SIGABRT / SIGUSR1 /
 SIGKILL).  Nothing here mocks ``faulthandler``, ``/proc`` or the sentinel's
 file layer, and nothing is skipped.
 
-The module under test is loaded by file path (``importlib``) so that the tests
-do not depend on the package layout or on any ``tools/__init__.py`` side
-effects; the child processes load it exactly the same way.
+The module under test is imported exactly the way production imports it
+(``web_ui/backend/server.py`` does ``from tools.crash_forensics import ...``),
+so these tests exercise the real import path.  The repo root is derived from
+this file's own location -- never a hard-coded absolute or worktree path -- so
+the suite collects and runs from any checkout, including on CI.  The child
+processes perform the same plain import.
 """
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import os
 import re
@@ -22,29 +24,26 @@ import sys
 import time
 from pathlib import Path
 
-WORKTREE = Path("/workspace/.worktrees/crash-forensics-v2")
-MODULE_PATH = WORKTREE / "tools" / "crash_forensics.py"
+#: Repo root of *this* checkout, derived from the test file's own location.
+#: Deliberately not an absolute or worktree path: the same file must work in a
+#: linked worktree, in the primary checkout and in the CI checkout.
+REPO_ROOT = Path(__file__).resolve().parents[1]
 
+# Production imports ``from tools.crash_forensics import ...`` with the repo
+# root importable, so the test does the same.  The insert below is what makes
+# ``tools`` importable when pytest is started from elsewhere; it is computed,
+# never hard-coded.
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
-def _load_module():
-    spec = importlib.util.spec_from_file_location("tm_crash_forensics", str(MODULE_PATH))
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+from tools import crash_forensics as cf  # noqa: E402  (import after sys.path setup)
 
-
-cf = _load_module()
-
-#: Child prelude: same file-path load, then the child defines its own body.
+#: Child prelude: same plain import, then the child defines its own body.
 _CHILD_PRELUDE = (
-    "import importlib.util, os, signal, sys, time\n"
-    f"WORKTREE = {str(WORKTREE)!r}\n"
-    f"MODULE = {str(MODULE_PATH)!r}\n"
-    "sys.path.insert(0, WORKTREE)\n"
-    "spec = importlib.util.spec_from_file_location('tm_crash_forensics', MODULE)\n"
-    "cf = importlib.util.module_from_spec(spec)\n"
-    "spec.loader.exec_module(cf)\n"
+    "import os, signal, sys, time\n"
+    f"REPO_ROOT = {str(REPO_ROOT)!r}\n"
+    "sys.path.insert(0, REPO_ROOT)\n"
+    "from tools import crash_forensics as cf\n"
 )
 
 
@@ -56,7 +55,7 @@ _CHILD_PRELUDE = (
 def _child_env():
     env = dict(os.environ)
     existing = env.get("PYTHONPATH", "")
-    env["PYTHONPATH"] = str(WORKTREE) + ((os.pathsep + existing) if existing else "")
+    env["PYTHONPATH"] = str(REPO_ROOT) + ((os.pathsep + existing) if existing else "")
     env["PYTHONUNBUFFERED"] = "1"
     return env
 
@@ -71,7 +70,7 @@ def _spawn(tmp_path, body, name="child"):
     script.write_text(_CHILD_PRELUDE + body, encoding="utf-8")
     proc = subprocess.Popen(
         [sys.executable, str(script)],
-        cwd=str(WORKTREE),
+        cwd=str(REPO_ROOT),
         env=_child_env(),
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
@@ -609,7 +608,7 @@ def test_previous_boot_pid_reuse_is_reported_not_skipped(tmp_path):
                 "boot_id": foreign_boot,
                 "boot8": boot8,
                 "argv": ["python", "server.py"],
-                "cwd": "/workspace",
+                "cwd": "/srv/app",
             }
         ),
         encoding="utf-8",
@@ -663,7 +662,7 @@ def test_stuck_marker_with_clean_receipt_is_not_a_death(tmp_path):
                 "boot_id": boot_id,
                 "boot8": boot8,
                 "argv": ["python", "server.py"],
-                "cwd": "/workspace",
+                "cwd": "/srv/app",
             }
         ),
         encoding="utf-8",
@@ -726,7 +725,7 @@ def test_unreadable_fault_log_tail_is_none_not_empty(tmp_path):
                 "boot_id": cf.read_boot_id(),
                 "boot8": boot8,
                 "argv": ["python", "server.py"],
-                "cwd": "/workspace",
+                "cwd": "/srv/app",
             }
         ),
         encoding="utf-8",
@@ -870,4 +869,38 @@ def test_marker_name_carries_the_boot_id(tmp_path):
         assert payload["boot8"] == expected_boot8, payload
     finally:
         sentinel.finish()
+
+
+
+# ---------------------------------------------------------------------------
+# portability guard
+# ---------------------------------------------------------------------------
+
+
+def test_module_imports_without_a_sandbox_path():
+    """The module must import, and this file must not name an authoring path.
+
+    A hard-coded absolute or worktree path in this file is not a failing test:
+    at module import it raises ``FileNotFoundError`` and aborts *collection*
+    of the whole suite.  So the file is checked against its own source.
+
+    The needles below are built by concatenation on purpose: written whole
+    they would appear in the source being searched and the check would be
+    circular (it would always fail).  Concatenation keeps the literal out of
+    the file while still matching the forbidden text.
+    """
+    from tools import crash_forensics as reimported
+
+    assert reimported is cf, "the imports must resolve to the same module object"
+    assert reimported.__file__ is not None
+    assert str(REPO_ROOT) in reimported.__file__, (reimported.__file__, REPO_ROOT)
+
+    source = Path(__file__).read_text(encoding="utf-8")
+    forbidden = ("/" + "workspace", "." + "worktrees/")
+    for needle in forbidden:
+        assert needle not in source, (
+            f"this test file depends on where it was authored: {needle!r} found"
+        )
+    # No bespoke by-path loader: production imports the module by name.
+    assert "spec_from_file" + "_location" not in source
 
