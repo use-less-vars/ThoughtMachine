@@ -68,7 +68,9 @@ import faulthandler
 import json
 import os
 import platform
+import re
 import signal
+import subprocess
 import sys
 import tempfile
 from datetime import datetime, timezone
@@ -107,7 +109,17 @@ _SIGNAL_REASON: str = (
     "exists when faulthandler wrote one"
 )
 
+#: Root of the process filesystem.  Every pid-scoped reader in this module goes
+#: through this constant, which makes it the ONE seam for "can this platform
+#: report processes at all": point it at a path that does not exist and the
+#: module takes the portable path it would take on macOS.
 _PROC = "/proc"
+
+#: Boot identity as a FILE, deliberately not derived from ``_PROC``: boot
+#: identity is a separate capability with its own portable source
+#: (:func:`_boot_id_from_sysctl`), so blinding the process-inspection root must
+#: not blind the boot identity as a side effect.
+_BOOT_ID_PATH = "/proc/sys/kernel/random/boot_id"
 
 
 # ---------------------------------------------------------------------------
@@ -154,12 +166,60 @@ def forensics_dir(repo_root: Optional[os.PathLike | str] = None) -> Path:
 
 
 def read_boot_id() -> Optional[str]:
-    """Return the kernel's boot UUID, or ``None`` when it cannot be read."""
-    raw = _read_text(f"{_PROC}/sys/kernel/random/boot_id")
-    if raw is None:
-        return None
-    boot_id = raw.strip()
-    return boot_id or None
+    """Return the kernel's boot identity, or ``None`` when it cannot be read.
+
+    Two channels, in order:
+
+    1. ``/proc/sys/kernel/random/boot_id`` -- the kernel's boot UUID on Linux.
+    2. ``sysctl -n kern.boottime`` -- the boot timestamp on macOS and the BSDs,
+       which have no procfs at all.  Rendered ``<sec>.<usec>`` so it stays
+       comparable across processes and safe in a filename.
+
+    ``None`` -- never a placeholder -- when neither channel answers: an
+    unmeasurable boot must not be reported as a known one.
+    """
+    raw = _read_text(_BOOT_ID_PATH)
+    if raw is not None:
+        boot_id = raw.strip()
+        if boot_id:
+            return boot_id
+        # An empty boot_id file is not a boot identity: fall through.
+    return _boot_id_from_sysctl()
+
+
+def _boot_id_from_sysctl() -> Optional[str]:
+    """Boot identity from ``sysctl -n kern.boottime``; ``None`` if unavailable.
+
+    The capability is PROBED, not inferred from a platform name:
+    ``kern.boottime`` exists on macOS and the BSDs and does not exist on Linux,
+    which is exactly the question being asked.  The output looks like::
+
+        { sec = 1770000000, usec = 123456 } Mon Feb  2 03:04:05 2026
+
+    A missing ``sysctl``, a non-zero exit, a timeout or unparseable output all
+    mean "unmeasurable here" and therefore ``None``.
+    """
+    for executable in ("sysctl", "/usr/sbin/sysctl"):
+        try:
+            completed = subprocess.run(
+                [executable, "-n", "kern.boottime"],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            continue  # no such binary / cannot be run here: try the next one
+        if completed.returncode != 0:
+            continue  # this platform has no kern.boottime
+        match = re.search(
+            rb"sec\s*=\s*(\d+).*?usec\s*=\s*(\d+)", completed.stdout, re.DOTALL
+        )
+        if match is None:
+            continue
+        return f"{int(match.group(1))}.{int(match.group(2))}"
+    return None
 
 
 def _boot8(boot_id: Optional[str] = None) -> str:
@@ -201,16 +261,46 @@ def _clean_receipt_exists(
 def rss_kb(pid: Optional[int] = None) -> Optional[int]:
     """Return ``VmRSS`` in kB for ``pid``, or ``None`` if unmeasurable."""
     target = os.getpid() if pid is None else pid
-    raw = _read_text(f"{_PROC}/{target}/status")
-    if raw is None:
-        return None
-    for line in raw.splitlines():
-        if line.startswith("VmRSS:"):
-            parts = line.split()
-            if len(parts) >= 2:
-                return _parse_int(parts[1])
+    if os.path.isdir(_PROC):
+        raw = _read_text(f"{_PROC}/{target}/status")
+        if raw is None:
             return None
-    return None
+        for line in raw.splitlines():
+            if line.startswith("VmRSS:"):
+                parts = line.split()
+                if len(parts) >= 2:
+                    return _parse_int(parts[1])
+                return None
+        return None
+    # No procfs (macOS): another process's RSS is genuinely unmeasurable, so
+    # ``None`` is the honest answer for it -- but THIS process can be measured.
+    return _self_rss_kb() if target == os.getpid() else None
+
+
+def _self_rss_kb() -> Optional[int]:
+    """Peak RSS of THIS process in kB, via ``getrusage``; ``None`` if unavailable.
+
+    ``resource`` is POSIX-only, so it is imported here rather than at module
+    level: importing this module must not raise on any platform.
+
+    ``ru_maxrss`` is documented in KILOBYTES on Linux and in BYTES on macOS
+    (and the other BSDs), so the unit is decided from ``sys.platform`` and the
+    value normalised to kB -- a silent factor of 1024 is a wrong measurement,
+    not a missing one.  It is a PEAK, not the current RSS: it never decreases,
+    so it is an upper bound on what the process holds now.
+    """
+    try:
+        import resource  # noqa: PLC0415 - POSIX only, see the docstring
+
+        usage = resource.getrusage(resource.RUSAGE_SELF)
+    except (ImportError, OSError):
+        return None
+    peak = _parse_int(usage.ru_maxrss)
+    if peak is None or peak <= 0:
+        return None
+    if sys.platform == "darwin":
+        return peak // 1024  # bytes -> kB
+    return peak
 
 
 def fd_count(pid: Optional[int] = None) -> Optional[int]:
@@ -304,12 +394,30 @@ def child_pids(pid: Optional[int] = None) -> Optional[List[int]]:
 
 
 def _pid_alive(pid: Optional[int]) -> Optional[bool]:
-    """Is ``pid`` a live /proc entry?  ``None`` when liveness is unmeasurable."""
-    if pid is None:
+    """Is ``pid`` a live process?  ``None`` when liveness is unmeasurable.
+
+    ``<proc root>/<pid>`` is the fast path where procfs exists.  Where it does
+    not (macOS) the same question is answered with the portable probe
+    ``os.kill(pid, 0)``: ``ProcessLookupError`` means gone, ``PermissionError``
+    means alive but not ours to signal, and no exception at all means alive.
+
+    The three outcomes stay distinct: ``None`` -- never ``True``, never
+    ``False`` -- when neither channel can answer, so "unmeasurable" is never
+    promoted to a verdict of alive or dead.
+    """
+    if pid is None or pid <= 0:
         return None
-    if not os.path.isdir(_PROC):
-        return None
-    return os.path.isdir(f"{_PROC}/{pid}")
+    if os.path.isdir(_PROC):
+        return os.path.isdir(f"{_PROC}/{pid}")
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True  # exists, just not ours to signal
+    except OSError:
+        return None  # the probe itself could not run: unmeasurable, not dead
+    return True
 
 
 def _atomic_write_json(directory: Path, path: Path, payload: Dict[str, Any]) -> None:
@@ -657,14 +765,20 @@ class RunSentinel:
         No verdict is ever guessed.  A marker is skipped only when it is *this*
         process on *this* boot (same pid **and** ``boot_id`` not different -- a
         previous boot's run that happened to be handed our pid number is not
-        us), or when its pid is still alive (``/proc/<pid>`` exists, even when
-        ``boot_id`` could not be read at all), or when it has a matching
-        ``clean-<pid>-<boot8>.json`` receipt -- a run that exited cleanly and
-        only failed to retire its marker, which is retired here silently
-        rather than reported as a death.  Everything else is attributed to a
-        reboot, or to a ``SIGKILL``-shaped death carrying ``signal="unknown"``
-        by construction, or reported as ``unknown_no_proc`` when ``/proc`` is
-        absent and liveness cannot be measured.
+        us), or when its pid is still alive -- measured through
+        ``<proc root>/<pid>`` where procfs exists and through ``os.kill(pid,
+        0)`` where it does not, so a platform without procfs can still answer
+        the question -- even when ``boot_id`` could not be read at all, or when
+        it has a matching ``clean-<pid>-<boot8>.json`` receipt -- a run that
+        exited cleanly and only failed to retire its marker, which is retired
+        here silently rather than reported as a death.  A marker whose
+        ``boot_id`` DIFFERS from this boot is decided as a ``reboot`` BEFORE
+        liveness is consulted: that fact is decidable without liveness, so an
+        unmeasurable liveness must not be allowed to downgrade it to
+        "unknown".  Everything else is attributed to a ``SIGKILL``-shaped death
+        carrying ``signal="unknown"`` by construction, or reported as
+        ``unknown_no_proc`` when NEITHER liveness channel (a procfs entry, or
+        the signal-0 probe) yields an answer.
 
         Each report is appended to ``postmortem-<UTCstamp>-<pid>.log`` (JSON
         line + human block) and the marker is then renamed to
@@ -737,11 +851,17 @@ class RunSentinel:
             ):
                 continue  # this is us on this boot, not a death
 
+            # A differing boot decides on its own: the pid space observable now
+            # says nothing about a run from a boot that is gone, so liveness is
+            # not consulted at all -- an undecidable probe must not be allowed
+            # to mask a decidable fact.
+            previously_booted = boot_match is False
+
             # A live pid is never a death -- not even when boot_id could not be
             # read on either side: a missing measurement must not be promoted
             # to a verdict of "died".
-            alive = _pid_alive(run_pid)
-            if alive is True and boot_match is not False:
+            alive = None if previously_booted else _pid_alive(run_pid)
+            if alive is True:
                 continue  # still running: not a death
 
             # A stale marker with a matching clean-exit receipt is a run that
@@ -757,15 +877,7 @@ class RunSentinel:
                     pass
                 continue
 
-            if not os.path.isdir(_PROC):
-                verdict = "unknown_no_proc"
-                evidence = (
-                    f"marker {marker.name} (pid {run_pid}) was never cleaned up, "
-                    f"and liveness cannot be measured on this platform: {_PROC} "
-                    "is absent, so 'still running' and 'died' are "
-                    "indistinguishable here"
-                )
-            elif boot_match is False:
+            if previously_booted:
                 verdict = "reboot"
                 evidence = (
                     f"marker {marker.name} (pid {run_pid}) is from boot "
@@ -773,14 +885,22 @@ class RunSentinel:
                     "down, so the marker is a death receipt rather than a crash "
                     "verdict"
                 )
-            else:
+            elif alive is False:
                 verdict = "died_unknown_signal"
                 evidence = (
                     f"marker {marker.name} (pid {run_pid}) has no clean-exit "
-                    f"receipt and {_PROC}/{run_pid} does not exist on this same "
+                    "receipt and the liveness probe reports it GONE on this same "
                     f"boot ({boot}): the process died without running its "
                     "shutdown path; the signal cannot be named from inside the "
                     "process"
+                )
+            else:
+                verdict = "unknown_no_proc"
+                evidence = (
+                    f"marker {marker.name} (pid {run_pid}) was never cleaned up, "
+                    "and liveness cannot be measured on this platform "
+                    f"({_PROC} is absent and the pid probe was inconclusive), so "
+                    "'still running' and 'died' are indistinguishable here"
                 )
 
             report: Dict[str, Any] = {
