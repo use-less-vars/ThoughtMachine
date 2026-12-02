@@ -1058,6 +1058,79 @@ def test_sampler_records_real_samples(tmp_path):
 
 
 @LINUX_ONLY
+def test_a_read_after_the_reap_is_not_a_sampling_error():
+    """The child LEAVING is the sampler's own ending, not a failed measurement.
+
+    The deterministic form of the CI failure: instead of hoping a tick lands in
+    the window between waitpid() and sampler.stop(), the reap is done here and
+    the sampler is then given several intervals to notice it.  A sampler that
+    cannot tell "gone" from "broken" counts the departure as a sampling error,
+    and the counter stops describing the child's health (which is how the 3.13
+    leg read as a failure when nothing had gone wrong).
+    """
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    sampler = tm_witness.Sampler(child.pid, interval=SAMPLE_INTERVAL_SMALL)
+    try:
+        sampler.start()
+        assert _wait_for(lambda: sampler.taken >= 2), (
+            "the sampler never took 2 samples of a live child: %r taken / %r"
+            % (sampler.taken, sampler.first_error)
+        )
+        os.kill(child.pid, signal.SIGKILL)
+        reaped, _status = os.waitpid(child.pid, 0)
+        assert reaped == child.pid
+        # waitpid() was ours, so keep Popen's bookkeeping consistent with it.
+        child.returncode = -signal.SIGKILL
+        # Several intervals AFTER the reap: the post-reap read is the case under
+        # test, so it must actually happen (asserted below, not assumed).
+        time.sleep(5 * SAMPLE_INTERVAL_SMALL)
+    finally:
+        sampler.stop()
+        if child.poll() is None:
+            child.kill()
+            child.wait(timeout=10)
+
+    stats = sampler.stats()
+    assert stats["sample_errors"] == 0, (
+        "a read after the reap was counted as a sampling error: %r / %r"
+        % (stats["sample_errors"], stats["first_sample_error"])
+    )
+    assert stats["first_sample_error"] is None, stats["first_sample_error"]
+    assert stats["stopped_because_child_gone"] is True, (
+        "the sampler did not report that the child had left -- so no post-reap "
+        "read happened and the assertions above proved nothing; stats=%r" % (stats,)
+    )
+
+
+@LINUX_ONLY
+def test_an_unreadable_live_child_is_still_a_sampling_error(monkeypatch):
+    """The other half of the distinction: unmeasured-but-alive must still count."""
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    monkeypatch.setattr(tm_witness, "read_status_fields", lambda pid: None)
+    sampler = tm_witness.Sampler(child.pid, interval=SAMPLE_INTERVAL_SMALL)
+    try:
+        sampler.start()
+        assert _wait_for(lambda: sampler.errors >= 1), (
+            "an unreadable status file for a LIVE child was not counted: %r"
+            % (sampler.first_error,)
+        )
+        time.sleep(2 * SAMPLE_INTERVAL_SMALL)
+    finally:
+        sampler.stop()
+        if child.poll() is None:
+            child.kill()
+            child.wait(timeout=10)
+
+    stats = sampler.stats()
+    assert stats["sample_errors"] >= 1, stats
+    assert "live child" in (stats["first_sample_error"] or ""), (
+        "the error text does not say the child was still there: %r"
+        % (stats["first_sample_error"],)
+    )
+    assert stats["stopped_because_child_gone"] is False, stats
+
+
+@LINUX_ONLY
 def test_unreadable_cgroup_is_null_with_a_reason(tmp_path, monkeypatch):
     """An unreadable hierarchy yields null WITH a reason -- never a claimed 0."""
     missing = tmp_path / "no-such-cgroup-mount"
