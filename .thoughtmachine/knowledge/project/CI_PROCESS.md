@@ -167,3 +167,28 @@ router `project/HANDOFF.md`, so a new member means editing that router and `scri
   a fresh generation: set equality (`:349`), one advisory member (`:283`), no digest on it (`:286-288`).
 - **A new KB markdown file needs its `.gitignore` negation** or it never shows in `git status`: `.gitignore:230` ignores
   `knowledge/project/**/*.md` wholesale and the `!` negations sit at `:282-285`.
+
+## 7. Local numbers are not CI numbers -- the dependency-resolution trap
+
+The agent container does not resolve the same dependency set CI does. Measured: it
+holds `openai 3.40.0` against a pin of `<3` in the requirements, so any Python
+behaviour observed there was produced by a resolution CI is structurally unable to
+build. Local results are a hint about CI; they are never a preview of it.
+
+Rule: every Python-derived number you report carries the instrument that produced
+it -- `python -c "import openai; print(openai.__version__)"` -- or you do not
+report the number. Where an installed version contradicts its pin, the
+disagreement is itself the finding and belongs in a ticket, not in a workaround.
+
+**Corollary, measured 2026-12-02: the code-runner sandbox has no `git` binary.**
+So `scripts/gen_handoff.py` cannot take its default path here -- it dies inside
+`sh("git", "rev-parse", "--short", "dev")`, which is C34 reproducing live. If
+stdout was redirected, that failure leaves a 0-BYTE file and `diff` then reports
+"every line deleted": a completely false staleness alarm. Regenerate with the
+pinned facts instead, which is the same path the contract test uses:
+
+    python scripts/gen_handoff.py --root . \
+        --dev-sha <sha> --dev-subject <subject> --recent-file <file> --stdout
+
+and read the exit code BEFORE diffing anything. The recent-file must live under
+`/workspace/temp/`, not `/tmp`, or the tools cannot see it.

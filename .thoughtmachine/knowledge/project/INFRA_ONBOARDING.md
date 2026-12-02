@@ -222,3 +222,40 @@ Assume the agent is compromised (poisoned website, malicious prompt). It will tr
 
 **4. Red Teaming is Infrastructure.**
 Do not wait for a bug report. Periodically attack the boundary (DNS rebinding, SSRF, symlink escapes). The `test_isolation_boundary_e2e.py` suite is the automated version of this.
+
+## Appendix -- Tool gotchas, with the command that proves each
+
+Each of these produced a wrong answer in a real session. Prove the current
+behaviour before trusting a workaround; if a line here is fixed, delete that line
+in the same commit that fixes it.
+
+- **`FileEditor` `delete` truncates but still prints success.** The file is
+  emptied, not removed. Check `wc -l` afterwards.
+- **Absolute paths are not portable across the file tools.** `ReadFileTool`
+  rejects `/workspace/...` while `ReadFile` and `ApplyEdits` accept it, and
+  worktree paths must be RELATIVE (`.worktrees/...`). Proof: `ReadFileTool` on an
+  absolute path returns a path-validation error rather than the file.
+- **`CheckSystem` is not in the worker's toolset.** A worker told to "check the
+  container" cannot; that tool belongs to the orchestrator.
+- **The KB tool's `list` and `read` disagree (C98).** `mode=list` advertises ~90
+  custom domains; `mode=read domain=MAIN_ONBOARDING` answers "Unknown domain
+  'main_onboarding'" because the name is lowercased and resolved against the six
+  built-ins only. Read KB files with
+  `git_read show_file path=.thoughtmachine/knowledge/project/<FILE>.md`.
+- **`git_read log` ignores `commit=` and `format=`.** Both return HEAD's history
+  in HEAD's format; scoping a log to another ref silently gives you HEAD's. To
+  read another ref's history, check it out in a worktree and ask there.
+- **`git_read diff` with a LIST of paths collapses to a false negative.** One
+  path per call.
+- **`git_read ls_tree` ignores `prefix`** and answers with the root tree.
+- **A dropped tool argument returns a well-formed answer to a different
+  question**, which is worse than an error. Cross-check any surprising negative
+  against a second route before believing it.
+- **`.venv/bin/python` is broken in the image.** Use
+  `PYTHONPATH=/workspace/.venv/lib/python3.12/site-packages /usr/local/bin/python3.12`.
+- **The code-runner sandbox has no `git` binary** (measured 2026-12-02:
+  `git: not found`). Git writes are the orchestrator's job via `git_write`;
+  inside the sandbox `git worktree add` and `merge-base` do not exist. A worktree
+  created by `git_write` IS visible to the sandbox at
+  `/workspace/.worktrees/<name>`, which is how a worker verifies a branch without
+  disturbing the orchestrator's dirty tree.

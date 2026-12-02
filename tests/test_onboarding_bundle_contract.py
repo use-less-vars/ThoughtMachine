@@ -93,18 +93,14 @@ QUEUE_SENTINEL = "<!-- queue body collapsed: branch-local, see test_queue_block_
 #
 # Coupling: when dev is meant to move into the router, regenerate HANDOFF.md
 # and update these constants in the same change. That is the only link.
-PINNED_DEV_SHA = "7bf3f1ab"
-PINNED_DEV_SUBJECT = "feat(images): pasted images infrastructure (#412)"
+PINNED_DEV_SHA = "dc4f09e5"
+PINNED_DEV_SUBJECT = "docs: gen 72 session report and machinery lessons (#539)"
 PINNED_RECENT = (
-    "7bf3f1ab feat(images): pasted images infrastructure (#412)\n"
-    "ddd75159 docs(kb): regenerate HANDOFF.md after #413 edited "
-    "INFRA_ONBOARDING.md\n"
-    "bbe67b25 docs(ticket): file merge-gate-is-rulesets-not-classic-protection "
-    "(C93 follow-up)\n"
-    "386f75ad fix(presence): workers are no longer reported dead while answering "
-    "(#411)\n"
-    "137f2407 docs(kb): correct the stale sizes and the closed C76, and record what "
-    "is ruling-blocked (#413)"
+    "dc4f09e5 docs: gen 72 session report and machinery lessons (#539)\n"
+    "35cd3523 kb: restore the deleted gen 72 batch, file C122-C127 (#536)\n"
+    "463de51a fix(dispatch-022): death receipts, a poller that stays out of the container, and a paused session that says so (#538)\n"
+    "37b2e7df fix(dispatch-022): death receipts, a poller that stays out of the container, and a paused session that says so (#537)\n"
+    "d69fa2d6 docs: state the security boundary from roots, and track the onboarding handbook (#535)"
 )
 
 DEV_LINE_RE = re.compile(r"^- `dev` at `([^`]+)` -- \*(.*)\*$")

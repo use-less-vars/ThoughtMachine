@@ -344,3 +344,44 @@ committing will include it. Add the negation line, then check `git status` again
 9. **If a worker stalled, did you choose `query` or `reset` deliberately**, rather than
    `force=True` out of habit? (§6)
 10. **When you learned something that contradicts this file, did you fix this file?**
+
+## 10. Worker calibration -- what the envelope's numbers actually mean
+
+The envelope is the only evidence you have, and its most reassuring field is the
+one that lies first. Measured 2026-12-02: a worker returned `status: "timeout"`,
+`confidence: "high"` and a completion-shaped summary, with **zero** pasted output.
+It had not finished; it had been cut off, and the summary was written by whatever
+part of the turn survived the cut. `status` is the harness observing the worker;
+`confidence` is the worker observing itself. When they disagree, `status` wins,
+every time.
+
+**Budget tokens, not the clock.** A parallel session reported a worker dying on
+tokens at roughly 97k after 228 s with 72 s of wall clock still unspent (reported
+by that session, NOT re-measured here -- label it as such if you quote it). Inside
+a turn the token ceiling binds before the clock does, so
+`telemetry.tool_call_count` is the leading indicator and `elapsed_seconds` is not:
+around 80 tool calls is a worker about to be truncated mid-sentence, and no
+remaining time will rescue it. Chunk by expected EDIT VOLUME -- files touched
+times their size -- never by "how long has this been running".
+
+**Sizes that work:** one file rewritten in place, or one new file, or one
+verification run, per spawn. A four-file documentation change is one spawn rather
+than four briefings, but it is also the largest thing worth asking for: when the
+cut lands on file four, files one to three are half-applied and invisible to you.
+
+**Ask for the handover before it dies.** Say up front: "if you sense you are
+running out of room, stop editing and write your state to the WorkingDocument --
+done, not done, exact next command." A worker that dies mid-edit leaves changes
+you cannot see and cannot attribute.
+
+**"Adapted until green" and "weakened until green" are indistinguishable from the
+verdict alone.** When a worker reports a test now passing, require the diff of the
+TEST, not the result line. A worker that relaxed an assertion to match its output
+has produced a green run and a worse repository, and it reports `confidence: high`
+while doing it.
+
+**Prefer the worker that contradicts you with evidence.** The most valuable
+response of the 2026-12-02 session was a probe that said "your diff is meaningless:
+the generator exited 1 and wrote a 0-byte file, so diff reports everything
+deleted". It falsified the measurement instead of reporting it. A worker that only
+ever confirms the briefing is not measuring anything.
