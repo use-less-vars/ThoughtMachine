@@ -157,7 +157,9 @@ def test_show_file_committed_unaffected_when_filesystem_banned(tmp_path):
     assert argv == [["show", "--no-ext-diff", "--no-textconv", "HEAD:a.txt"]], (
         f"the committed read must still be one <ref>:<path> show: {argv!r}"
     )
-    assert out.splitlines()[0].startswith("source: committed"), out
+    assert out.splitlines()[0].startswith("source: HEAD:a.txt"), (
+        f"the committed read must name <ref>:<path>, not a bare word: {out!r}"
+    )
     assert "HEAD-BLOB" in out, out
 
 

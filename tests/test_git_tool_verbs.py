@@ -34,7 +34,7 @@ from unittest import mock
 
 import pytest
 
-from tools.git_info_tool import GitReadTool
+from tools.git_info_tool import GitReadTool, _derive_source_label
 from tools.git_write_tool import GitWriteTool
 
 #: Every git tool result ends with these two diagnostics lines (see the
@@ -336,10 +336,12 @@ def test_show_file_names_the_source_it_used(tmp_path):
         source="committed",
     )._git_show_file(tmp_path)
     first = committed.splitlines()[0]
-    assert first.startswith("source: committed"), (
+    assert first.startswith("source: HEAD:a.txt"), (
         f"the committed read must name its source on the first line: {committed!r}"
     )
-    assert "ref=HEAD" in first, f"the committed read must name the ref read: {first!r}"
+    assert "from history not the working tree" in first, (
+        f"the committed read must say it read history, not disk: {first!r}"
+    )
 
 
 def test_show_file_committed_matches_head_blob(tmp_path):
@@ -1223,8 +1225,11 @@ def test_diff_failure_first_line_is_identical_unknown_with_rc_and_stderr(tmp_pat
     out = tool._git_diff(tmp_path)
     lines = out.splitlines()
 
+    # The source label names the range the ARGV attempted (commit1 -> the
+    # working tree). It used to print the constant ``working-tree-vs-index``
+    # even here, which named a layer that was never compared.
     assert lines[0] == (
-        "identical: unknown | scope: whole-repo | source: working-tree-vs-index"
+        "identical: unknown | scope: whole-repo | source: nope..working-tree"
         " | rc: 128 | stderr: fatal: bad revision 'nope' second line"
     ), f"a failed git must never read as identical: {out!r}"
     # Diagnostics stay last, and today's error body is kept.
@@ -1335,4 +1340,146 @@ def test_name_only_diff_keeps_its_header_and_gains_no_verdict(tmp_path):
     assert "Git command failed (exit code 128)" in failed, (
         f"name_only keeps today's failure rendering: {failed!r}"
     )
+
+
+
+# ---------------------------------------------------------------------------
+# THE SOURCE LABEL MUST NAME THE LAYER ACTUALLY COMPARED.
+# The verdict/header line used to carry ONE constant label for every ``diff``,
+# so a commit RANGE that compared two trees still claimed
+# ``working-tree-vs-index``: a measurement whose root is a rumour.  These two
+# tests pin the DERIVATION, and the matrix test is built so that a constant
+# label cannot pass (six cases, six DIFFERENT expected strings, three of them
+# in the same assertion as different values).
+# ---------------------------------------------------------------------------
+
+
+def _source_label(out: str) -> str:
+    """The ``source:`` VALUE of a result: verdict field, or header label."""
+    line = _first(out)
+    if line.startswith("identical:"):
+        fields = dict(
+            part.split(": ", 1) for part in line.split(" | ") if ": " in part
+        )
+        return fields["source"]
+    assert line.startswith("source: "), f"no source label on line 1: {out!r}"
+    return line[len("source: "):].split(" ")[0]
+
+
+def test_source_label_names_the_layer_actually_compared(tmp_path):
+    """Six call shapes => six DIFFERENT labels; the range names the range."""
+    (tmp_path / "a.txt").write_text("x\n")
+    hunks = "--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old\n+new\n"
+    got = {}
+
+    argv: list = []
+    got["diff:no-commits"] = _source_label(
+        _tool(tmp_path, argv, raw=(0, hunks, ""), operation="diff")
+        ._git_diff(tmp_path)
+    )
+
+    argv = []
+    got["diff:commit1+commit2"] = _source_label(
+        _tool(
+            tmp_path, argv, raw=(0, hunks, ""), operation="diff",
+            commit1="a1b2c3", commit2="d4e5f6",
+        )._git_diff(tmp_path)
+    )
+
+    argv = []
+    got["diff:commit1-only"] = _source_label(
+        _tool(
+            tmp_path, argv, raw=(0, hunks, ""), operation="diff",
+            commit1="a1b2c3",
+        )._git_diff(tmp_path)
+    )
+
+    argv = []
+    got["diff_cached"] = _source_label(
+        _tool(tmp_path, argv, raw=(0, hunks, ""), operation="diff_cached")
+        ._git_diff_cached(tmp_path)
+    )
+
+    argv = []
+    got["show_file:committed"] = _source_label(
+        _tool(
+            tmp_path, argv, raw=(0, "blob\n", ""), operation="show_file",
+            path="a.txt", source="committed", ref="HEAD",
+        )._git_show_file(tmp_path)
+    )
+
+    argv = []
+    got["show_file:working"] = _source_label(
+        _tool(
+            tmp_path, argv, operation="show_file", path="a.txt",
+            source="working",
+        )._git_show_file(tmp_path)
+    )
+
+    assert got == {
+        "diff:no-commits": "working-tree-vs-index",
+        "diff:commit1+commit2": "a1b2c3..d4e5f6",
+        "diff:commit1-only": "a1b2c3..working-tree",
+        "diff_cached": "index-vs-HEAD",
+        "show_file:committed": "HEAD:a.txt",
+        "show_file:working": "working:a.txt",
+    }, f"each call shape must name its OWN compared layer: {got!r}"
+
+    # A CONSTANT label cannot pass: the six labels are all distinct, and the
+    # range in particular must never wear the working-tree label again.
+    assert len(set(got.values())) == 6, f"labels collapsed onto a constant: {got!r}"
+    assert got["diff:commit1+commit2"] != got["diff:no-commits"], got
+
+    # The full first line, not just the extracted field: order is pinned.
+    argv = []
+    out = _tool(
+        tmp_path, argv, raw=(0, hunks, ""), operation="diff",
+        commit1="a1b2c3", commit2="d4e5f6",
+    )._git_diff(tmp_path)
+    assert _first(out) == (
+        "identical: false | scope: whole-repo | source: a1b2c3..d4e5f6"
+    ), f"a commit-range diff must name the range it compared: {out!r}"
+    # The argv really did compare the range (the label is not decoration).
+    assert argv == [["diff", "--no-ext-diff", "--no-textconv", "a1b2c3", "d4e5f6"]], (
+        f"the label must describe the argv that ran: {argv!r}"
+    )
+    # The diagnostics trailer is still last (label did not eat it).
+    assert out.splitlines()[-2].startswith("execution_mode:"), out
+    assert out.splitlines()[-1].startswith("failure_reason:"), out
+
+
+def test_source_label_derivation_is_pure_and_never_guesses():
+    """The derivation itself: no git binary, no subprocess, no filesystem.
+
+    ``tools.git_info_tool._derive_source_label`` is a pure function, so it is
+    testable even where ``git`` is absent (as it is in this sandbox image).
+    """
+    assert _derive_source_label("diff") == "working-tree-vs-index"
+    assert _derive_source_label(
+        "diff", commit1="main", commit2="dev"
+    ) == "main..dev"
+    assert _derive_source_label("diff", commit1="main") == "main..working-tree"
+    assert _derive_source_label("diff_cached") == "index-vs-HEAD"
+    assert _derive_source_label(
+        "show_file", source="committed", ref="v1.2", path="a.txt"
+    ) == "v1.2:a.txt"
+    assert _derive_source_label(
+        "show_file", source="committed", path="a.txt"
+    ) == "HEAD:a.txt", "an unset ref must name HEAD, the ref git reads"
+    assert _derive_source_label(
+        "show_file", source="working", path="a.txt"
+    ) == "working:a.txt"
+
+    # NEVER a plausible default: an unnamed layer says so, on one line.
+    for kwargs in (
+        {"operation": "show"},
+        {"operation": "show_file", "source": "committed"},
+        {"operation": "status"},
+        {"operation": None},
+    ):
+        op = kwargs.pop("operation")
+        label = _derive_source_label(op, **kwargs)
+        assert label.startswith("unknown ("), f"{op!r} must not guess: {label!r}"
+        assert label.endswith(")") and "\n" not in label, label
+        assert label not in ("working-tree-vs-index", "index-vs-HEAD"), label
 
