@@ -142,6 +142,7 @@ from agent.config.audit import log_config_audit, restart_required_for
 
 from web_ui.backend.event_forwarder import EventForwarder, _active_tab_bridges
 from web_ui.backend.config_manager import ConfigManager, resolve_provider_fields
+from web_ui.backend.message_display import tool_call_display_content
 from web_ui.backend.session_manager import (
     SessionManager,
 )
@@ -2806,10 +2807,7 @@ class WebAgentBridge:
                         args_obj = args_str  # fallback: display raw string
                     normalized.append({
                         "role": "tool_call",
-                        "content": json.dumps({
-                            "name": tool_name,
-                            "arguments": args_obj,
-                        }),
+                        "content": tool_call_display_content(tool_name, args_obj),
                         "tool_call_id": tool_call_id,
                         "is_final": False,
                         "is_system_notification": False,
@@ -2829,7 +2827,7 @@ class WebAgentBridge:
                         args_obj = {}
                     normalized.append({
                         "role": "tool_call",
-                        "content": json.dumps({"name": tool_name, "arguments": args_obj}),
+                        "content": tool_call_display_content(tool_name, args_obj),
                         "tool_call_id": f"legacy:{msg_index}:0:{tool_name}",
                         "is_final": False,
                         "is_system_notification": False,

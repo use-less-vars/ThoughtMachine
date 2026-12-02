@@ -28,6 +28,7 @@ from session.store import FileSystemSessionStore
 from session.session_registry import SessionRegistry
 
 from web_ui.backend.config_manager import ConfigManager
+from web_ui.backend.message_display import tool_call_display_content
 
 
 # ── Final / Respond tool names used in message normalisation ────────────────
@@ -685,10 +686,7 @@ class SessionManager:
                         args_obj = args_str
                     normalized.append({
                         "role": "tool_call",
-                        "content": json.dumps({
-                            "name": tool_name,
-                            "arguments": args_obj,
-                        }),
+                        "content": tool_call_display_content(tool_name, args_obj),
                         "tool_call_id": tool_call_id,
                         "is_final": False,
                         "is_system_notification": False,
@@ -708,7 +706,7 @@ class SessionManager:
                         args_obj = {}
                     normalized.append({
                         "role": "tool_call",
-                        "content": json.dumps({"name": tool_name, "arguments": args_obj}),
+                        "content": tool_call_display_content(tool_name, args_obj),
                         "tool_call_id": f"legacy:{msg_index}:0:{tool_name}",
                         "is_final": False,
                         "is_system_notification": False,

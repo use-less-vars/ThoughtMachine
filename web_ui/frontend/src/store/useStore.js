@@ -90,6 +90,15 @@ function firstText(...values) {
   return undefined
 }
 
+// True when a row is the terminal answer / question card rather than a phase of
+// a tool call.  Those flags make MessageBubble render the row's `content` as
+// markdown instead of routing on `role`.
+function carriesTerminalRenderFlag(msg) {
+  if (!msg) return false
+  if (msg.is_final) return true
+  return msg.response_type !== undefined && msg.response_type !== null && msg.response_type !== ''
+}
+
 // Collapse two rows carrying the SAME tool_call_id into one 'tool_call' bubble:
 // `content` = the call's name/args JSON, `result` = the outcome text.  The
 // earlier row owns identity, position and every field it already had; only
@@ -123,7 +132,22 @@ function foldToolRows(list, incoming) {
   const next = list.slice()
   for (const msg of incoming) {
     const tcId = pairId(msg)
-    const idx = tcId ? next.findIndex((m) => m && m.tool_call_id === tcId) : -1
+    let idx = tcId ? next.findIndex((m) => m && m.tool_call_id === tcId) : -1
+    // A terminal row (the Respond answer / question) is its OWN card and is
+    // never folded with the call row it shares an id with: the folded bubble
+    // takes the call's `content` (the raw {"name":…,"arguments":…} envelope)
+    // while the terminal `is_final` / `response_type` flags ride along, and
+    // MessageBubble prints `content` for every is_final row — which is how a
+    // Respond question ended up showing its own argument JSON as the question
+    // body.  Appending keeps both rows.
+    if (idx !== -1 && (carriesTerminalRenderFlag(msg) || carriesTerminalRenderFlag(next[idx]))) {
+      // Idempotent re-broadcast of the same terminal row: keep exactly one.
+      const already = next.some((m) => m && m.tool_call_id === tcId
+        && carriesTerminalRenderFlag(m)
+        && String(m.content) === String(msg.content))
+      if (already) continue
+      idx = -1
+    }
     if (idx === -1) next.push(msg)
     else next[idx] = foldToolPair(next[idx], msg)
   }

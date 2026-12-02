@@ -150,6 +150,12 @@ CONTAINER_TYPE_RESOURCE = "resource"
 RESOURCE_NAME_LABEL = "thoughtmachine.resource_name"
 RESOURCE_MEM_LIMIT = "512m"
 RESOURCE_CPU_QUOTA = 50000
+# Memory ceiling for the dedicated RENDER container (tools/visual_tool.py).
+# Deliberately its OWN constant, not DEFAULT_MEM_LIMIT: that container runs
+# untrusted third-party code, so the operator's 512 MB cap must not drift when
+# the free_use ceiling is retuned (see tests/test_visual_tool_contract.py::
+# test_render_container_is_memory_capped, which pins the number).
+VISUAL_RENDER_MEM_LIMIT = "512m"
 # Default image used by container_manager.
 DEFAULT_IMAGE = "agent-executor"
 # Dedicated render image for tools/visual_tool.py (the working name the
@@ -257,7 +263,18 @@ DEFAULT_TMPFS = {
     "/home/agent": _TMPFS_HOME,
 }
 DEFAULT_COMMAND = ["tail", "-f", "/dev/null"]
-DEFAULT_MEM_LIMIT = "512m"
+# Memory ceiling for EVERY free_use container (worker / user containers), in
+# Docker's mem-limit spelling.  It was ``"512m"``, which the toolchain outgrew:
+# a manim render pulls TeX Live + dvisvgm + ffmpeg into one process tree and the
+# cgroup OOM-killed it at 512 MiB -- the CAP was killing renders, not the host.
+# 2g covers that tree with room to spare and is still a small slice of a
+# developer box.  RESOURCE_MEM_LIMIT (above) is deliberately NOT raised: tm-res-*
+# containers only run git.
+FREE_USE_MEM_LIMIT = "2g"
+# Back-compat alias: ContainerManager.__init__, DockerExecutor, ContainerSpec and
+# ContainerProfile all read this name, so nothing that imports it has to change
+# and there is exactly ONE free_use ceiling to tune.
+DEFAULT_MEM_LIMIT = FREE_USE_MEM_LIMIT
 DEFAULT_CPU_QUOTA = 100000
 # PID ceiling for created containers (unset -> Docker applies no pids limit).
 DEFAULT_PIDS_LIMIT = 512
