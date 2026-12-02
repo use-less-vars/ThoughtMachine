@@ -1,6 +1,6 @@
 """Truth table for agent.core.turn_demand.compose_demand.
 
-The whole point of the module is that the six stop authorities cannot disagree,
+The whole point of the module is that the four stop authorities cannot disagree,
 so the table is asserted exhaustively rather than by example: every row pins
 demand, source, disposition AND ``reasons`` (order included, because a receipt
 that names the signals in the wrong order is a receipt nobody trusts).
@@ -8,8 +8,10 @@ that names the signals in the wrong order is a receipt nobody trusts).
 Run:  python3 -m pytest tests/test_turn_demand.py -q
 """
 
+import inspect
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -17,6 +19,12 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from agent.core.state import (  # noqa: E402
+    RESTRICTION_RULES,
+    AgentState,
+    TurnState,
+    allowed_tools_for_rule,
+)
 from agent.core.turn_demand import (  # noqa: E402
     Demand,
     DemandSource,
@@ -68,36 +76,11 @@ class TestComposeDemandTable:
                 Disposition.RESUMABLE,
                 ('stop', 'timeout'),
             ),
-            (
-                {'token_budget': True},
-                Demand.STOP,
-                DemandSource.BUDGET,
-                Disposition.TERMINAL_WITH_REPORT,
-                ('token_budget',),
-            ),
-            (
-                {'turn_budget': True},
-                Demand.STOP,
-                DemandSource.BUDGET,
-                Disposition.TERMINAL_WITH_REPORT,
-                ('turn_budget',),
-            ),
-            # Both budgets: one label, both reasons, token named first.
-            (
-                {'token_budget': True, 'turn_budget': True},
-                Demand.STOP,
-                DemandSource.BUDGET,
-                Disposition.TERMINAL_WITH_REPORT,
-                ('token_budget', 'turn_budget'),
-            ),
-            # The timer outranks a budget stop, and says so with a receipt.
-            (
-                {'timeout': True, 'token_budget': True},
-                Demand.STOP,
-                DemandSource.TIMER,
-                Disposition.TERMINAL_WITH_RECEIPT,
-                ('timeout', 'token_budget'),
-            ),
+            # A BUDGET IS NOT A ROW IN THIS TABLE.  The token and turn ceilings
+            # are RESTRICTIONS, not demands: they narrow the allow-list in
+            # AgentState and stop nothing, so compose_demand has no budget input
+            # at all.  The four rows that used to sit here are converted in
+            # ``TestBudgetIsNotADemand`` below.
             (
                 {'kill': True},
                 Demand.STOP,
@@ -113,14 +96,12 @@ class TestComposeDemandTable:
                 ('kill', 'stop'),
             ),
             # Everything at once: only kill's disposition survives, and the
-            # receipt names all six in precedence order.
+            # receipt names all four in precedence order.
             (
                 {
                     'kill': True,
                     'stop': True,
                     'timeout': True,
-                    'token_budget': True,
-                    'turn_budget': True,
                     'paused': True,
                 },
                 Demand.STOP,
@@ -130,8 +111,6 @@ class TestComposeDemandTable:
                     'kill',
                     'stop',
                     'timeout',
-                    'token_budget',
-                    'turn_budget',
                     'paused',
                 ),
             ),
@@ -165,12 +144,18 @@ class TestComposeDemandDetail:
     def test_timeout_detail_requires_evidence(self):
         assert 'receipt' in compose_demand(timeout=True).detail
 
-    def test_budget_detail_names_the_winning_budget(self):
-        assert 'token budget' in compose_demand(token_budget=True).detail
-        assert 'turn budget' in compose_demand(turn_budget=True).detail
-        # Both live: the token budget is the name that gets used.
-        both = compose_demand(token_budget=True, turn_budget=True)
-        assert 'token budget' in both.detail
+    def test_no_detail_speaks_in_budget_vocabulary(self):
+        # A budget is not an authority here, so no sentence may name one --
+        # not even when every live signal is given at once.
+        for signals in (
+            {},
+            {'paused': True},
+            {'stop': True},
+            {'timeout': True},
+            {'kill': True},
+            {'kill': True, 'stop': True, 'timeout': True, 'paused': True},
+        ):
+            assert 'budget' not in compose_demand(**signals).detail
 
     def test_kill_detail_says_destroyed(self):
         assert 'destroyed' in compose_demand(kill=True).detail
@@ -185,3 +170,43 @@ class TestComposeDemandDetail:
         assert result.reasons == ()
         assert result.source is None
         assert result.disposition is None
+
+
+class TestBudgetIsNotADemand:
+    """A budget is a restriction, not a demand: no input, no row, no sentence."""
+
+    @pytest.mark.parametrize(
+        'signals',
+        [
+            {'token_budget': True},
+            {'turn_budget': True},
+            {'token_budget': True, 'turn_budget': True},
+            {'timeout': True, 'token_budget': True},
+        ],
+    )
+    def test_budget_is_not_an_input(self, signals):
+        with pytest.raises(TypeError):
+            compose_demand(**signals)
+
+    def test_budget_is_a_restriction_not_a_demand(self):
+        # Half one: the composer has no budget input at all -- there is
+        # nothing for a caller to pass and nothing to compose.
+        assert set(inspect.signature(compose_demand).parameters) == {
+            'kill',
+            'stop',
+            'timeout',
+            'paused',
+        }
+        # Half two: a ceiling still BINDS, as a restriction on the allow-list.
+        # It narrows what may run; it demands no stop, composes no disposition
+        # and is never announced as one.
+        state = AgentState(
+            config=SimpleNamespace(turn_monitor_enabled=True, max_turns=20)
+        )
+        state.update_turn_state(15)
+        assert state.turn_state is TurnState.CRITICAL
+        assert state.restriction_reason == 'turn'
+        assert state.restrictions_active is True
+        assert state.get_allowed_tools() == allowed_tools_for_rule(
+            RESTRICTION_RULES['turn']
+        )

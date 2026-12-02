@@ -203,14 +203,15 @@ def _halt_once_after(events_before_halt):
     return halt_check
 
 
-def _budget_demand_seam(monkeypatch):
-    """Compose a TOKEN-BUDGET halt where the agent composes a stop.
+def _timeout_demand_seam(monkeypatch):
+    """Compose a TIMEOUT halt where the agent composes a stop.
 
-    The mid-stream seam supplies only ``stop``/``paused``, so a budget halt has
-    no wire into it yet.  Spelling the budget as ``token_budget=(stop or paused)``
-    -- deliberately NOT also ``stop=True``, because stop OUTRANKS the budget in
+    The mid-stream seam supplies only ``stop``/``paused``, so the timer has no
+    wire into it yet.  Spelling the halt as ``timeout=(stop or paused)``
+    -- deliberately NOT also ``stop=True``, because stop OUTRANKS the timeout in
     ``compose_demand`` and would compose as RESUMABLE -- turns the same halt into
-    TERMINAL_WITH_REPORT, which is the disposition under test.
+    TERMINAL_WITH_RECEIPT, which owes the same one report turn, and is the
+    disposition under test.
 
     Returns the list of composed demands, in call order.
     """
@@ -221,7 +222,7 @@ def _budget_demand_seam(monkeypatch):
     seen = []
 
     def _compose_demand(*, stop=False, paused=False):
-        demand = real_compose_demand(paused=paused, token_budget=stop or paused)
+        demand = real_compose_demand(paused=paused, timeout=stop or paused)
         seen.append(demand)
         return demand
 
@@ -254,11 +255,11 @@ def _run_report_query(session_id, turns, halt_check, max_turns=None):
     return agent, llm, events
 
 
-def test_budget_halt_is_granted_one_report_turn(monkeypatch):
-    """TERMINAL_WITH_REPORT: the halt re-enters once, and the report turn reads why."""
-    demands = _budget_demand_seam(monkeypatch)
+def test_timeout_halt_is_granted_one_report_turn(monkeypatch):
+    """TERMINAL_WITH_RECEIPT: the halt re-enters once, and the report turn reads why."""
+    demands = _timeout_demand_seam(monkeypatch)
     agent, llm, events = _run_report_query(
-        session_id="budget-report-turn",
+        session_id="timeout-report-turn",
         turns=[_HALTING_STREAM, _REPORT_STREAM],
         halt_check=_halt_once_after(2),
     )
@@ -268,8 +269,8 @@ def test_budget_halt_is_granted_one_report_turn(monkeypatch):
     halts = [demand for demand in demands if demand.demand is Demand.STOP]
     assert len(halts) == 1, demands
     halt_demand = halts[0]
-    assert halt_demand.disposition is Disposition.TERMINAL_WITH_REPORT, halt_demand
-    assert halt_demand.detail == "token budget exhausted: report required", halt_demand
+    assert halt_demand.disposition is Disposition.TERMINAL_WITH_RECEIPT, halt_demand
+    assert halt_demand.detail == "turn timeout: not resumable, receipt required", halt_demand
 
     # Two calls: the halted generation, then the report generation it earned.
     assert llm.calls == 2, llm.calls
@@ -280,14 +281,14 @@ def test_budget_halt_is_granted_one_report_turn(monkeypatch):
     assert notice["role"] == "user", notice
     assert notice["is_system_notification"] is True, notice
     assert notice["content"].startswith("[System Notice:"), notice["content"]
-    assert "token budget exhausted: report required" in notice["content"], notice["content"]
+    assert "turn timeout: not resumable, receipt required" in notice["content"], notice["content"]
 
     # The report turn's REQUEST carries that notice: it is delivered at the top
     # of the iteration, before messages are built.
     second_request = "\n".join(
         str(message.get("content") or "") for message in llm.message_log[1]
     )
-    assert "token budget exhausted: report required" in second_request, second_request
+    assert "turn timeout: not resumable, receipt required" in second_request, second_request
 
     assert events[-1]["type"] == "agent_responded", events[-1]
 
@@ -315,7 +316,7 @@ def test_user_stop_halt_owes_no_report(monkeypatch):
 
 def test_report_turn_cannot_loop(monkeypatch):
     """One-shot guard: a halt that keeps firing still buys exactly one report turn."""
-    _budget_demand_seam(monkeypatch)
+    _timeout_demand_seam(monkeypatch)
     agent, llm, events = _run_report_query(
         session_id="report-turn-one-shot",
         turns=[_HALTING_STREAM, _REPORT_STREAM, _REPORT_STREAM],
@@ -331,7 +332,7 @@ def test_report_turn_cannot_loop(monkeypatch):
 
 def test_report_not_granted_on_last_allowed_turn(monkeypatch):
     """No turn remains: the halt stays terminal instead of promising a report it cannot run."""
-    _budget_demand_seam(monkeypatch)
+    _timeout_demand_seam(monkeypatch)
     agent, llm, events = _run_report_query(
         session_id="report-turn-last-turn",
         turns=[_HALTING_STREAM, _REPORT_STREAM],

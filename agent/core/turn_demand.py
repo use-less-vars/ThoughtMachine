@@ -1,13 +1,20 @@
 """The ONE composition point for the authorities that can stop a turn.
 
-Six independent predicates can end or suspend a turn today -- session pause,
-stop/detach, the turn timeout, the token budget, the turn budget, and a worker
-kill -- and each one has always been read where it is enforced.  Read
+Four independent predicates can end or suspend a turn today -- session pause,
+stop/detach, the turn timeout, and a worker kill -- and each one has always
+been read where it is enforced.  Read
 separately, they disagree: a live pause could be mistaken for a stop, and a
 receipt written for one authority could contradict the report written for
-another.  :func:`compose_demand` collapses all six into a single
+another.  :func:`compose_demand` collapses all four into a single
 :class:`TurnDemand` so that whatever announces the outcome speaks with one
 voice.
+
+A budget is not one of these authorities.  The token and turn ceilings are
+RESTRICTIONS, not demands: crossing one narrows the allow-list
+(``AgentState.get_allowed_tools()`` -- Respond + SummarizeTool + the write
+escape for the token budget, Respond alone for the turn budget), and the
+worker_turn range already guarantees termination.  Nothing is stopped or
+paused by a budget, so no demand is composed for one.
 
 The rule is: **the most restrictive live demand wins, and a stale pause must
 never soften a stop.**  The inversion this forbids was a real bug, not a
@@ -80,14 +87,12 @@ def compose_demand(
     kill: bool = False,
     stop: bool = False,
     timeout: bool = False,
-    token_budget: bool = False,
-    turn_budget: bool = False,
     paused: bool = False,
 ) -> TurnDemand:
     """Compose the most restrictive live demand; a stale pause never softens a stop.
 
-    Precedence, highest first: kill, stop, timeout, token budget, turn budget,
-    pause.  ``reasons`` lists every true input in that same order.
+    Precedence, highest first: kill, stop, timeout, pause.  ``reasons`` lists
+    every true input in that same order.
     """
     reasons: list[str] = [
         name
@@ -95,8 +100,6 @@ def compose_demand(
             ('kill', kill),
             ('stop', stop),
             ('timeout', timeout),
-            ('token_budget', token_budget),
-            ('turn_budget', turn_budget),
             ('paused', paused),
         )
         if live
@@ -127,20 +130,6 @@ def compose_demand(
             DemandSource.TIMER,
             Disposition.TERMINAL_WITH_RECEIPT,
             'turn timeout: not resumable, receipt required',
-            tuple(reasons),
-        )
-    if token_budget or turn_budget:
-        # Both read as a budget stop; the token budget names it when both fire.
-        detail = (
-            'token budget exhausted: report required'
-            if token_budget
-            else 'turn budget exhausted: report required'
-        )
-        return TurnDemand(
-            Demand.STOP,
-            DemandSource.BUDGET,
-            Disposition.TERMINAL_WITH_REPORT,
-            detail,
             tuple(reasons),
         )
     if paused:
