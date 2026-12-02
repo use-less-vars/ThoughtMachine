@@ -39,8 +39,8 @@ from pydantic import Field
 from agent.config.defaults import (
     ADMISSION_IMAGE_ALLOWLIST,
     DEFAULT_CPU_QUOTA,
-    DEFAULT_MEM_LIMIT,
     VISUAL_RENDER_IMAGE,
+    VISUAL_RENDER_MEM_LIMIT,
 )
 from thoughtmachine.container_record import LIFECYCLE_EPHEMERAL
 
@@ -455,8 +455,9 @@ class VisualTool(ToolBase):
                 image=VISUAL_RENDER_IMAGE,
                 # Explicit, not inherited from the manager default: the operator
                 # mandate caps the untrusted renderer at 512 MB, so this call
-                # site must not drift if the global default changes.
-                mem_limit=DEFAULT_MEM_LIMIT,
+                # site must not drift if the global default changes (it did:
+                # DEFAULT_MEM_LIMIT is now the 2g free_use ceiling).
+                mem_limit=VISUAL_RENDER_MEM_LIMIT,
                 cpu_quota=DEFAULT_CPU_QUOTA,
             )
         except Exception as exc:  # noqa: BLE001 - surface, never mask

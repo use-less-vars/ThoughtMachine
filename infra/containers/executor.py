@@ -179,7 +179,8 @@ def _run_image_build(client, build_path, dockerfile, tag, nocache=False, on_line
 
     Returns:
         (image_id, log_lines) where log_lines is the list of non-empty
-        ``stream`` chunks (plus BuildError lines on failure).
+        ``stream`` chunks (plus BuildError lines or the daemon ``error`` chunk
+        on failure).
 
     Raises:
         RuntimeError: If the build fails (BuildError wrapped with its logs) or
@@ -215,6 +216,30 @@ def _run_image_build(client, build_path, dockerfile, tag, nocache=False, on_line
                         on_line(line)
             elif "aux" in chunk and "ID" in chunk["aux"]:
                 image_id = chunk["aux"]["ID"]
+            elif "error" in chunk or "errorDetail" in chunk:
+                # The daemon reports a mid-stream build failure as an
+                # ``{"error": "<text>", "errorDetail": {...}}`` chunk. It has
+                # neither "stream" nor "aux", so before this branch existed the
+                # failure was silently dropped: the loop ended with image_id
+                # None and the caller saw only the generic "no image ID was
+                # returned" message instead of the real cause.
+                err_text = str(
+                    chunk.get("error")
+                    or chunk.get("errorDetail")
+                    or "unknown build error"
+                ).strip()
+                log_lines.append(err_text)
+                if on_line:
+                    on_line(err_text)
+                err = RuntimeError(
+                    f"Docker build failed: {err_text}\n"
+                    "Build logs (tail):\n"
+                    + "\n".join(log_lines[-50:])
+                )
+                # Carry the collected log structurally as well, so callers
+                # (e.g. ContainerBuildTool) can return it to the agent.
+                err.build_log = "\n".join(log_lines)
+                raise err
     except docker.errors.BuildError as e:
         error_lines = [str(line) for line in (e.build_log or [])]
         log_lines.extend(error_lines)

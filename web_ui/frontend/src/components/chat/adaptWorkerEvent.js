@@ -70,6 +70,22 @@ export function toolCallEventId(evt) {
 }
 
 /**
+ * Flags that make MessageBubble render a row as the terminal answer/question
+ * card (full markdown of `content`) instead of by its `role`.
+ */
+const TERMINAL_RENDER_FLAGS = ['is_final', 'response_type']
+
+/**
+ * True when `msg` describes a terminal (answer / question) card rather than a
+ * phase of a tool call.
+ */
+function hasTerminalRenderFlag(msg) {
+  if (!msg) return false
+  if (msg.is_final) return true
+  return msg.response_type !== undefined && msg.response_type !== null && msg.response_type !== ''
+}
+
+/**
  * PURE upsert for tool messages (call-start / call / result phases).
  *
  * `seq` is a monotonically increasing number supplied by the caller; it is
@@ -91,12 +107,25 @@ export function mergeToolMessages(prev, incoming, seq) {
   const tcId = msg.tool_call_id
   const hasId = typeof tcId === 'string' && tcId.length > 0
   if (hasId) {
-    const idx = list.findIndex(m => m && m.tool_call_id === tcId)
+    let idx = list.findIndex(m => m && m.tool_call_id === tcId)
+    // A terminal message (is_final / response_type — the answer or question
+    // card) keeps its OWN row.  Folding it into the tool_call row it pairs
+    // with would graft those flags onto a row whose `content` is the raw
+    // {"name":…,"arguments":…} envelope, and MessageBubble prints `content`
+    // for every is_final row — that is how a Respond question card ended up
+    // showing its own argument JSON (with the \u2014 escapes visible).
+    if (idx !== -1 && (hasTerminalRenderFlag(msg) || hasTerminalRenderFlag(list[idx]))) {
+      idx = -1
+    }
     if (idx !== -1) {
       const base = list[idx]
       const merged = { ...base }
       for (const key of Object.keys(msg)) {
-        if (msg[key] !== undefined) merged[key] = msg[key]
+        if (msg[key] === undefined) continue
+        // Belt and braces: terminal-render flags belong to the answer card,
+        // never to a tool-call bubble.
+        if (merged.role === 'tool_call' && TERMINAL_RENDER_FLAGS.includes(key)) continue
+        merged[key] = msg[key]
       }
       // Position, first-insert identity AND content are authoritative.
       // `content` must never be overwritten: for tool calls it is the

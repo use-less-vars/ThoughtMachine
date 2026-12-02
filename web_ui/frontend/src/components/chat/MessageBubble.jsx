@@ -455,21 +455,49 @@ function MessageImages({ msg, sessionId }) {
 }
 
 /* ── Route content based on role ── */
+const FINAL_TEXT_FIELDS = ['answer', 'result', 'message', 'text']
+
+/* Text a terminal (answer / question) card may print.
+ *
+ * A 'tool_call' row's `content` is the raw {"name":…,"arguments":…} envelope
+ * that the args renderer parses — it is never an answer.  A row that is still a
+ * tool_call row but carries is_final (legacy/merged data) therefore has to
+ * borrow the real text from a payload field; when there is none it must render
+ * as the normal call card rather than dump the envelope. */
+function finalCardText(msg) {
+  if (!msg) return null
+  const candidates = msg.role === 'tool_call'
+    ? FINAL_TEXT_FIELDS.map((key) => msg[key])
+    : [msg.content, ...FINAL_TEXT_FIELDS.map((key) => msg[key])]
+  for (const value of candidates) {
+    if (value !== undefined && value !== null && String(value).trim() !== '') {
+      return String(value)
+    }
+  }
+  return null
+}
+
 function MessageContent({ msg, sessionId }) {
   /* Summary results: dark golden, full markdown, no truncation */
   if (msg.is_summary) {
     return <SummaryContent content={msg.content} />
   }
 
-  /* Final results render as full markdown (blueish, no truncation) */
+  /* Final results render as full markdown (blueish, no truncation).
+   * A row with no real text of its own (a 'tool_call' row still carrying
+   * is_final) must NOT print `content` — that is the raw call envelope — so it
+   * falls through to the role switch and renders as the tool card. */
   if (msg.is_final) {
-    return (
-      <div className="final-markdown">
-        <ReactMarkdown remarkPlugins={[remarkGfm]}>
-          {msg.content}
-        </ReactMarkdown>
-      </div>
-    )
+    const finalText = finalCardText(msg)
+    if (finalText !== null) {
+      return (
+        <div className="final-markdown">
+          <ReactMarkdown remarkPlugins={[remarkGfm]}>
+            {finalText}
+          </ReactMarkdown>
+        </div>
+      )
+    }
   }
   switch (msg.role) {
     case 'assistant':
@@ -520,7 +548,12 @@ function MessageContent({ msg, sessionId }) {
 const MessageBubble = React.memo(
   function MessageBubble({ msg, index, sessionId }) {
   /* ── System notifications are stored as 'user' role with is_system_notification flag ── */
-  const effectiveRole = (msg.is_final && !msg.is_system_notification)
+  /* A row only reads as the answer/question card when its body can too: a
+   * tool_call row with no real text renders the plain call card (see
+   * finalCardText), so its header must not claim "Question"/"Final" either. */
+  const isFinalCard = msg.is_final && !msg.is_system_notification
+    && (msg.role !== 'tool_call' || finalCardText(msg) !== null)
+  const effectiveRole = isFinalCard
     ? (msg.response_type === 'question' ? 'question' : 'final')
     : (msg.is_summary ? 'summary' : (msg.is_system_notification ? 'system' : msg.role))
   const style = ROLE_STYLE[effectiveRole] || ROLE_STYLE.system

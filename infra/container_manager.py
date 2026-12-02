@@ -881,6 +881,11 @@ class ContainerManager:
         # {"ts": monotonic, "fields": {...}, "errors": {...}}.  Populated ONLY
         # by ``status(deep=True)``; see ``CONTAINER_DEEP_PROBE_TTL_SECONDS``.
         self._deep_probe_cache = {}
+        # Guards ``_deep_probe_cache``: read, pruned and written by
+        # ``status(deep=True)`` (a polled read is ALWAYS ``deep=False``, so only
+        # an explicit inspect reaches it) and cleared by
+        # ``invalidate_deep_probe()``.  The probe execs run OUTSIDE this lock.
+        self._deep_probe_lock = threading.Lock()
 
         # Borrow the shared decision helpers from docker_executor —
         # single source of truth, imported once (never reloaded).
@@ -4104,9 +4109,13 @@ class ContainerManager:
         if cache is None:  # managers built via __new__ (tests) have no __init__
             cache = {}
             self._deep_probe_cache = cache
+        lock = self._deep_probe_guard()
         cache_key = (container_id, started_at)
         now = time.monotonic()
-        entry = cache.get(cache_key)
+        # Snapshot under the lock; the probe execs below run OUTSIDE it (a ~10 s
+        # probe must not serialise every other poll); the store re-takes it.
+        with lock:
+            entry = cache.get(cache_key)
         if entry is not None and (now - entry["ts"]) < CONTAINER_DEEP_PROBE_TTL_SECONDS:
             result.update(entry["fields"])
             probe_errors = entry["errors"]
@@ -4151,11 +4160,14 @@ class ContainerManager:
 
             # Bound the cache by TTL: keys for restarted/recreated containers
             # are pruned on every store, so the dict cannot grow unbounded.
-            for _stale in [k for k, v in cache.items()
-                           if (now - v["ts"]) >= CONTAINER_DEEP_PROBE_TTL_SECONDS]:
-                cache.pop(_stale, None)
-            cache[cache_key] = {"ts": now, "fields": probe_fields,
-                                "errors": probe_errors}
+            # Prune and store under the same lock, so a concurrent poll or an
+            # ``invalidate_deep_probe()`` can never mutate the dict mid-iter.
+            with lock:
+                for _stale in [k for k, v in cache.items()
+                               if (now - v["ts"]) >= CONTAINER_DEEP_PROBE_TTL_SECONDS]:
+                    cache.pop(_stale, None)
+                cache[cache_key] = {"ts": now, "fields": probe_fields,
+                                    "errors": probe_errors}
 
             result.update(probe_fields)
             result["deep_probe"] = {"performed": True, "cached": False, "reason": ""}
@@ -4174,6 +4186,18 @@ class ContainerManager:
 
         return result
 
+    def _deep_probe_guard(self):
+        """The per-manager deep-probe lock, created lazily (never raises).
+
+        ``__init__`` creates it; managers built via ``__new__`` (tests) never
+        run ``__init__``, so first use creates it rather than assuming it.
+        """
+        lock = getattr(self, "_deep_probe_lock", None)
+        if lock is None:
+            lock = threading.Lock()
+            self._deep_probe_lock = lock
+        return lock
+
     def invalidate_deep_probe(self, container_id=None):
         """Drop cached ``status(deep=True)`` results; NEVER raises.
 
@@ -4187,12 +4211,16 @@ class ContainerManager:
         if cache is None:
             self._deep_probe_cache = {}
             return
+        lock = self._deep_probe_guard()
         try:
-            if container_id is None:
-                cache.clear()
-                return
-            for key in [k for k in cache if k[0] == container_id]:
-                cache.pop(key, None)
+            # Same lock as ``status()``: an invalidation must never interleave
+            # with a prune+store, and a poller must never see a half-updated dict.
+            with lock:
+                if container_id is None:
+                    cache.clear()
+                    return
+                for key in [k for k in cache if k[0] == container_id]:
+                    cache.pop(key, None)
         except Exception as e:  # pragma: no cover - defensive, never raises
             log("WARNING", "docker.container_manager",
                 f"invalidate_deep_probe failed for {container_id!r}: "
@@ -4773,7 +4801,17 @@ class ContainerManager:
 
         build_log = "\n".join(log_lines)
         if len(build_log) > EXEC_OUTPUT_LIMIT_BYTES:
-            build_log = build_log[:EXEC_OUTPUT_LIMIT_BYTES] + _TRUNCATION_NOTICE
+            # Keep BOTH ends inside the same 100KB budget: the head shows which
+            # steps started and the tail carries the failure itself (pip
+            # errors, exit codes, "failed to solve"). Head-only truncation threw
+            # away exactly the part that explains a failure.
+            head_budget = int(EXEC_OUTPUT_LIMIT_BYTES * 0.6)
+            tail_budget = EXEC_OUTPUT_LIMIT_BYTES - head_budget
+            build_log = (
+                build_log[:head_budget]
+                + _TRUNCATION_NOTICE
+                + build_log[-tail_budget:]
+            )
         return {"image_tag": tag, "build_log": build_log}
 
     def get_logs(self, container_id, tail=100, since=None):

@@ -855,11 +855,16 @@ class ContainerBuildTool(_ContainerControlBase):
     Returns JSON with structure:
     {
       "success": bool,
+      "status": "ok" | "error",
       "image_tag": str,
       "build_log": str,
       "duration": float,
       "error": str (optional)
     }
+
+    ``build_log`` is present on the failure path too: the daemon's build
+    failure text and the tail of the collected build log explain WHY a build
+    failed, so it must not be dropped with the success fields.
     """
     tool: Literal["ContainerBuildTool"] = "ContainerBuildTool"
 
@@ -883,11 +888,21 @@ class ContainerBuildTool(_ContainerControlBase):
             result = manager.build_image(tag=self.tag, nocache=self.nocache)
             return self._respond(
                 True,
+                status="ok",
                 **result,
                 duration=time.time() - start_time,
             )
         except RuntimeError as e:
-            return self._respond(False, status="error", error=str(e), duration=time.time() - start_time)
+            build_log = getattr(e, "build_log", "") or ""
+            if not isinstance(build_log, str):
+                build_log = "\n".join(str(line) for line in build_log)
+            return self._respond(
+                False,
+                status="error",
+                error=str(e),
+                build_log=build_log,
+                duration=time.time() - start_time,
+            )
         except Exception as e:
             return self._respond(
                 False,

@@ -599,8 +599,12 @@ class TestContainerBuildTool:
 
         mock_cls.assert_called_once()  # _make_manager() built exactly one manager
         mock_manager.build_image.assert_called_once_with(tag=None, nocache=False)
-        assert set(result.keys()) == {"success", "image_tag", "build_log", "duration"}
+        assert set(result.keys()) == {
+            "success", "status", "image_tag", "build_log", "duration",
+        }
         assert result["success"] is True
+        # The web UI branches on ``status == 'ok'`` (ContainerPanel.jsx).
+        assert result["status"] == "ok"
         assert result["image_tag"] == "agent-executor-abc"
         assert result["build_log"] == "Step 1/2"
         assert "error" not in result
