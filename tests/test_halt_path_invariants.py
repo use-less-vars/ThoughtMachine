@@ -314,6 +314,45 @@ def test_user_stop_halt_owes_no_report(monkeypatch):
     assert events[-1]["type"] == "interrupted", events[-1]
 
 
+def test_timeout_halt_synthetic_tool_result_does_not_claim_a_stop(monkeypatch):
+    """A TIMEOUT halt must not answer its tool calls in the stop vocabulary.
+
+    Same harness as the stop case above, but the composed halt is a timer's:
+    every call id is still answered, and the envelope still parses -- only the
+    sentence changes, because "Worker stopped" would be a cause the model
+    carries into the next turn and acts on.
+    """
+    _timeout_demand_seam(monkeypatch)
+    agent = Agent(
+        config=AgentConfig(api_key="test-key", enable_logging=False),
+        session_id="timeout-tool-content",
+    )
+    llm = _ScriptedLLM([
+        [
+            TextDelta(text="Wor"),
+            TextDelta(text="king"),
+            _tool_call_event("ReadFile", {"file_path": "a.txt"}, "call_1"),
+            _tool_call_event("ReadFile", {"file_path": "b.txt"}, "call_2"),
+            Done(),
+        ],
+        [TextDelta(text="Report: "), TextDelta(text="done."), Done()],
+    ])
+    agent.llm_client.stream_completion = llm.stream_completion
+    agent.halt_check = _halt_once_after(4)
+    list(agent.process_query("do the thing"))
+
+    results = [
+        message for message in agent.conversation if message.get("role") == "tool"
+    ]
+    assert len(results) > 0, agent.conversation
+    for result in results:
+        content = result["content"]
+        assert "timed out" in content, content
+        assert "Worker stopped" not in content, content
+        payload = json.loads(content)
+        assert "message" in payload, payload
+
+
 def test_report_turn_cannot_loop(monkeypatch):
     """One-shot guard: a halt that keeps firing still buys exactly one report turn."""
     _timeout_demand_seam(monkeypatch)

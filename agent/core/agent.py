@@ -2554,11 +2554,23 @@ class Agent:
                 # assistant message in one commit(), because
                 # commit_assistant_only() would leave the calls unanswered in
                 # history and an orphan assistant message may never be written.
+                #
+                # The sentence names the authority that ACTUALLY halted the
+                # turn, read off ``demand.disposition`` -- never inferred from a
+                # string, and never re-derived here.  A demand-less halt
+                # (``demand is None``) makes no claim, so it takes the generic
+                # default and logs nothing.
+                if demand is None:
+                    _halt_content = _stopped_tool_content()
+                else:
+                    _halt_content = _stopped_tool_content(
+                        disposition=demand.disposition,
+                    )
                 for _tool_call in tool_calls:
                     halt_tx.add_tool_result({
                         'role': 'tool',
                         'tool_call_id': _tool_call.get('id', ''),
-                        'content': _stopped_tool_content(),
+                        'content': _halt_content,
                     })
                 halt_tx.commit()
             else:

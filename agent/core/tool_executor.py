@@ -23,6 +23,7 @@ except ImportError:  # pragma: no cover - optional dependency
 from agent.control_ledger import current_scope, record, root_here
 from agent.core.state import allowed_tools_for_rule, restriction_rule
 from agent.core.turn_transaction import TurnTransaction
+from agent.core.turn_demand import Disposition
 from tools.respond import Respond
 from tools.summarize_tool import SummarizeTool
 
@@ -209,11 +210,54 @@ def _paused_tool_content(
     })
 
 
-def _stopped_tool_content() -> str:
-    """The terminal STOP shape -- same text as before, now with one producer."""
+_NO_DISPOSITION = object()
+
+#: The generic sentence: what a hard stop -- and a halt with no composed demand
+#: at all -- has always said.  It is also the fallback for a value this table
+#: does not know, because a halt path must never invent a cause.
+_STOPPED_SENTENCE = 'Worker stopped before tool execution'
+
+#: Disposition -> the sentence the model reads.  Identity, not ``==``: the
+#: values are exact enum members, and a lookup that cannot raise is what a
+#: halt path needs.
+_HALT_SENTENCES = (
+    (Disposition.RESUMABLE, _STOPPED_SENTENCE),
+    (Disposition.TERMINAL_WITH_RECEIPT, 'Worker timed out before tool execution'),
+    (Disposition.TERMINAL_WITH_REPORT, 'Worker ran out of budget before tool execution'),
+    (Disposition.DESTROYED, 'Worker was killed before tool execution'),
+)
+
+
+def _halt_sentence(disposition):
+    """The sentence one disposition earns, or the generic sentence + one warning."""
+    if disposition is _NO_DISPOSITION:
+        # Not supplied: the caller made no claim about WHY the turn ended.
+        return _STOPPED_SENTENCE
+    for known, sentence in _HALT_SENTENCES:
+        if disposition is known:
+            return sentence
+    log('WARNING', 'core.tool_executor',
+        f'Unrecognised halt disposition {disposition!r}: the synthetic tool '
+        f'result keeps the generic stop sentence')
+    return _STOPPED_SENTENCE
+
+
+def _stopped_tool_content(*, disposition=_NO_DISPOSITION) -> str:
+    """The terminal HALT shape -- one producer for every 'never ran' envelope.
+
+    ``disposition`` is the composed halt demand's own disposition, so the
+    sentence names the authority that actually ended the turn: a timeout must
+    not be announced as a stop.  The keyword is keyword-only and defaults to
+    "not supplied", which reproduces the historical stop bytes exactly -- the
+    batch-skip caller is a hard stop and passes nothing.
+
+    An explicit ``None``, or any value the table does not know, keeps the
+    generic stop sentence and logs exactly one warning naming the value: this
+    runs on a halt path, so it never raises and never guesses.
+    """
     return json.dumps({
         "status": "stopped",
-        "message": "Worker stopped before tool execution",
+        "message": _halt_sentence(disposition),
     })
 
 
