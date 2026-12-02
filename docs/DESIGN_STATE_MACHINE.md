@@ -267,7 +267,7 @@ that cannot do its job must refuse, not degrade into a different control.
 
 | Piece | What exists | What is missing | Root |
 |---|---|---|---|
-| Composition | the function, six parameters, documented precedence | four of six parameters are never supplied by the only caller | `turn_demand.py:78-103`; `agent.py:1952` |
+| Composition | the function, six parameters, documented precedence | three of six parameters are never supplied by the only caller (`timeout` was wired by `b642db8f` - see 9.6) | `turn_demand.py:78-103`; `agent.py:2035-2039` |
 | Forced-Respond on pause | allow-list, enforcement, `enter_reading_mode` | whether the coercion lands in the CURRENT turn | `agent.py:1436`, `:1519`, `:2191`; injection timing UNMEASURED |
 | Stop | halt predicate, loop break | a collection path for a report produced during teardown | `agent.py:695-712`, `:1952-1963` |
 | State as one answer | `TurnState`, `execution_state`, `set_execution_state` | one reader over the six; today two parallel answers exist | `state.py:165`, `:200`, `:500` |
@@ -297,9 +297,9 @@ arguments and prove each one is read at the moment of dependence".
 
 ### 9.5 Next, in order
 
-1. Supply the four missing inputs to `compose_demand` at `agent.py:1952`, each behind its own
-   measured predicate -- timeout, token budget, turn budget, kill. One red test per input, since a
-   green on one input says nothing about the other three.
+1. Supply the three inputs still missing at the seam (`agent.py:2035-2039`) -- token budget, turn
+   budget, kill -- each behind its own measured predicate and its own red test. `timeout` is DONE (9.6); a
+   green on one input says nothing about the others.
 2. Measure the pause injection timing (`agent.py:1436-1600`, `:1497-1532`,
    `bridge.py:3457-3477`) before writing the coercion. This single measurement decides the slice.
 3. Slice 1: pause on a worker forces a `Respond` in the current turn; the report flows back and the
@@ -309,6 +309,18 @@ arguments and prove each one is read at the moment of dependence".
    start. Design is in this document; implementation is a later round.
 5. Fold `execution_state` into the single reader so there is one answer to "what is the state".
 
-UNMEASURED, carried forward explicitly rather than guessed: read sites for `timeout`,
-`token_budget`, `turn_budget`, `kill`; pause injection timing; `inject_system_notice` return count and
-silent-drop path; `job_registry` record fields.
+UNMEASURED, carried forward explicitly rather than guessed: read sites for `token_budget`,
+`turn_budget`, `kill`; pause injection timing; `inject_system_notice` return count and silent-drop
+path; `job_registry` record fields.
+
+---
+
+### 9.6 `timeout` is wired - and it was a decision, not a wiring task
+
+Recorded 2026-12-02, after `fix/halt-path-invariants` merged (`b642db8f`). It supersedes exactly one row of 9.2 and one item of 9.5; everything else in this document still stands.
+
+- **What was wired.** The seam now composes `compose_demand(stop=..., timeout=..., paused=...)` (`agent/core/agent.py:2035-2039`) from a new predicate `should_timeout_stream()` (`:744-766`), True only when `restriction_reason == 'timeout'` **and** `restrictions_active`. The second half is load-bearing: `restrict()` can set a reason without raising the flag, so the predicate refuses to read a reason as a halt on its own. It is a pure read - no clock, no mutation, nothing consumed - so polling it per stream event cannot itself expire a turn.
+- **Why the naive version was red.** Wiring all four inputs at once produced 8 failures in a 44-file band, 0 pre-existing (measured Gen 73). The break site then inspected only `demand is Demand.STOP` and discarded `disposition`, so seven turns disposed `TERMINAL_WITH_REPORT` ended as a bare `interrupted` with no report. Three commits had to land before the wiring was honest: `disposition` became the first reader that vocabulary ever had, the halt committed its wire `tool_calls` with "never ran" results, and the stop sentence became reason-aware. **Wiring one input is a semantics change; treat each remaining input the same way, not as plumbing.**
+- **The latch and the grace turn.** A real timer stays CRITICAL, so the restriction is still in force after the halt; the one report generation the disposition owes would therefore re-halt on its own first event and produce an EMPTY report. The granted report turn is exempt from the timeout predicate, scoped by the loop-local `report_turn` (`agent.py:1814-1827`) and recomputed every iteration, so the timeout is enforced again from the very next turn. `stop` is deliberately not exempt (a user stop is absolute) and `paused` is not exempt (it has its own epoch mechanism).
+- **The other three inputs are not plumbing either**, and the operator's rulings already fix their shape: the **token ceiling** is compaction (Respond + `SummarizeTool` + the write hatch), never a halt; the **turn budget** narrows the allow-list and needs no sentinel because `for turn in range(max_turns)` is 0-based and runs exactly `max_turns` turns - the range is the guarantee, and there is no `turn >= max_turns` comparison in that loop; **kill** has no session-level predicate at all (only worker-scoped `WorkerThread.kill()`), so it must not be wired until one exists.
+- Proof carried: `tests/test_halt_path_invariants.py` pins the halt, the single report-turn grant, the predicate's six-case table and a still-active-timeout report turn that must be non-empty. Reverting the exemption reddens it with `assert 2 == 1` on the count of `interrupted`.
