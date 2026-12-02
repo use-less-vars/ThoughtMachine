@@ -41,7 +41,7 @@ from .token_counter import TokenCounter
 from .llm_client import LLMClient, LLMError, compose_addendum_into_messages
 from .stream_events import Done, Interrupted, ReasoningDelta, TextDelta, ToolCallComplete, UsageUpdate
 from .conversation_manager import ConversationManager
-from .tool_executor import ToolExecutor, is_interrupted_tool_entry
+from .tool_executor import ToolExecutor, _stopped_tool_content, is_interrupted_tool_entry
 from .turn_transaction import TurnTransaction
 from .turn_demand import Demand, compose_demand
 from .debug_context import DebugContext
@@ -1946,9 +1946,12 @@ class Agent:
                         # event below is a report of partial content, not a second
                         # stop producer.
                         #
-                        # A partially received tool call is safe to discard: tool
-                        # execution happens AFTER this loop, so breaking here can
-                        # never act on a half-parsed call.
+                        # A half-parsed tool call is still never acted on: tool
+                        # execution happens AFTER this loop, so a partial call can
+                        # never run. Complete wire calls already received are NOT
+                        # discarded, though: the halt commits them on the partial
+                        # assistant message, each answered by a 'not executed'
+                        # result, so the model keeps its own stated intent.
                         stream_demand = compose_demand(
                             stop=self.should_halt(),
                             paused=self.should_pause_stream(),
@@ -2033,6 +2036,7 @@ class Agent:
                             reasoning=reasoning,
                             input_tokens=input_tokens,
                             output_tokens=output_tokens,
+                            tool_calls=tool_calls,
                         )
                         return
                     llm_duration_ms = (time.time() - llm_start_time) * 1000
@@ -2447,7 +2451,7 @@ class Agent:
             self._turn_cancel_event = None
             self.state.execution_state = ExecutionState.READY
             log('DEBUG', 'core.agent', 'process_query finished, reset execution_state to READY')
-    def _finalize_halted_stream(self, *, content, reasoning, input_tokens, output_tokens):
+    def _finalize_halted_stream(self, *, content, reasoning, input_tokens, output_tokens, tool_calls=()):
         """Finalize a halted stream: a halt is terminal today, and this is the only place the partial assistant message is committed."""
         # Persist the partial answer so the truncated text is not
         # lost with the discarded stream. Mirror the normal commit
@@ -2458,9 +2462,26 @@ class Agent:
         halt_msg = {'role': 'assistant', 'content': content}
         if reasoning is not None:
             halt_msg['reasoning_content'] = reasoning
+        if tool_calls:
+            halt_msg['tool_calls'] = list(tool_calls)
         halt_tx.add_assistant_message(halt_msg)
         if halt_tx.has_assistant_message():
-            halt_tx.commit_assistant_only()
+            if tool_calls:
+                # The model had already decided to act, so the calls it stated
+                # are kept -- each answered by the SAME 'never ran' envelope the
+                # tool loop uses for a stopped batch. They are committed WITH the
+                # assistant message in one commit(), because
+                # commit_assistant_only() would leave the calls unanswered in
+                # history and an orphan assistant message may never be written.
+                for _tool_call in tool_calls:
+                    halt_tx.add_tool_result({
+                        'role': 'tool',
+                        'tool_call_id': _tool_call.get('id', ''),
+                        'content': _stopped_tool_content(),
+                    })
+                halt_tx.commit()
+            else:
+                halt_tx.commit_assistant_only()
         else:
             halt_tx.rollback()
         # The model has to learn WHY its stream vanished, or the
