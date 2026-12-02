@@ -44,6 +44,14 @@ SESSION = "sess-fence"
 WORKER = "w1"
 INSTANCE = 1
 
+#: The recovery instruction the fence appends, pinned VERBATIM -- the operator's
+#: own sentence plus the exact glue in front of it. Written out as a literal
+#: rather than imported from the module for the same reason the fence reasons
+#: are: a paraphrase is a behaviour change, so this file has to notice one.
+RECOVERY_CLAUSE = (
+    "; recovery: Stale worker instance detected. Use force=True to override."
+)
+
 
 class FakeWorker:
     """A thread-mode worker double whose epoch is a real ``int``."""
@@ -202,6 +210,13 @@ def test_registry_evidence_of_a_newer_epoch_raises(registry):
     assert excinfo.value.expected_epoch == 7
     assert excinfo.value.observed_epoch == 9
     assert "the registry has recorded a newer epoch" in str(excinfo.value)
+    # Fail-closed on registry evidence ALONE: the body still reports the epoch
+    # this handle latched, so the registry's successor is the ONLY thing
+    # standing between this handle and a dispatch. Auto-recovery on that
+    # evidence was the rejected design; this half of the test is its
+    # anti-regression, so it is asserted rather than assumed.
+    assert worker._generation == handle.epoch == 7
+    assert RECOVERY_CLAUSE in str(excinfo.value)
 
 
 def test_registry_evidence_fences_a_handle_that_knows_no_epoch(registry):
@@ -363,3 +378,80 @@ def test_spawn_with_an_invalid_mode_fails_closed(registry):
 
     with pytest.raises(InvalidRuntimeModeError):
         WorkerRuntimeHandle.spawn(seed, environ={WORKER_RUNTIME_MODE_ENV: "threads"})
+
+
+
+# -- 10: the recovery clause is opt-in, and rides every fence path ----------
+
+
+def _drive_epoch_drift(registry):
+    """Path 1: the body reports an epoch other than the latched one."""
+    worker = FakeWorker(generation=7)
+    handle = WorkerRuntimeHandle(worker, mode=MODE_THREAD)
+    worker._generation = 8
+    return handle
+
+
+def _drive_thread_death(registry):
+    """Path 2: thread mode, and the worker's own loop is the body."""
+    return WorkerRuntimeHandle(DeadWorker(generation=7), mode=MODE_THREAD)
+
+
+def _drive_process_runtime_death(registry):
+    """Path 3: process mode, the child was built and is no longer alive."""
+    handle = WorkerRuntimeHandle(FakeWorker(generation=7), mode=MODE_PROCESS)
+    runtime = FakeProcessRuntime()
+    runtime.alive = False
+    handle._process_runtime = runtime
+    return handle
+
+
+def _drive_registry_ahead(registry):
+    """Path 4: the registry announced a successor epoch this handle never saw."""
+    registry.register_worker(SESSION, WORKER, object(), INSTANCE, epoch=9)
+    return WorkerRuntimeHandle(FakeWorker(generation=7), mode=MODE_THREAD)
+
+
+@pytest.mark.parametrize(
+    "drive",
+    [
+        _drive_epoch_drift,
+        _drive_thread_death,
+        _drive_process_runtime_death,
+        _drive_registry_ahead,
+    ],
+    ids=[
+        "generation-drift",
+        "thread-death",
+        "process-runtime-death",
+        "registry-ahead",
+    ],
+)
+def test_every_fence_path_names_the_recovery_action(registry, drive):
+    """Every refusal must name the one action that works, not just refuse.
+
+    Driven through ``dispatch_query`` rather than by calling the raise sites
+    directly: the clause has to survive the public route, which is where an
+    operator actually meets it.
+    """
+    handle = drive(registry)
+
+    with pytest.raises(StaleWorkerFence) as excinfo:
+        handle.dispatch_query("hello")
+
+    assert RECOVERY_CLAUSE in str(excinfo.value)
+
+
+def test_default_fence_message_carries_no_recovery_clause(registry):
+    """``recovery=`` is opt-in: the old bytes are returned when it is omitted.
+
+    Without this, the clause could appear on a path that was never meant to
+    carry it and nothing would notice.
+    """
+    handle = WorkerRuntimeHandle(FakeWorker(generation=4), mode=MODE_THREAD)
+
+    message = handle._fence_message("why", observed=4)
+
+    assert "worker runtime handle is stale: why" in message
+    assert "recovery:" not in message
+
