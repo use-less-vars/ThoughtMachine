@@ -1,15 +1,19 @@
 """
 test_state_timeout.py — Tests for timeout soft-restriction changes in AgentState.
 
-The 'timeout' restriction is RESOURCE MANAGEMENT, not salvage: when the soft
-budget is spent only Respond, SummarizeTool and the single write-only escape
-hatch (``TIMEOUT_WRITE_ESCAPE_TOOLS``) may be called. Read tools are refused --
-the point of the restriction is that the agent stops investigating and yields.
+The 'timeout' restriction is a HALT, not a salvage window: when the soft
+budget is spent only ``Respond`` may be called. A halt spends its one grace
+generation on a single Respond and grants nothing else -- no ``SummarizeTool``
+(summary belongs to the token ceiling, not to halting; a timed-out worker
+summarises later, when the main agent re-queries it) and no write escape hatch.
+Read tools are refused for the same reason: a halted turn must not keep
+investigating. Only the 'token' ceiling grants ``SummarizeTool`` plus the
+write-only escape set (``TIMEOUT_WRITE_ESCAPE_TOOLS``).
 
 Covered here:
 1. the 'timeout' allow-list and its agreement with ``is_tool_allowed()``;
 2. rot protection for ``TIMEOUT_WRITE_ESCAPE_TOOLS`` (names resolve, no read /
-   exec / container category, exactly one tool, wired into the gate);
+   exec / container category, exactly one tool, wired into the 'token' gate);
 3. ``describe_allowed_tools()`` -- the one place an allow-list becomes prose;
 4. ``restriction_reason`` being set/cleared on every monitor axis;
 5. the warning / critical message text;
@@ -71,33 +75,29 @@ def state() -> AgentState:
 class TestGetAllowedTools:
     """Verify get_allowed_tools() returns the correct tool lists."""
 
-    def test_get_allowed_tools_timeout_returns_respond_and_write_escape(self, state: AgentState):
-        """On 'timeout', Respond + SummarizeTool + the write-only hatch are allowed.
+    def test_get_allowed_tools_timeout_returns_respond_only(self, state: AgentState):
+        """On 'timeout' a halt is in force: Respond and nothing else.
 
-        The runtime budget being spent must stop new WORK *and* further
-        investigation; the one escape hatch is a WRITE-only tool the agent can
-        use to dump working memory before it yields and compacts.
+        A timeout is a HALT. A halt spends its one grace generation on a single
+        Respond; a summarise is an offer to continue, so it is NOT granted
+        (summary belongs to the token ceiling -- a timed-out worker summarises
+        later, when the main agent re-queries it), and neither is the write
+        hatch.
         """
         state.restrictions_active = True
         state.restriction_reason = 'timeout'
         allowed = state.get_allowed_tools()
-        expected = {'Respond', 'SummarizeTool'} | set(TIMEOUT_WRITE_ESCAPE_TOOLS)
-        assert set(allowed) == expected, f"Expected {sorted(expected)}, got {allowed}"
-        assert len(allowed) == len(set(allowed)), f'Duplicates in {allowed}'
-        # No work tools leak in through the timeout branch.
-        for write_tool in ('ApplyEdits', 'FileEditor', 'DockerCodeRunner',
-                           'ContainerExecTool', 'Worker', 'ProgressReport'):
-            assert write_tool not in allowed, (
-                f'{write_tool} must not be allowed on the timeout axis: {allowed}'
-            )
-        # ...and no READ tool either: a read grant lets the agent keep
-        # investigating instead of yielding, which is the whole point here.
-        for read_tool in ('ReadFile', 'FileSearchTool', 'FileSummaryTool',
-                          'FilePreviewTool', 'GlobTool', 'DirectoryTreeTool',
-                          'CheckSystem', 'git_read'):
-            assert read_tool not in allowed, (
-                f'{read_tool} is read-scoped and must not survive the timeout '
-                f'restriction: {allowed}'
+        assert allowed == ['Respond'], f"Expected ['Respond'], got {allowed}"
+        # Nothing that could keep the halted turn going leaks in: no compaction,
+        # no write hatch, no read, no work tool.
+        for refused in ('SummarizeTool', 'WorkingDocument', 'ProgressReport',
+                        'ApplyEdits', 'FileEditor', 'DockerCodeRunner',
+                        'ContainerExecTool', 'Worker', 'ReadFile',
+                        'FileSearchTool', 'FileSummaryTool', 'FilePreviewTool',
+                        'GlobTool', 'DirectoryTreeTool', 'CheckSystem',
+                        'git_read'):
+            assert refused not in allowed, (
+                f'{refused} must not be allowed on the timeout axis: {allowed}'
             )
 
     def test_get_allowed_tools_timeout_matches_is_tool_allowed(self, state: AgentState):
@@ -123,21 +123,18 @@ class TestGetAllowedTools:
                 f'is_tool_allowed({name!r}) disagrees with get_allowed_tools()'
             )
 
-    def test_get_allowed_tools_timeout_allows_write_escape_refuses_read(self, state: AgentState):
-        """The timeout axis grants the write hatch and refuses every read tool."""
+    def test_get_allowed_tools_timeout_refuses_every_non_respond_tool(self, state: AgentState):
+        """The timeout axis grants Respond and refuses every other tool."""
         state.restrictions_active = True
         state.restriction_reason = 'timeout'
-        assert state.is_tool_allowed('WorkingDocument') is True
         assert state.is_tool_allowed('Respond') is True
-        assert state.is_tool_allowed('SummarizeTool') is True
-        assert state.is_tool_allowed('ReadFile') is False
-        assert state.is_tool_allowed('FileSearchTool') is False
-        assert state.is_tool_allowed('git_read') is False
-        assert state.is_tool_allowed('ApplyEdits') is False
-        assert state.is_tool_allowed('ContainerExecTool') is False
+        for refused in ('SummarizeTool', 'WorkingDocument', 'ProgressReport',
+                        'ReadFile', 'FileSearchTool', 'git_read',
+                        'ApplyEdits', 'ContainerExecTool'):
+            assert state.is_tool_allowed(refused) is False, refused
 
-    def test_get_allowed_tools_token_critical_mirrors_the_write_escape(self, state: AgentState):
-        """On 'token': Respond + SummarizeTool + the SAME write escape hatch as 'timeout'.
+    def test_get_allowed_tools_token_critical_grants_the_escape_set_alone(self, state: AgentState):
+        """On 'token': Respond + SummarizeTool + the write escape hatch -- alone.
 
         The ceiling protects the CONTEXT WINDOW, not the ability to finish
         already-prepared work: a worker holding a finished patch was refused
@@ -149,14 +146,16 @@ class TestGetAllowedTools:
         state.restrictions_active = True
         state.restriction_reason = 'token'
         allowed = state.get_allowed_tools()
-        expected = {'Respond', 'SummarizeTool'} | set(TIMEOUT_WRITE_ESCAPE_TOOLS)
-        assert set(allowed) == expected, f"Expected {sorted(expected)}, got {allowed}"
-        assert len(allowed) == len(set(allowed)), f'Duplicates in {allowed}'
-        # Identical to the timeout allow-list: one escape set, not two.
-        state.restriction_reason = 'timeout'
-        assert set(state.get_allowed_tools()) == set(allowed), (
-            "'token' and 'timeout' must share ONE write escape set"
+        assert allowed == ['Respond', 'SummarizeTool'] + sorted(TIMEOUT_WRITE_ESCAPE_TOOLS), (
+            f'Expected the escape set, got {allowed}'
         )
+        assert len(allowed) == len(set(allowed)), f'Duplicates in {allowed}'
+        # No halt reason inherits it: 'token' is the ONLY escaping row.
+        for halt_reason in ('timeout', 'pause', 'turn', 'stop'):
+            state.restriction_reason = halt_reason
+            assert state.get_allowed_tools() == ['Respond'], (
+                f'{halt_reason} is a halt and must grant Respond only'
+            )
 
     def test_get_allowed_tools_token_critical_allows_write_escape_refuses_read(self, state: AgentState):
         """The token axis grants every escape-set tool and refuses reads/searches."""
@@ -206,14 +205,15 @@ class TestGetAllowedTools:
             f'{sorted(allowed - permitted)}'
         )
 
-    def test_get_allowed_tools_timeout_behaviour_is_unchanged(self, state: AgentState):
-        """The pre-existing 'timeout' contract still holds after sharing the set."""
+    def test_get_allowed_tools_timeout_grants_only_respond(self, state: AgentState):
+        """A timed-out turn gets its one grace Respond and nothing more."""
         state.restrictions_active = True
         state.restriction_reason = 'timeout'
         allowed = state.get_allowed_tools()
-        assert allowed[:2] == ['Respond', 'SummarizeTool'], allowed
-        assert set(allowed[2:]) == set(TIMEOUT_WRITE_ESCAPE_TOOLS), allowed
-        assert state.is_tool_allowed('WorkingDocument') is True
+        assert allowed == ['Respond'], allowed
+        assert state.is_tool_allowed('Respond') is True
+        assert state.is_tool_allowed('SummarizeTool') is False
+        assert state.is_tool_allowed('WorkingDocument') is False
         assert state.is_tool_allowed('ReadFile') is False
         assert state.is_tool_allowed('ApplyEdits') is False
 
@@ -445,14 +445,14 @@ class TestTimeoutWriteEscapeAllowlistRot:
         gate = AgentState(config=MagicMock(), logger=MagicMock())
         gate.reset()
         gate.restrictions_active = True
-        gate.restriction_reason = 'timeout'
+        gate.restriction_reason = 'token'
         assert gate.get_allowed_tools() == (
             ['Respond', 'SummarizeTool'] + sorted(TIMEOUT_WRITE_ESCAPE_TOOLS)
-        ), f'unexpected timeout allow-list: {gate.get_allowed_tools()}'
+        ), f'unexpected token allow-list: {gate.get_allowed_tools()}'
         for name in sorted(TIMEOUT_WRITE_ESCAPE_TOOLS):
             assert gate.is_tool_allowed(name) is True, (
                 f'{name} is declared in TIMEOUT_WRITE_ESCAPE_TOOLS but the '
-                f'timeout gate refuses it'
+                f'token gate refuses it'
             )
 
     def test_no_registered_read_tool_is_a_member(self):
@@ -526,10 +526,7 @@ class TestTimeoutWarningMessage:
         # from get_allowed_tools(), so it cannot drift from the gate it
         # describes (the bug this replaced advertised read tools the gate then
         # refused).
-        assert (
-            'Only the following tools are available: '
-            'Respond, SummarizeTool, WorkingDocument.'
-        ) in msg, (
+        assert 'Only the Respond tool is available.' in msg, (
             f"Critical message must name the allow-list the gate enforces. Got: {msg}"
         )
         assert 'Please finish your work and respond immediately' in msg, (
@@ -575,7 +572,7 @@ class TestDescribeAllowedTools:
 # ════════════════════════════════════════════════════════════════════════════
 
 #: Every reason the table declares, narrowest-declared first.
-_DECLARED_REASONS = ('token', 'timeout', 'pause', 'turn')
+_DECLARED_REASONS = ('token', 'timeout', 'pause', 'turn', 'stop')
 
 
 class TestRestrictionTable:
@@ -601,12 +598,11 @@ class TestRestrictionTable:
         assert max(severities) < UNKNOWN_RESTRICTION_RULE.severity, severities
 
     def test_escaping_rows_share_the_single_write_escape_set(self):
-        """'token' and 'timeout' grant the SAME extras, from WRITE_ESCAPE_TOOLS."""
-        expected = ('SummarizeTool',) + WRITE_ESCAPE_TOOLS
-        assert RESTRICTION_RULES['token'].extra_tools == expected
-        assert RESTRICTION_RULES['timeout'].extra_tools == expected
-        assert RESTRICTION_RULES['pause'].extra_tools == ()
-        assert RESTRICTION_RULES['turn'].extra_tools == ()
+        """'token' is the ONLY escaping row, and it draws from WRITE_ESCAPE_TOOLS."""
+        assert [r for r in RESTRICTION_RULES if RESTRICTION_RULES[r].extra_tools] == ['token']
+        assert RESTRICTION_RULES['token'].extra_tools == ('SummarizeTool',) + WRITE_ESCAPE_TOOLS
+        for halt_reason in ('timeout', 'pause', 'turn', 'stop'):
+            assert RESTRICTION_RULES[halt_reason].extra_tools == ()
 
     def test_most_restrictive_reason_wins_by_declared_severity(self):
         """Arbitration is by DECLARED severity -- not tool count, not order.

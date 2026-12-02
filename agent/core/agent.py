@@ -41,9 +41,9 @@ from .token_counter import TokenCounter
 from .llm_client import LLMClient, LLMError, compose_addendum_into_messages
 from .stream_events import Done, Interrupted, ReasoningDelta, TextDelta, ToolCallComplete, UsageUpdate
 from .conversation_manager import ConversationManager
-from .tool_executor import ToolExecutor, is_interrupted_tool_entry
+from .tool_executor import ToolExecutor, _stopped_tool_content, is_interrupted_tool_entry
 from .turn_transaction import TurnTransaction
-from .turn_demand import Demand, compose_demand
+from .turn_demand import Demand, Disposition, compose_demand
 from .debug_context import DebugContext
 from .message_utils import group_messages_into_turns, group_messages_into_turns_with_indices
 if TYPE_CHECKING:
@@ -660,6 +660,14 @@ class Agent:
         self._pause_winddown_turns = 0
         # Stop: at most ONE stop notice per turn.
         self._stop_notice_sent = False
+        # Report turn: a halt whose demand OWES a report (disposition
+        # TERMINAL_WITH_REPORT / TERMINAL_WITH_RECEIPT) re-enters the turn loop
+        # for ONE fresh report generation instead of returning.
+        # `_report_required_detail` carries the demand's own detail into the
+        # notice; `_report_turn_granted` is the one-shot guard, so a halt that
+        # keeps firing can never loop (one report turn per query).
+        self._report_required_detail = None
+        self._report_turn_granted = False
         self.rate_limit_delay = 1.0
         self.rate_limit_base_wait = 10.0
         self.rate_limit_backoff_factor = 1.2
@@ -732,6 +740,30 @@ class Agent:
             bool: True if a pause arrived after the baseline was taken.
         """
         return self._pause_epoch != self._turn_pause_epoch
+
+    def should_timeout_stream(self) -> bool:
+        """Return True when the state says a turn timeout is in force.
+
+        The time monitor decides that a turn has timed out; this predicate only
+        REPORTS the decision the monitor already recorded on ``self.state``.  It
+        is a pure read -- no clock is consulted, nothing is mutated and nothing
+        is consumed -- so polling it on every stream event can never itself
+        expire a turn.
+
+        The reason alone is not enough.  ``restrict()`` can set a restriction
+        reason without raising ``restrictions_active``, so requiring BOTH is
+        load-bearing, not redundant: an inactive restriction must never be read
+        as a halt.
+
+        A timeout is not resumable (``compose_demand`` maps it to
+        TERMINAL_WITH_RECEIPT with the detail 'turn timeout: not resumable,
+        receipt required'), and the halt path spends that grace as a fresh report
+        generation rather than by resuming the truncated turn.
+
+        Returns:
+            bool: True if restriction_reason is 'timeout' AND restrictions_active.
+        """
+        return self.state.restriction_reason == 'timeout' and self.state.restrictions_active
 
     def _drain_addendum_queue(self):
         """Yield every queued Tier-1 addendum notification exactly once.
@@ -1717,6 +1749,10 @@ class Agent:
             self._pause_requested = False
             self._pause_nudge_sent = False
             self._stop_notice_sent = False
+            # One report turn per QUERY: the grant is re-armed here, so a second
+            # halt in the same query cannot spend a second one.
+            self._report_turn_granted = False
+            self._report_required_detail = None
             # Per-QUERY capture: a pause already in force now is part of this
             # turn's baseline, so only a pause that lands DURING the turn can
             # cut its stream (should_pause_stream).
@@ -1762,6 +1798,19 @@ class Agent:
                 # notice at the top of the next iteration, before messages are
                 # built, so the model reads it on this turn's next LLM call.
                 self._apply_resume_notice()
+
+                # A halt that OWED a report re-enters here: its notice is delivered at
+                # the top of the iteration, BEFORE messages are built, so the report
+                # generation is the first thing that reads it.  Consuming the detail
+                # here is what makes the grant one-shot.
+                report_turn = self._report_required_detail is not None
+                if report_turn:
+                    _report_detail = self._report_required_detail
+                    self._report_required_detail = None
+                    self._add_to_conversation(make_system_notice(
+                        _report_detail,
+                        kind='report_required',
+                    ))
 
                 if self.logger:
                     self.logger.log_turn_start(turn)
@@ -1894,7 +1943,12 @@ class Agent:
                         # Pause-aware: a pause request ends this wait within one
                         # slice instead of holding the turn thread for `delay`.
                         _pause_aware_sleep(delay)
-                tools = self.llm_client.format_tools(self.tool_definitions)
+                if report_turn:
+                    # Narrow the menu to what the executor will actually allow, so the
+                    # one report turn is not spent on calls that are refused.
+                    tools = self.llm_client.format_tools(self._report_turn_tool_definitions())
+                else:
+                    tools = self.llm_client.format_tools(self.tool_definitions)
                 # EMERGENCY TRACE: dump conversation and messages before LLM call
                 log('DEBUG', 'core.emergency', f'====== EMERGENCY TRACE: self.conversation ({len(self.conversation)} msgs) ======')
                 for i, msg in enumerate(self.conversation):
@@ -1946,11 +2000,38 @@ class Agent:
                         # event below is a report of partial content, not a second
                         # stop producer.
                         #
-                        # A partially received tool call is safe to discard: tool
-                        # execution happens AFTER this loop, so breaking here can
-                        # never act on a half-parsed call.
+                        # A half-parsed tool call is still never acted on: tool
+                        # execution happens AFTER this loop, so a partial call can
+                        # never run. Complete wire calls already received are NOT
+                        # discarded, though: the halt commits them on the partial
+                        # assistant message, each answered by a 'not executed'
+                        # result, so the model keeps its own stated intent.
+                        # Only `stop`, `timeout` and `pause` are supplied. The token
+                        # ceiling must NEVER be wired in here: the ceiling is a
+                        # RESTRICTION (compaction: Respond + SummarizeTool + write
+                        # escape), not a halt. The turn budget is deliberately absent
+                        # for the same reason in the other direction: it narrows the
+                        # allow-list rather than halting, and the turn range already
+                        # guarantees termination.
+                        #
+                        # The report turn is exempt from the `timeout` halt, for
+                        # the same reason the pause wind-down gate above pins
+                        # `_turn_pause_epoch`: the very halt that earned the turn
+                        # must not cut its stream. A timeout is LATCHED -- a real
+                        # timer stays CRITICAL -- so the turn it earned would
+                        # re-halt on its own first stream event and, the grant
+                        # already being spent, produce EMPTY content. The
+                        # exemption is scoped to the report turn alone because
+                        # `report_turn` is loop-local and recomputed on every
+                        # iteration: the timeout is enforced again, unchanged,
+                        # from the very next turn. This is a control with a
+                        # ONE-TURN hole, not a control that stops working.
+                        # `stop` is deliberately NOT exempt (a user stop is
+                        # absolute) and neither is `paused` (it already has its
+                        # own epoch mechanism).
                         stream_demand = compose_demand(
                             stop=self.should_halt(),
+                            timeout=False if report_turn else self.should_timeout_stream(),
                             paused=self.should_pause_stream(),
                         )
                         if stream_demand.demand is Demand.STOP:
@@ -2033,7 +2114,19 @@ class Agent:
                             reasoning=reasoning,
                             input_tokens=input_tokens,
                             output_tokens=output_tokens,
+                            tool_calls=tool_calls,
+                            demand=stream_demand,
                         )
+                        if self._report_required_detail is not None:
+                            # A report is owed.  `continue` is only legal while a turn
+                            # REMAINS: on the last allowed turn there is nothing left to
+                            # grant, so the halt stays terminal and no report is
+                            # fabricated.  (This is exactly why the turn budget will later
+                            # be wired at turn_start rather than mid-stream.)
+                            if turn + 1 < self.config.max_turns:
+                                continue
+                            log('WARNING', 'core.agent', 'HALT: a report is owed but no turn remains - report turn not granted (last allowed turn)')
+                            self._report_required_detail = None
                         return
                     llm_duration_ms = (time.time() - llm_start_time) * 1000
                     log('DEBUG', 'core.pause', f'LLM CALL END (duration_ms={llm_duration_ms:.0f})')
@@ -2447,8 +2540,45 @@ class Agent:
             self._turn_cancel_event = None
             self.state.execution_state = ExecutionState.READY
             log('DEBUG', 'core.agent', 'process_query finished, reset execution_state to READY')
-    def _finalize_halted_stream(self, *, content, reasoning, input_tokens, output_tokens):
-        """Finalize a halted stream: a halt is terminal today, and this is the only place the partial assistant message is committed."""
+    def _report_turn_tool_definitions(self):
+        """The tool definitions a report turn may offer.
+
+        The state restriction is enforced at EXECUTION time, so an unfiltered
+        ``tools=`` list invites calls that will be refused.  This applies the
+        SAME allow-list the executor enforces (``AgentState.get_allowed_tools()``)
+        to ``self.tool_definitions``, by name.
+
+        An EMPTY allow-list means UNRESTRICTED (``AgentState.get_allowed_tools``
+        returns ``[]`` and its callers treat that as "no restriction"), so
+        narrowing is a NO-OP there -- the model is never handed an empty tool set.
+        """
+        allowed = set(self.state.get_allowed_tools())
+        if not allowed:
+            return self.tool_definitions
+        return [
+            definition for definition in self.tool_definitions
+            if (definition.get('function') or {}).get('name') in allowed
+        ]
+
+    def _finalize_halted_stream(self, *, content, reasoning, input_tokens, output_tokens, tool_calls=(), demand=None):
+        """Finalize a halted stream: the only place the partial assistant message is committed.
+
+        A halt whose ``demand`` OWES a report (disposition TERMINAL_WITH_REPORT or
+        TERMINAL_WITH_RECEIPT) is NOT terminal: the caller re-enters the turn loop
+        for ONE fresh report generation, and the arming below is what tells it to.
+        RESUMABLE (a user stop) and DESTROYED (a kill) owe nothing beyond the
+        partial message and the stop notice.
+        """
+        report_owed = demand is not None and (
+            demand.disposition is Disposition.TERMINAL_WITH_REPORT
+            or demand.disposition is Disposition.TERMINAL_WITH_RECEIPT
+        )
+        if report_owed and not self._report_turn_granted:
+            # Arm the one-shot.  `detail` was authored by compose_demand, so the
+            # notice the report turn reads is the halt's own reason verbatim --
+            # the reason and the notice can never drift apart.
+            self._report_turn_granted = True
+            self._report_required_detail = demand.detail
         # Persist the partial answer so the truncated text is not
         # lost with the discarded stream. Mirror the normal commit
         # path exactly, but gate on has_assistant_message() so an
@@ -2458,9 +2588,38 @@ class Agent:
         halt_msg = {'role': 'assistant', 'content': content}
         if reasoning is not None:
             halt_msg['reasoning_content'] = reasoning
+        if tool_calls:
+            halt_msg['tool_calls'] = list(tool_calls)
         halt_tx.add_assistant_message(halt_msg)
         if halt_tx.has_assistant_message():
-            halt_tx.commit_assistant_only()
+            if tool_calls:
+                # The model had already decided to act, so the calls it stated
+                # are kept -- each answered by the SAME 'never ran' envelope the
+                # tool loop uses for a stopped batch. They are committed WITH the
+                # assistant message in one commit(), because
+                # commit_assistant_only() would leave the calls unanswered in
+                # history and an orphan assistant message may never be written.
+                #
+                # The sentence names the authority that ACTUALLY halted the
+                # turn, read off ``demand.disposition`` -- never inferred from a
+                # string, and never re-derived here.  A demand-less halt
+                # (``demand is None``) makes no claim, so it takes the generic
+                # default and logs nothing.
+                if demand is None:
+                    _halt_content = _stopped_tool_content()
+                else:
+                    _halt_content = _stopped_tool_content(
+                        disposition=demand.disposition,
+                    )
+                for _tool_call in tool_calls:
+                    halt_tx.add_tool_result({
+                        'role': 'tool',
+                        'tool_call_id': _tool_call.get('id', ''),
+                        'content': _halt_content,
+                    })
+                halt_tx.commit()
+            else:
+                halt_tx.commit_assistant_only()
         else:
             halt_tx.rollback()
         # The model has to learn WHY its stream vanished, or the
