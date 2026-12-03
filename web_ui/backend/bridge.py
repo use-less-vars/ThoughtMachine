@@ -128,6 +128,15 @@ try:
     _worker_registry = _WorkerRegistry.get_instance()._worker_registry
     _registry_lock = _WorkerRegistry.get_instance()._registry_lock
     WORKER_BUS_AVAILABLE = True
+    # ONE canonical pause path (see tools/workspace/pause_delivery.py): the
+    # bridge never signals a worker itself, so the Pause button's receipt is
+    # produced by the same function the REST pause route uses.
+    from tools.workspace.pause_delivery import (
+        ACKNOWLEDGED as _PAUSE_ACKNOWLEDGED,
+        NO_LIVE_INSTANCE as _PAUSE_NO_LIVE_INSTANCE,
+        PauseOutcome,
+        pause_session_workers,
+    )
 except ImportError:
     shutdown_workers = None  # type: ignore
     get_worker_event_bus = None
@@ -136,9 +145,49 @@ except ImportError:
     _worker_registry = None
     _registry_lock = None
     WORKER_BUS_AVAILABLE = False
+    _PAUSE_ACKNOWLEDGED = "acknowledged"
+    _PAUSE_NO_LIVE_INSTANCE = "no-live-instance"
+
+    class PauseOutcome:  # type: ignore[no-redef]
+        """Fallback shape when tools.workspace is unavailable."""
+
+        def __init__(self, status, in_process=False, workers_paused=(),
+                     workers_refused=(), delivery="none", detail=""):
+            self.status = status
+            self.in_process = in_process
+            self.workers_paused = tuple(workers_paused)
+            self.workers_refused = tuple(workers_refused)
+            self.delivery = delivery
+            self.detail = detail
+
+        @property
+        def delivered(self):
+            return False
+
+        def as_dict(self):
+            return {"status": self.status, "delivered": self.delivered,
+                    "workers_paused": [], "workers_refused": [],
+                    "detail": self.detail}
+
+    def pause_session_workers(session_id, *, manual_only=True,  # type: ignore[misc]
+                              registry=None, lock=None):
+        return PauseOutcome(status=_PAUSE_NO_LIVE_INSTANCE,
+                            detail="tools.workspace unavailable")
 
 from agent.config.session_config import SessionConfig
 from agent.config.audit import log_config_audit, restart_required_for
+
+# ONE canonical notice path (see tools/workspace/notice_delivery.py): the
+# bridge owns the delivery SINK (``append_system_notice``) and nothing else, so
+# a notice the bridge cannot append is queued by the same function the REST
+# routes use instead of being dropped on the floor.
+from tools.workspace.notice_delivery import (
+    DELIVERED as _NOTICE_DELIVERED,
+    NoticeOutcome,
+    NoticeUndeliverable,
+    deliver_system_notice,
+    drain_notices,
+)
 
 from web_ui.backend.event_forwarder import EventForwarder, _active_tab_bridges
 from web_ui.backend.config_manager import ConfigManager, resolve_provider_fields
@@ -594,6 +643,33 @@ def _split_queue_payload(item):
 
 
 
+def _record_pause_outcome(session_id: Optional[str], outcome: "PauseOutcome", *,
+                          controller: bool) -> None:
+    """Ledger the pause's FATE (``applied`` only when something took it).
+
+    A module-level function, not a method: tests drive ``WebAgentBridge.pause``
+    against duck-typed stand-ins, and the ledger must not be the reason a
+    correct pause path raises.
+    """
+    if outcome.status == _PAUSE_ACKNOWLEDGED:
+        ledger_outcome = "applied"
+    elif outcome.status == _PAUSE_NO_LIVE_INSTANCE:
+        ledger_outcome = "noop"
+    else:
+        ledger_outcome = outcome.status
+    extra: Dict[str, Any] = {
+        "controller": controller,
+        "pause_status": outcome.status,
+        "delivery": outcome.delivery,
+        "workers_paused": len(outcome.workers_paused),
+        "workers_failed": [r.worker_name for r in outcome.workers_refused],
+    }
+    if outcome.detail:
+        extra["detail"] = outcome.detail
+    record("pause", target=f"session:{session_id}", outcome=ledger_outcome,
+           root=root_here(), extra=extra)
+
+
 class WebAgentBridge:
     """
     Thread‑safe bridge that runs one Agent session and emits events through
@@ -609,8 +685,16 @@ class WebAgentBridge:
 
         # Event primitives
         self._stop_event = threading.Event()
-        self._park_event = threading.Event()
-        self._park_event.set()          # start in "running" (not paused)
+        # POLARITY INVARIANT: this is the PAUSE level, so SET == PAUSED and
+        # CLEARED == running -- deliberately the same polarity as
+        # ``WorkerThread._park_event`` and ``AgentController.pause_event``.  It
+        # is named ``_paused_event`` and not ``_park_event`` precisely because the
+        # two used to disagree: the bridge's old ``_park_event`` meant "allowed to
+        # run" (set == running), so ``Bridge.pause()`` CLEARED an event that
+        # ``WorkerThread.pause()`` SET, under the same attribute name.  Anything
+        # that needs a "may I run?" gate must be named for the gate, never for the
+        # park.
+        self._paused_event = threading.Event()   # cleared: starts running
 
         # Query queue — the agent thread pulls from this
         self._query_queue: queue.Queue = queue.Queue()
@@ -1815,7 +1899,7 @@ class WebAgentBridge:
 
     @property
     def is_paused(self) -> bool:
-        return not self._park_event.is_set()
+        return self._paused_event.is_set()
 
     @property
     def is_processing(self) -> bool:
@@ -2016,7 +2100,7 @@ class WebAgentBridge:
 
         # Reset primitives
         self._stop_event.clear()
-        self._park_event.set()
+        self._paused_event.clear()
         self._running = True
         self._processing = False
 
@@ -2061,6 +2145,13 @@ class WebAgentBridge:
         pushed to the controller via request_config_update() so the agent
         picks it up on the next process_query() boundary.
         """
+        # ── Drain queued system notices FIRST ─────────────────────────────────
+        # A notice that could not be appended when it was produced waits in
+        # tools.workspace.notice_delivery.  It must be in the transcript BEFORE
+        # the query below is submitted, or the agent's next turn plans against
+        # permissions it no longer has.
+        self.drain_pending_notices()
+
         # ── Apply config update if provided ──────────────────────────────
         # apply_config resolves the provider, persists the session, pushes the
         # new config to the live controller, and logs the outcome itself
@@ -2100,14 +2191,25 @@ class WebAgentBridge:
         self.resume()
         self._query_queue.put(_queue_payload(query, images))
 
-    def pause(self) -> None:
-        """Request the agent to pause after the current turn and pause all workers."""
+    def pause(self) -> "PauseOutcome":
+        """Request the agent to pause after the current turn and pause all workers.
+
+        Returns the REAL fate of the request, from the one canonical delivery
+        path (:mod:`tools.workspace.pause_delivery`): ``acknowledged`` only when
+        a live worker instance took the verb, ``refused`` when every matching
+        instance declined (a stop is already latched), ``no-live-instance`` when
+        there was nothing to pause.
+
+        This method used to return ``None``, count every registry entry it
+        merely *tried* into ``workers_paused`` even when ``pause()`` answered
+        ``False`` or raised, and record the ledger ``outcome="applied"``.  The
+        Pause button (WS ``pause_session``) then answered "⏸ Pausing…"
+        unconditionally -- a receipt for a pause nothing had received.
+        """
         workspace_id = self._workspace_id or (
             _resolve_workspace_id(self._workspace_path) if self._workspace_path else None
         )
         controller = self._controller is not None
-        workers_paused = 0
-        workers_failed: List[str] = []
         with scope(workspace_id=workspace_id, session_id=self._session_id,
                    actor="operator"):
             if controller:
@@ -2116,43 +2218,29 @@ class WebAgentBridge:
                 if not self.is_running:
                     # Nothing was paused, and the ledger says so: an operator
                     # press on an idle session is a receipt, not a silence.
-                    record("pause", target=f"session:{self._session_id}",
-                           outcome="noop", root=root_here(),
-                           extra={"controller": controller,
-                                  "workers_paused": 0,
-                                  "workers_failed": [],
-                                  "skipped": "not_running"})
-                    return
-                self._park_event.clear()
+                    outcome = PauseOutcome(status=_PAUSE_NO_LIVE_INSTANCE,
+                                           detail="not_running")
+                    _record_pause_outcome(self._session_id, outcome,
+                                          controller=controller)
+                    return outcome
+                self._paused_event.set()
                 if self._agent is not None:
                     self._agent.request_pause()
-            # Pause all workers for this session
-            if WORKER_BUS_AVAILABLE and _worker_registry is not None:
-                with _registry_lock:
-                    for key, thread in list(_worker_registry.items()):
-                        if len(key) >= 3:
-                            sid, wname, _iid = key
-                        else:
-                            sid, wname = key
-                        if sid == self._session_id:
-                            # Reading mode makes a pause safe even mid async job:
-                            # the worker's agent is restricted to Respond and
-                            # concludes its turn instead of being truncated, so
-                            # there is nothing to skip here any more.
-                            try:
-                                # Operator (Pause button) pause: operator-OWNED --
-                                # a later query must not silently release it.
-                                thread.pause(manual_only=True)
-                                workers_paused += 1
-                                log('INFO', 'server.bridge', f'Worker paused: {wname}')
-                            except Exception as exc:
-                                workers_failed.append(wname)
-                                log('WARNING', 'server.bridge', f'Failed to pause worker {wname}: {exc}')
-            record("pause", target=f"session:{self._session_id}",
-                   outcome="applied", root=root_here(),
-                   extra={"controller": controller,
-                          "workers_paused": workers_paused,
-                          "workers_failed": workers_failed})
+            # ONE path for workers, shared with the REST pause route.  The
+            # bridge passes its own registry globals: they are the ones this
+            # module's resume() iterates, and they can be rebound.
+            outcome = pause_session_workers(
+                self._session_id, registry=_worker_registry, lock=_registry_lock
+            )
+            for receipt in outcome.workers_paused:
+                log('INFO', 'server.bridge', f'Worker paused: {receipt.worker_name}')
+            for receipt in outcome.workers_refused:
+                log('WARNING', 'server.bridge',
+                    f'Failed to pause worker {receipt.worker_name}: '
+                    f'{receipt.reason or "no longer live"}')
+            _record_pause_outcome(self._session_id, outcome,
+                                  controller=controller)
+            return outcome
 
     def resume(self) -> None:
         """Resume a paused agent and all its workers."""
@@ -2168,7 +2256,7 @@ class WebAgentBridge:
             if controller:
                 self._controller.resume()
             else:
-                self._park_event.set()
+                self._paused_event.clear()
                 if self._agent is not None:
                     # Resume is the owner-scoped release of the 'pause'-owned
                     # reading mode (enter_reading_mode()'s counterpart).  Tolerate
@@ -2343,7 +2431,7 @@ class WebAgentBridge:
             'is unavailable — falling back to full teardown (_stop_event set, '
             'bridge loop exits)')
         self._stop_event.set()
-        self._park_event.set()  # unblock if paused
+        self._paused_event.clear()  # release a pause so the loop can exit
         return True
 
     def stop(self) -> None:
@@ -2358,7 +2446,7 @@ class WebAgentBridge:
             self._controller.stop()
             return
         self._stop_event.set()
-        self._park_event.set()  # unblock if paused
+        self._paused_event.clear()  # release a pause so the loop can exit
 
     # ── Query API ───────────────────────────────────────────────────────────
 
@@ -3585,33 +3673,38 @@ class WebAgentBridge:
         })
         log('INFO', 'server.bridge', "Session cleared for fresh start")
 
-    def inject_system_notice(self, text: str, *, kind: str) -> bool:
-        """Append a system notice to the live conversation and broadcast it.
+    def append_system_notice(self, text: str, kind: str) -> str:
+        """DELIVERY SINK: append a system notice to the live conversation.
 
-        Used by callers that live outside the agent loop (the permission
-        routes) to surface a first-class notice in the conversation without
-        waiting for the next agent turn.
+        This is the only half of notice delivery the bridge owns -- it answers
+        "can I append this right now?" and nothing else.  ``inject_system_notice``
+        and :func:`tools.workspace.notice_delivery.deliver_system_notice` decide
+        the notice's fate; the bridge just stores the row.
 
         The row is built with ``make_system_notice`` -- role ``user``, flagged
         ``is_system_notification`` and carrying ``metadata['kind'] == kind`` --
         so every existing system-notice consumer treats it like a notice the
         agent loop produced.  It is appended through the normal
         ``Session.add_message`` path (which bumps ``conversation_version``) and
-        then pushed out as the usual ``conversation_changed`` snapshot.
+        then pushed out as the usual ``conversation_changed`` snapshot.  The
+        append/broadcast share the existing ``_session_state_lock`` so they
+        cannot interleave with a turn-loop save or an addendum write.
 
-        Best-effort by contract: returns ``False`` when this tab holds no live
-        session to append to, and the append/broadcast share the existing
-        ``_session_state_lock`` so it cannot interleave with a turn-loop save
-        or an addendum write.  Never raises for missing state.
+        Returns:
+            :data:`tools.workspace.notice_delivery.DELIVERED` -- the row exists.
+
+        Raises:
+            NoticeUndeliverable: this bridge holds no live session.  That is the
+                sink's *answer*, not an error: the caller queues the notice.
         """
         with self._session_state_lock:
             session = self._session
             if session is None:
                 session = self._loaded_session
             if session is None:
-                log('DEBUG', 'server.bridge',
-                    f'inject_system_notice: no live session (kind={kind!r})')
-                return False
+                raise NoticeUndeliverable(
+                    f'bridge holds no live session (session_id={self._session_id!r})'
+                )
 
             notice = make_system_notice(text, kind=kind)
             session.add_message(
@@ -3625,8 +3718,46 @@ class WebAgentBridge:
                 "messages": self._normalize_for_frontend(session.user_history),
             })
 
-        log('INFO', 'server.bridge', f'injected system notice kind={kind!r}')
-        return True
+        log('INFO', 'server.bridge', f'appended system notice kind={kind!r}')
+        return _NOTICE_DELIVERED
+
+    def inject_system_notice(self, text: str, *, kind: str) -> NoticeOutcome:
+        """Deliver one system notice, or QUEUE it, or REFUSE it -- never drop it.
+
+        Used by callers that live outside the agent loop (the permission
+        routes).  The fate is decided by
+        :func:`tools.workspace.notice_delivery.deliver_system_notice` -- the one
+        owner of that decision -- with :meth:`append_system_notice` as the sink,
+        so a bridge that holds no live session yields ``QUEUED`` (drained on the
+        session's next turn) instead of the bare ``False`` this used to return.
+
+        Returns:
+            A :class:`NoticeOutcome` -- never a bare boolean.
+        """
+        return deliver_system_notice(
+            session_id=self._session_id,
+            workspace_id=self._workspace_id,
+            text=text,
+            kind=kind,
+            deliver=self.append_system_notice,
+            actor='operator',
+        )
+
+    def drain_pending_notices(self):
+        """Deliver every notice queued for this session -- the next turn's step.
+
+        Called when the bridge binds to a session and at the top of
+        :meth:`continue_session`, so a notice queued while no bridge could
+        append it is in the transcript BEFORE the next turn's query is read.
+        """
+        if not isinstance(self._session_id, str) or not self._session_id.strip():
+            return []
+        return drain_notices(
+            self._session_id,
+            workspace_id=self._workspace_id,
+            deliver=self.append_system_notice,
+            actor='operator',
+        )
 
     def _on_controller_event(self, event: Dict[str, Any]) -> None:
         """
@@ -4027,9 +4158,13 @@ class WebAgentBridge:
         """Background thread: owns the Agent and runs process_query()."""
         try:
             while self._running and not self._stop_event.is_set():
-                # Check pause
-                if not self._park_event.is_set():
-                    self._park_event.wait(timeout=0.5)
+                # Check pause.  The level is SET while paused, so a parked
+                # bridge waits on the STOP event purely as an interruptible
+                # 0.5 s sleep: ``resume()`` clears the pause level and the next
+                # slice notices.  (The old code waited ON the park event, which
+                # only worked because that event had the inverted polarity.)
+                if self._paused_event.is_set():
+                    self._stop_event.wait(timeout=0.5)
                     continue
 
                 # Wait for a query
@@ -4070,7 +4205,7 @@ class WebAgentBridge:
                                 pass
 
                         # Check pause after each event
-                        if not self._park_event.is_set():
+                        if self._paused_event.is_set():
                             break
 
                         # If the agent yielded a stop_reason, break
@@ -4100,8 +4235,8 @@ class WebAgentBridge:
         finally:
             self._running = False
             # A session parked on PAUSED must STAY paused: this frame is the
-            # last one a client would see, and ``is_paused`` is the very park
-            # event the pause verb clears (bridge.py:2108).
+            # last one a client would see, and ``is_paused`` reads the very
+            # pause level the pause verb SETS (``_paused_event``).
             if not self.is_paused:
                 self._forwarder.broadcast(self._session_id, "state_changed", {
                     "state": "IDLE",

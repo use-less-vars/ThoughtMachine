@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import logging
 import multiprocessing
 import os
 import queue
@@ -570,6 +571,63 @@ def spec_from_worker(worker: Any, *, epoch: Optional[int] = None) -> Dict[str, A
     }
 
 
+def _record_spawned_body(spec: Dict[str, Any], pid: Optional[int]) -> None:
+    """Write the DURABLE body record for the child just spawned (L3).
+
+    Called from the one spawn site, on the line after ``process.start()`` and
+    BEFORE the handshake: a body that fails its ``hello`` is exactly the body
+    most likely to be abandoned, so the record has to exist before anything
+    that can fail.
+
+    Best-effort by design -- ``write_body_record`` logs its own failures and
+    never raises -- because refusing to spawn a worker over an unwritable
+    diagnostic side-file would trade a loss of findability for a loss of the
+    feature. The caller keeps its reference either way; this only widens the
+    net, so a BODY survives losing it.
+
+    ``session_id`` / ``workspace_id`` are read out of ``worker_kwargs``: they
+    already cross the process boundary there, and this record is the one place
+    that remembers them once the worker object is gone.
+    """
+    logger = logging.getLogger(__name__)
+    if pid is None:
+        logger.warning(
+            "WORKER-BODY-RECORD-SKIPPED worker=%r: the spawned process reports "
+            "no pid, so the body cannot be recorded",
+            spec.get("worker"),
+        )
+        return
+    try:
+        from tools.workspace.worker_bodies import write_body_record
+
+        kwargs = spec.get("worker_kwargs") or {}
+        write_body_record(
+            # The record lives INSIDE its workspace, so one workspace cannot
+            # even see another's records -- the structural half of the scope
+            # rule the reaper enforces (L3-b).
+            {
+                "pid": int(pid),
+                "worker": spec.get("worker"),
+                "instance": spec.get("instance"),
+                "epoch": spec.get("epoch"),
+                "generation": spec.get("epoch"),
+                "incarnation_id": spec.get("incarnation_id"),
+                "session_id": kwargs.get("session_id"),
+                "workspace_id": kwargs.get("workspace_id"),
+                "workspace_dir": kwargs.get("workspace_dir"),
+                "started_at": time.time(),
+            },
+            workspace_dir=kwargs.get("workspace_dir"),
+        )
+    except Exception:  # noqa: BLE001 - findability may never fail a spawn
+        logger.warning(
+            "WORKER-BODY-RECORD-FAILED worker=%r pid=%r",
+            spec.get("worker"),
+            pid,
+            exc_info=True,
+        )
+
+
 class _Outbox:
     """Single writer for the supervisor -> runtime direction (§4.6).
 
@@ -783,6 +841,9 @@ class ProcessWorkerRuntime:
             daemon=False,
         )
         process.start()
+        # FIRST, before the handshake that can fail: the durable record that
+        # makes this body findable without the object that spawned it (L3).
+        _record_spawned_body(self._spec, getattr(process, "pid", None))
         # The child holds its own duplicate now. Keeping this copy open would
         # keep the socket alive after the child dies, so the reader would never
         # see EOF and every pending query would wait out its full timeout

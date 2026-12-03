@@ -136,7 +136,7 @@ def test_operator_pause_survives_a_query(tmp_path, monkeypatch):
 
     # Every side effect of the pause is still in place.
     assert thread._manual_only_pause is True
-    assert thread._park_event.is_set() is True
+    assert thread._pause_event.is_set() is True
     assert agent.state.restriction_reason == "pause"
     assert thread.status == "paused"
     assert thread.is_alive()
@@ -171,7 +171,7 @@ def test_resume_releases_the_operator_pause(tmp_path, monkeypatch):
     reply = thread.send_query("are we running again?", timeout=15.0)
 
     assert "echo:" in reply and "are we running again?" in reply
-    assert thread._park_event.is_set() is False
+    assert thread._pause_event.is_set() is False
     assert not [m for _, _, m in logged if "[CONTROL_PLANE_PAUSE_HOLD]" in m], logged
 
 

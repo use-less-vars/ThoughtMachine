@@ -290,21 +290,20 @@ def test_pause_resume_bare_name_legacy_behavior(tmp_path, monkeypatch):
             ws_id="ws-1", name="default", request=_no_origin_request()
         )
     )
-    assert resp["status"] == "accepted"
+    # A live in-memory instance matched, so the pause is ACKNOWLEDGED by that
+    # thread and no command.json is written by the route: ``pause()`` is the
+    # one write path (it stamps its own fence and control_seq).
+    assert resp["status"] == "acknowledged"
     assert resp["name"] == "default"
+    assert resp["in_process"] is True
+    assert resp["workers_paused"] == [{"worker_name": "default", "instance_id": 1}]
     assert "instance_id" not in resp
     assert "instance_label" not in resp
-    _assert_fenced_command(
-        tmp_path / "workers" / "default",
-        "pause",
-        session_id="",
-        worker_name="default",
-        instance_id=1,
-    )
+    assert not (tmp_path / "workers" / "default" / "command.json").exists()
     # The route does not pre-stamp an optimistic "pausing" status: the worker
     # owns its runtime status.
     assert not (tmp_path / "workers" / "default" / "status.json").exists()
-    t1.pause.assert_called_once()
+    t1.pause.assert_called_once_with(manual_only=True)
 
     resp2 = asyncio.run(
         workspace_routes.resume_worker(
@@ -349,8 +348,12 @@ def test_pause_with_instance_id_resolves_instance_dir(tmp_path, monkeypatch):
             ws_id="ws-1", name="default", instance_id=2, request=_no_origin_request()
         )
     )
-    assert resp["status"] == "accepted"
+    # No in-memory instance for this name, so the pause travels over the fenced
+    # command channel: "queued" is delivery, not an acknowledgement.
+    assert resp["status"] == "queued"
     assert resp["name"] == "default"
+    assert resp["pause_command_written"] is True
+    assert resp["in_process"] is False
     assert resp["instance_id"] == 2
     assert resp["instance_label"] == "default#2"
     _assert_fenced_command(
@@ -397,12 +400,14 @@ def test_real_thread_pause_resume_and_query_envelope(tmp_path, monkeypatch):
             ws_id="ws-1", name="w1", request=_no_origin_request()
         )
     )
-    assert resp["status"] == "accepted"
+    # A live thread took the pause in process: acknowledged, not "accepted".
+    assert resp["status"] == "acknowledged"
     assert resp["name"] == "w1"
-    # The route writes command.json synchronously (proven by the response
-    # above; its content is covered deterministically by the fake-thread
-    # tests), but the live thread consumes and DELETES it on pickup, so
-    # asserting the file after pause_worker returns is inherently racy.
+    # The thread's OWN ``pause()`` writes command.json synchronously (proven by
+    # the response above; its content is covered deterministically by the
+    # fake-thread tests), but the live thread consumes and DELETES it on
+    # pickup, so asserting the file after pause_worker returns is inherently
+    # racy.
     # status.json is route-written and never deleted — the durable artifact;
     # poll briefly for the pausing/paused write instead of reading it once
     # (the registry fast-path may let the thread advance between the route
