@@ -3435,14 +3435,37 @@ class WorkerThread(threading.Thread):
                 f"UNABLE TO REAP child(ren) of worker '{self.worker_name}': {exc}; "
                 f"unreaped={self.unreaped_children!r}")
 
-    def pause(self, *, manual_only: bool = False) -> None:
+    def pause(self, *, manual_only: bool = False) -> bool:
         """Signal the worker to pause after completing its current task.
 
         ``manual_only`` marks the pause OPERATOR-OWNED: only an explicit
         :meth:`resume` releases it, not a later query.  The default (``False``)
         keeps every existing caller unchanged -- a proxied / join-target pause
         in particular must stay auto-resumable.
+
+        Returns ``True`` when this live instance took the pause and ``False``
+        when it REFUSED it -- the mirror of :meth:`resume`, and the verdict the
+        REST route reports instead of claiming an "accepted" pause that no
+        instance will honour.  A refusal (death already latched) touches NO
+        state: reviving a killed worker into a park would leave a parked corpse
+        that a later resume could no longer revive either.
+
+        POLARITY INVARIANT (this is the pause primitive every other layer must
+        match): ``_park_event`` SET == PAUSED, CLEARED == running.  The same
+        polarity as ``AgentController.pause_event``
+        (``tools/cancellation.bind_pause_event``) and as
+        ``web_ui.backend.bridge.Bridge._paused_event``.  Nothing in this module
+        may invert it -- a consumer that reads ``is_set()`` as "allowed to run"
+        is reading a different signal, and must not be named ``*_park_event``.
         """
+        if self._stop_event.is_set() or self.status in ("killed", "stopped"):
+            log("WARNING", "tools.worker",
+                f"Refusing to pause worker '{self.worker_name}': worker is no longer "
+                f"live (status={self.status})")
+            record("worker_pause", target=self.worker_name, outcome="refused",
+                   root=root_here(),
+                   extra={"reason": "dead", "status": self.status})
+            return False
         was_paused = self._park_event.is_set()
         _worker_name = self.worker_name
         _session_id = getattr(self, 'session_id', None)
@@ -3511,6 +3534,7 @@ class WorkerThread(threading.Thread):
                    outcome="noop" if was_paused else "applied",
                    root=root_here(),
                    extra={"manual_only": bool(manual_only)})
+        return True
 
     def resume(self) -> bool:
         """Resume a paused worker.
@@ -9896,6 +9920,40 @@ class Worker(ToolBase):
                 action="query",
                 stage="query_timeout",
             )
+            # ── D1: a PAUSED worker is not a hung worker ──────────────────────
+            # A parked worker will not answer until it is resumed, so the
+            # deadline elapsing says nothing about its health. Killing it would
+            # destroy exactly the state the operator asked for (the park, the
+            # manual-only latch, the reading-mode restriction) and would report
+            # a deliberate pause as a cooperative stop. The dispatch is
+            # ABANDONED instead: the job is already closed as 'timeout' above,
+            # containers keep running, and the worker stays parked and alive.
+            _park = getattr(thread, "_park_event", None)
+            _parked = _park is not None and bool(
+                getattr(_park, "is_set", lambda: False)()
+            )
+            if _parked or getattr(thread, "status", None) in ("paused", "pausing"):
+                logger.warning(
+                    "Worker '%s' did not reply within the query timeout because it "
+                    "is paused (status=%s); abandoning the dispatch instead of "
+                    "stopping the worker",
+                    self.worker_name,
+                    thread.status,
+                )
+                return {
+                    "error": str(exc),
+                    "status": thread.status,
+                    "worker_name": self.worker_name,
+                    "job_id": sync_job_id,
+                    "dispatch": "abandoned",
+                    "note": (
+                        "Worker did not reply in time because it is PAUSED. The "
+                        "dispatch was ABANDONED, not stopped: the worker is still "
+                        "alive and still parked and its containers were not "
+                        "reclaimed. Resume it to run work again; this query will "
+                        "never be answered."
+                    ),
+                }
             try:
                 thread.kill()
             except Exception:

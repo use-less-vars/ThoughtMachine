@@ -609,8 +609,16 @@ class WebAgentBridge:
 
         # Event primitives
         self._stop_event = threading.Event()
-        self._park_event = threading.Event()
-        self._park_event.set()          # start in "running" (not paused)
+        # POLARITY INVARIANT: this is the PAUSE level, so SET == PAUSED and
+        # CLEARED == running -- deliberately the same polarity as
+        # ``WorkerThread._park_event`` and ``AgentController.pause_event``.  It
+        # is named ``_paused_event`` and not ``_park_event`` precisely because the
+        # two used to disagree: the bridge's old ``_park_event`` meant "allowed to
+        # run" (set == running), so ``Bridge.pause()`` CLEARED an event that
+        # ``WorkerThread.pause()`` SET, under the same attribute name.  Anything
+        # that needs a "may I run?" gate must be named for the gate, never for the
+        # park.
+        self._paused_event = threading.Event()   # cleared: starts running
 
         # Query queue — the agent thread pulls from this
         self._query_queue: queue.Queue = queue.Queue()
@@ -1815,7 +1823,7 @@ class WebAgentBridge:
 
     @property
     def is_paused(self) -> bool:
-        return not self._park_event.is_set()
+        return self._paused_event.is_set()
 
     @property
     def is_processing(self) -> bool:
@@ -2016,7 +2024,7 @@ class WebAgentBridge:
 
         # Reset primitives
         self._stop_event.clear()
-        self._park_event.set()
+        self._paused_event.clear()
         self._running = True
         self._processing = False
 
@@ -2123,7 +2131,7 @@ class WebAgentBridge:
                                   "workers_failed": [],
                                   "skipped": "not_running"})
                     return
-                self._park_event.clear()
+                self._paused_event.set()
                 if self._agent is not None:
                     self._agent.request_pause()
             # Pause all workers for this session
@@ -2168,7 +2176,7 @@ class WebAgentBridge:
             if controller:
                 self._controller.resume()
             else:
-                self._park_event.set()
+                self._paused_event.clear()
                 if self._agent is not None:
                     # Resume is the owner-scoped release of the 'pause'-owned
                     # reading mode (enter_reading_mode()'s counterpart).  Tolerate
@@ -2343,7 +2351,7 @@ class WebAgentBridge:
             'is unavailable — falling back to full teardown (_stop_event set, '
             'bridge loop exits)')
         self._stop_event.set()
-        self._park_event.set()  # unblock if paused
+        self._paused_event.clear()  # release a pause so the loop can exit
         return True
 
     def stop(self) -> None:
@@ -2358,7 +2366,7 @@ class WebAgentBridge:
             self._controller.stop()
             return
         self._stop_event.set()
-        self._park_event.set()  # unblock if paused
+        self._paused_event.clear()  # release a pause so the loop can exit
 
     # ── Query API ───────────────────────────────────────────────────────────
 
@@ -4027,9 +4035,13 @@ class WebAgentBridge:
         """Background thread: owns the Agent and runs process_query()."""
         try:
             while self._running and not self._stop_event.is_set():
-                # Check pause
-                if not self._park_event.is_set():
-                    self._park_event.wait(timeout=0.5)
+                # Check pause.  The level is SET while paused, so a parked
+                # bridge waits on the STOP event purely as an interruptible
+                # 0.5 s sleep: ``resume()`` clears the pause level and the next
+                # slice notices.  (The old code waited ON the park event, which
+                # only worked because that event had the inverted polarity.)
+                if self._paused_event.is_set():
+                    self._stop_event.wait(timeout=0.5)
                     continue
 
                 # Wait for a query
@@ -4070,7 +4082,7 @@ class WebAgentBridge:
                                 pass
 
                         # Check pause after each event
-                        if not self._park_event.is_set():
+                        if self._paused_event.is_set():
                             break
 
                         # If the agent yielded a stop_reason, break
@@ -4100,8 +4112,8 @@ class WebAgentBridge:
         finally:
             self._running = False
             # A session parked on PAUSED must STAY paused: this frame is the
-            # last one a client would see, and ``is_paused`` is the very park
-            # event the pause verb clears (bridge.py:2108).
+            # last one a client would see, and ``is_paused`` reads the very
+            # pause level the pause verb SETS (``_paused_event``).
             if not self.is_paused:
                 self._forwarder.broadcast(self._session_id, "state_changed", {
                     "state": "IDLE",
