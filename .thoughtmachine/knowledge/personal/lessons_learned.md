@@ -1873,3 +1873,24 @@ Corollary found in the same pass: a stub that tolerates a keyword (`**kw`) hides
 change exactly as well as no test at all. Make stubs take the parameter **explicitly**
 (`lambda cid, deep=False:`) and pin the call with `assert_called_once_with(..., deep=True)`.
 A stub that merely does not crash is not evidence that the caller asks for the right thing.
+
+## 2026-12-03 — the squash-merge tax: measure the COMMIT GRAPH, never the PR page (re-appended: the first copy was wiped by a `reset --hard` in the main checkout)
+
+Stacked PRs + squash merges produce a conflict that looks like a real disagreement and is not. Instance: #557 was squash-merged into dev, so its commit `0c3e1157` is no longer an ANCESTOR of dev though its CONTENT is. #558 (branched on #557) therefore shows "conflict" on every hunk both sides "added" — `<<<<<<< feat/worker-body-visibility / >>>>>>> dev` — when both sides are the same work in different commits.
+
+How to tell the difference, in this order:
+1. `git merge-base <dev> <branch>` — if the merge base is BELOW the PR branch's parent, the branch carries commits dev never had. Measured: merge base of dev@87ece62b and #557's tip was `81916b90`, and `42c77565` (a docs commit the branch was built on) was an ancestor of NEITHER dev NOR origin/dev. That is how unrelated content rides into a merge.
+2. `git diff --name-only <merge-base> <branch-tip>` — the PR's TRUE changeset. #557 = 7 paths, two of which were not worker work at all (docs/respond-render-audit.md + the .gitignore negation that makes it versionable). The PR page said "worker body records"; only measurement said otherwise.
+3. `git rev-parse origin/dev` vs local HEAD — local dev was ONE UNPUSHED COMMIT AHEAD of origin/dev. Merging into "dev" in the UI touches origin/dev, not the tree in front of you.
+4. Two-dot `git diff A B` mixes directions and shows dev's own commits as if the branch deleted them. Use merge-base scoping before concluding a branch reverted work.
+5. `cat-file commit <sha>` prints the PARENTS. That is how `4944cc1` was cleared: parents `87ece62b` (an unpushed UI fix) + `fe82dd9` (post-#557 dev) — a benign "merge origin/dev into local dev", not a detached-HEAD accident. Reverting it would have orphaned the UI fix.
+
+Resolution rule: keep the PR-BRANCH side of every conflict, because the branch is a SUPERSET (squashed content + its own additions). But resolve by hand ONLY with a gate afterwards — grep for one symbol from EACH side and run the tests. Hand-resolving a merge on code that kills processes, ungated, is how a block silently disappears.
+
+Corollary: when a stacked PR merges, the PR below it must be rebased onto the new dev or its diff silently re-includes the parent's commits.
+
+Delivery corollary: name the rider in the squash message ("also carries docs/X.md + its .gitignore negation from local commit 42c77565, which never reached dev"). Provenance that is not written down is unrecoverable.
+
+WORKTREE corollary (cost us a polluted dev): `worktree_add base=<branch>` CHECKS OUT that branch. To isolate a workstream you must create a new branch FIRST, then a worktree from it — otherwise "work in a worktree" silently means "commit to the shared branch". Always verify: `git branch --show-current` inside the new worktree must name YOUR branch, not the base.
+
+GITIGNORE corollary: `docs/*` is a catch-all. A new doc under `docs/` is INVISIBLE to git until a `!docs/<file>.md` negation is added. A worktree containing only an ignored file reports a CLEAN status — so "status is clean" is not evidence that work was saved. `git add -f` is the wrong fix: it makes the file tracked while every .gitignore-respecting tool (search, globs, lint, agents' own file discovery) still skips it. Prior art to copy: `!docs/DESIGN_STATE_MACHINE.md`, `!docs/respond-render-audit.md`, `!docs/DESIGN_INNER_SIGNALLING.md`.
