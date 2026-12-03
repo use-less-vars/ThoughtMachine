@@ -559,3 +559,7 @@ web_ui/frontend/.dist-build-stamp
 # the repo -- `docs/*` above is a catch-all, so the negation is required or the file is
 # never versioned and vanishes on the next clone.
 !docs/DESIGN_INNER_SIGNALLING.md
+# UI rendering audit (branch docs/ui-rendering-audit): public tier, ships with the
+# repo -- `docs/*` above is a catch-all, so the negation is required or the audit
+# is never versioned, never committed, and vanishes on the next clone.
+!docs/DESIGN_UI_RENDERING.md
