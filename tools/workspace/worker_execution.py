@@ -80,6 +80,61 @@ def _log(level: str, component: str, message: str) -> None:
         getattr(logger, level.lower(), logger.info)(message)
 
 
+class WorkerHandleError(RuntimeError):
+    """A worker child exists but cannot be accounted for (spawn or teardown).
+
+    Raised at the only two points where the invariant "a live child without a
+    handle is impossible by construction" is at stake: registering a child
+    whose handle cannot be recorded (spawn: refuse), and reaping a live child
+    that has no handle (teardown: a bug, not a shutdown condition).  Never a
+    warning -- a control that cannot do its job must REFUSE, never degrade
+    into a different control.
+    """
+
+
+class WorkerHandleRegistrationError(WorkerHandleError):
+    """A child was started but its handle could not be recorded -- spawn refused."""
+
+
+class UnreapedWorkerChildError(WorkerHandleError):
+    """A LIVE child is tracked with no handle -- teardown cannot reap it."""
+
+
+def _child_pid(child: Any) -> Any:
+    """The pid of *child* (a ``Popen``-like handle), or ``None``.
+
+    Never raises: an unreadable handle is ``None``, which is what lets the
+    callers tell "no handle at all" apart from "a real pid".
+    """
+    if child is None:
+        return None
+    try:
+        return getattr(child, "pid", None)
+    except Exception:  # noqa: BLE001 - an unreadable handle is no handle
+        return None
+
+
+def _child_alive(child: Any) -> bool:
+    """True while *child* is alive; an unanswerable probe counts as alive.
+
+    Optimistic on purpose: assuming "gone" would turn the very defect this
+    module refuses on (a live child nobody can name) into a silent skip.
+    """
+    is_alive = getattr(child, "is_alive", None)
+    if callable(is_alive):
+        try:
+            return bool(is_alive())
+        except Exception:  # noqa: BLE001 - unknown is not "gone"
+            return True
+    poll = getattr(child, "poll", None)
+    if callable(poll):
+        try:
+            return poll() is None
+        except Exception:  # noqa: BLE001
+            return True
+    return True
+
+
 def _container_info(container_manager: Any, container_id: Optional[str]):
     """Best-effort container lookup (labels/name/image dict or object).
 
@@ -182,10 +237,39 @@ class ExecutionTracker:
         worker and query ids. Stores a details dict with the same shape the
         termination paths read.
         """
-        if tool_call_id:
-            execution_id = f"{worker_id}:{tool_call_id}"
-        else:
-            execution_id = f"{worker_id}:{query_id}:{uuid.uuid4().hex[:8]}"
+        execution_id = self._make_execution_id(worker_id, query_id, tool_call_id)
+        call_label = tool_call_id or execution_id
+        # D1 -- THE SECOND BIRTH PATH, now closed.  A record that names no child
+        # (``pid=None``, no ``process``) is not a record: at teardown it is
+        # indistinguishable from "nothing was ever started", so a live child
+        # registered this way survives shutdown while the sweep reports success.
+        # Refuse it here, by name, instead of storing a decoration.
+        #
+        # CASE (A) ONLY.  This is the BIRTH path: a caller that reaches it is
+        # naming the handle that will reap a child.  A call-START event (case
+        # (B) -- nothing was ever born) must not come here at all: its caller
+        # (``WorkerThread._run_tool_loop``'s ``tool_call`` branch) registers
+        # nothing and records the reason at DEBUG, because refusing there would
+        # be a false alarm on every normal tool call.
+        if type == "subprocess":
+            if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+                raise WorkerHandleRegistrationError(
+                    f"worker {worker_id!r}: refusing to register a 'subprocess' "
+                    f"execution for call {call_label!r} with no usable pid "
+                    f"(pid={pid!r}); a record with no handle cannot be reaped -- "
+                    f"register the child WITH its handle (register_live_child) "
+                    f"or do not register at all"
+                )
+        elif type in ("docker_exec", "container_exec", "scoped_container"):
+            has_container = container_id is not None and str(container_id) != ""
+            has_pid = not isinstance(pid, bool) and isinstance(pid, int) and pid > 0
+            if not has_container and not has_pid:
+                raise WorkerHandleRegistrationError(
+                    f"worker {worker_id!r}: refusing to register a {type!r} "
+                    f"execution for call {call_label!r} with neither a container "
+                    f"handle nor a usable pid (container_id={container_id!r}, "
+                    f"pid={pid!r}); nothing could terminate it"
+                )
         self._executions[execution_id] = {
             "query_id": query_id,
             "tool_call_id": tool_call_id,
@@ -195,6 +279,60 @@ class ExecutionTracker:
             "type": type,
             "tool_name": tool_name,
             "pid": pid,
+        }
+        return execution_id
+
+    @staticmethod
+    def _make_execution_id(worker_id: str, query_id: Optional[str],
+                           tool_call_id: Optional[str]) -> str:
+        """The id a record is filed under (deterministic when a call id exists)."""
+        if tool_call_id:
+            return f"{worker_id}:{tool_call_id}"
+        return f"{worker_id}:{query_id}:{uuid.uuid4().hex[:8]}"
+
+    def register_live_child(
+        self,
+        worker_id: str,
+        child: Any,
+        query_id: Optional[str] = None,
+        tool_call_id: Optional[str] = None,
+        exec_id: Optional[str] = None,
+        tool_name: Optional[str] = None,
+        type: str = "subprocess",
+    ) -> str:
+        """Register a just-started child TOGETHER WITH its handle, atomically.
+
+        The pid is read from the live child BEFORE anything is stored, and the
+        single dict insertion below is the only write, so the record and its
+        handle are created in one step.  A registered instance therefore
+        either HAS a live handle, or has none because nothing was started: the
+        half-registered record -- a child nobody can name, and therefore
+        nobody can reap -- cannot be built here at all.
+
+        When the child exists but its handle cannot be read, this raises
+        :class:`WorkerHandleRegistrationError` naming the worker, the pid (or
+        ``None`` when unreadable) and the missing handle, and leaves the
+        registry untouched.  The caller owns the child and must refuse the
+        spawn: that is the fail-closed point, not shutdown.
+        """
+        pid = _child_pid(child)
+        if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+            raise WorkerHandleRegistrationError(
+                f"worker {worker_id!r}: the child process was started but its "
+                f"pid could not be recorded (pid={pid!r}, missing handle='pid'); "
+                f"refusing to register an instance with no handle"
+            )
+        execution_id = self._make_execution_id(worker_id, query_id, tool_call_id)
+        self._executions[execution_id] = {
+            "query_id": query_id,
+            "tool_call_id": tool_call_id,
+            "container_id": None,
+            "exec_id": exec_id,
+            "start_time": time.monotonic(),
+            "type": type,
+            "tool_name": tool_name,
+            "pid": pid,
+            "process": child,
         }
         return execution_id
 
@@ -250,6 +388,8 @@ class ExecutionTracker:
         _log("INFO", "workspace.lifecycle",
              f"terminate_all(worker={worker_id}): terminating "
              f"{len(self._executions)} execution(s)")
+        unreapable = []
+        unreapable_ids = []
         for execution_id, details in list(self._executions.items()):
             ex_type = details.get("type")
             try:
@@ -267,9 +407,32 @@ class ExecutionTracker:
                     _log("WARNING", "workspace.lifecycle",
                          f"terminate_all: execution {execution_id} has unknown "
                          f"type {ex_type!r} — skipping")
+            except WorkerHandleError as exc:
+                # A child nothing can reap.  Loud, and never a silent skip: the
+                # remaining executions are still reaped (an unnameable child
+                # must not cost us the ones we CAN name), then this is raised.
+                unreapable.append(exc)
+                unreapable_ids.append(execution_id)
             except Exception as exc:  # one failure must not block the rest
                 _log("WARNING", "workspace.lifecycle",
                      f"terminate_all: failed to terminate {execution_id}: {exc}")
+        if unreapable:
+            # The tracker is deliberately NOT cleared: forgetting a live child
+            # is precisely the defect being raised about.  The unreapable
+            # records ride along on the exception so the caller can name the
+            # children it must not forget (thread.unreaped_children).
+            setattr(
+                unreapable[0],
+                "unreaped_executions",
+                [
+                    {
+                        "execution_id": eid,
+                        "pid": self._executions.get(eid, {}).get("pid"),
+                    }
+                    for eid in unreapable_ids
+                ],
+            )
+            raise unreapable[0]
         self._executions.clear()
         _log("INFO", "workspace.lifecycle",
              f"terminate_all(worker={worker_id}): tracker cleared")
@@ -493,25 +656,83 @@ class ExecutionTracker:
             return True
         return fields[0] != "Z"
 
+    def _probe_child_liveness(self, pid: int) -> str:
+        """Three-valued liveness probe: ``"alive"`` | ``"gone"`` | ``"unknown"``.
+
+        ``_pid_is_alive`` answers the escalation poll's yes/no question, where
+        "cannot tell" must not stop the escalation.  The kill-FAILURE decision
+        asks a different question -- "is this a leak?" -- and there a yes/no
+        answer would be a lie in either direction: a probe that could not be
+        completed has NOT shown the child to be alive (so it must not be
+        reported as "still ALIVE"), and it has not shown it to be gone either
+        (so it must not be silently skipped as reaped).  It therefore has its
+        own named outcome and the caller reports it under that name.
+        """
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return "gone"  # definitely gone
+        except PermissionError:
+            return "alive"  # EPERM is an ANSWER: the process exists
+        except OSError:
+            return "unknown"  # an errno we cannot interpret
+        try:
+            with open(f"/proc/{pid}/stat", "r", encoding="utf-8",
+                      errors="replace") as handle:
+                data = handle.read()
+        except OSError:
+            return "unknown"  # no /proc (or unreadable)
+        end = data.rfind(")")
+        if end == -1:
+            return "unknown"
+        fields = data[end + 1:].split()
+        if not fields:
+            return "unknown"
+        return "gone" if fields[0] == "Z" else "alive"
+
     def _terminate_subprocess(self, worker_id, execution_id, details) -> None:
+        """Reap one tracked subprocess -- exactly three behaviours, no more.
+
+        (i)  no live child at all -> skip silently (a normal state, not an
+             error: nothing was started; at shutdown such a record is
+             indistinguishable from "nothing was ever started", so the
+             invariant is enforced where a child is BORN -- see
+             :meth:`register_live_child` -- not guessed here where records are
+             swept);
+        (ii) a handle exists -> reap it (SIGTERM, then SIGKILL if it lingers);
+        (iii) a LIVE child with no handle -> RAISE.  Nothing here names the
+             child, so no signal channel can be PROVEN to reach it; a control
+             that cannot do its job must REFUSE -- a skip reads as "nothing to
+             do" while the child keeps running, and a weaker proxy (a container
+             stop, a process group) would be a guess dressed up as a kill.
+        """
+        child = details.get("process")
         pid = details.get("pid", details.get("process_id"))
         if pid is None:
-            # No pid: nothing here names the child, so no signal channel can be
-            # PROVEN to reach it.  A control that cannot do its job must
-            # REFUSE -- a skip reads as "nothing to do" while the child keeps
-            # running, and a weaker proxy (a container stop, a process group)
-            # would be a guess dressed up as a kill.
-            _log("ERROR", "workspace.lifecycle",
-                 f"terminate_all(worker={worker_id}): subprocess {execution_id} "
-                 f"has no pid — cannot terminate the child; it may outlive "
-                 f"shutdown")
+            pid = _child_pid(child)
+        if pid is None:
+            if child is not None and _child_alive(child):
+                raise UnreapedWorkerChildError(
+                    f"terminate_all(worker={worker_id!r}): call_id="
+                    f"{execution_id!r} is a LIVE child with no handle "
+                    f"(pid={pid!r}) — cannot terminate it. A live child "
+                    f"without a handle is a bug, not a shutdown condition"
+                )
             return
         mode, reason = self._kill_decision(pid)
         if mode == "refuse":
             _log("WARNING", "workspace.lifecycle",
                  f"terminate_all: subprocess {execution_id} — "
                  f"refusing to signal pid {pid!r} ({reason})")
-            return
+            # D3(b): a refusal on a LIVE child is not a safe no-op -- the child
+            # keeps running and nobody is told.  Refuse LOUDLY: the tracker
+            # keeps the record, terminate_all reaps the rest, and this
+            # propagates to the boundary that can report an orphan.
+            raise UnreapedWorkerChildError(
+                f"terminate_all(worker={worker_id!r}): call_id={execution_id!r} "
+                f"pid={pid!r} is a LIVE child that cannot be signalled "
+                f"({reason}); cannot terminate it"
+            )
         if mode == "gone":
             _log("DEBUG", "workspace.lifecycle",
                  f"terminate_all: subprocess {execution_id} — "
@@ -548,6 +769,39 @@ class ExecutionTracker:
                      f"terminate_all: subprocess {execution_id} — "
                      f"kill({pid}, SIGTERM) ({reason})")
             self._escalate_subprocess_kill(int(pid))
+        except OSError as exc:
+            # D3(c): a kill that FAILED is not a reap.  Ask whether the child
+            # is still there: a corpse is not a leak (treated as reaped), a
+            # live child is (raise).  Never "warn and hope".
+            #
+            # "Cannot tell" is its OWN outcome here, never "alive": a probe
+            # that could not answer (an EPERM/odd errno from signal 0, an
+            # unreadable /proc) proves nothing about the child, and reporting
+            # it as "still ALIVE" would fabricate the fact this check exists to
+            # establish -- while skipping it would bury a real leak.  So it is
+            # named as unknown and still refused, because an unnamed child is
+            # exactly what must not pass a shutdown silently.
+            liveness = self._probe_child_liveness(int(pid))
+            if liveness == "alive":
+                raise UnreapedWorkerChildError(
+                    f"terminate_all(worker={worker_id!r}): call_id="
+                    f"{execution_id!r} pid={pid!r} is still ALIVE after a failed "
+                    f"kill ({exc}); cannot terminate it"
+                ) from exc
+            if liveness == "unknown":
+                _log("ERROR", "workspace.lifecycle",
+                     f"terminate_all: subprocess {execution_id} kill failed "
+                     f"({exc}) and pid {pid!r} could not be probed "
+                     f"(unknown_liveness) — refusing to report it as reaped")
+                raise UnreapedWorkerChildError(
+                    f"terminate_all(worker={worker_id!r}): call_id="
+                    f"{execution_id!r} pid={pid!r} — kill failed ({exc}) and its "
+                    f"liveness is UNKNOWN (probe could not answer); refusing to "
+                    f"report the child as reaped"
+                ) from exc
+            _log("DEBUG", "workspace.lifecycle",
+                 f"terminate_all: subprocess {execution_id} kill failed but "
+                 f"pid {pid!r} is already gone ({exc})")
         except Exception as exc:
             _log("WARNING", "workspace.lifecycle",
                  f"terminate_all: subprocess {execution_id} kill failed: {exc}")

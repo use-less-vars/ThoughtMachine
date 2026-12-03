@@ -688,10 +688,45 @@ class WorkerSupervisor:
         self._terminate_all()
 
     def _terminate_all(self) -> None:
-        """Run the execution tracker's terminate_all (no lock held)."""
-        self.execution_tracker.terminate_all(
-            self.worker_id,
-            self._container_manager,
-            self._resource_container_manager,
-            session_id=self.session_id,
-        )
+        """Run the execution tracker's terminate_all, then close the ledger.
+
+        The tracker sweep is not the last word on whether this worker is clean:
+        a worker thread that could not release a child records it in the
+        process-wide unreaped-child ledger instead of aborting its own stop (see
+        ``WorkerThread._terminate_tracked_executions``). This helper is the LAST
+        code that runs on the way out, so it is the one place that can turn that
+        record into a refusal. Raising here means the shutdown does NOT finish
+        as if the machine were clean.
+
+        The drain happens even when the sweep itself fails, so a leaked entry
+        can never poison the next sweep; the sweep's own exception still wins,
+        because it already names its failure.
+        """
+        sweep_error: BaseException | None = None
+        try:
+            self.execution_tracker.terminate_all(
+                self.worker_id,
+                self._container_manager,
+                self._resource_container_manager,
+                session_id=self.session_id,
+            )
+        except BaseException as exc:  # re-raised below, after the drain
+            sweep_error = exc
+        # Lazy import: worker_thread imports this module.
+        from tools.workspace.worker_thread import pop_unreaped_children
+
+        orphans = pop_unreaped_children()
+        if orphans and sweep_error is None:
+            from tools.workspace.worker_execution import WorkerHandleError
+
+            named = "; ".join(
+                f"worker={item.get('worker')!r} call_id="
+                f"{item.get('execution_id')!r} pid={item.get('pid')!r}"
+                for item in orphans
+            )
+            raise WorkerHandleError(
+                f"terminate_all(worker={self.worker_id!r}) left {len(orphans)} "
+                f"tracked child(ren) nobody can name: {named}"
+            )
+        if sweep_error is not None:
+            raise sweep_error

@@ -37,6 +37,7 @@ from agent.controller import AgentController
 from agent.core.agent import Agent
 from agent.core.state import ExecutionState
 import tools.workspace.worker_runtime_process as worker_runtime_process
+from tools.workspace.worker_execution import WorkerHandleRegistrationError
 from tools.workspace.worker_runtime import (
     MODE_PROCESS,
     attach_thread_frame_sink,
@@ -153,6 +154,14 @@ def test_control_plane_gate_first_dispatch_builds_process_runtime_once(
             self.on_frame = on_frame
             self.started = 0
             self.queries = []
+            #: A real ``ProcessWorkerRuntime`` exposes its child's pid, and
+            #: ``_register_live_child`` REFUSES (fail-closed) a handle it
+            #: cannot name, so a recorder without one would be refused at
+            #: spawn.  The fake is completed instead of the contract being
+            #: weakened: the value only has to be the plausible positive int
+            #: a real Popen child would carry -- nothing signals or looks it
+            #: up, because no child exists in this test.
+            self.pid = 4242
             builds.append(self)
 
         def start(self):
@@ -189,6 +198,72 @@ def test_control_plane_gate_first_dispatch_builds_process_runtime_once(
     finally:
         handle.close()
         assert handle._process_runtime is None  # [CONTROL_PLANE_GATE] cleared
+
+def test_control_plane_gate_refuses_spawn_when_runtime_has_no_pid(
+    tmp_path, monkeypatch
+):
+    """[CONTROL_PLANE_GATE] A pid-less child is refused AT SPAWN, not at shutdown.
+
+    Claim (``_ensure_process_runtime`` -> ``_register_live_child`` ->
+    ``ExecutionTracker.register_live_child``): a child whose handle cannot be
+    named is not a child the supervisor can reap, so registration raises
+    ``WorkerHandleRegistrationError``, the spawn is refused and
+    ``_process_runtime`` stays ``None``.  Fail closed at spawn: the rejected
+    alternative is a live child that survives shutdown while the sweep reports
+    success.
+
+    Patch justification (leaf): as in the test above -- the real
+    ``ProcessWorkerRuntime`` forks an interpreter, and the fork/handshake is
+    covered by ``tests/test_worker_process_e2e.py``.  The recorder here
+    deliberately has NO ``pid``: that is exactly the half-built handle a
+    duck-typed double or a partially constructed runtime exposes.
+    """
+    worker = _real_worker(tmp_path)
+    handle = attach_thread_frame_sink(worker, mode=MODE_PROCESS)
+    builds = []
+
+    class _PidlessRuntime:
+        def __init__(self, spec, *, on_frame=None):
+            self.spec = spec
+            self.on_frame = on_frame
+            self.killed = 0
+            builds.append(self)
+
+        def start(self):
+            pass
+
+        @property
+        def alive(self):
+            return True
+
+        def dispatch_query(self, query, timeout=120.0):
+            raise AssertionError("a refused spawn must never reach dispatch")
+
+        def kill(self):
+            self.killed += 1
+
+    monkeypatch.setattr(
+        worker_runtime_process, "ProcessWorkerRuntime", _PidlessRuntime
+    )
+
+    try:
+        assert handle._process_runtime is None  # [CONTROL_PLANE_GATE] before
+        with pytest.raises(WorkerHandleRegistrationError):
+            handle.dispatch_query("one")
+        assert len(builds) == 1
+        # The refused child was stopped, never left running unowned, and the
+        # handle records why: no half-registered instance, no mystery failure.
+        assert builds[0].killed == 1, "the refused child was left running unowned"
+        assert handle._process_runtime is None  # [CONTROL_PLANE_GATE] stays none
+        assert handle._process_start_error is not None
+        assert "WorkerHandleRegistrationError" in handle._process_start_error
+        # Nothing was registered: a refused spawn leaves no execution record.
+        tracker = worker._execution_tracker
+        assert tracker.active_count() == 0
+    finally:
+        handle.close()
+        assert handle._process_runtime is None
+
 
 # ---------------------------------------------------------------------------
 # path (iv): controller idle pause branch

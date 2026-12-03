@@ -123,10 +123,17 @@ class TestExecutionTrackerRegister(unittest.TestCase):
         self.assertEqual(details["type"], "container_exec")
         self.assertEqual(details["container_id"], "c1")
         self.assertEqual(details["pid"], 42)
-        # Default type is "subprocess" when no container/pid is supplied.
-        exec_id2 = tracker.register(worker_id="w1", query_id="q2", tool_call_id="t2")
-        self.assertEqual(tracker._executions[exec_id2]["type"], "subprocess")
-        self.assertEqual(tracker.active_count(), 2)
+        # CHANGED ASSERTION (new fail-closed contract): a 'subprocess' record
+        # that names no child handle is REFUSED at registration, not silently
+        # defaulted.  A record with no pid is indistinguishable from "nothing
+        # was ever started", so at teardown it reports success while the child
+        # survives -- that is exactly the defect register() now closes.
+        # (Previous assertion here: type == "subprocess" and active_count()==2.)
+        from tools.workspace.worker_execution import WorkerHandleRegistrationError
+        with self.assertRaises(WorkerHandleRegistrationError):
+            tracker.register(worker_id="w1", query_id="q2", tool_call_id="t2")
+        # The refusal stored nothing: the first record is still the only one.
+        self.assertEqual(tracker.active_count(), 1)
 
 
 class TestExecutionTrackerTermination(unittest.TestCase):

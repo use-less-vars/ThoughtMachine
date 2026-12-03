@@ -34,6 +34,7 @@ from infra.workspace_lifecycle_manager import (
     WorkerSupervisor,
     is_wlm_enabled,
 )
+from tools.workspace.worker_execution import WorkerHandleRegistrationError
 
 
 # ---------------------------------------------------------------------------
@@ -638,11 +639,26 @@ def test_query_log_ttl_bounded_to_2():
     assert sup.abandoned_query_ids() == []
 
 
-def test_execution_tracker_register_and_terminate_all_clears():
+def test_execution_tracker_register_and_terminate_all_clears(monkeypatch):
+    """A tracked subprocess must carry a real handle; the sweep then clears it.
+
+    Under D1 a ``subprocess`` record with no usable pid is REFUSED at
+    registration (a record with no handle cannot be reaped), while a
+    container-backed execution may still name its CONTAINER instead of a pid.
+    """
+    killed = []
+
+    def _fake_kill(pid, sig):
+        killed.append((pid, sig))
+
+    monkeypatch.setattr("os.getpgid", lambda p: 99991 if p in (4242, 4243) else 111)
+    monkeypatch.setattr("os.kill", _fake_kill)
+
     tracker = ExecutionTracker()
+    tracker.kill_grace_seconds = 0.0
     eid = tracker.register(
         "w1", query_id="q1", tool_call_id="tc1", container_id="c1",
-        exec_id="x1", pid=None, tool_name="bash",
+        exec_id="x1", pid=4242, tool_name="bash",
     )
     assert eid == "w1:tc1"
     assert tracker.active_count() == 1
@@ -653,12 +669,24 @@ def test_execution_tracker_register_and_terminate_all_clears():
     assert d["exec_id"] == "x1"
     assert d["type"] == "subprocess"
     assert d["tool_name"] == "bash"
-    assert d["pid"] is None
-    eid2 = tracker.register("w1", query_id="q1")
+    assert d["pid"] == 4242
+
+    # D1: a subprocess with no usable pid is not registrable at all.
+    with pytest.raises(WorkerHandleRegistrationError):
+        tracker.register("w1", query_id="q1", tool_call_id="tc_nopid")
+
+    # A container-backed execution names its container, not a pid: accepted.
+    tracker.register(
+        "w1", query_id="q1", tool_call_id="tc2", type="docker_exec",
+        container_id="c2",
+    )
+
+    eid2 = tracker.register("w1", query_id="q1", pid=4243)
     assert eid2.startswith("w1:q1:") and eid2 != eid
-    assert tracker.active_count() == 2
+    assert tracker.active_count() == 3
     tracker.terminate_all("w1", None, None)
     assert tracker.active_count() == 0
+    assert killed.count((4242, signal.SIGTERM)) == 1
 
 
 @pytest.mark.skipif(not _docker_available(), reason="Docker daemon not available")
