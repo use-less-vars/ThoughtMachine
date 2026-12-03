@@ -97,13 +97,14 @@ _NO_SESSION_KEY = "<no-session>"
 # Input-queue marker meaning ONLY "wake up and re-read the park flags".
 # A bare ``None`` in ``_input_queue`` keeps its unambiguous meaning: STOP.
 # The two were historically the same value, which made a leftover sentinel
-# consumed after ``resume()`` (that clears ``_park_event``) read as STOP and
-# silently drop every query queued behind it.
+# consumed after ``resume()`` (which clears the park and pause levels) read as
+# STOP and silently drop every query queued behind it.
 _PARK_SENTINEL: Any = object()
 
 # Irreversible END states of a worker's life.  They outrank the park LEVEL:
-# ``_reassert_parked_status`` re-derives the parked status from ``_park_event``
-# on every park-hold tick, and a helper that exists to restore an invariant must
+# ``_reassert_parked_status`` re-derives the parked status from the park LEVEL
+# (pause OR park -- see ``_holding_park``) on every park-hold tick, and a helper
+# that exists to restore an invariant must
 # never write ``"paused"``/``"detached"`` over one of these (kill() sets
 # ``_stop_event`` at :3297 and ``"killed"`` at :3298, so a parked worker that
 # has been killed is ``"killed"``, forever).
@@ -1409,7 +1410,7 @@ def _pause_join_target(thread, worker_name: str) -> bool:
     on every join call while the pause lasts:
 
     * ``status == 'paused'``: the worker already parked -- do nothing.
-    * ``_park_event`` already set: ``WorkerThread.pause()`` was already issued
+    * ``_pause_event`` already set: ``WorkerThread.pause()`` was already issued
       for this pause (the event is set synchronously by ``pause()``, the thread
       status only flips later, at the run loop's next boundary).  Bailing here
       is what stops a re-park, a fresh cross-process ``pause`` command write
@@ -1425,8 +1426,11 @@ def _pause_join_target(thread, worker_name: str) -> bool:
     """
     if getattr(thread, "status", None) == "paused":
         return False
-    park = getattr(thread, "_park_event", None)
-    if park is not None and bool(getattr(park, "is_set", lambda: False)()):
+    # The USER PAUSE signal only: a park is not a pause (ITEM 3).
+    pause_level = getattr(thread, "_pause_event", None)
+    if pause_level is not None and bool(
+        getattr(pause_level, "is_set", lambda: False)()
+    ):
         return False
     agent = getattr(thread, "_agent", None)
     state = getattr(agent, "state", None)
@@ -1523,8 +1527,10 @@ def _resume_proxied_join_targets(session_id: Optional[str]) -> list[str]:
             )
             continue
         status = getattr(thread, "status", None)
-        park = getattr(thread, "_park_event", None)
-        parked = park is not None and bool(getattr(park, "is_set", lambda: False)())
+        pause_level = getattr(thread, "_pause_event", None)
+        pause_level_set = pause_level is not None and bool(
+            getattr(pause_level, "is_set", lambda: False)()
+        )
         if getattr(thread, "_detach_requested", False) or status in (
             "detached",
             "detaching",
@@ -1537,7 +1543,7 @@ def _resume_proxied_join_targets(session_id: Optional[str]) -> list[str]:
                 status,
             )
             continue
-        if status != "paused" and not parked:
+        if status != "paused" and not pause_level_set:
             logger.info(
                 "Main-pause proxy: worker '%s' is already running; nothing to resume",
                 worker_name,
@@ -2766,17 +2772,34 @@ class WorkerThread(threading.Thread):
         self._input_queue: queue.Queue = queue.Queue()
         self._output_queue: queue.Queue = queue.Queue()
         self._stop_event = threading.Event()
-        # PARK primitive (driven by detach()/resume()) -- deliberately NOT the user-facing pause
+        # ── THE THREE INNER SIGNALS (ITEM 3) ──────────────────────────────
+        # Each has exactly ONE owner and exactly ONE polarity.  Nothing here
+        # is a synonym of anything else: a reader that needs "this worker must
+        # not be running work right now" asks the LEVEL helper
+        # ``_holding_park()`` (pause OR park), never one signal by guess.
+        #
+        # 1. USER PAUSE -- ``_pause_event``: SET == the user paused this
+        #    worker; CLEARED == running.  Owner: pause()/resume(), the command
+        #    channel's 'pause'/'resume' branches and send_query()'s implicit
+        #    unpause.  This is THE pause primitive: same polarity as
+        #    tools/cancellation.bind_pause_event and
+        #    web_ui.backend.bridge.Bridge._paused_event.  Bound into the
+        #    executing tool thread so an in-flight Sleep returns "paused".
+        self._pause_event = threading.Event()
+        # 2. PARK -- ``_park_event``: SET == an INTERNAL park (detach()) is in
+        #    force, i.e. the worker must stop pulling work and release its slot
+        #    WITHOUT having been paused by the user.  Owner: detach()/stop()
+        #    and the channel 'stop' branch; released only by resume().  This is
+        #    what ``_detach_requested`` makes visible as status "detached"
+        #    (versus "paused").  NOT the pause level (that was the ITEM 3 bug).
         self._park_event = threading.Event()
         self._resume_event = threading.Event()
-        # Per-WORKER, per-TURN cancellation token -- a THIRD, distinct signal:
-        #   _stop_event   = terminal kill latch (never cleared; guards resume)
-        #   _park_event  = park flag (driven by detach()/resume())
-        #   _turn_cancel  = in-flight cancellation token consulted by tools
-        # Cleared at the start of EVERY query, set on graceful stop (detach() /
-        # cross-process 'stop') and on kill().  Bound to the executing tool
-        # thread (tools.sleep_tool.bind_turn_cancel) so a tool sees only its own
-        # worker's token: one worker's kill can never cancel another's tool.
+        # 3. INTERRUPT -- ``_turn_cancel``: SET == abandon the tool call
+        #    currently in flight.  Owner: detach() / kill() / channel 'stop';
+        #    CLEARED at the start of every query (``_run_tool_loop``).  Bound to
+        #    the executing tool thread (tools.sleep_tool.bind_turn_cancel) so a
+        #    tool sees only its own worker's token: one worker's kill can never
+        #    cancel another's tool.
         self._turn_cancel = threading.Event()
         # PHASE 2.1b: ordered bookkeeping for the per-instance FIFO query
         # queue. ``_input_queue`` is the queue itself (already a FIFO with a
@@ -3060,7 +3083,7 @@ class WorkerThread(threading.Thread):
                 except Exception as exc:
                     log("WARNING", "tools.worker",
                         f"Implicit unpause failed for worker '{self.worker_name}': {exc}")
-                self._park_event.clear()
+                self._pause_event.clear()
                 self._resume_event.set()
                 log("INFO", "tools.worker",
                     f"[CONTROL_PLANE_PAUSE_RELEASED] event=implicit_unpause "
@@ -3269,6 +3292,8 @@ class WorkerThread(threading.Thread):
         self._write_status_file()
         self._detach_requested = True
         self._detached_at = time.time()
+        # The PARK signal, NOT the pause level: a detached worker was never
+        # paused by the user and must never report as user-paused.
         self._park_event.set()
         self._resume_event.clear()
         # Graceful stop CANCELS the in-flight turn (a long-blocking tool must
@@ -3435,15 +3460,59 @@ class WorkerThread(threading.Thread):
                 f"UNABLE TO REAP child(ren) of worker '{self.worker_name}': {exc}; "
                 f"unreaped={self.unreaped_children!r}")
 
-    def pause(self, *, manual_only: bool = False) -> None:
+    def _holding_park(self) -> bool:
+        """True while the run loop must HOLD the slot -- a LEVEL, not an edge.
+
+        The OR of the two independent ways a worker can be asked to stop
+        pulling work, and the ONLY reader the hold loops and
+        ``_reassert_parked_status`` may use:
+
+        * ``_pause_event`` SET -- the USER paused it (cooperative: the turn in
+          flight winds down, ``_turn_cancel`` stays clear);
+        * ``_park_event``  SET -- an INTERNAL park (detach()/stop()), which is
+          already interrupting the turn through ``_turn_cancel``.
+
+        Both signals stay single-owner and single-polarity; this helper is the
+        one place that composes them, so no caller has to guess which flag a
+        given status corresponds to.
+        """
+        return self._pause_event.is_set() or self._park_event.is_set()
+
+    def pause(self, *, manual_only: bool = False) -> bool:
         """Signal the worker to pause after completing its current task.
 
         ``manual_only`` marks the pause OPERATOR-OWNED: only an explicit
         :meth:`resume` releases it, not a later query.  The default (``False``)
         keeps every existing caller unchanged -- a proxied / join-target pause
         in particular must stay auto-resumable.
+
+        Returns ``True`` when this live instance took the pause and ``False``
+        when it REFUSED it -- the mirror of :meth:`resume`, and the verdict the
+        REST route reports instead of claiming an "accepted" pause that no
+        instance will honour.  A refusal (death already latched) touches NO
+        state: reviving a killed worker into a park would leave a parked corpse
+        that a later resume could no longer revive either.
+
+        POLARITY INVARIANT (this is the pause primitive every other layer must
+        match): ``_pause_event`` SET == PAUSED, CLEARED == running.  The same
+        polarity as ``AgentController.pause_event``
+        (``tools/cancellation.bind_pause_event``) and as
+        ``web_ui.backend.bridge.Bridge._paused_event``.  Nothing in this module
+        may invert it.  This method owns the USER PAUSE signal and touches
+        NEITHER of the other two: it never sets ``_park_event`` (PARK, owned by
+        detach()) and never sets ``_turn_cancel`` (INTERRUPT) -- a pause is
+        cooperative, a park is not.  ``_holding_park()`` is what makes the run
+        loop hold for both.
         """
-        was_paused = self._park_event.is_set()
+        if self._stop_event.is_set() or self.status in ("killed", "stopped"):
+            log("WARNING", "tools.worker",
+                f"Refusing to pause worker '{self.worker_name}': worker is no longer "
+                f"live (status={self.status})")
+            record("worker_pause", target=self.worker_name, outcome="refused",
+                   root=root_here(),
+                   extra={"reason": "dead", "status": self.status})
+            return False
+        was_paused = self._pause_event.is_set()
         _worker_name = self.worker_name
         _session_id = getattr(self, 'session_id', None)
         _instance_id = getattr(self, 'instance_id', 1)
@@ -3459,7 +3528,7 @@ class WorkerThread(threading.Thread):
                 except Exception as exc:
                     log("WARNING", "tools.worker",
                         f"WLM pause delegation failed for worker '{self.worker_name}': {exc}")
-            self._park_event.set()
+            self._pause_event.set()
             self._resume_event.clear()
             # Write a PAUSE command for cross-process signalling (fenced, for the
             # same reason as stop(): an unaddressed payload is quarantined, and a
@@ -3511,6 +3580,7 @@ class WorkerThread(threading.Thread):
                    outcome="noop" if was_paused else "applied",
                    root=root_here(),
                    extra={"manual_only": bool(manual_only)})
+        return True
 
     def resume(self) -> bool:
         """Resume a paused worker.
@@ -3552,7 +3622,7 @@ class WorkerThread(threading.Thread):
                         f"WLM resume delegation failed for worker '{self.worker_name}': {exc}")
             # Cancel any stale pause command left by pause() while the worker was
             # busy (it would re-pause the worker on the next poll).  This MUST
-            # happen before _park_event.clear(): the pause park loop exits as soon
+            # happen before _pause_event.clear(): the pause park loop exits as soon
             # as the event is cleared, so the channel must already be settled
             # before the worker can wake and poll it again.  Symmetric with the
             # stop()/pause() command writes.
@@ -3573,6 +3643,9 @@ class WorkerThread(threading.Thread):
             write_command(
                 self._worker_dir, "resume", self._fence(), control_seq=control_seq
             )
+            # resume() releases BOTH levels: it is the single owner that lifts
+            # a PARK, and it lifts the user's PAUSE too.
+            self._pause_event.clear()
             self._park_event.clear()
             self._resume_event.set()
             # UNIT C: the worker is now actually running again, so the manual-only
@@ -4282,6 +4355,7 @@ class WorkerThread(threading.Thread):
             discard(claimed)
             self._detach_requested = True
             self._detached_at = time.time()
+            # PARK signal only (see detach()): a cross-process 'stop' parks.
             self._park_event.set()
             self._resume_event.clear()
             # Cross-process graceful stop: same turn-cancel signal as
@@ -4307,7 +4381,7 @@ class WorkerThread(threading.Thread):
             self.kill()
         elif action == "pause":
             discard(claimed)
-            self._park_event.set()
+            self._pause_event.set()
             # Mirror WorkerThread.pause(): the parked worker's agent enters
             # reading mode.  Deliberately duplicated instead of calling
             # self.pause() -- that would rewrite command.json (re-pausing on
@@ -4336,6 +4410,7 @@ class WorkerThread(threading.Thread):
                     f"worker has been killed (status={self.status})")
                 return
             discard(claimed)
+            self._pause_event.clear()
             self._park_event.clear()
             self._resume_event.set()
             # Mirrors WorkerThread.resume(): the worker keeps running, so the
@@ -4346,7 +4421,7 @@ class WorkerThread(threading.Thread):
             # PHASE 2.1a: mirror WorkerThread.resume() (:1657-1663) -- a
             # resumed worker is no longer detached, so the markers go and
             # the registration is lifted BEFORE the park loop above
-            # reports "ready".  Clearing only _park_event (as this branch
+            # reports "ready".  Clearing only the pause level (as this branch
             # used to) left a "ready" worker that the stale-container sweep
             # still skipped as detached, forever.
             self._detach_requested = False
@@ -4730,13 +4805,15 @@ class WorkerThread(threading.Thread):
         # PAUSE PLUMBING: pause has no thread-local token of its own.  It is
         # raised by the bridge/controller on ANOTHER thread, so the only way a
         # tool blocked on THIS (the turn-running) thread can see it is a shared
-        # reference.  Bind this worker's own ``_park_event`` -- cleared =
-        # running, set = pause requested, exactly the polarity
-        # ``bind_pause_event`` documents -- so a tool that waits
+        # reference.  Bind this worker's own ``_pause_event`` (the USER PAUSE
+        # signal) -- cleared = running, set = pause requested, exactly the
+        # polarity ``bind_pause_event`` documents -- so a tool that waits
         # (``ContainerManager.exec``, ``Sleep``) wakes on a pause instead of
-        # blocking until its own timeout.  The event is never set or cleared
-        # here: it belongs to the worker, and ``pause()``/``resume()`` own it.
-        _bind_pause_event(self._park_event)
+        # blocking until its own timeout.  A PARK does not need this binding:
+        # it interrupts the turn through ``_turn_cancel`` above.  The event is
+        # never set or cleared here: it belongs to the worker, and
+        # ``pause()``/``resume()`` own it.
+        _bind_pause_event(self._pause_event)
 
         # ── S7b-4a: ADOPT the dead predecessor's turn, ONCE, before WP1 ─────
         # A crashed incarnation leaves an ``inflight`` record in THIS directory
@@ -4888,7 +4965,7 @@ class WorkerThread(threading.Thread):
                 # "park now" signal (it also cancels the in-flight turn via
                 # _turn_cancel), so it keeps the terminal envelope and parks
                 # without waiting for the turn to wind down.
-                if self._park_event.is_set():
+                if self._holding_park():
                     if not _pause_reported:
                         _pause_reported = True
                         self._agent.request_pause()
@@ -5510,9 +5587,9 @@ class WorkerThread(threading.Thread):
                     # nothing else; a bare ``None`` keeps its unambiguous
                     # meaning: STOP.  Both used to be a bare ``None``, so a
                     # leftover wake-up marker consumed after ``resume()`` had
-                    # already cleared ``_park_event`` read as STOP and broke
-                    # the loop with work still queued (BUG 1).
-                    if self._park_event.is_set():
+                    # already cleared the park/pause levels read as STOP and
+                    # broke the loop with work still queued (BUG 1).
+                    if self._holding_park():
                         # PHASE 2.1a: a park entered because of a detach
                         # reports 'detached', not 'paused'.
                         self.status = "detached" if self._detach_requested else "paused"
@@ -5549,7 +5626,7 @@ class WorkerThread(threading.Thread):
                         self.current_task = None
                         self.last_heartbeat = datetime.now(timezone.utc).isoformat()
                         # Block until resumed (or stopped)
-                        while self._park_event.is_set() and not self._stop_event.is_set():
+                        while self._holding_park() and not self._stop_event.is_set():
                             # LEVEL, not edge: re-derive "paused" HERE, so a
                             # pause() that re-set the level while this hold was
                             # unwinding cannot leave a parked worker "ready".
@@ -5810,7 +5887,7 @@ class WorkerThread(threading.Thread):
                         pass
 
                 # Check if worker was paused during the tool loop
-                if self._park_event.is_set():
+                if self._holding_park():
                     # Preserve paused status — don't overwrite with "ready"
                     # PHASE 2.1a: a detach-requested park reports 'detached'.
                     self.status = "detached" if self._detach_requested else "paused"
@@ -5886,7 +5963,7 @@ class WorkerThread(threading.Thread):
                         self._emit_reply(reply)
 
                     # Block until resumed (or stopped)
-                    while self._park_event.is_set() and not self._stop_event.is_set():
+                    while self._holding_park() and not self._stop_event.is_set():
                         # LEVEL, not edge (same as the park loop above): a pause
                         # that lands mid-exit must not leave this hold -- and the
                         # status it publishes -- saying "ready".
@@ -6562,7 +6639,8 @@ class WorkerThread(threading.Thread):
 
         ``status == "paused"`` is written when a park is ENTERED -- the outer
         loop's ``_PARK_SENTINEL`` branch and its after-turn twin.  The park
-        itself is a level (``_park_event``), so a ``pause()`` that re-sets the
+        itself is a level (pause OR park -- ``_holding_park``), so a ``pause()``
+        that re-sets the
         level while an EXITING park hold is still unwinding produces no entry
         edge at all, and a worker that IS parked keeps reporting ``"ready"``
         (in memory and in ``status.json``) for as long as the park lasts.
@@ -6585,7 +6663,7 @@ class WorkerThread(threading.Thread):
         the losing window to the assignment itself, and a ``kill()`` that has
         already latched is always observed.
         """
-        if self._stop_event.is_set() or not self._park_event.is_set():
+        if self._stop_event.is_set() or not self._holding_park():
             return
         if self.status in _TERMINAL_WORKER_STATUSES:
             return
@@ -9896,6 +9974,50 @@ class Worker(ToolBase):
                 action="query",
                 stage="query_timeout",
             )
+            # ── D1: a PAUSED worker is not a hung worker ──────────────────────
+            # A parked worker will not answer until it is resumed, so the
+            # deadline elapsing says nothing about its health. Killing it would
+            # destroy exactly the state the operator asked for (the park, the
+            # manual-only latch, the reading-mode restriction) and would report
+            # a deliberate pause as a cooperative stop. The dispatch is
+            # ABANDONED instead: the job is already closed as 'timeout' above,
+            # containers keep running, and the worker stays parked and alive.
+            # Both tests below are deliberately STRICT.  A bare duck-typed /
+            # MagicMock stand-in answers every attribute, and the loose forms
+            # misfire on it: ``getattr(mock, "_pause_event")`` is a truthy mock
+            # (so a mock thread looked parked) and ``mock_status in
+            # ("paused", "pausing")`` is TRUE, because the tuple comparison
+            # falls through to ``MagicMock.__eq__``, whose result is truthy.
+            # So: only a REAL Event-like object may answer ``is_set() is True``,
+            # and only a real STRING status may name a pause.
+            _pause_level = getattr(thread, "_pause_event", None)
+            _pause_is_set = getattr(_pause_level, "is_set", None)
+            _paused = callable(_pause_is_set) and _pause_is_set() is True
+            _status = getattr(thread, "status", None)
+            if _paused or (
+                isinstance(_status, str) and _status in ("paused", "pausing")
+            ):
+                logger.warning(
+                    "Worker '%s' did not reply within the query timeout because it "
+                    "is paused (status=%s); abandoning the dispatch instead of "
+                    "stopping the worker",
+                    self.worker_name,
+                    thread.status,
+                )
+                return {
+                    "error": str(exc),
+                    "status": thread.status,
+                    "worker_name": self.worker_name,
+                    "job_id": sync_job_id,
+                    "dispatch": "abandoned",
+                    "note": (
+                        "Worker did not reply in time because it is PAUSED. The "
+                        "dispatch was ABANDONED, not stopped: the worker is still "
+                        "alive and still parked and its containers were not "
+                        "reclaimed. Resume it to run work again; this query will "
+                        "never be answered."
+                    ),
+                }
             try:
                 thread.kill()
             except Exception:

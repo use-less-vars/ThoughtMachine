@@ -297,7 +297,7 @@ def test_docker_code_runner_surfaces_interrupted_payload(monkeypatch, tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Worker direction -- the tool loop BINDS the worker's own park event
+# Worker direction -- the tool loop BINDS the worker's own PAUSE level
 # ---------------------------------------------------------------------------
 
 
@@ -327,7 +327,7 @@ def _unstarted_worker(tmp_path):
 
 
 def test_worker_tool_loop_binds_the_pause_event(tmp_path):
-    """THE PIN: the tool thread must SEE the worker's park event.
+    """THE PIN: the tool thread must SEE the worker's PAUSE level.
 
     Without this binding ``pause_requested()`` is False inside every tool on the
     worker's thread, so an in-flight container exec can never notice a pause --
@@ -371,5 +371,5 @@ def test_worker_tool_loop_binds_the_pause_event(tmp_path):
 
     # Turn end DROPS the reference -- even though the event itself is still set
     # (it belongs to the worker, not to the turn).
-    assert thread._park_event.is_set() is True
+    assert thread._pause_event.is_set() is True
     assert cancellation.pause_requested() is False

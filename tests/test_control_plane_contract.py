@@ -381,7 +381,7 @@ class TestImplicitUnpauseOnNewQuery:
         worker/agent itself (there is no controller in a worker's object
         graph): the 'pause' restriction is gone, the tool allow-list is
         unrestricted, and the park flags are in the running position
-        (``_park_event`` clear, ``_resume_event`` set).
+        (``_pause_event`` clear, ``_resume_event`` set).
         """
         thread = _unstarted_thread(tmp_path)
         agent = _make_agent()
@@ -397,7 +397,7 @@ class TestImplicitUnpauseOnNewQuery:
 
         assert agent.state.restriction_reason is None
         assert agent.state.get_allowed_tools() == []
-        assert thread._park_event.is_set() is False
+        assert thread._pause_event.is_set() is False
         assert thread._resume_event.is_set() is True
 
 
