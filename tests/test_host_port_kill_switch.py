@@ -205,6 +205,23 @@ ALLOWED_OFFENDERS: tuple[tuple[str, str], ...] = (
         "is not routed through host_run() yet.",
     ),
     (
+        "tools/crash_forensics.py",
+        "`subprocess.run(['sysctl', '-n', 'kern.boottime'])` in "
+        "`_boot_id_from_sysctl` is a read-only, fixed-argv kernel query: no "
+        "shell, no agent-supplied input, no cwd, no inherited credential "
+        "env, and it is reached exclusively where procfs is absent "
+        "(macOS/BSD), where it is the sole channel that yields a boot "
+        "identity -- without it a reboot is indistinguishable from a crash. "
+        "Not migrated to host_run() because NO GRAIN FITS: "
+        "AUTHORIZED_VALUES offers host_bash:allow (burning the highest "
+        "privilege on the lowest-risk call), mcp, network and git:write -- "
+        "and git is deliberately argv-blind, so spending it here would be "
+        "the exact careless-caller hole step 1 of the port exists to close. "
+        "Declared as debt in tests/test_tool_host_execution_gate.py "
+        "DECLARATIONS, where the exit condition is named: a read-only "
+        "host-fact grain, or a native (non-spawning) boot clock."
+    ),
+    (
         "tools/git_info_tool.py",
         "exempted for its `import subprocess` and nothing else: the module names "
         "`subprocess.TimeoutExpired` only in `except` clauses (the "
@@ -276,10 +293,10 @@ ALLOWED_OFFENDERS: tuple[tuple[str, str], ...] = (
 #: BOTH directions: one site more is red, and one site fewer is red too -- the
 #: pin may only ever be tightened deliberately, never drift.  Measured by running
 #: this module's own scanner -- with :data:`SPAWN_SUBPROCESS_ATTRS` in force --
-#: over the real tree on 2026-11-28: 46 sites in 21 files, 44 of them
-#: across these 20 pins plus 2 in the sanctioned
+#: over the real tree on 2026-12-02: 48 sites in 22 files, 46 of them
+#: across these 21 pins plus 2 in the sanctioned
 #: ``thoughtmachine/host_port.py``.  The pre-whitelist census was 77 sites in
-#: the same 21 files; the 31 that went away were exception classes, the
+#: the then-21 files; the 31 that went away were exception classes, the
 #: completed-result record and the stdio constants, none of which can spawn.
 PINNED_SITE_COUNTS: dict[str, int] = {
     "infra/containers/executor.py": 2,
@@ -295,6 +312,7 @@ PINNED_SITE_COUNTS: dict[str, int] = {
     "security/sandboxed_execution.py": 2,
     "thoughtmachine/doctor.py": 2,
     "tools/ci_read_tool.py": 2,
+    "tools/crash_forensics.py": 2,
     "tools/git_info_tool.py": 1,
     "tools/git_write_tool.py": 1,
     "tools/mcp_client.py": 2,

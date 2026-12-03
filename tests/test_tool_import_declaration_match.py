@@ -112,8 +112,23 @@ ALLOWED_EXCEPTIONS = (
     # workflow runs.  Own grain (ci:read) and own gate; unrelated to host
     # execution tooling.
     "tools/ci_read_tool.py",
+    # `subprocess.run(['sysctl', '-n', 'kern.boottime'])` in
+    # `_boot_id_from_sysctl` is a read-only, fixed-argv kernel query: no
+    # shell, no agent-supplied input, no cwd, no inherited credential env,
+    # and it is reached exclusively where procfs is absent (macOS/BSD),
+    # where it is the sole channel that yields a boot identity -- without
+    # it a reboot is indistinguishable from a crash. Not migrated to
+    # host_run() because NO GRAIN FITS: AUTHORIZED_VALUES offers
+    # host_bash:allow (burning the highest privilege on the lowest-risk
+    # call), mcp, network and git:write -- and git is deliberately
+    # argv-blind, so spending it here would be the exact careless-caller
+    # hole step 1 of the port exists to close. Declared as debt in
+    # tests/test_tool_host_execution_gate.py DECLARATIONS, where the exit
+    # condition is named: a read-only host-fact grain, or a native
+    # (non-spawning) boot clock.
     # git read surface: drives the `git` CLI for status/diff/log/show/blame.
     # Out of scope for the host-execution wave.
+    "tools/crash_forensics.py",
     "tools/git_info_tool.py",
     # git write surface: drives the `git` CLI for commit/stage/checkout.  Out of
     # scope for the host-execution wave.
@@ -243,6 +258,7 @@ PINNED_IMPORTERS = (
     "thoughtmachine/doctor.py",
     "thoughtmachine/host_port.py",
     "tools/ci_read_tool.py",
+    "tools/crash_forensics.py",
     "tools/git_info_tool.py",
     "tools/git_write_tool.py",
     "tools/mcp_client.py",
