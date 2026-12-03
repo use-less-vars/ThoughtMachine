@@ -55,6 +55,7 @@ import json
 import logging
 import os
 import signal
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -80,6 +81,15 @@ RECORD_DIR_SEGMENTS = (".thoughtmachine", "runtime", "worker-bodies")
 DEFAULT_BOOT_ID_PATH = "/proc/sys/kernel/random/boot_id"
 
 DEFAULT_PROC_ROOT = "/proc"
+
+#: Why identity work is impossible where :func:`procfs_available` answers
+#: ``False``. The wording matches the rest of the repo, and the string is
+#: carried into every payload and log line that had to stop because of it: a
+#: silent "no bodies" would be indistinguishable from "no leaks".
+PROCFS_REQUIRED_REASON = (
+    "requires Linux procfs (/proc) to read a process state; not available on "
+    "this platform"
+)
 
 #: The one string a spawned worker body's cmdline must carry. A pid whose
 #: cmdline lacks it is not our body, whatever its other fields say.
@@ -271,6 +281,27 @@ class ProcTable:
 
 def _real_sigkill(pid: int) -> None:
     os.kill(pid, _SIGKILL)
+
+
+def procfs_available(proc: Optional[ProcTable] = None) -> bool:
+    """Whether this machine's process table can answer identity questions.
+
+    PROBED, never inferred from ``sys.platform`` or ``os.name``: the question is
+    not "which OS is this" but "can the table I would read answer at all". The
+    probe is the smallest one that separates the two cases and the one that
+    matters -- our OWN process's ``starttime``. A table that cannot report the
+    starttime of the very process asking cannot report anyone's, and every
+    identity and ownership decision here rests on exactly that number.
+
+    ``False`` is a capability statement, NOT a measurement: on such a platform
+    nothing may be called dead, foreign or ours, so callers must say "I cannot
+    tell" (``None``, or a refusal) instead of reporting an empty answer.
+    """
+    proc = proc if proc is not None else ProcTable()
+    try:
+        return proc.starttime(os.getpid()) is not None
+    except Exception:  # noqa: BLE001 - an unprobeable table is an absent one
+        return False
 
 
 def write_body_record(
@@ -707,10 +738,17 @@ def reap_orphan_bodies(
     One INFO summary at the end counts all of the above. The return value
     carries the same numbers plus ``details`` (one line per record) so a caller
     -- or a test -- can see the decision, not just the total.
+
+    Where :func:`procfs_available` answers ``False`` the sweep still runs and
+    still says, per record, exactly what it decided -- but it announces the
+    capability gap once (``WORKER-BODY-REAPER-INERT``) and reports it in
+    ``identity_supported`` / ``identity_unsupported_reason``: an empty sweep on
+    such a platform means "could not look", not "nothing there".
     """
     proc = proc if proc is not None else ProcTable()
     timeout = REAP_TIMEOUT_S if timeout_s is None else max(float(timeout_s), 0.0)
     poll = REAP_POLL_S if poll_s is None else max(float(poll_s), 0.0)
+    identity_supported = procfs_available(proc=proc)
     summary: Dict[str, Any] = {
         "seen": 0,
         "ours": 0,
@@ -718,9 +756,21 @@ def reap_orphan_bodies(
         "refused": 0,
         "disappeared": 0,
         "failed": 0,
+        "identity_supported": identity_supported,
+        "identity_unsupported_reason": (
+            None if identity_supported else PROCFS_REQUIRED_REASON
+        ),
         "details": [],
     }
     details: List[str] = summary["details"]
+    if not identity_supported:
+        _LOGGER.info(
+            "WORKER-BODY-REAPER-INERT platform=%s reason=%s: no process table to "
+            "identify a body with, so nothing is signalled and every record is "
+            "kept",
+            sys.platform,
+            PROCFS_REQUIRED_REASON,
+        )
     for record in load_body_records(directory=directory):
         summary["seen"] += 1
         try:

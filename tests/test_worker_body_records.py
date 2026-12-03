@@ -38,6 +38,12 @@ from tools.workspace.worker_runtime import WorkerRuntimeHandle
 
 CURRENT_BOOT = "boot-current"
 STALE_BOOT = "boot-previous"
+#: The boot id a leg writes when the MACHINE's own is not the subject. Nothing
+#: reads it back: ``boot_id`` is evidence, never the ownership test (rule 1), so
+#: a synthetic value proves exactly as much as the running kernel's would -- and
+#: keeps the leg runnable where ``/proc/sys/kernel/random/boot_id`` does not
+#: exist.
+BOOT_UNDER_TEST = "boot-under-test"
 PID = 4242
 STARTTIME = 99112233
 SPAWN_CMDLINE = b"python\x00-c\x00from multiprocessing.spawn import spawn_main\x00"
@@ -361,10 +367,8 @@ def test_reaper_reaps_a_body_leaked_by_an_earlier_server_in_the_same_boot(
     that is exactly the bug: the previous server's leaked body would be
     protected until the next reboot, which already killed it.
     """
-    machine_boot = body_module.read_boot_id()
-    assert machine_boot, "this suite needs /proc/sys/kernel/random/boot_id"
     fake_proc.add(PID)
-    write_body_record(_stale_record(boot=machine_boot), directory=record_dir)
+    write_body_record(_stale_record(boot=BOOT_UNDER_TEST), directory=record_dir)
     # server_pid stays FOREIGN: this record was written by an EARLIER server.
 
     summary = reap_orphan_bodies(
@@ -469,6 +473,145 @@ def test_a_reused_server_pid_is_not_ours(record_dir, fake_proc):
     assert fake_proc.killed == [PID]
     assert summary["reaped"] == 1
     assert not record_path(PID, record_dir).exists()
+
+
+# ---------------------------------------------------------------------------
+# T-i: a platform with NO process table -- the macOS shape, SIMULATED
+#
+# SIMULATION, not a macOS run: ``ProcTable.root`` is pointed at a directory with
+# no ``<pid>/stat`` beneath it, which is exactly what every read looks like where
+# there is no procfs. These legs assert what the CODE must answer when a read it
+# cannot answer comes back -- never that anything about Darwin was observed.
+# ---------------------------------------------------------------------------
+
+
+def _blinded_proc(tmp_path):
+    """``(ProcTable, killed)`` for a table that cannot see any process.
+
+    The pid used with it is always ``os.getpid()``: :meth:`ProcTable.alive` then
+    uses ``os.kill`` and answers ``True`` honestly, so nothing about liveness is
+    faked and only the state reads are blinded.
+    """
+    killed = []
+    proc = ProcTable(tmp_path / "no-procfs-on-this-platform", sigkill=killed.append)
+    return proc, killed
+
+
+def test_a_blinded_table_answers_none_never_zero(tmp_path):
+    """An unreadable state is ``None``, never ``0``.
+
+    ``0`` is the dangerous answer: it compares EQUAL to a record written on the
+    same platform, so an identity check built on it would answer "identified"
+    for a pid nobody looked at -- and then kill it.
+    """
+    proc, _killed = _blinded_proc(tmp_path)
+
+    assert proc.starttime(os.getpid()) is None
+    assert proc.cmdline(os.getpid()) is None
+    assert body_module.procfs_available(proc=proc) is False, (
+        "a table that cannot report OUR OWN starttime cannot report anyone's"
+    )
+
+
+def test_a_blinded_record_carries_no_starttime_and_its_origin_is_unknown(
+    record_dir, tmp_path
+):
+    """The writer of a blinded record is UNKNOWN, not OTHER.
+
+    "The writer is gone" is a measurement; "neither starttime could be read" is
+    not, and substituting the first for the second is how an unanswerable read
+    becomes a kill.
+    """
+    proc, _killed = _blinded_proc(tmp_path)
+    path = write_body_record(
+        {
+            "pid": os.getpid(),
+            "worker": "w",
+            "boot_id": CURRENT_BOOT,
+            "workspace_id": WORKSPACE,
+        },
+        directory=record_dir,
+        proc=proc,
+    )
+    record = json.loads(path.read_text(encoding="utf-8"))
+
+    assert record["starttime"] is None
+    assert record["server_starttime"] is None
+    origin, reason = body_module.record_origin(record, proc=proc)
+    assert origin == body_module.UNKNOWN_ORIGIN
+    assert reason
+
+
+def test_a_blinded_reaper_refuses_a_previous_servers_body(
+    record_dir, tmp_path, caplog
+):
+    """A record of a previous incarnation survives a sweep that cannot identify.
+
+    Ownership is answerable here (the writer is provably another incarnation) and
+    liveness is answerable (the pid is this very process, via ``os.kill``). The
+    identity check is what cannot be answered -- so it must refuse, not kill.
+    """
+    proc, killed = _blinded_proc(tmp_path)
+    _write_raw(record_dir, _stale_record(pid=os.getpid(), boot=CURRENT_BOOT))
+
+    with caplog.at_level(logging.WARNING, logger=body_module.__name__):
+        summary = reap_orphan_bodies(
+            directory=record_dir,
+            workspace_id=WORKSPACE,
+            proc=proc,
+            timeout_s=0.01,
+            poll_s=0.0,
+        )
+
+    assert summary["identity_supported"] is False
+    assert killed == [], "an unidentifiable pid is never signalled"
+    assert summary["reaped"] == 0
+    assert summary["refused"] == 1
+    assert record_path(os.getpid(), record_dir).exists(), "a refusal KEEPS the record"
+    assert any("WORKER-BODY-ORPHAN-REFUSED" in message for message in caplog.messages)
+
+
+def test_a_blinded_reaper_refuses_its_own_record_as_unknown_origin(
+    record_dir, tmp_path, caplog
+):
+    """A server that cannot read starttimes cannot prove its own records either.
+
+    The record IS this server's (``server_pid`` is this pid), yet ownership stays
+    unprovable without the starttime, so the sweep must say so once and keep the
+    record instead of reporting a clean, empty sweep.
+    """
+    proc, killed = _blinded_proc(tmp_path)
+    write_body_record(
+        {
+            "pid": os.getpid(),
+            "worker": "w",
+            "boot_id": CURRENT_BOOT,
+            "workspace_id": WORKSPACE,
+        },
+        directory=record_dir,
+        proc=proc,
+    )
+
+    with caplog.at_level(logging.INFO, logger=body_module.__name__):
+        summary = reap_orphan_bodies(
+            directory=record_dir,
+            workspace_id=WORKSPACE,
+            proc=proc,
+            timeout_s=0.01,
+            poll_s=0.0,
+        )
+
+    assert summary["identity_supported"] is False
+    assert summary["identity_unsupported_reason"]
+    assert killed == []
+    assert summary["reaped"] == 0
+    assert summary["refused"] == 1
+    assert record_path(os.getpid(), record_dir).exists()
+    assert any("WORKER-BODY-ORPHAN-UNKNOWN-ORIGIN" in m for m in caplog.messages)
+    assert any("WORKER-BODY-REAPER-INERT" in m for m in caplog.messages), (
+        "an inert sweep on such a platform must say so, or an empty result reads "
+        "as a clean one"
+    )
 
 
 # ---------------------------------------------------------------------------
