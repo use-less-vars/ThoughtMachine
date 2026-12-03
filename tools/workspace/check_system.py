@@ -18,6 +18,12 @@ my_config:
 
 network_diagnostics:
     Quick connectivity check to common endpoints (runs inside container if available).
+
+worker_bodies:
+    Return THIS workspace's durable worker-body records (pid, worker, instance,
+    generation, started_at, alive, ours, origin, identity_ok, reason, path),
+    plus definitions_without_instance / bodies_without_instance. Read live at
+    query time; another workspace's records are counted, never described.
 """
 
 from __future__ import annotations
@@ -242,6 +248,8 @@ class CheckSystem(ToolBase):
     query: str = Field(
         description="What to check. Valid values: 'my_config' (full agent config), "
                       "'workers' (all worker definitions), 'running_workers' (active worker statuses), "
+                      "'worker_bodies' (live durable body records for this workspace, "
+                      "with definitions/bodies that have no live instance), "
                       "'worker/<name>' (specific worker config), 'capabilities' (workspace features), "
                       "'dockerfile' (container environment), 'mcp_servers' (external tool servers), "
                       "'effective_permissions' (session × workspace permissions), "
@@ -364,6 +372,7 @@ class CheckSystem(ToolBase):
                 "network_diagnostics": lambda: self._query_network_diagnostics(ws_id, workspace_path),
                 "workers": lambda: self._query_workers(ws_id),
                 "running_workers": lambda: self._query_running_workers(),
+                "worker_bodies": lambda: self._query_worker_bodies(ws_id, workspace_path),
                 "capabilities": lambda: self._query_capabilities(ws_id, workspace_path),
                 "dockerfile": lambda: self._query_dockerfile(ws_id),
                 "mcp_servers": lambda: self._query_mcp_servers(ws_id),
@@ -848,6 +857,228 @@ class CheckSystem(ToolBase):
                         entry["elapsed_seconds"] = round(elapsed, 1)
                     running.append(entry)
         return {"running_workers": running, "count": len(running)}
+
+    def _query_worker_bodies(
+        self, ws_id: Optional[str], workspace_path: Optional[str] = None
+    ) -> dict:
+        """Return THIS workspace's durable worker-BODY records, read LIVE (L4).
+
+        A body is an OS process, and the record is the only object that still
+        names it once the reference that spawned it is gone (L3). This is the
+        read-only window on those records, and it is read AT CALL TIME: no
+        module-level snapshot, no cached first answer. That trap is documented in
+        this file for ``version`` / ``my_config`` / ``runtime_commit`` -- an
+        answer computed once and replayed is indistinguishable from a live one,
+        and it is exactly how a leaked body stays invisible.
+
+        Scope: the records live in a per-workspace directory and this keeps the
+        other half of the scope rule -- a record whose ``workspace_id`` is not
+        ours is COUNTED and never described (no pid, no worker, no path), exactly
+        as the reaper refuses to signal it. An UNREADABLE record names no
+        workspace, so it cannot leak one: its error and its path inside our own
+        directory are reported instead of being swallowed.
+
+        Nothing here writes: ``body_record_dir`` is pure and creates nothing, no
+        directory is made, no record is removed. Never raises.
+        """
+        try:
+            from tools.workspace import worker_bodies as _bodies
+        except Exception as exc:  # noqa: BLE001 - a diagnostic query never raises
+            reason = f"body records unavailable: {exc}"
+            return {
+                "bodies": [],
+                "count": 0,
+                # ``None``, never ``False``: nothing was measured here, so the
+                # capability itself is unknowable -- but the KEY is always
+                # present, so a consumer may read it on every answer.
+                "identity_supported": None,
+                "identity_unsupported_reason": reason,
+                "error": reason,
+            }
+
+        # Capability, not a platform name: where the process table cannot report
+        # even our own starttime, "no body is unaccounted for" is not measurable.
+        # Probed BEFORE every early return, so no answer is missing the field.
+        try:
+            identity_supported = _bodies.procfs_available()
+        except Exception:  # noqa: BLE001 - an unprobeable table is an absent one
+            identity_supported = False
+        identity_unsupported_reason = (
+            None if identity_supported else _bodies.PROCFS_REQUIRED_REASON
+        )
+
+        workspace_dir = None
+        if ws_id and CAPABILITIES_AVAILABLE and _workspace_dir:
+            try:
+                workspace_dir = _workspace_dir(ws_id)
+            except Exception:  # noqa: BLE001 - path resolution must not fail the query
+                workspace_dir = None
+        if workspace_dir is None and workspace_path:
+            workspace_dir = Path(workspace_path)
+        if workspace_dir is None or not ws_id:
+            return {
+                "bodies": [],
+                "count": 0,
+                "reason": (
+                    "no workspace id resolved for this session: body records are "
+                    "only readable for the caller's own workspace, and a record "
+                    "that cannot be attributed to it is never listed"
+                ),
+                "identity_supported": identity_supported,
+                "identity_unsupported_reason": identity_unsupported_reason,
+            }
+
+        record_dir = _bodies.body_record_dir(workspace_dir=workspace_dir)
+        try:
+            records = _bodies.list_body_records(directory=record_dir, workspace_id=ws_id)
+        except Exception as exc:  # noqa: BLE001 - a diagnostic query never raises
+            return {
+                "bodies": [],
+                "count": 0,
+                "record_dir": str(record_dir),
+                "identity_supported": identity_supported,
+                "identity_unsupported_reason": identity_unsupported_reason,
+                "error": f"failed to read body records: {type(exc).__name__}: {exc}",
+            }
+
+        bodies = []
+        unreadable = []
+        foreign_count = 0
+        for record in records:
+            if record.get("error"):
+                unreadable.append({"path": record.get("path"), "error": record["error"]})
+                continue
+            if not record.get("in_scope"):
+                foreign_count += 1
+                continue
+            bodies.append(
+                {
+                    "pid": record.get("pid"),
+                    "worker": record.get("worker"),
+                    "instance": record.get("instance"),
+                    "generation": record.get("generation"),
+                    "started_at": record.get("started_at"),
+                    "alive": record.get("alive"),
+                    "ours": record.get("ours"),
+                    "origin": record.get("origin"),
+                    "identity_ok": record.get("identity_ok"),
+                    "reason": record.get("reason"),
+                    "path": record.get("path"),
+                }
+            )
+
+        live_names = self._live_worker_instance_names()
+        definitions_without_instance: Optional[List[str]] = None
+        bodies_without_instance: Optional[List[dict]] = None
+        if live_names is not None:
+            known = set(live_names)
+            definitions = self._query_workers(ws_id)
+            workers = definitions.get("workers") if isinstance(definitions, dict) else None
+            if isinstance(workers, list) and not definitions.get("error"):
+                names = {
+                    w.get("name")
+                    for w in workers
+                    if isinstance(w, dict) and isinstance(w.get("name"), str) and w.get("name")
+                }
+                definitions_without_instance = sorted(names - known)
+            # ONLY a body that is alive AND still identifiable is a body: a record
+            # is dropped on a VERIFIED death alone, so a cleanly stopped worker's
+            # record lingers with a dead pid, and a live pid whose cmdline /
+            # starttime no longer match is somebody else's process now. Neither is
+            # a leak, and neither may be named as one.
+            #
+            # Where identity cannot be measured at all, neither can this field:
+            # ``None`` (unknowable), never ``[]`` (a clean bill of health nobody
+            # earned) -- the same three-outcome rule as ``registry_available``.
+            if identity_supported:
+                bodies_without_instance = [
+                    {
+                        "pid": body["pid"],
+                        "worker": body["worker"],
+                        "instance": body["instance"],
+                        "started_at": body["started_at"],
+                    }
+                    for body in bodies
+                    if body["alive"]
+                    and body["identity_ok"]
+                    and body["worker"] not in known
+                ]
+
+        return {
+            "workspace_id": ws_id,
+            "record_dir": str(record_dir),
+            "bodies": bodies,
+            "count": len(bodies),
+            "alive_count": sum(1 for body in bodies if body["alive"]),
+            "foreign_count": foreign_count,
+            "unreadable_count": len(unreadable),
+            "unreadable": unreadable,
+            "definitions_without_instance": definitions_without_instance,
+            "bodies_without_instance": bodies_without_instance,
+            "registry_available": live_names is not None,
+            "identity_supported": identity_supported,
+            "identity_unsupported_reason": identity_unsupported_reason,
+            "instance_match": (
+                "a body is matched to an instance by worker NAME against every "
+                "LIVE row of the process-wide registry: registry keys carry "
+                "session_id, not workspace_id, so a name-level match errs towards "
+                "FINDING an instance (a false negative would hide the leak this "
+                "field exists to name). 'bodies_without_instance' requires alive "
+                "AND identity_ok because a record is only dropped on a verified "
+                "death, so dead-pid records of stopped workers linger"
+            ),
+        }
+
+    def _live_worker_instance_names(self) -> Optional[List[str]]:
+        """Worker names with a LIVE registry row, or ``None`` when unknowable.
+
+        ``None`` -- never ``[]`` -- when the registry is unavailable or its
+        liveness predicate cannot be resolved: an empty list reads as \"no
+        instance exists\", which is a claim about the machine, not an absence of
+        data.
+
+        LIVE, not merely present: a row can outlive a stop that failed to
+        unregister, and treating it as an instance would suppress the very
+        orphan this reports. ``worker_is_live`` is the ONE predicate that knows
+        the difference between the substrates (see ``_query_running_workers``).
+        """
+        if not (
+            WORKER_REGISTRY_AVAILABLE
+            and _worker_registry is not None
+            and _registry_lock is not None
+        ):
+            return None
+        try:
+            from tools.workspace.worker_runtime import worker_is_live
+        except Exception as exc:  # noqa: BLE001 - the reason is reported, not raised
+            # No predicate is NOT "every row is alive": appending every name
+            # would suppress ``bodies_without_instance`` -- the exact orphan that
+            # field exists to name. A control that cannot do its job must not
+            # degrade into a different one, so unknowable is the only answer here.
+            logger.warning(
+                "WORKER-INSTANCE-PROBE-UNAVAILABLE: worker_is_live could not be "
+                "resolved (%s: %s); instance liveness is UNKNOWN",
+                type(exc).__name__,
+                exc,
+            )
+            return None
+        names: List[str] = []
+        with _registry_lock:
+            for key, thread in list(_worker_registry.items()):
+                # 3-tuples (session_id, worker, instance_id) today; 2-tuple keys
+                # are the legacy shape and are still readable.
+                if not isinstance(key, tuple) or len(key) < 2:
+                    continue
+                name = key[1]
+                if not isinstance(name, str) or not name:
+                    continue
+                try:
+                    if not worker_is_live(thread):
+                        continue
+                except Exception:  # noqa: BLE001 - a probe that raises proves nothing
+                    pass
+                names.append(name)
+        return names
 
     def _workspace_metadata(self) -> dict:
         """Resolve metadata of the session's registered workspace.

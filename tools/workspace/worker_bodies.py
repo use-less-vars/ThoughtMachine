@@ -662,6 +662,13 @@ def list_body_records(
     "whose body is this?" from a pair of booleans: ``unknown`` means the record
     does not name its writer at all, which the reaper REFUSES.
 
+    ``instance`` / ``generation`` are passed straight through: which instance of
+    a worker name a body is, and which spawn generation it belongs to, cannot be
+    reconstructed from the pid once the record is all that is left. ``error``
+    carries :func:`load_body_records`' verdict for an UNREADABLE file (``None``
+    for a good one), so a consumer can report the corruption instead of reading
+    the entry as a body that merely has no pid.
+
     *workspace_id* scopes the answer exactly as it scopes the reaper: it is
     reported through ``in_scope`` and never used to suppress an entry -- this is
     a read-only view, and hiding a record would hide the body it points at.
@@ -680,10 +687,18 @@ def list_body_records(
         ours, ours_reason = record_is_ours(record, proc=proc)
         origin, origin_reason = record_origin(record, proc=proc)
         in_scope, scope_reason = record_matches_workspace(record, workspace_id)
+        generation = record.get("generation")
+        if generation is None:
+            # The spawn site writes both spellings of the same counter; a record
+            # written before ``generation`` existed still answers from ``epoch``.
+            generation = record.get("epoch")
         entries.append(
             {
                 "pid": pid,
                 "worker": record.get("worker"),
+                "instance": record.get("instance"),
+                "generation": generation,
+                "error": record.get("_error"),
                 "boot_id": record.get("boot_id"),
                 "started_at": record.get("started_at"),
                 "alive": alive,
