@@ -181,3 +181,125 @@ def test_both_normalizers_agree_on_tool_call_ids():
     sm_out = SessionManager._normalize_for_frontend(_copy.deepcopy(history))
     assert bridge_out == sm_out
 
+
+# ── Respond echo suppression (the reply rendered twice) ───────────────────
+
+def _respond_turn(text, call_id="call_r", name="Respond",
+                  args='{"message": "hello"}'):
+    """One assistant turn that echoes ``text`` plus its Respond tool_result."""
+    return [
+        {
+            "role": "assistant",
+            "content": text,
+            "tool_calls": [
+                {"id": call_id, "type": "function",
+                 "function": {"name": name, "arguments": args}},
+            ],
+        },
+        {"role": "tool", "tool_call_id": call_id, "content": "hello"},
+    ]
+
+
+def test_respond_echo_duplicate_text_is_dropped():
+    """(c) the echo row is dropped; the collapsed pair and card survive."""
+    out = WebAgentBridge._normalize_for_frontend(_respond_turn("hello"))
+    assert _by_role(out, "assistant") == []
+    assert len(_by_role(out, "tool_call")) == 1
+    assert _by_role(out, "tool_result")[0]["is_final"] is True
+
+
+def test_respond_echo_duplicate_matches_after_whitespace_collapse():
+    """(c) comparison is whitespace-collapsed on both sides."""
+    out = WebAgentBridge._normalize_for_frontend(_respond_turn("  hello \n\n "))
+    assert _by_role(out, "assistant") == []
+    assert len(_by_role(out, "tool_result")) == 1
+
+
+def test_respond_envelope_shaped_echo_is_dropped():
+    """(b) a serialised Respond envelope echoed as text is dropped."""
+    envelope = '{"name": "Respond", "arguments": {"content": "hello"}}'
+    out = WebAgentBridge._normalize_for_frontend(_respond_turn(envelope))
+    assert _by_role(out, "assistant") == []
+    assert len(_by_role(out, "tool_call")) == 1
+
+
+def test_non_respond_envelope_echo_is_kept():
+    """(b) only Respond-shaped envelopes are dropped."""
+    envelope = '{"name": "Read", "arguments": {"path": "a.txt"}}'
+    out = WebAgentBridge._normalize_for_frontend(_respond_turn(envelope))
+    assert len(_by_role(out, "assistant")) == 1
+
+
+def test_prose_preamble_that_differs_from_the_card_is_kept():
+    """Genuine prose that differs from the card must survive."""
+    out = WebAgentBridge._normalize_for_frontend(
+        _respond_turn("Let me check that first.")
+    )
+    assistants = _by_role(out, "assistant")
+    assert len(assistants) == 1
+    assert assistants[0]["content"] == "Let me check that first."
+
+
+def test_blank_echo_row_paired_with_a_blank_card_is_dropped():
+    """(a) an empty echo answering an empty card leaves no stray bubble."""
+    turn = _respond_turn("   ")
+    turn[1]["content"] = ""
+    out = WebAgentBridge._normalize_for_frontend(turn)
+    assert _by_role(out, "assistant") == []
+
+
+def test_pending_final_does_not_leak_to_a_later_assistant():
+    """The is_final flag applies to at most the immediately next message."""
+    messages = _respond_turn("hello") + [
+        {"role": "user", "content": "next"},
+        {"role": "assistant", "content": "unrelated later answer"},
+    ]
+    out = WebAgentBridge._normalize_for_frontend(messages)
+    assistants = _by_role(out, "assistant")
+    assert len(assistants) == 1
+    assert assistants[0].get("is_final") is False
+
+
+def test_immediately_following_assistant_still_gets_is_final():
+    """One-shot does not mean never: the next message still inherits it."""
+    messages = _respond_turn("hello") + [
+        {"role": "assistant", "content": "acknowledgement"},
+    ]
+    out = WebAgentBridge._normalize_for_frontend(messages)
+    assert _by_role(out, "assistant")[0]["is_final"] is True
+
+
+# ── the two normaliser copies must agree on echo suppression too ──────────
+
+@pytest.mark.parametrize("echo", [
+    "hello",                                                    # (c) duplicate
+    "  hello \n ",                                             # (c) whitespace
+    '{"name": "Respond", "arguments": {"content": "hello"}}',   # (b) envelope
+    "Let me check that first.",                                 # kept preamble
+])
+def test_both_normalizers_agree_on_respond_echo_suppression(echo):
+    """Bridge and SessionManager must suppress the identical echo rows."""
+    history = [
+        {"role": "user", "content": "go"},
+        {
+            "role": "assistant",
+            "content": echo,
+            "tool_calls": [
+                {"id": "call_r", "type": "function",
+                 "function": {"name": "Respond",
+                              "arguments": '{"message": "hello"}'}},
+            ],
+        },
+        {"role": "tool", "tool_call_id": "call_r", "content": "hello"},
+        {"role": "user", "content": "next"},
+        {"role": "assistant", "content": "later"},
+    ]
+    bridge_out = WebAgentBridge._normalize_for_frontend(_copy.deepcopy(history))
+    sm_out = SessionManager._normalize_for_frontend(_copy.deepcopy(history))
+    assert bridge_out == sm_out
+
+    assert _by_role(bridge_out, "tool_result")[0]["is_final"] is True
+    assistants = [m["content"] for m in _by_role(bridge_out, "assistant")]
+    expected = (["Let me check that first."] if echo.startswith("Let") else []) + ["later"]
+    assert assistants == expected
+
