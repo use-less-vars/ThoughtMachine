@@ -782,6 +782,22 @@ def read_status_fields(pid):
     return out
 
 
+def _process_exists(pid: int) -> bool:
+    """Best-effort "is this pid still there", used only to tell gone from broken.
+
+    ``True`` unless the kernel POSITIVELY says the pid is gone.  An inconclusive
+    probe answers ``True`` on purpose: the caller counts "not gone" as a sampling
+    error, so an unprovable absence must never be promoted into "the child left".
+    """
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
 def count_fds(pid):
     """How many file descriptors the child holds, or None when unreadable."""
     try:
@@ -956,6 +972,9 @@ class Sampler(object):
         self.taken = 0
         self.errors = 0
         self.first_error = None
+        # True only when the loop ended because the child left: that is the
+        # sampler's normal ending, recorded as such and NOT counted as an error.
+        self.child_gone = False
         self.rss_kb_peak = None
         self.psi_full_avg10_peak = None
         self.thread = None
@@ -964,7 +983,14 @@ class Sampler(object):
         """Take (and keep) one sample.  Raises _ChildGone when the child is gone."""
         status = read_status_fields(self.pid)
         if status is None:
-            raise _ChildGone("/proc/%d/status is unreadable" % (self.pid,))
+            if _process_exists(self.pid):
+                raise OSError(
+                    "/proc/%d/status is unreadable while the process still "
+                    "exists: the sampler cannot measure a live child" % (self.pid,)
+                )
+            raise _ChildGone(
+                "/proc/%d/status is gone: the child has exited" % (self.pid,)
+            )
         pressure = read_memory_pressure(self.pressure_path)
         entry = {
             "ts": utc_now_iso(),
@@ -998,8 +1024,10 @@ class Sampler(object):
         while True:
             try:
                 self.sample()
-            except _ChildGone as exc:
-                self._note_error(exc)
+            except _ChildGone:
+                # The child left: that is what the sampler was watching FOR, not
+                # a failure to watch it.  Not an error; reported as the ending.
+                self.child_gone = True
                 return
             except BaseException as exc:  # noqa: BLE001 -- counted, never raised
                 self._note_error(exc)
@@ -1045,6 +1073,7 @@ class Sampler(object):
             "samples_taken": int(self.taken),
             "sample_errors": int(self.errors),
             "first_sample_error": self.first_error,
+            "stopped_because_child_gone": bool(self.child_gone),
             "psi_full_avg10_peak": self.psi_full_avg10_peak,
             "last_samples": [dict(entry) for entry in self.samples],
         }

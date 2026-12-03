@@ -457,6 +457,20 @@ function MessageImages({ msg, sessionId }) {
 /* ── Route content based on role ── */
 const FINAL_TEXT_FIELDS = ['answer', 'result', 'message', 'text']
 
+/* undefined = not an envelope; null = envelope with no printable answer */
+function unwrapToolCallEnvelope(text) {
+  const t = text.trim()
+  if (t[0] !== '{' || t[t.length - 1] !== '}') return undefined
+  let parsed
+  try { parsed = JSON.parse(t) } catch (_) { return undefined }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined
+  const keys = Object.keys(parsed)
+  if (keys.length !== 2 || typeof parsed.name !== 'string'
+      || !parsed.arguments || typeof parsed.arguments !== 'object') return undefined
+  const inner = parsed.arguments.content
+  return typeof inner === 'string' && inner.trim() !== '' ? inner : null
+}
+
 /* Text a terminal (answer / question) card may print.
  *
  * A 'tool_call' row's `content` is the raw {"name":…,"arguments":…} envelope
@@ -470,9 +484,12 @@ function finalCardText(msg) {
     ? FINAL_TEXT_FIELDS.map((key) => msg[key])
     : [msg.content, ...FINAL_TEXT_FIELDS.map((key) => msg[key])]
   for (const value of candidates) {
-    if (value !== undefined && value !== null && String(value).trim() !== '') {
-      return String(value)
-    }
+    if (value === undefined || value === null || String(value).trim() === '') continue
+    const text = String(value)
+    const unwrapped = unwrapToolCallEnvelope(text)
+    if (unwrapped === undefined) return text
+    if (unwrapped !== null) return unwrapped
+    return null
   }
   return null
 }
