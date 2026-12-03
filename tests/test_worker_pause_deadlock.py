@@ -184,7 +184,9 @@ def test_pause_does_not_hold_the_registry_lock(tmp_path, monkeypatch):
         registry._worker_registry.update(saved)
 
     assert "error" not in box, box.get("error")
-    assert box.get("result", {}).get("status") == "accepted"
+    # The route no longer answers "accepted" (accepting a request is not
+    # delivering one): a live instance took the verb, so "acknowledged".
+    assert box.get("result", {}).get("status") == "acknowledged"
     assert stub.pause_calls == 1
 
 
