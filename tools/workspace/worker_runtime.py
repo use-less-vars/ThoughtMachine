@@ -1873,8 +1873,13 @@ class WorkerRuntimeHandle:
         self._assert_current()
         if self._mode == MODE_PROCESS:
             return self._ensure_process_runtime().pause()
-        self._worker.pause()
-        return True
+        # Thread mode answers the WORKER's verdict, exactly as process mode
+        # answers the child's ack (``_control("pause").ok``): ``WorkerThread``
+        # returns False when the body is no longer live (a stop or kill is
+        # already latched), and a True here would tell the supervisor that a
+        # dead worker had paused.  A legacy ``pause()`` answering ``None`` is
+        # not a refusal, so it still counts as taken.
+        return self._worker.pause() is not False
 
     def resume(self) -> bool:
         """Resume a paused worker (§4.3).

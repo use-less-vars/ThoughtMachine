@@ -147,7 +147,7 @@ def test_pause_mid_turn_keeps_the_turns_answer(tmp_path):
     # (pause() itself, the loop's own request_pause(), and the cross-process
     # twin riding in the same command.json the loop polls).
     assert agent.parked_mid_turn is True
-    assert thread._park_event.is_set() is True
+    assert thread._pause_event.is_set() is True
     assert agent.reading_mode_reasons, agent.reading_mode_reasons
     assert set(agent.reading_mode_reasons) == {"pause"}, agent.reading_mode_reasons
 

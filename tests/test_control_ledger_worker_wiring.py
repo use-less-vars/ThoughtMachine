@@ -79,6 +79,8 @@ class _Job:
             self._stop_event.set()
         self._park_event = threading.Event()
         self._park_event.set()
+        # The PAUSE level is a SEPARATE signal (ITEM 3); _holding_park() reads both.
+        self._pause_event = threading.Event()
         self._resume_event = threading.Event()
         self._manual_only_pause = manual_only_pause
         self._detach_requested = False

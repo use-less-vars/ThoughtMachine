@@ -376,7 +376,7 @@ def test_thread_finish_does_not_idle_a_paused_bridge(bridge):
     forwarder = _RecordingForwarder()
     bridge._forwarder = forwarder
     bridge._running = False          # leave the while-loop immediately
-    bridge._park_event.clear()       # parked on PAUSED (`is_paused` True)
+    bridge._paused_event.set()       # parked on PAUSED (`is_paused` True)
 
     bridge._run_loop()
 
@@ -394,7 +394,7 @@ def test_thread_finish_still_idles_an_unpaused_bridge(bridge):
     forwarder = _RecordingForwarder()
     bridge._forwarder = forwarder
     bridge._running = False
-    bridge._park_event.set()         # not paused
+    bridge._paused_event.clear()     # not paused
 
     bridge._run_loop()
 

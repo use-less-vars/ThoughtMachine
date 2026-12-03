@@ -818,6 +818,7 @@ class _FakeNoticeBridge:
 
     def __init__(self, session, workspace_id):
         self.workspace_id = workspace_id
+        self._workspace_id = workspace_id
         self._agent = None
         self._session = session
         self._loaded_session = None
@@ -830,6 +831,21 @@ class _FakeNoticeBridge:
         from web_ui.backend.bridge import WebAgentBridge
 
         return WebAgentBridge.inject_system_notice(self, text, kind=kind)
+
+    def append_system_notice(self, text, kind):
+        from web_ui.backend.bridge import WebAgentBridge
+
+        return WebAgentBridge.append_system_notice(self, text, kind)
+
+    def drain_pending_notices(self):
+        from web_ui.backend.bridge import WebAgentBridge
+
+        return WebAgentBridge.drain_pending_notices(self)
+
+    def continue_session(self, query, config_dict=None, images=None):
+        from web_ui.backend.bridge import WebAgentBridge
+
+        return WebAgentBridge.continue_session(self, query, config_dict, images)
 
     @staticmethod
     def _normalize_for_frontend(messages):
@@ -1194,4 +1210,175 @@ class TestSystemNoticeNormalisation:
 
         out = SessionManager._normalize_for_frontend([dict(m) for m in self.MESSAGES])
         assert [m["is_system_notification"] for m in out] == [True, True, False]
+
+
+
+# ── a system notice must never vanish ────────────────────────────────────────
+
+
+class TestNoticeCannotBeLost:
+    """A permission notice must be DELIVERED, QUEUED, or REFUSED -- never dropped.
+
+    A permission write is enforced on every tool call (``security_gate``
+    re-reads the grants), so the notice is the *advisory* half of the same
+    control: the agent's live picture of what it may do.  A control whose
+    advisory half silently disappears is worse than one with no advisory half
+    at all, because the agent keeps planning against a stale picture while
+    every call is judged by the new one.
+
+    Two ways it disappeared before this test:
+
+    * the bridge held a session but no LIVE one -> ``inject_system_notice``
+      logged at DEBUG and answered a bare ``False``;
+    * no bridge held the session at all -> ``_notify_permissions_changed``
+      returned, with no queue and no record anywhere.
+
+    Both are asserted here as a FATE, not an intent.
+    """
+
+    SID = "sess-notice-lost-001"
+    WS = "ws-notice-lost"
+
+    @pytest.mark.trust_harness
+    def test_bridge_with_no_live_session_queues_the_notice(self):
+        """The bridge cannot append now -- so it must queue for the next turn."""
+        _session, bridge = _live_session(self.SID, self.WS)
+        bridge._session = None
+        bridge._loaded_session = None
+
+        outcome = bridge.inject_system_notice("hello", kind="permissions_changed")
+
+        assert getattr(outcome, "status", outcome) == "queued", (
+            "a notice the bridge could not deliver must be QUEUED for the next "
+            f"turn (and say so), got {outcome!r}"
+        )
+        from tools.workspace import notice_delivery
+
+        assert [n.text for n in notice_delivery.pending_notices(self.SID)] == ["hello"]
+
+    @pytest.mark.trust_harness
+    def test_put_with_no_live_bridge_records_a_fate(
+        self, vault, stub_store, live_bridges
+    ):
+        """No bridge holds the session: the fate must still be observable."""
+        stub_store.register(self.SID, self.WS)
+        assert not live_bridges
+
+        from agent import control_ledger
+
+        seen = []
+        control_ledger.register_sink(seen.append)
+        try:
+            put = client.put(
+                f"/api/session/{self.SID}/permissions", json={"filesystem": "write"}
+            )
+        finally:
+            control_ledger.unregister_sink(seen.append)
+        assert put.status_code == 200, put.text
+
+        fates = [r for r in seen if r.get("kind") == "system_notice"]
+        assert fates, (
+            "the notice vanished: nothing was appended, nothing was queued and "
+            "nothing was recorded, so nobody can observe that the agent was "
+            "never told its permissions changed"
+        )
+        assert fates[0]["outcome"] == "queued"
+
+    @pytest.mark.trust_harness
+    def test_drain_puts_the_queued_notice_in_the_transcript(self):
+        """``queued`` is a stored row, not a promise: the drain proves the row."""
+        from tools.workspace import notice_delivery
+
+        session, bridge = _live_session(self.SID, self.WS)
+        notice_delivery.clear_pending_notices(self.SID)
+        bridge._session = None
+        bridge._loaded_session = None
+        queued = bridge.inject_system_notice("drain me", kind="permissions_changed")
+        assert getattr(queued, "status", queued) == "queued"
+        assert _notices(session) == []
+
+        bridge._session = session
+        drained = bridge.drain_pending_notices()
+
+        assert [o.status for o in drained] == ["delivered"], (
+            "the drain must deliver the queued notice, got "
+            f"{[o.status for o in drained]!r}"
+        )
+        assert [m["content"] for m in _notices(session)] == ["[System Notice: drain me]"]
+        assert notice_delivery.pending_notice_count(self.SID) == 0
+
+    @pytest.mark.trust_harness
+    def test_continue_session_drains_before_submitting_the_query(self):
+        """The trigger that makes ``queued`` mean "the agent is told" -- order."""
+        from tools.workspace import notice_delivery
+
+        session, bridge = _live_session(self.SID, self.WS)
+        notice_delivery.clear_pending_notices(self.SID)
+        bridge._session = None
+        bridge._loaded_session = None
+        bridge.inject_system_notice("read me first", kind="permissions_changed")
+        bridge._session = session
+
+        seen = {}
+
+        class _StubController:
+            is_running = True
+
+            def continue_session(self, query, images=None):
+                # Snapshot what the model would read the instant the turn
+                # starts: the notice must already be in the transcript.
+                seen["query"] = query
+                seen["notices_at_submit"] = [
+                    m["content"] for m in _notices(session)
+                ]
+
+        bridge._controller = _StubController()
+        bridge.continue_session("hi")
+
+        assert seen.get("query") == "hi"
+        assert seen.get("notices_at_submit") == ["[System Notice: read me first]"], (
+            "the queued notice must be drained BEFORE the query is submitted, "
+            f"got {seen.get('notices_at_submit')!r}"
+        )
+        assert [m["content"] for m in _notices(session)] == [
+            "[System Notice: read me first]"
+        ]
+
+    @pytest.mark.trust_harness
+    def test_undeliverable_notice_is_refused_loudly(self, caplog):
+        """Neither deliverable nor queueable -> ``refused`` and an ERROR."""
+        import logging
+
+        from tools.workspace import notice_delivery
+
+        with caplog.at_level(logging.ERROR):
+            outcome = notice_delivery.deliver_system_notice(
+                session_id=None, text="x", kind="permissions_changed"
+            )
+
+        assert outcome.status == "refused", (
+            f"a notice with no session to key a queue on must be REFUSED, got {outcome!r}"
+        )
+        assert notice_delivery.REFUSAL_MARKER in caplog.text
+
+    @pytest.mark.trust_harness
+    def test_a_mock_verdict_is_not_a_delivery(self):
+        """A truthy double must never be mistaken for a real delivery."""
+        from unittest.mock import MagicMock
+
+        from tools.workspace import notice_delivery
+
+        notice_delivery.clear_pending_notices(self.SID)
+        outcome = notice_delivery.deliver_system_notice(
+            session_id=self.SID,
+            workspace_id=self.WS,
+            text="strict",
+            kind="permissions_changed",
+            deliver=MagicMock(),
+        )
+
+        assert outcome.status == "queued", (
+            f"a Mock verdict is not a fate and must not count as delivered: {outcome!r}"
+        )
+        assert notice_delivery.pending_notice_count(self.SID) == 1
 

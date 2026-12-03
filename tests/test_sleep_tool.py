@@ -152,6 +152,7 @@ def _make_stub_worker(tmp_path):
     worker._turn_cancel = threading.Event()
     worker._stop_event = threading.Event()
     worker._park_event = threading.Event()
+    worker._pause_event = threading.Event()
     worker._resume_event = threading.Event()
     worker._input_queue = queue.Queue()
     worker._worker_dir = tmp_path

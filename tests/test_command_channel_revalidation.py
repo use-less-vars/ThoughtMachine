@@ -113,7 +113,7 @@ def test_a_claimed_resume_cannot_clear_a_newer_manual_only_pause(tmp_path, monke
     assert thread._manual_only_pause is True, (
         "a claimed 'resume' cleared a manual-only pause written AFTER the claim"
     )
-    assert thread._park_event.is_set() is True, (
+    assert thread._pause_event.is_set() is True, (
         "a claimed 'resume' un-parked a worker the operator paused AFTER the claim"
     )
 
