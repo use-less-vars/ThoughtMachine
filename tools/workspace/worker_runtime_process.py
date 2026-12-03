@@ -40,6 +40,7 @@ from __future__ import annotations
 import itertools
 import json
 import multiprocessing
+import os
 import queue
 import socket
 import sys
@@ -1301,6 +1302,38 @@ class ProcessWorkerRuntime:
     def alive(self) -> bool:
         """True while the runtime process is running (§4.4 ``hello``/EOF)."""
         return self._process is not None and self._process.is_alive()
+
+    @property
+    def child_pid(self) -> Optional[int]:
+        """The runtime process pid, for stop diagnostics (§5.1)."""
+        return self.pid
+
+    def is_body_alive(self) -> bool:
+        """True while the runtime process itself is still running.
+
+        The verification probe of the stop path (§5.1): it answers from the
+        process object when there is one and otherwise falls back to a
+        signal-0 probe of the pid, so a body that outlived its ``SIGKILL`` is
+        never silently forgotten.
+        """
+        process = self._process
+        if process is not None:
+            try:
+                return bool(process.is_alive())
+            except Exception:  # pragma: no cover - defensive
+                pass
+        pid = self.pid
+        if not pid:
+            return False
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        except OSError:
+            return False
+        return True
 
     @property
     def lost(self) -> bool:

@@ -2776,16 +2776,61 @@ class WebAgentBridge:
         normalized = []
         last_tool_call_name = None       # track for final detection
         pending_final_assistant = False  # mark next assistant as final
+        # Echo suppression: when the assistant echoed the Respond payload as
+        # plain text, the reply renders twice (a stray bubble plus the FINAL
+        # card built from the tool_result).  Such echo rows are dropped here.
+        drop_echo_indices = set()   # indices into ``normalized`` to drop
+        respond_echo_index = {}     # Respond tool_call_id -> echo row index
+
+        def _norm_text(value):
+            """Whitespace-collapsed text used to compare an echo to its card."""
+            if not isinstance(value, str):
+                return ""
+            return " ".join(value.split())
+
+        def _respond_envelope_name(value):
+            """Name of a serialised tool-call envelope, else ``None``.
+
+            Mirrors the frontend ``unwrapToolCallEnvelope`` acceptance: a JSON
+            object with exactly two keys, a string ``name`` and an object
+            ``arguments``.
+            """
+            if not isinstance(value, str):
+                return None
+            text = value.strip()
+            if not text.startswith("{") or not text.endswith("}"):
+                return None
+            try:
+                parsed = json.loads(text)
+            except (json.JSONDecodeError, TypeError, ValueError):
+                return None
+            if not isinstance(parsed, dict):
+                return None
+            if len(parsed) != 2:
+                return None
+            name = parsed.get("name")
+            if not isinstance(name, str) or not isinstance(parsed.get("arguments"), dict):
+                return None
+            return name
 
         for msg_index, msg in enumerate(messages):
             role = msg.get("role", "")
             content = msg.get("content", "")
+            # ``pending_final_assistant`` applies to at most the message that
+            # immediately follows the Respond result -- never to a later one.
+            apply_final = pending_final_assistant
+            pending_final_assistant = False
 
             # ── structured tool_calls array (current format) ──
             if role == "assistant" and msg.get("tool_calls"):
                 assistant_msg = {k: v for k, v in msg.items() if k != "tool_calls"}
-                if assistant_msg.get("content") or msg.get("tool_calls"):
-                    normalized.append(assistant_msg)
+                echo_index = None
+                # (b) a Respond envelope echoed as text: the FINAL card already
+                # renders that payload, so the echo row itself is dropped.
+                if _respond_envelope_name(assistant_msg.get("content")) not in ALL_RESPOND_NAMES:
+                    if assistant_msg.get("content") or msg.get("tool_calls"):
+                        echo_index = len(normalized)
+                        normalized.append(assistant_msg)
                 for tc_index, tc in enumerate(msg["tool_calls"]):
                     # 🟢 FIX 1: extract from nested function object
                     func = tc.get("function", {})
@@ -2800,6 +2845,10 @@ class WebAgentBridge:
                         if isinstance(_real_call_id, str) and _real_call_id
                         else f"legacy:{msg_index}:{tc_index}:{tool_name}"
                     )
+                    # Remember which row echoed this Respond call, so the
+                    # matching tool_result can decide whether it is a duplicate.
+                    if tool_name in ALL_RESPOND_NAMES and echo_index is not None:
+                        respond_echo_index[tool_call_id] = echo_index
                     # arguments is a JSON string; parse if possible, else keep raw
                     try:
                         args_obj = json.loads(args_str)
@@ -2849,6 +2898,17 @@ class WebAgentBridge:
                     if isinstance(_real_result_id, str) and _real_result_id
                     else f"legacy:result:{msg_index}"
                 )
+                # (c) the echo answers this very result: drop the echo row when
+                # it merely repeats the card's text (whitespace-insensitive).
+                # Both sides must be text -- a non-str payload is never a
+                # duplicate of anything and is left alone.
+                _echo_index = respond_echo_index.pop(new_msg["tool_call_id"], None)
+                if _echo_index is not None:
+                    _echo_text = normalized[_echo_index].get("content")
+                    _card_text = new_msg.get("content")
+                    if isinstance(_echo_text, str) and isinstance(_card_text, str):
+                        if _norm_text(_echo_text) == _norm_text(_card_text):
+                            drop_echo_indices.add(_echo_index)
                 # 🟣 FIX 2: if preceding tool call was Final/FinalReport, mark final
                 if last_tool_call_name in ALL_RESPOND_NAMES:
                     new_msg["is_final"] = True
@@ -2865,9 +2925,8 @@ class WebAgentBridge:
                 if isinstance(content, str) and content.strip() == "":
                     continue
                 new_msg = dict(msg)
-                if pending_final_assistant:
+                if apply_final:
                     new_msg["is_final"] = True
-                    pending_final_assistant = False
                 normalized.append(new_msg)
                 continue
 
@@ -2886,6 +2945,8 @@ class WebAgentBridge:
             m.setdefault("is_final", False)
             m.setdefault("response_type", None)
 
+        if drop_echo_indices:
+            return [m for i, m in enumerate(normalized) if i not in drop_echo_indices]
         return normalized
 
     def create_session(self, mode: str = "custom", workspace_id: Optional[str] = None) -> Tuple[str, Dict[str, Any]]:
