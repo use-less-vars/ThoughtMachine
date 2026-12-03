@@ -224,6 +224,7 @@ from web_ui.backend.local_gate import (
     LOCAL_CLIENT_HOSTS as _LOCAL_CLIENT_HOSTS,
     TEST_HARNESS_CLIENT_HOSTS as _TEST_HARNESS_CLIENT_HOSTS,
 )
+from tools.workspace.pause_delivery import pause_status_text
 from web_ui.backend.auth_boundary import AuthBoundaryMiddleware
 from web_ui.backend import auth_boundary, auth_token
 from web_ui.backend.session_routes import router as session_router
@@ -2293,8 +2294,22 @@ async def websocket_endpoint(ws: WebSocket, project: Optional[str] = None):
 
                 elif command == "pause_session":
                     if bridge is not None:
-                        bridge.pause()
-                        await ws.send_json({"type": "status_message", "text": "⏸ Pausing…"})
+                        # The Pause button's answer is the pause's FATE, not an
+                        # assumption: ``bridge.pause()`` returns the canonical
+                        # delivery outcome (tools/workspace/pause_delivery.py)
+                        # and the text follows it.  An idle session keeps the
+                        # pinned "⏸ Pausing…" receipt
+                        # (test_state_transitions.py::
+                        # test_ws_pause_session_status_only) and carries the
+                        # machine-readable outcome on the same frame.
+                        outcome = bridge.pause()
+                        frame = {
+                            "type": "status_message",
+                            "text": pause_status_text(outcome),
+                        }
+                        if outcome is not None:
+                            frame["pause"] = outcome.as_dict()
+                        await ws.send_json(frame)
 
                 elif command == "resume_session":
                     if bridge is not None:

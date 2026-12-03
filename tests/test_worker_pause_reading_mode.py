@@ -308,9 +308,11 @@ class TestBridgePauseReachesAsyncJobWorker:
         assert other_session.pause_calls == 0
         assert not any("Skip pause" in message for _lvl, _cat, message in logged)
         # The main agent still gets the pause request (request_pause ->
-        # enter_reading_mode('pause')); asserted via the park event here since
-        # no agent double is installed.
-        assert bridge._park_event.is_set() is False
+        # enter_reading_mode('pause')); asserted via the bridge's pause level
+        # here since no agent double is installed.  The bridge's ``_park_event``
+        # was renamed ``_paused_event`` in cab863b6, and its polarity inverted
+        # with the name: SET == paused (it used to be set == allowed to run).
+        assert bridge._paused_event.is_set() is True
 
 
 class TestBridgeResumeReleasesReadingMode:
@@ -324,7 +326,9 @@ class TestBridgeResumeReleasesReadingMode:
 
         assert agent.leave_calls == ["pause"]
         assert agent._pause_requested is False
-        assert bridge._park_event.is_set() is True
+        # Renamed from ``_park_event`` in cab863b6: this level is now SET ==
+        # paused, so a resume CLEARS it.
+        assert bridge._paused_event.is_set() is False
 
     def test_resume_tolerates_an_agent_double_without_the_verb(self, tmp_path, monkeypatch):
         """Older doubles/embeddings without leave_reading_mode must not break resume."""
@@ -341,7 +345,7 @@ class TestBridgeResumeReleasesReadingMode:
         bridge.resume()
 
         assert bare._pause_requested is False
-        assert bridge._park_event.is_set() is True
+        assert bridge._paused_event.is_set() is False
 
     def test_resume_resumes_every_session_worker_and_keeps_foreign_ones_untouched(
         self, tmp_path, monkeypatch

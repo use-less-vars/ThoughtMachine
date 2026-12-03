@@ -49,6 +49,7 @@ from tools.workspace.command_channel import (
 )
 from tools.workspace.worker_registry import WorkerRegistry as _WorkerRegistry
 from tools.workspace.worker_runtime import StaleWorkerFence, runtime_handle_for
+from tools.workspace.pause_delivery import signal_pause
 _worker_registry = _WorkerRegistry.get_instance()._worker_registry
 _registry_lock = _WorkerRegistry.get_instance()._registry_lock
 
@@ -1982,49 +1983,26 @@ async def pause_worker(
     # poller compares sequences, supersede a newer in-process control command.
     # So the command file is written below only when NO in-memory instance
     # matched (cross-process delivery).
-    paused_threads: List[Dict[str, Any]] = []
-    refused_threads: List[Dict[str, Any]] = []
-    matched: List[Any] = []
-    with _registry_lock:
-        for key, thread in list(_worker_registry.items()):
-            wname = key[1]
-            if wname != name:
-                continue
-            tid = key[2] if len(key) > 2 else 1
-            if instance_id is not None and tid != instance_id:
-                continue
-            matched.append((wname, tid, thread))
-
-    # Signal OUTSIDE the registry lock: ``pause()`` touches the worker's status
-    # file, so holding the registry lock across it can self-block against a
-    # status writer in this same process.  Iteration order (and so the order of
-    # the reported outcomes) is preserved by the snapshot.
+    # ── ONE canonical pause path ───────────────────────────────────────────
+    # ``signal_pause`` (tools/workspace/pause_delivery.py) is the same function
+    # the session-wide Pause button uses: it takes the registry snapshot, then
+    # signals OUTSIDE the registry lock (``pause()`` touches the worker's
+    # status file, so holding the lock can self-block against a status writer
+    # in this process), then classifies each worker by ITS OWN verdict --
+    # ``pause()`` returns False when the body is no longer live (a stop or kill
+    # is already latched), which is a REFUSAL, not an acknowledgement.
     #
-    # ``pause()`` returns False when the worker is no longer live (a stop or
-    # kill is already latched): nothing can receive the command, so it is
-    # refused rather than answered "acknowledged".  Operator (REST) pause:
-    # operator-OWNED -- a later query must not silently release it (only the
-    # resume route does), hence ``manual_only=True``.
-    for wname, tid, thread in matched:
-        try:
-            accepted = thread.pause(manual_only=True)
-        except Exception as exc:
-            accepted = False
-            logger.warning(
-                "Pause: worker '%s' instance %s raised on pause: %s",
-                wname, tid, exc,
-            )
-        if accepted is False:
-            refused_threads.append({
-                "worker_name": wname,
-                "instance_id": tid,
-                "reason": "worker is no longer live",
-            })
-        else:
-            paused_threads.append({
-                "worker_name": wname,
-                "instance_id": tid,
-            })
+    # Operator (REST) pause is operator-OWNED -- a later query must not
+    # silently release it -- hence ``manual_only=True``.  The receipts are the
+    # response's own shape: ``{"worker_name", "instance_id"[, "reason"]}``.
+    # The route passes this module's own registry globals (the seam's default
+    # is the thread module's): a rebound global must be what the pause sees.
+    accepted, refused = signal_pause(
+        None, name=name, instance_id=instance_id, manual_only=True,
+        registry=_worker_registry, lock=_registry_lock,
+    )
+    paused_threads: List[Dict[str, Any]] = [r.as_dict() for r in accepted]
+    refused_threads: List[Dict[str, Any]] = [r.as_dict() for r in refused]
 
     if paused_threads or refused_threads:
         resp: Dict[str, Any]

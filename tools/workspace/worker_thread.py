@@ -9928,11 +9928,21 @@ class Worker(ToolBase):
             # a deliberate pause as a cooperative stop. The dispatch is
             # ABANDONED instead: the job is already closed as 'timeout' above,
             # containers keep running, and the worker stays parked and alive.
+            # Both tests below are deliberately STRICT.  A bare duck-typed /
+            # MagicMock stand-in answers every attribute, and the loose forms
+            # misfire on it: ``getattr(mock, "_park_event")`` is a truthy mock
+            # (so a mock thread looked parked) and ``mock_status in
+            # ("paused", "pausing")`` is TRUE, because the tuple comparison
+            # falls through to ``MagicMock.__eq__``, whose result is truthy.
+            # So: only a REAL Event-like object may answer ``is_set() is True``,
+            # and only a real STRING status may name a pause.
             _park = getattr(thread, "_park_event", None)
-            _parked = _park is not None and bool(
-                getattr(_park, "is_set", lambda: False)()
-            )
-            if _parked or getattr(thread, "status", None) in ("paused", "pausing"):
+            _park_is_set = getattr(_park, "is_set", None)
+            _parked = callable(_park_is_set) and _park_is_set() is True
+            _status = getattr(thread, "status", None)
+            if _parked or (
+                isinstance(_status, str) and _status in ("paused", "pausing")
+            ):
                 logger.warning(
                     "Worker '%s' did not reply within the query timeout because it "
                     "is paused (status=%s); abandoning the dispatch instead of "
