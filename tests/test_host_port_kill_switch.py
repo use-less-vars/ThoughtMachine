@@ -154,6 +154,21 @@ ALLOWED_OFFENDERS: tuple[tuple[str, str], ...] = (
         "approved design.",
     ),
     (
+        "scripts/kb_audit.py",
+        "hand/CI knowledge-base audit (`python scripts/kb_audit.py`): `import "
+        "subprocess` at line 56, then `subprocess.run` of `git -C <repo> "
+        "rev-parse --is-inside-work-tree` (timeout=30) at line 194 and of `git -C "
+        "<repo> -c safe.directory=* log --since=<date> --name-only "
+        "--pretty=format: -- <path>` (timeout=120) at line 209.  Nothing in "
+        "agent/, tools/ or web_ui/ imports it and it is absent from "
+        "[project.scripts].  NOT migrated because no read-only git grain fits: "
+        "AUTHORIZED_VALUES['git'] holds only the write tiers (the port is "
+        "argv-blind, so a `read` grain is refused by design) and a hand/CI script "
+        "has no registered session, so it would have to supply its own "
+        "effective_permissions to be let in.  Tracked debt, not approved design; "
+        "the exit condition is a read-only git grain in the port.",
+    ),
+    (
         "scripts/mutation_gate.py",
         "spawns a fresh interpreter to import the mutated module (in-process "
         "pytest would read a cached module and prove nothing); a developer/CI "
@@ -293,8 +308,9 @@ ALLOWED_OFFENDERS: tuple[tuple[str, str], ...] = (
 #: BOTH directions: one site more is red, and one site fewer is red too -- the
 #: pin may only ever be tightened deliberately, never drift.  Measured by running
 #: this module's own scanner -- with :data:`SPAWN_SUBPROCESS_ATTRS` in force --
-#: over the real tree on 2026-12-02: 48 sites in 22 files, 46 of them
-#: across these 21 pins plus 2 in the sanctioned
+#: over the real tree: 51 sites in 23 files (48 in 22 before
+#: ``scripts/kb_audit.py`` was exempted), 49 of them across these 22
+#: pins plus 2 in the sanctioned
 #: ``thoughtmachine/host_port.py``.  The pre-whitelist census was 77 sites in
 #: the then-21 files; the 31 that went away were exception classes, the
 #: completed-result record and the stdio constants, none of which can spawn.
@@ -306,6 +322,7 @@ PINNED_SITE_COUNTS: dict[str, int] = {
     "scripts/ci_doctor_poller.py": 4,
     "scripts/doctor_checks.py": 2,
     "scripts/gen_handoff.py": 2,
+    "scripts/kb_audit.py": 3,
     "scripts/mutation_gate.py": 3,
     "scripts/tm_witness.py": 1,
     "scripts/verify_fix.py": 4,

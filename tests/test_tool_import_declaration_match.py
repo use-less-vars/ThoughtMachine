@@ -193,6 +193,15 @@ ALLOWED_EXCEPTIONS = (
     # whose only callers are `git rev-parse` / `git log` reads (lines 302-323).
     # Run by hand and from tests; nothing in agent/, tools/ or web_ui/ imports it.
     "scripts/gen_handoff.py",
+    # Knowledge-base audit: `import subprocess` at line 56, `subprocess.run` of
+    # `git -C <repo> rev-parse --is-inside-work-tree` (line 194) and of `git -C
+    # <repo> -c safe.directory=* log --since=... --name-only --pretty=format:
+    # -- <path>` (line 209).  Run by hand/CI (`python scripts/kb_audit.py`);
+    # nothing in agent/, tools/ or web_ui/ imports it and it is absent from
+    # [project.scripts].  Not migrated because no read-only git grain exists in
+    # host_port (AUTHORIZED_VALUES['git'] is write-tier only, the port is
+    # argv-blind) and a hand/CI script has no registered session.
+    "scripts/kb_audit.py",
     # Mutation gate: `subprocess.run([sys.executable, "-m", "pytest", ...])`
     # (lines 500 and 539) in a disposable copy: spawns a fresh interpreter to
     # import the mutated module (in-process pytest would read a cached module
@@ -252,6 +261,7 @@ PINNED_IMPORTERS = (
     "scripts/ci_doctor_poller.py",
     "scripts/doctor_checks.py",
     "scripts/gen_handoff.py",
+    "scripts/kb_audit.py",
     "scripts/mutation_gate.py",
     "scripts/verify_fix.py",
     "security/sandboxed_execution.py",
