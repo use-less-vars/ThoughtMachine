@@ -12,7 +12,7 @@ Why the honest answer is WakesEarly -- the whole chain, read off the code:
   is :191).
 * That pause event is bound ONCE per turn, on the thread that executes the tool
   (agent/core/tool_executor.py:407 -> :1135), to the worker's OWN
-  ``_park_event`` (tools/workspace/worker_thread.py:4779-4792).
+  ``_pause_event`` (tools/workspace/worker_thread.py:4779-4792).
 * ``WorkerThread.pause()`` sets exactly that event, unconditionally and before
   any I/O (tools/workspace/worker_thread.py:3480); the child's control plane
   reaches the method by name (``_CONTROL_VERBS['pause']``,
@@ -87,10 +87,12 @@ def test_pause_wakes_an_in_flight_sleep_long_before_its_budget(tmp_path):
     box: "dict[str, dict]" = {}
 
     def _body() -> None:
-        # The production binding site, verbatim (worker_thread.py:4779-4792):
-        # this worker's turn token plus this worker's park latch.
+        # The production binding site, verbatim (worker_thread.py:4864-4876):
+        # this worker's turn token plus USER PAUSE. The tool thread binds
+        # _pause_event, NOT the park flag: a pause must never park, so do
+        # not rebind this to _park_event.
         bind_turn_cancel(worker._turn_cancel)
-        bind_pause_event(worker._park_event)
+        bind_pause_event(worker._pause_event)
         try:
             box["envelope"] = json.loads(Sleep(seconds=SLEEP_BUDGET).execute())
         finally:
@@ -154,7 +156,7 @@ def build_sleeping_worker(*, report_path=None):
     ``(query_id, query, reply_q)`` input triple and the control verbs -- and
     binds the tool exactly where ``WorkerThread._run_tool_loop`` does
     (worker_thread.py:4779-4792): its own ``_turn_cancel`` token and its own
-    ``_park_event`` as the pause signal.
+    ``_pause_event`` as the pause signal.
     """
 
     class _SleepingFake(threading.Thread):
@@ -165,7 +167,7 @@ def build_sleeping_worker(*, report_path=None):
             self._turn_cancel = threading.Event()
             #: The child's own pause latch -- what ``pause()`` sets and what a
             #: bound tool watches (tools/workspace/worker_thread.py:4792).
-            self._park_event = threading.Event()
+            self._pause_event = threading.Event()
             self.status = "ready"
             self.current_task = None
             self.error = None
@@ -182,7 +184,7 @@ def build_sleeping_worker(*, report_path=None):
                 self.status = "running"
                 self._report(event="tool_call_started")
                 bind_turn_cancel(self._turn_cancel)
-                bind_pause_event(self._park_event)
+                bind_pause_event(self._pause_event)
                 started = time.monotonic()
                 try:
                     envelope = json.loads(
@@ -197,7 +199,7 @@ def build_sleeping_worker(*, report_path=None):
                 )
                 # A paused body must not answer the query the supervisor has
                 # already abandoned: it stays parked, as the real body does.
-                self._park_event.wait(30.0)
+                self._pause_event.wait(30.0)
                 return
 
         def _report(self, **fields) -> None:
@@ -209,8 +211,8 @@ def build_sleeping_worker(*, report_path=None):
 
         # -- control surface (the verbs ``_CONTROL_VERBS`` names) --------------
         def pause(self, *, manual_only: bool = False) -> None:
-            was_paused = self._park_event.is_set()
-            self._park_event.set()
+            was_paused = self._pause_event.is_set()
+            self._pause_event.set()
             self.status = "paused"
             self._report(
                 event="pause_applied",
@@ -219,7 +221,7 @@ def build_sleeping_worker(*, report_path=None):
             )
 
         def resume(self) -> bool:
-            self._park_event.clear()
+            self._pause_event.clear()
             self.status = "ready"
             self._report(event="resumed")
             return True

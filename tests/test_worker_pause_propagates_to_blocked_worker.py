@@ -75,7 +75,7 @@ def build_pausable_worker(*, report_path=None, release_path=None):
             self._frame_sink = None
             #: The child's own pause latch -- what ``WorkerThread.pause`` sets and
             #: what a bound tool thread watches (``tools.cancellation``).
-            self._park_event = threading.Event()
+            self._pause_event = threading.Event()
             self.status = "ready"
             self.current_task = None
             self.error = None
@@ -95,7 +95,7 @@ def build_pausable_worker(*, report_path=None, release_path=None):
                 # reasons, and it reports which, so the assertion never depends on
                 # a wall-clock sleep: the pause really reached this body, or the
                 # test's release file appeared (only ever created in teardown).
-                while not self._park_event.wait(0.01):
+                while not self._pause_event.wait(0.01):
                     if release_path and os.path.exists(release_path):
                         self._report(event="tool_call_exited", cause="release")
                         return
@@ -112,8 +112,8 @@ def build_pausable_worker(*, report_path=None, release_path=None):
 
         # -- control surface (the verbs ``_CONTROL_VERBS`` names) --------------
         def pause(self, *, manual_only: bool = False) -> None:
-            was_paused = self._park_event.is_set()
-            self._park_event.set()
+            was_paused = self._pause_event.is_set()
+            self._pause_event.set()
             self.status = "paused"
             self._report(
                 event="pause_applied",
@@ -122,7 +122,7 @@ def build_pausable_worker(*, report_path=None, release_path=None):
             )
 
         def resume(self) -> bool:
-            self._park_event.clear()
+            self._pause_event.clear()
             self.status = "ready"
             self._report(event="resumed")
             return True
@@ -310,13 +310,19 @@ def test_worker_thread_pause_hands_the_pause_to_the_live_child(tmp_path):
         f"tool never reads; the child was never told: {handle.requests!r}"
     )
     # The supervisor's own latch still lands (nothing about it is replaced).
-    assert worker._park_event.is_set()
+    assert worker._pause_event.is_set()
+    # INVARIANT: a pause raises USER PAUSE and must never PARK. _park_event is
+    # owned by detach()/stop(); conflating the two is what the split fixed.
+    assert not worker._park_event.is_set(), (
+        "a pause must never park the worker: _park_event is detach/stop-only"
+    )
 
     assert worker.resume() is True
     assert handle.requests == ["pause", "resume"], (
         "resume() must lift the child's pause too, or a worker paused while "
         f"blocked could never run again: {handle.requests!r}"
     )
+    assert not worker._pause_event.is_set()
     assert not worker._park_event.is_set()
 
 
