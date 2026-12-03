@@ -177,6 +177,18 @@ except ImportError:
 from agent.config.session_config import SessionConfig
 from agent.config.audit import log_config_audit, restart_required_for
 
+# ONE canonical notice path (see tools/workspace/notice_delivery.py): the
+# bridge owns the delivery SINK (``append_system_notice``) and nothing else, so
+# a notice the bridge cannot append is queued by the same function the REST
+# routes use instead of being dropped on the floor.
+from tools.workspace.notice_delivery import (
+    DELIVERED as _NOTICE_DELIVERED,
+    NoticeOutcome,
+    NoticeUndeliverable,
+    deliver_system_notice,
+    drain_notices,
+)
+
 from web_ui.backend.event_forwarder import EventForwarder, _active_tab_bridges
 from web_ui.backend.config_manager import ConfigManager, resolve_provider_fields
 from web_ui.backend.message_display import (
@@ -2133,6 +2145,13 @@ class WebAgentBridge:
         pushed to the controller via request_config_update() so the agent
         picks it up on the next process_query() boundary.
         """
+        # ── Drain queued system notices FIRST ─────────────────────────────────
+        # A notice that could not be appended when it was produced waits in
+        # tools.workspace.notice_delivery.  It must be in the transcript BEFORE
+        # the query below is submitted, or the agent's next turn plans against
+        # permissions it no longer has.
+        self.drain_pending_notices()
+
         # ── Apply config update if provided ──────────────────────────────
         # apply_config resolves the provider, persists the session, pushes the
         # new config to the live controller, and logs the outcome itself
@@ -3654,33 +3673,38 @@ class WebAgentBridge:
         })
         log('INFO', 'server.bridge', "Session cleared for fresh start")
 
-    def inject_system_notice(self, text: str, *, kind: str) -> bool:
-        """Append a system notice to the live conversation and broadcast it.
+    def append_system_notice(self, text: str, kind: str) -> str:
+        """DELIVERY SINK: append a system notice to the live conversation.
 
-        Used by callers that live outside the agent loop (the permission
-        routes) to surface a first-class notice in the conversation without
-        waiting for the next agent turn.
+        This is the only half of notice delivery the bridge owns -- it answers
+        "can I append this right now?" and nothing else.  ``inject_system_notice``
+        and :func:`tools.workspace.notice_delivery.deliver_system_notice` decide
+        the notice's fate; the bridge just stores the row.
 
         The row is built with ``make_system_notice`` -- role ``user``, flagged
         ``is_system_notification`` and carrying ``metadata['kind'] == kind`` --
         so every existing system-notice consumer treats it like a notice the
         agent loop produced.  It is appended through the normal
         ``Session.add_message`` path (which bumps ``conversation_version``) and
-        then pushed out as the usual ``conversation_changed`` snapshot.
+        then pushed out as the usual ``conversation_changed`` snapshot.  The
+        append/broadcast share the existing ``_session_state_lock`` so they
+        cannot interleave with a turn-loop save or an addendum write.
 
-        Best-effort by contract: returns ``False`` when this tab holds no live
-        session to append to, and the append/broadcast share the existing
-        ``_session_state_lock`` so it cannot interleave with a turn-loop save
-        or an addendum write.  Never raises for missing state.
+        Returns:
+            :data:`tools.workspace.notice_delivery.DELIVERED` -- the row exists.
+
+        Raises:
+            NoticeUndeliverable: this bridge holds no live session.  That is the
+                sink's *answer*, not an error: the caller queues the notice.
         """
         with self._session_state_lock:
             session = self._session
             if session is None:
                 session = self._loaded_session
             if session is None:
-                log('DEBUG', 'server.bridge',
-                    f'inject_system_notice: no live session (kind={kind!r})')
-                return False
+                raise NoticeUndeliverable(
+                    f'bridge holds no live session (session_id={self._session_id!r})'
+                )
 
             notice = make_system_notice(text, kind=kind)
             session.add_message(
@@ -3694,8 +3718,46 @@ class WebAgentBridge:
                 "messages": self._normalize_for_frontend(session.user_history),
             })
 
-        log('INFO', 'server.bridge', f'injected system notice kind={kind!r}')
-        return True
+        log('INFO', 'server.bridge', f'appended system notice kind={kind!r}')
+        return _NOTICE_DELIVERED
+
+    def inject_system_notice(self, text: str, *, kind: str) -> NoticeOutcome:
+        """Deliver one system notice, or QUEUE it, or REFUSE it -- never drop it.
+
+        Used by callers that live outside the agent loop (the permission
+        routes).  The fate is decided by
+        :func:`tools.workspace.notice_delivery.deliver_system_notice` -- the one
+        owner of that decision -- with :meth:`append_system_notice` as the sink,
+        so a bridge that holds no live session yields ``QUEUED`` (drained on the
+        session's next turn) instead of the bare ``False`` this used to return.
+
+        Returns:
+            A :class:`NoticeOutcome` -- never a bare boolean.
+        """
+        return deliver_system_notice(
+            session_id=self._session_id,
+            workspace_id=self._workspace_id,
+            text=text,
+            kind=kind,
+            deliver=self.append_system_notice,
+            actor='operator',
+        )
+
+    def drain_pending_notices(self):
+        """Deliver every notice queued for this session -- the next turn's step.
+
+        Called when the bridge binds to a session and at the top of
+        :meth:`continue_session`, so a notice queued while no bridge could
+        append it is in the transcript BEFORE the next turn's query is read.
+        """
+        if not isinstance(self._session_id, str) or not self._session_id.strip():
+            return []
+        return drain_notices(
+            self._session_id,
+            workspace_id=self._workspace_id,
+            deliver=self.append_system_notice,
+            actor='operator',
+        )
 
     def _on_controller_event(self, event: Dict[str, Any]) -> None:
         """

@@ -27,6 +27,15 @@ from agent.core import image_files
 from session.store import FileSystemSessionStore
 from session.session_registry import SessionRegistry
 from agent.logging import log
+
+# ONE canonical notice path (see tools/workspace/notice_delivery.py): this module
+# never decides a notice's fate itself -- it hands the notice to the owner, which
+# delivers it, QUEUES it for the session's next turn, or REFUSES it loudly.
+from tools.workspace.notice_delivery import (
+    NoticeOutcome,
+    REFUSAL_MARKER,
+    deliver_system_notice,
+)
 from thoughtmachine.permission_store import (
     PermissionStoreError,
     read_session_permissions,
@@ -506,39 +515,99 @@ def _permissions_changed_text(effective: Dict[str, Any]) -> str:
     )
 
 
-def _notify_permissions_changed(session_id: str, effective: Dict[str, Any]) -> None:
-    """Best-effort: append a permissions notice to live sessions of *session_id*.
+def _notify_permissions_changed(
+    session_id: str,
+    effective: Dict[str, Any],
+    *,
+    workspace_id: Optional[str] = None,
+) -> NoticeOutcome:
+    """Give the permissions notice a FATE -- delivered, queued, or refused.
 
-    A permission write must never fail because the notice could not be
-    delivered, so every failure (including a broken bridge) is logged as a
-    WARNING and swallowed.  Only bridges currently holding *session_id* get a
-    notice: with no live session the caller's write still returns normally and
-    the new permissions apply from the next turn.
+    Enforcement without advice is half a control action: the permission write is
+    enforced by the tool gate on every call, but the notice is what tells the
+    running agent that its capabilities changed.  This function therefore has
+    **no silent exits**.  Every path returns a
+    :class:`~tools.workspace.notice_delivery.NoticeOutcome`:
+
+    * a live bridge holding *session_id* appends the row -> ``delivered``;
+    * no live bridge, a bridge with no loaded session, a bridge that raises, or
+      a bridge that answers something that is not an outcome -> the notice is
+      handed to
+      :func:`~tools.workspace.notice_delivery.deliver_system_notice` with no
+      sink, which QUEUES it and the session's next turn drains it;
+    * nothing usable to key a queue on -> ``refused``, logged at ERROR with
+      :data:`~tools.workspace.notice_delivery.REFUSAL_MARKER`.
+
+    A permission write must never FAIL because of the notice, so this never
+    raises -- but "did not fail" is not "gave up quietly".
 
     ``_live_bridges`` is imported lazily on purpose -- ``addendum_routes``
     imports this module at import time, so a module-level import here would be
-    a cycle.
+    a cycle.  An enumeration failure is not allowed to skip the notice either:
+    the queue catches it.
     """
+    try:
+        text = _permissions_changed_text(effective)
+    except Exception as exc:  # noqa: BLE001 - must not fail the write
+        log(
+            "ERROR",
+            "session_routes",
+            f"{REFUSAL_MARKER}: permissions_changed notice for {session_id} "
+            f"could not be rendered ({exc}) -- the notice cannot be delivered "
+            f"or queued",
+        )
+        text = None
+
     try:
         from web_ui.backend.addendum_routes import _live_bridges
 
         live = _live_bridges(session_id)
-        if not live:
-            return
-        text = _permissions_changed_text(effective)
-        seen: set = set()
-        for bridge, held in live:
-            session = held[0]
-            if id(session) in seen:
-                continue
-            seen.add(id(session))
-            bridge.inject_system_notice(text, kind=_PERMISSIONS_CHANGED_KIND)
-    except Exception as exc:  # noqa: BLE001 - best-effort by contract
+    except Exception as exc:  # noqa: BLE001 - the queue catches the notice
         log(
-            "WARNING",
+            "ERROR",
             "session_routes",
-            f"permissions_changed notice failed for {session_id}: {exc}",
+            f"{REFUSAL_MARKER}: could not enumerate live bridges for "
+            f"{session_id} ({exc}) -- queueing the notice for the next turn",
         )
+        live = []
+
+    if live and text is not None:
+        # ``_live_bridges`` is sorted agent-first: ``live[0]`` is the bridge the
+        # model actually reads, so notifying any other copy would miss the agent.
+        target = live[0][0]
+        outcome: Any = None
+        try:
+            outcome = target.inject_system_notice(
+                text, kind=_PERMISSIONS_CHANGED_KIND
+            )
+        except Exception as exc:  # noqa: BLE001 - the queue catches the notice
+            log(
+                "ERROR",
+                "session_routes",
+                f"{REFUSAL_MARKER}: bridge for {session_id} raised {exc!r} on "
+                f"the permissions notice -- queueing it for the next turn",
+            )
+            outcome = None
+        # Trust the bridge only if it answered with a real outcome; a bare
+        # bool/None/mock is not a fate, so fall through and queue instead.
+        if isinstance(outcome, NoticeOutcome):
+            return outcome
+        log(
+            "ERROR",
+            "session_routes",
+            f"{REFUSAL_MARKER}: bridge for {session_id} answered "
+            f"{outcome!r}, which is not a NoticeOutcome -- queueing the "
+            f"notice for the next turn",
+        )
+
+    return deliver_system_notice(
+        session_id=session_id,
+        workspace_id=workspace_id,
+        text=text,
+        kind=_PERMISSIONS_CHANGED_KIND,
+        deliver=None,
+        actor="operator",
+    )
 
 
 @router.put("/{session_id}/permissions")
@@ -596,7 +665,7 @@ async def put_session_permissions(
         write_session_permissions(vault, ws_id, session_id, normalized)
         effective = _compute_effective_session_permissions(ws_id, session_id)
         resolved_at = datetime.now(timezone.utc).isoformat()
-        _notify_permissions_changed(session_id, effective)
+        _notify_permissions_changed(session_id, effective, workspace_id=ws_id)
         # Published to every connected tab regardless of live agent bridges: the
         # pill is a tab-level widget, and a stale pill is how a revoked grant
         # kept looking available. One timestamp for both the frame and the

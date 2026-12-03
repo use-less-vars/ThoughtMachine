@@ -2454,7 +2454,9 @@ def _notify_workspace_permissions_changed(ws_id: str) -> None:
                     "effective permissions for %s/%s unavailable: %s", ws_id, sid, exc
                 )
                 continue
-            session_routes._notify_permissions_changed(sid, effective)
+            session_routes._notify_permissions_changed(
+                sid, effective, workspace_id=ws_id
+            )
     except Exception as exc:  # noqa: BLE001 - best-effort by contract
         logger.warning(
             "permissions_changed notice for workspace %s failed: %s", ws_id, exc
