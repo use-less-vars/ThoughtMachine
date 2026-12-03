@@ -549,3 +549,8 @@ web_ui/frontend/.dist-build-stamp
 # tier, ships with the repo -- `docs/*` above is a catch-all, so the negation is
 # required or the file is never versioned and vanishes on the next clone.
 !docs/DESIGN_STATE_MACHINE.md
+
+# Respond render audit (branch docs/respond-render-audit): public tier, ships with
+# the repo -- `docs/*` above is a catch-all, so the negation is required or the
+# audit is never versioned, never committed, and vanishes on the next clone.
+!docs/respond-render-audit.md

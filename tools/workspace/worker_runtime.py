@@ -212,6 +212,34 @@ def _stop_timeout_ms(env_name: str, default: int) -> int:
     return max(value, 0)
 
 
+def _forget_body_record(pid: Any, *, workspace_dir: Any = None) -> None:
+    """Drop the durable body record for a body whose DEATH IS VERIFIED (L3).
+
+    Called from :meth:`WorkerRuntimeHandle._reap_body` and nowhere else: a
+    record is the only thing that makes a body findable after its reference is
+    gone, so deleting one for a body that may still be running would recreate
+    the exact leak the records exist to prevent. Never raises -- a stale record
+    costs one identity check at the next boot, a failed stop costs a process.
+
+    *workspace_dir* is the workspace whose record directory holds the record --
+    the SAME one the spawn site wrote it to; removing it from anywhere else
+    would leave the record behind (L3-b).
+    """
+    if pid is None:
+        return
+    try:
+        from tools.workspace.worker_bodies import remove_body_record
+
+        remove_body_record(pid, workspace_dir=workspace_dir)
+    except Exception:  # noqa: BLE001 - bookkeeping may never fail a stop
+        _LOGGER.warning(
+            "WORKER-BODY-RECORD-UNDELETED pid=%r: the record outlived a verified "
+            "death and will be re-checked at the next boot",
+            pid,
+            exc_info=True,
+        )
+
+
 def _body_is_alive(runtime: Any) -> bool:
     """Whether the OS body behind *runtime* is still running. Never raises.
 
@@ -1795,6 +1823,12 @@ class WorkerRuntimeHandle:
                 getattr(self._worker, "_generation", None),
             )
             return False
+        # Verified dead: the durable record goes with it, so the next boot's
+        # reaper does not chase a pid that is already gone (L3).
+        _forget_body_record(
+            getattr(runtime, "child_pid", None),
+            workspace_dir=getattr(self._worker, "workspace_dir", None),
+        )
         self._process_runtime = None
         return True
 
