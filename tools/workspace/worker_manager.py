@@ -65,7 +65,10 @@ from tools.workspace.worker_query import (
     WorkerBusyError,  # noqa: F401  (re-exported: callers catch one name)
     deliver_query_and_block,
 )
-from tools.workspace.worker_registry import WorkerRegistry
+from tools.workspace.worker_registry import (
+    WorkerRegistry,
+    worker_body_is_alive as _body_is_alive,
+)
 from tools.workspace.worker_timeout import wait_for_worker_exit
 
 logger = logging.getLogger(__name__)
@@ -602,12 +605,17 @@ class WorkerManager:
 
         Dead threads are skipped untouched; registry entries are left in
         place (use ``cleanup_dead`` to sweep them).
+
+        A worker counts as live while EITHER body is: the supervisor thread or
+        the runtime process behind it (§5.1). Under process mode the thread is
+        deliberately never started, so ``is_alive()`` alone would skip exactly
+        the children this sweep exists to reap.
         """
         results: List[Dict[str, Any]] = []
         for key, thread in list(self._registry.get_all_workers().items()):
             if session_id is not None and key[0] != (session_id or ""):
                 continue
-            if not self._is_alive(thread):
+            if not self._is_alive(thread) and not _body_is_alive(thread):
                 continue
             exited = self._stop_thread(thread, key[1])
             results.append(

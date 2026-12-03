@@ -162,6 +162,13 @@ def test_control_plane_gate_first_dispatch_builds_process_runtime_once(
             #: a real Popen child would carry -- nothing signals or looks it
             #: up, because no child exists in this test.
             self.pid = 4242
+            #: A real ``ProcessWorkerRuntime`` asserts its child's death in
+            #: ``close()`` -- ``alive`` is False afterwards.  The recorder
+            #: models that, because the handle's stop path VERIFIES the
+            #: death (``_reap_body``) before it drops the reference: a fake
+            #: that can never die would be retained, correctly, and the
+            #: ``cleared`` assertion below would fail for the wrong reason.
+            self.closed = False
             builds.append(self)
 
         def start(self):
@@ -169,14 +176,14 @@ def test_control_plane_gate_first_dispatch_builds_process_runtime_once(
 
         @property
         def alive(self):
-            return True
+            return not self.closed
 
         def dispatch_query(self, query, timeout=120.0):
             self.queries.append((query, timeout))
             return f"reply:{query}"
 
         def close(self, *, grace_ms=5000):
-            pass
+            self.closed = True
 
     monkeypatch.setattr(
         worker_runtime_process, "ProcessWorkerRuntime", _RecorderRuntime

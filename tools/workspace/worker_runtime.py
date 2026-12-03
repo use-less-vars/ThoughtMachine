@@ -89,6 +89,26 @@ RUNTIME_MODES = (MODE_THREAD, MODE_PROCESS)
 #: in-process body.
 DEFAULT_RUNTIME_MODE = MODE_PROCESS
 
+#: How long a process-mode stop waits for the child to honour the ``shutdown``
+#: frame before ``ProcessWorkerRuntime.close`` ``SIGKILL``-s it. Two seconds,
+#: because the child returns from its loop on ``Shutdown`` ALONE
+#: (``worker_runtime_main``: a ``control`` stop only parks a worker), so a stop
+#: really does terminate a body and deserves a real grace. Configurable in
+#: milliseconds; an unreadable value falls back to the default rather than to
+#: zero, since "I did not understand the config" must never mean "no grace".
+WORKER_STOP_GRACE_MS_ENV = "TM_WORKER_STOP_GRACE_MS"
+WORKER_STOP_GRACE_MS_DEFAULT = 2000
+
+#: How long the handle then spends VERIFYING the death it just demanded. A
+#: separate budget from the grace above: the grace ASKS the body to go, this
+#: one CHECKS that it went, and a check that runs out of time is a refusal.
+WORKER_STOP_VERIFY_MS_ENV = "TM_WORKER_STOP_VERIFY_MS"
+WORKER_STOP_VERIFY_MS_DEFAULT = 2000
+
+#: Poll interval for the verification loop: short enough that a body which does
+#: die returns the caller promptly, long enough that waiting is not a spin.
+WORKER_STOP_POLL_S = 0.05
+
 #: The worker statuses a cancel is REFUSED for (§5.4) -- and the single source
 #: of truth for cancel acceptability across BOTH modes.
 #:
@@ -171,6 +191,89 @@ def _register_live_child(worker: Any, worker_name: str, runtime: Any) -> None:
     except Exception:
         _stop_quietly(runtime)
         raise
+
+def _stop_timeout_ms(env_name: str, default: int) -> int:
+    """Milliseconds for *env_name*, or *default* when it is unset/unusable.
+
+    Falls back to the DEFAULT and never to zero: a stop path that reads its own
+    grace as "no wait at all" because an operator typo'd an environment
+    variable would SIGKILL bodies it was about to see leave politely.
+    """
+    raw = os.environ.get(env_name)
+    if raw is None:
+        return default
+    try:
+        value = int(str(raw).strip())
+    except (TypeError, ValueError):
+        _LOGGER.warning(
+            "%s=%r is not an integer; using %d ms", env_name, raw, default
+        )
+        return default
+    return max(value, 0)
+
+
+def _body_is_alive(runtime: Any) -> bool:
+    """Whether the OS body behind *runtime* is still running. Never raises.
+
+    An UNANSWERABLE probe answers ``True``: every caller here uses this to
+    decide whether it may report a stop as successful, and "I cannot see the
+    body" is not evidence of death. ``False`` therefore means positively gone.
+    """
+    if runtime is None:
+        return False
+    probe = getattr(runtime, "is_body_alive", None)
+    if callable(probe):
+        try:
+            answer = probe()
+        except Exception:  # noqa: BLE001 - an unanswerable probe is no evidence
+            return True
+    else:
+        try:
+            answer = getattr(runtime, "alive", False)
+        except Exception:  # noqa: BLE001
+            return True
+    # ONLY a literal ``True`` is evidence of life: a Mock or any other
+    # duck-typed stand-in answers with a truthy OBJECT, and reading that as "a
+    # live child" would retain a handle for a body that does not exist and burn
+    # the whole verification window on it. An unanswerable probe still answers
+    # ``True`` above, so ambiguity is never read as death.
+    return answer is True
+
+
+def live_body_runtimes(worker: Any) -> list:
+    """Every child body *worker* still owns, as runtime objects. Never raises.
+
+    The body is resolved from the worker's own handle (``_runtime_handle``,
+    installed by :func:`attach_thread_frame_sink`) rather than from the worker's
+    ``is_alive()``: under ``MODE_PROCESS`` the supervisor ``WorkerThread`` is
+    deliberately never started, so its ``is_alive()`` is ``False`` for a worker
+    whose child is perfectly healthy. Asking the thread is asking about the
+    wrong body -- the inverted predicate that let shutdown skip exactly the
+    workers it was there to reap.
+    """
+    found: list = []
+    try:
+        runtime = getattr(getattr(worker, "_runtime_handle", None),
+                          "_process_runtime", None)
+    except Exception:  # noqa: BLE001 - a probe may never break a sweep
+        runtime = None
+    if runtime is not None:
+        found.append(runtime)
+    return found
+
+
+def worker_body_is_alive(worker: Any) -> bool:
+    """True when any body *worker* owns is still alive; False when none is.
+
+    A worker with no handle at all -- thread mode, a duck-typed double, a
+    process-mode worker whose child was never spawned -- owns no body, and this
+    answers ``False``: nothing was started, so nothing is running.
+    """
+    for runtime in live_body_runtimes(worker):
+        if _body_is_alive(runtime):
+            return True
+    return False
+
 
 #: The "resolved runtime mode" notice (ITEM: promoting it to WARNING is only
 #: useful if it appears ONCE). The mode is resolved on every spawn by design
@@ -714,6 +817,17 @@ class StaleWorkerFence(RuntimeError):
         super().__init__(message)
         self.expected_epoch = expected_epoch
         self.observed_epoch = observed_epoch
+
+
+class WorkerBodyNotStopped(RuntimeError):
+    """A stop could not VERIFY that the worker's OS body died.
+
+    Raised by verbs that cannot report a verdict of their own -- ``detach``
+    returns nothing by contract -- so a body nobody could confirm dead would
+    otherwise be a silent success. The runtime reference is retained and the
+    incident is logged at ERROR (``WORKER-STOP-UNVERIFIED``) before this is
+    raised: a stop that cannot verify death must never report a stop.
+    """
 
 
 def _new_request_id() -> str:
@@ -1611,26 +1725,106 @@ class WorkerRuntimeHandle:
     # Control plane (§10)
     # ------------------------------------------------------------------
 
+    def _reap_body(
+        self,
+        runtime: Any,
+        *,
+        grace_ms: Optional[int] = None,
+        verify_ms: Optional[int] = None,
+    ) -> bool:
+        """Make sure the child body is GONE, and keep the reference until it is.
+
+        The one place these verbs decide death. ``ProcessWorkerRuntime.close``
+        already asserts the process is gone, so nothing here duplicates that
+        check -- this REPEATS it from the outside, afterwards, because a stop
+        that cannot prove the child died must not report success.
+
+        The order, and why each step exists:
+
+        1. ``close(grace_ms=...)`` -- the ``shutdown`` frame the child actually
+           returns on, a bounded grace, then ``SIGKILL``. That frame is the
+           point: ``worker_runtime_main`` leaves its loop on ``Shutdown``
+           alone, so a ``control`` stop (which only PARKS a worker) would make
+           a grace poll burn the full grace every single time.
+        2. Poll the body every :data:`WORKER_STOP_POLL_S` for at most
+           *verify_ms*, by pid: ``os.kill(pid, 0)``/``Process.is_alive()``,
+           with ``ESRCH`` counting as gone.
+        3. ONLY on verified death, drop ``_process_runtime``. On anything else
+           the reference is RETAINED and ``WORKER-STOP-UNVERIFIED`` is logged
+           at ERROR with the worker name, pid and generation, so the caller can
+           refuse (``stop``/``kill`` answer ``False``, ``detach`` raises
+           :class:`WorkerBodyNotStopped`).
+        """
+        if runtime is None:
+            return True
+        grace = (
+            _stop_timeout_ms(WORKER_STOP_GRACE_MS_ENV, WORKER_STOP_GRACE_MS_DEFAULT)
+            if grace_ms is None
+            else max(int(grace_ms), 0)
+        )
+        verify = (
+            _stop_timeout_ms(WORKER_STOP_VERIFY_MS_ENV, WORKER_STOP_VERIFY_MS_DEFAULT)
+            if verify_ms is None
+            else max(int(verify_ms), 0)
+        )
+        if _body_is_alive(runtime):
+            try:
+                runtime.close(grace_ms=grace)
+            except Exception as exc:  # noqa: BLE001 - recorded, then re-checked
+                # ``close`` asserts the process is gone, and a failed assert is
+                # exactly the evidence this method exists to act on: log it and
+                # VERIFY below rather than let it escape a shutdown path.
+                _LOGGER.error(
+                    "worker %r pid=%r generation=%r: close() raised %s: %s",
+                    self._worker_name,
+                    getattr(runtime, "child_pid", None),
+                    getattr(self._worker, "_generation", None),
+                    type(exc).__name__,
+                    exc,
+                )
+        deadline = time.monotonic() + (verify / 1000.0)
+        while _body_is_alive(runtime) and time.monotonic() < deadline:
+            time.sleep(WORKER_STOP_POLL_S)
+        if _body_is_alive(runtime):
+            _LOGGER.error(
+                "WORKER-STOP-UNVERIFIED worker=%r pid=%r generation=%r: the body "
+                "outlived the shutdown frame, the grace and SIGKILL; the runtime "
+                "reference is RETAINED and this stop is NOT reported as success",
+                self._worker_name,
+                getattr(runtime, "child_pid", None),
+                getattr(self._worker, "_generation", None),
+            )
+            return False
+        self._process_runtime = None
+        return True
+
     def stop(self) -> bool:
-        """Park the worker without terminating it (§4.3, §5.1).
+        """Stop the worker; in process mode that ENDS the body (§4.3, §5.1).
 
         Thread mode: ``WorkerThread.stop`` is an alias for ``detach`` and
         answers ``None``, so the verdict here is ``True`` -- an in-process call
         either returned or raised, and a thread that cannot be parked raises
-        rather than declining quietly.
+        rather than declining quietly. Pausing is a different verb and still
+        never kills anything.
 
-        Process mode: a ``control`` frame, and the verdict is the ack's ``ok``.
-        A refusal is an answer and not an exception -- it says the runtime is
-        alive and declined.
+        Process mode: the body is terminated, not parked: the ``shutdown``
+        frame, a bounded grace (:data:`WORKER_STOP_GRACE_MS_DEFAULT`, overridable
+        with ``TM_WORKER_STOP_GRACE_MS``), ``SIGKILL`` if it outlives the grace,
+        and then a bounded verification that the pid is really gone. ``False``
+        therefore means THE BODY MAY STILL BE ALIVE -- never "the runtime
+        declined politely" -- and the reference has been kept so the caller can
+        still reach it.
 
         Both modes fence: :meth:`_assert_current` runs before the mode branch, so
-        a stale handle raises :class:`StaleWorkerFence` instead of parking a
-        successor, and process mode re-evaluates the same fence on every call
-        because the verb goes through :meth:`_ensure_process_runtime`.
+        a stale handle raises :class:`StaleWorkerFence` instead of stopping a
+        successor.
         """
         self._assert_current()
         if self._mode == MODE_PROCESS:
-            return self._ensure_process_runtime().stop()
+            # Deliberately NOT ``_ensure_process_runtime``: that builder SPAWNS
+            # a child, and a stop must never be the reason a body exists. No
+            # runtime means no body, which is already the state being asked for.
+            return self._reap_body(self._process_runtime)
         self._worker.stop()
         return True
 
@@ -1671,22 +1865,49 @@ class WorkerRuntimeHandle:
 
         Process mode kills the worker first and the runtime process second:
         ``ProcessWorkerRuntime.kill`` sends the frame while the ack channel is
-        still up and then closes, so the handle drops its reference to a runtime
-        that has already shut itself down -- the same reference :meth:`close`
-        would have dropped.
+        still up and then closes, so the body is asked to die and then made to.
+
+        The reference is dropped ONLY after the death has been verified
+        (:meth:`_reap_body`), never in a ``finally`` that would forget a body
+        which outlived its ``SIGKILL``: ``False`` means the stop could not be
+        verified and the handle still holds the runtime.
 
         Both modes fence: :meth:`_assert_current` runs before the mode branch, so
         a stale handle raises :class:`StaleWorkerFence` instead of killing a
-        successor, and process mode re-evaluates the same fence on every call
-        because the verb goes through :meth:`_ensure_process_runtime`.
+        successor.
         """
         self._assert_current()
         if self._mode == MODE_PROCESS:
-            runtime = self._ensure_process_runtime()
+            runtime = self._process_runtime
+            if runtime is None:
+                return True  # no body ever spawned: nothing to kill or verify
+            acknowledged = False
             try:
-                return runtime.kill()
-            finally:
-                self._process_runtime = None
+                acknowledged = bool(runtime.kill())
+            except Exception as exc:  # noqa: BLE001 - the verdict is the reaping
+                _LOGGER.error(
+                    "kill frame failed for worker %r pid=%r: %s: %s",
+                    self._worker_name,
+                    getattr(runtime, "child_pid", None),
+                    type(exc).__name__,
+                    exc,
+                )
+            verified = self._reap_body(runtime)
+            if not verified:
+                return False  # the body is really still alive: not a stop
+            if not acknowledged:
+                # ``ProcessWorkerRuntime.kill`` answers ``False`` whenever no ack
+                # arrived -- including when the runtime died WHILE handling the
+                # frame, which is the outcome this call exists to produce. The
+                # ack is detail; the verified death is the verdict, so an absent
+                # ack may never flip a dead body back to "not stopped".
+                _LOGGER.warning(
+                    "worker %r pid=%r: kill went unacknowledged, but the body is "
+                    "verified dead; the stop stands",
+                    self._worker_name,
+                    getattr(runtime, "child_pid", None),
+                )
+            return True
         self._worker.kill()
         return True
 
@@ -1696,12 +1917,19 @@ class WorkerRuntimeHandle:
         Thread mode calls ``WorkerThread.detach`` directly, which is where the
         in-process cancellation token is set and the park flags are raised.
         Process mode has no ``detach`` frame of its own: ``stop`` *is* the
-        detach on both sides (``WorkerThread.stop`` is an alias for it), so the
-        frame is sent and its verdict dropped to keep this method's return value
-        mode-independent.
+        detach on both sides (``WorkerThread.stop`` is an alias for it). That
+        verb now TERMINATES the body, and this method returns nothing, so a stop
+        whose death could not be verified has no verdict of its own to carry it:
+        it raises :class:`WorkerBodyNotStopped` instead of returning as if the
+        worker had been parked. A silent drop here is exactly how a body
+        outlives the registry record that used to point at it.
         """
         if self._mode == MODE_PROCESS:
-            self.stop()
+            if not self.stop():
+                raise WorkerBodyNotStopped(
+                    f"worker {self._worker_name!r}: the stop could not verify "
+                    "that the body died; refusing to report a detach"
+                )
             return
         self._worker.detach()
 
@@ -1771,11 +1999,15 @@ class WorkerRuntimeHandle:
         A no-op in thread mode, and for a process-mode handle that never
         dispatched: the handle never owns the ``WorkerThread`` (§3.3), so
         there is nothing of its own to stop.
+
+        The reference is dropped by :meth:`_reap_body` and only after the body
+        is verified dead -- not before ``runtime.close`` is even called, which
+        is how a body that survived its ``SIGKILL`` became unreachable while the
+        registry reported the worker stopped. A failed verification is already
+        logged at ERROR (``WORKER-STOP-UNVERIFIED``) and keeps the reference, so
+        this stays silent on failure without ever claiming success.
         """
-        runtime = self._process_runtime
-        self._process_runtime = None
-        if runtime is not None:
-            runtime.close(grace_ms=grace_ms)
+        self._reap_body(self._process_runtime, grace_ms=grace_ms)
 
     def __enter__(self) -> "WorkerRuntimeHandle":
         return self

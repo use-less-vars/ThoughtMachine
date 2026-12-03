@@ -138,6 +138,40 @@ def _coerce_epoch(epoch: Any) -> int | None:
     return epoch if isinstance(epoch, int) and not isinstance(epoch, bool) else None
 
 
+def worker_body_is_alive(thread: Any) -> bool:
+    """True when *thread* still owns a LIVE runtime body (§5.1).
+
+    ``thread.is_alive()`` speaks only for the Python thread. A worker in process
+    mode has a second, heavier body — the runtime process — and under
+    ``MODE_PROCESS`` the supervisor ``WorkerThread`` is deliberately never
+    started, so its ``is_alive()`` is ``False`` for a perfectly healthy child.
+    Every stop path must consult both, or the sweep skips exactly the bodies it
+    exists to reap.
+
+    The probe itself lives in :mod:`tools.workspace.worker_runtime` and is
+    imported lazily to keep that module out of the worker-child import graph.
+    This never raises: a thread with no runtime handle owns no body (``False``).
+    A thread that HAS a handle but cannot be probed answers ``True``, i.e. FAIL
+    CLOSED -- "I cannot see the body" is not evidence of death, and reading it as
+    "no body" is what lets a sweep skip the very child it exists to reap and
+    lets :meth:`WorkerRegistry.unregister_worker` forget a live process.
+    """
+    try:
+        if getattr(thread, "_runtime_handle", None) is None:
+            return False
+        from tools.workspace.worker_runtime import (
+            worker_body_is_alive as _probe,
+        )
+        return bool(_probe(thread))
+    except Exception:  # noqa: BLE001 - a probe may never break a sweep
+        logger.error(
+            "WORKER-BODY-PROBE-FAILED for %r: treating the body as ALIVE",
+            thread,
+            exc_info=True,
+        )
+        return True
+
+
 class WorkerRegistry:
     """Thread-safe singleton registry for worker threads and per-worker EventBuses.
 
@@ -284,9 +318,25 @@ class WorkerRegistry:
         ``epoch=None`` is the legacy unversioned path (returns the popped
         value / *default*, epoch map untouched).  A non-int *epoch* is treated
         as absent.
+
+        Refused (``False`` for an int *epoch*, *default* otherwise) while the
+        entry's runtime body is still alive: a live body must be stopped, not
+        forgotten (§5.1).
         """
         epoch = _coerce_epoch(epoch)
         key = (session_id or "", worker_name, instance_id)
+        with self._registry_lock:
+            existing = self._worker_registry.get(key)
+        # §5.1: forgetting a worker whose runtime body is still running is not a
+        # cleanup, it is a leak -- the body keeps burning CPU with nothing left
+        # that can name, stop or wait for it. Refuse and let the caller stop it.
+        if worker_body_is_alive(existing):
+            logger.error(
+                "Refusing to unregister worker '%s': its runtime body is still "
+                "alive (§5.1)",
+                worker_name,
+            )
+            return False if epoch is not None else default
         if epoch is None:
             with self._registry_lock:
                 existed = key in self._worker_registry
@@ -456,7 +506,18 @@ class WorkerRegistry:
         for key in keys:
             with self._registry_lock:
                 thread = self._worker_registry.get(key)
-            if thread is None or not thread.is_alive():
+            if thread is None:
+                continue
+            # PHASE 2.1a: the thread is only ONE of the two bodies. Under
+            # MODE_PROCESS the supervisor thread is never started, so
+            # ``is_alive()`` is False for a worker whose child is healthy — and a
+            # ``continue`` here skipped precisely the bodies this sweep exists to
+            # reap. Ask the thread, then ask the runtime body.
+            try:
+                thread_alive = bool(thread.is_alive())
+            except Exception:  # noqa: BLE001 - a bound double may not answer
+                thread_alive = False
+            if not thread_alive and not worker_body_is_alive(thread):
                 continue
             worker_label = self._key_label(key)
             logger.info("Shutting down worker '%s' (status=%s)", worker_label, thread.status)
@@ -466,7 +527,13 @@ class WorkerRegistry:
                 # would never exit the bounded join below. kill() with a stop()
                 # fallback for lightweight thread doubles that predate the split.
                 _killer = getattr(thread, "kill", None) or thread.stop
-                _killer()
+                verdict = _killer()
+                if verdict is False:
+                    logger.error(
+                        "WORKER-STOP-UNVERIFIED worker '%s': the body is still "
+                        "alive after kill (§5.1)",
+                        worker_label,
+                    )
                 thread.join(timeout=timeout)
             except Exception:
                 logger.exception("Error joining worker '%s' during shutdown", worker_label)
