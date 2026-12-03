@@ -131,7 +131,7 @@ def test_d1_paused_query_timeout_abandons_and_never_stops(tmp_path, monkeypatch)
     # here.  The two settled shapes never get this far: a manual-only pause
     # refuses the query up front ("Worker is manually paused") and a settled
     # plain pause is auto-resumed by the query itself.
-    thread._park_event.set()
+    thread._pause_event.set()
     assert thread.status == "ready"
 
     tool = Worker(
@@ -156,12 +156,12 @@ def test_d1_paused_query_timeout_abandons_and_never_stops(tmp_path, monkeypatch)
 
 
 def test_d3_timeout_guard_reads_the_resolved_thread(tmp_path, monkeypatch):
-    """The guard must never read ``self._park_event`` off the Worker TOOL."""
+    """The guard must never read ``self._pause_event`` off the Worker TOOL."""
     # The trap, recorded: ``Worker`` is the tool.  It has no park event, so the
     # original ``self._park_event`` draft raised AttributeError inside
     # ``except TimeoutError`` -- exactly where a verdict was needed.
-    assert not hasattr(Worker, "_park_event"), (
-        "Worker is the TOOL (ToolBase); _park_event lives on WorkerThread only, "
+    assert not hasattr(Worker, "_pause_event"), (
+        "Worker is the TOOL (ToolBase); _pause_event lives on WorkerThread only, "
         "so the query-timeout guard must read it from the resolved thread"
     )
 
@@ -170,17 +170,17 @@ def test_d3_timeout_guard_reads_the_resolved_thread(tmp_path, monkeypatch):
     tool = Worker(
         action="query", worker_name=_WORKER, worker_query="hi", session_id=_SESSION
     )
-    assert not hasattr(tool, "_park_event")
+    assert not hasattr(tool, "_pause_event")
     with pytest.raises(AttributeError):
-        tool._park_event
+        tool._pause_event
 
     # The only object that DOES carry the signal is the resolved thread, so the
     # verdict must come from there. Status stays "ready" (the pause landed at
     # the event, the run loop has not reached a boundary): the abandonment can
     # only be explained by the thread's park signal, never by the tool.
     thread = _spawn_worker(tmp_path, monkeypatch, _WORKER)
-    assert isinstance(thread._park_event, type(threading.Event()))
-    thread._park_event.set()
+    assert isinstance(thread._pause_event, type(threading.Event()))
+    thread._pause_event.set()
     thread.send_query = _raise_timeout
 
     envelope = tool._action_query([])

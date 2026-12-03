@@ -95,9 +95,9 @@ class TestWorkerPauseTouchesAgent:
         assert agent.state.get_allowed_tools() == ["Respond"]
         assert agent.state.is_tool_allowed("ContainerExecTool") is False
         assert agent._pause_requested is True
-        # The park signal is still raised: pausing the agent must not stop the
-        # worker thread from parking.
-        assert thread._park_event.is_set() is True
+        # The pause LEVEL is what PAUSE owns, and it is raised: pausing the agent
+        # never borrows the PARK signal to do it.
+        assert thread._pause_event.is_set() is True
 
     def test_pause_does_not_set_the_status_it_is_the_loop_that_does(self, tmp_path):
         """KNOWN CAVEAT: ``pause()`` leaves ``status`` alone."""
@@ -125,7 +125,7 @@ class TestWorkerPauseTouchesAgent:
         assert agent.state.restrictions_active is False
         assert agent.state.is_tool_allowed("ContainerExecTool") is True
         assert agent._pause_requested is False
-        assert thread._park_event.is_set() is False
+        assert thread._pause_event.is_set() is False
         assert thread.status == "ready"
 
     def test_resume_does_not_release_a_token_restriction(self, tmp_path):
@@ -143,7 +143,7 @@ class TestWorkerPauseTouchesAgent:
         assert agent.state.is_tool_allowed("SummarizeTool") is True
         # The worker itself still resumes -- only the foreign restriction stays.
         assert thread.status == "ready"
-        assert thread._park_event.is_set() is False
+        assert thread._pause_event.is_set() is False
 
     def test_refused_resume_leaves_reading_mode_in_force(self, tmp_path):
         """Resume of a killed worker returns False before touching any state."""
@@ -163,10 +163,10 @@ class TestWorkerPauseTouchesAgent:
         assert thread._agent is None
 
         thread.pause()
-        assert thread._park_event.is_set() is True
+        assert thread._pause_event.is_set() is True
 
         assert thread.resume() is True
-        assert thread._park_event.is_set() is False
+        assert thread._pause_event.is_set() is False
         assert thread.status == "ready"
 
 
@@ -185,7 +185,7 @@ class TestPollCommandReachesAgent:
 
         assert agent.state.restriction_reason == "pause"
         assert agent.state.is_tool_allowed("ContainerExecTool") is False
-        assert thread._park_event.is_set() is True
+        assert thread._pause_event.is_set() is True
         # The command file is consumed (not re-polled forever).
         assert (thread._worker_dir / "command.json").exists() is False
 
@@ -202,7 +202,7 @@ class TestPollCommandReachesAgent:
 
         assert agent.state.restriction_reason is None
         assert agent.state.is_tool_allowed("ContainerExecTool") is True
-        assert thread._park_event.is_set() is False
+        assert thread._pause_event.is_set() is False
         assert thread.status == "ready"
 
     def test_resume_command_keeps_a_token_restriction(self, tmp_path):
@@ -222,11 +222,11 @@ class TestPollCommandReachesAgent:
         _write_command(thread, "pause")
 
         thread._poll_command()
-        assert thread._park_event.is_set() is True
+        assert thread._pause_event.is_set() is True
 
         _write_command(thread, "resume")
         thread._poll_command()
-        assert thread._park_event.is_set() is False
+        assert thread._pause_event.is_set() is False
 
 
 # ══════════════════════════════════════════════════════════════════════════════
