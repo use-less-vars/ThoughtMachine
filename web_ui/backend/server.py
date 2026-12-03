@@ -843,6 +843,84 @@ def _worker_dirs_at_boot():
         return []
 
 
+def _reap_orphan_worker_bodies():
+    """Startup sweep: reap worker BODIES a previous process left behind (L3).
+
+    A worker body is an OS process. Until this sweep existed, the only object
+    that knew its pid was the runtime handle -- so a body whose stop failed and
+    whose registry row was popped became unnameable, and nothing at boot ever
+    looked for it (only *containers* were swept).
+
+    Each workspace's records live inside its own directory, so no journal schema
+    changed AND one workspace cannot even see another's records. This function
+    supplies the two inputs the decision needs; both rules are enforced by
+    ``worker_bodies``:
+
+    * OWNERSHIP is the SERVER INCARNATION, not the machine boot. A record is
+      left alone only when its ``server_pid``/``server_starttime`` identify the
+      process running NOW. ``boot_id`` is evidence only: a restart does not
+      change it, so testing it would protect every body the previous server
+      leaked and the sweep could only ever act after a reboot -- which already
+      killed everything.
+    * SCOPE is the WORKSPACE. Each workspace is swept with its own id, and a
+      record whose ``workspace_id`` is missing or different is refused, never
+      signalled: a foreign workspace's live body is alive, carries the spawn
+      marker and matches its own starttime, so identity alone cannot exclude it.
+
+    A stale pid is still only signalled after its cmdline and ``starttime``
+    positively identify it as a spawn, and anything doubtful is refused out
+    loud with the record kept -- killing an unidentifiable pid would be a worse
+    bug than the leak.
+
+    Best-effort and blocking (filesystem + a bounded wait per orphan), so it
+    runs in a worker thread once per process start. NEVER raises: a process
+    that refused to boot because it could not reap an orphan would be a worse
+    bug than the orphan.
+
+    Returns the SUMMED summary dict over every workspace.
+    """
+    empty = {'seen': 0, 'ours': 0, 'reaped': 0, 'refused': 0,
+             'disappeared': 0, 'failed': 0, 'details': []}
+    try:
+        from tools.workspace.worker_bodies import (
+            reap_orphan_bodies,
+            workspace_body_record_dirs,
+        )
+    except Exception as exc:
+        log('WARNING', 'server',
+            f'Startup worker-body sweep unavailable: {exc}')
+        return empty
+    try:
+        workspaces = workspace_body_record_dirs()
+    except Exception as exc:
+        log('WARNING', 'server',
+            f'Startup worker-body sweep: could not list workspaces: {exc}')
+        return empty
+    totals = dict(empty)
+    totals['details'] = []
+    for workspace_id, directory in workspaces:
+        try:
+            result = reap_orphan_bodies(
+                directory=directory, workspace_id=workspace_id)
+        except Exception as exc:
+            # One workspace's failure must not cost the others their sweep.
+            log('WARNING', 'server',
+                f'Startup worker-body sweep failed for workspace '
+                f'{workspace_id}: {exc}')
+            continue
+        for key in ('seen', 'ours', 'reaped', 'refused', 'disappeared', 'failed'):
+            totals[key] += int(result.get(key) or 0)
+        totals['details'].extend(
+            f'{workspace_id}: {detail}'
+            for detail in (result.get('details') or []))
+    log('INFO', 'server',
+        f"Startup worker-body sweep: {len(workspaces)} workspace(s) "
+        f"seen={totals['seen']} reaped={totals['reaped']} "
+        f"refused={totals['refused']} ours={totals['ours']} "
+        f"disappeared={totals['disappeared']} failed={totals['failed']}")
+    return totals
+
+
 def _sweep_stale_worker_containers(docker_client=None, workers_dirs=None):
     """Startup sweep: reap worker containers a PREVIOUS process left behind.
 
@@ -1539,6 +1617,20 @@ async def lifespan(app: FastAPI):
     # treated as orphans and removed too. Resource containers are excluded.
     # Best-effort: a failing sweep must never break startup.
     _sweep_exited_workspace_containers()
+
+    # -- Startup ORPHAN WORKER-BODY sweep (L3) ------------------------------
+    # Reap worker OS processes a previous SERVER INCARNATION left behind,
+    # one workspace at a time: ownership is server_pid + server_starttime
+    # (NOT the machine boot id, which a restart does not change), and scope
+    # is the record's own workspace_id. A body is killed only after its
+    # cmdline and /proc starttime positively identify it as a spawn; every
+    # doubtful record is refused with a WARNING and left in place. Blocking
+    # (bounded wait per orphan), so it runs in a worker thread: a failing
+    # sweep must never break startup.
+    try:
+        await asyncio.to_thread(_reap_orphan_worker_bodies)
+    except Exception as exc:
+        log('WARNING', 'server', f'Startup worker-body sweep skipped: {exc}')
 
     # ── Startup stale WORKER container sweep (C44) ────────────────────────
     # Reap worker containers a previous process left behind when it died with
