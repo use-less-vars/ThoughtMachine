@@ -308,7 +308,7 @@ ALLOWED_OFFENDERS: tuple[tuple[str, str], ...] = (
 #: BOTH directions: one site more is red, and one site fewer is red too -- the
 #: pin may only ever be tightened deliberately, never drift.  Measured by running
 #: this module's own scanner -- with :data:`SPAWN_SUBPROCESS_ATTRS` in force --
-#: over the real tree: 51 sites in 23 files (48 in 22 before
+#: over the real tree on 2026-12-03: 51 sites in 23 files (48 in 22 before
 #: ``scripts/kb_audit.py`` was exempted), 49 of them across these 22
 #: pins plus 2 in the sanctioned
 #: ``thoughtmachine/host_port.py``.  The pre-whitelist census was 77 sites in
