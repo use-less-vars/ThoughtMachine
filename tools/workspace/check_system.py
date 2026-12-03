@@ -884,7 +884,28 @@ class CheckSystem(ToolBase):
         try:
             from tools.workspace import worker_bodies as _bodies
         except Exception as exc:  # noqa: BLE001 - a diagnostic query never raises
-            return {"bodies": [], "count": 0, "error": f"body records unavailable: {exc}"}
+            reason = f"body records unavailable: {exc}"
+            return {
+                "bodies": [],
+                "count": 0,
+                # ``None``, never ``False``: nothing was measured here, so the
+                # capability itself is unknowable -- but the KEY is always
+                # present, so a consumer may read it on every answer.
+                "identity_supported": None,
+                "identity_unsupported_reason": reason,
+                "error": reason,
+            }
+
+        # Capability, not a platform name: where the process table cannot report
+        # even our own starttime, "no body is unaccounted for" is not measurable.
+        # Probed BEFORE every early return, so no answer is missing the field.
+        try:
+            identity_supported = _bodies.procfs_available()
+        except Exception:  # noqa: BLE001 - an unprobeable table is an absent one
+            identity_supported = False
+        identity_unsupported_reason = (
+            None if identity_supported else _bodies.PROCFS_REQUIRED_REASON
+        )
 
         workspace_dir = None
         if ws_id and CAPABILITIES_AVAILABLE and _workspace_dir:
@@ -903,6 +924,8 @@ class CheckSystem(ToolBase):
                     "only readable for the caller's own workspace, and a record "
                     "that cannot be attributed to it is never listed"
                 ),
+                "identity_supported": identity_supported,
+                "identity_unsupported_reason": identity_unsupported_reason,
             }
 
         record_dir = _bodies.body_record_dir(workspace_dir=workspace_dir)
@@ -913,6 +936,8 @@ class CheckSystem(ToolBase):
                 "bodies": [],
                 "count": 0,
                 "record_dir": str(record_dir),
+                "identity_supported": identity_supported,
+                "identity_unsupported_reason": identity_unsupported_reason,
                 "error": f"failed to read body records: {type(exc).__name__}: {exc}",
             }
 
@@ -961,16 +986,23 @@ class CheckSystem(ToolBase):
             # record lingers with a dead pid, and a live pid whose cmdline /
             # starttime no longer match is somebody else's process now. Neither is
             # a leak, and neither may be named as one.
-            bodies_without_instance = [
-                {
-                    "pid": body["pid"],
-                    "worker": body["worker"],
-                    "instance": body["instance"],
-                    "started_at": body["started_at"],
-                }
-                for body in bodies
-                if body["alive"] and body["identity_ok"] and body["worker"] not in known
-            ]
+            #
+            # Where identity cannot be measured at all, neither can this field:
+            # ``None`` (unknowable), never ``[]`` (a clean bill of health nobody
+            # earned) -- the same three-outcome rule as ``registry_available``.
+            if identity_supported:
+                bodies_without_instance = [
+                    {
+                        "pid": body["pid"],
+                        "worker": body["worker"],
+                        "instance": body["instance"],
+                        "started_at": body["started_at"],
+                    }
+                    for body in bodies
+                    if body["alive"]
+                    and body["identity_ok"]
+                    and body["worker"] not in known
+                ]
 
         return {
             "workspace_id": ws_id,
@@ -984,6 +1016,8 @@ class CheckSystem(ToolBase):
             "definitions_without_instance": definitions_without_instance,
             "bodies_without_instance": bodies_without_instance,
             "registry_available": live_names is not None,
+            "identity_supported": identity_supported,
+            "identity_unsupported_reason": identity_unsupported_reason,
             "instance_match": (
                 "a body is matched to an instance by worker NAME against every "
                 "LIVE row of the process-wide registry: registry keys carry "

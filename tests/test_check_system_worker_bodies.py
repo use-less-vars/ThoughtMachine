@@ -246,10 +246,18 @@ def _crafted(pid, worker, *, alive=True, identity_ok=True):
 
 
 def _patch_records(monkeypatch, entries):
+    """Inject crafted records AND the capability those legs assume.
+
+    A leg that injects records is stating what the machine can see, so it must
+    state the identity capability too: ``_query_worker_bodies`` asks the module
+    whether starttimes are readable, and leaving that real would make the leg's
+    verdict depend on the host platform.
+    """
     bodies = importlib.import_module("tools.workspace.worker_bodies")
     monkeypatch.setattr(
         bodies, "list_body_records", lambda *, directory=None, workspace_id=None: entries
     )
+    monkeypatch.setattr(bodies, "procfs_available", lambda *args, **kwargs: True)
     return bodies
 
 
@@ -347,6 +355,31 @@ def test_an_unusable_liveness_predicate_reports_unknown_not_empty(
     assert result["bodies_without_instance"] is None
     assert result["definitions_without_instance"] is None
     # The body itself is still reported: only the derived verdict is withheld.
+    assert result["count"] == 1
+
+
+def test_an_unmeasurable_identity_reports_unknown_not_empty(
+    record_dir, workspace, registry, monkeypatch
+):
+    """Where starttimes cannot be read, "no body is unaccounted for" is unmeasurable.
+
+    The no-procfs shape, injected at the seam: the records are still REPORTED,
+    the registry is still consultable, and only the identity half is unknown -- so
+    ``bodies_without_instance`` is ``None``, never ``[]``.
+    """
+    bodies = _patch_records(monkeypatch, [_crafted(11, "alpha")])
+    monkeypatch.setattr(bodies, "procfs_available", lambda *args, **kwargs: False)
+
+    result = _tool()._query_worker_bodies(WS)
+
+    assert result["identity_supported"] is False
+    assert result["identity_unsupported_reason"]
+    assert result["bodies_without_instance"] is None, (
+        "``[]`` would claim every live body is accounted for, which was not seen"
+    )
+    assert result["registry_available"] is True, (
+        "the registry WAS consultable: only the identity half is unknowable"
+    )
     assert result["count"] == 1
 
 
