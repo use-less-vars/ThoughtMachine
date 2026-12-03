@@ -28,7 +28,10 @@ from session.store import FileSystemSessionStore
 from session.session_registry import SessionRegistry
 
 from web_ui.backend.config_manager import ConfigManager
-from web_ui.backend.message_display import tool_call_display_content
+from web_ui.backend.message_display import (
+    decode_tool_arguments,
+    tool_call_display_content,
+)
 
 
 # ── Final / Respond tool names used in message normalisation ────────────────
@@ -729,10 +732,17 @@ class SessionManager:
                     # matching tool_result can decide whether it is a duplicate.
                     if tool_name in ALL_RESPOND_NAMES and echo_index is not None:
                         respond_echo_index[tool_call_id] = echo_index
-                    try:
-                        args_obj = json.loads(args_str)
-                    except (json.JSONDecodeError, TypeError):
-                        args_obj = args_str
+                    # arguments arrives as a provider-supplied string that is not
+                    # always strict JSON; message_display owns the decoding so this
+                    # branch and its bridge twin cannot drift.
+                    args_obj, args_decoded = decode_tool_arguments(args_str)
+                    if not args_decoded:
+                        log(
+                            "WARNING",
+                            "session_manager",
+                            f"Undecodable tool arguments for {tool_name} "
+                            f"({tool_call_id}): {args_obj['arguments_error']}",
+                        )
                     normalized.append({
                         "role": "tool_call",
                         "content": tool_call_display_content(tool_name, args_obj),
@@ -749,10 +759,16 @@ class SessionManager:
                 if match:
                     tool_name = match.group(1)
                     args_str = match.group(2)
-                    try:
-                        args_obj = json.loads(args_str.replace("'", '"'))
-                    except Exception:
-                        args_obj = {}
+                    # Same decoder as the structured branch, so the two shapes
+                    # of a tool call can never disagree about the arguments.
+                    args_obj, args_decoded = decode_tool_arguments(args_str)
+                    if not args_decoded:
+                        log(
+                            "WARNING",
+                            "session_manager",
+                            f"Undecodable legacy tool arguments for {tool_name}: "
+                            f"{args_obj['arguments_error']}",
+                        )
                     normalized.append({
                         "role": "tool_call",
                         "content": tool_call_display_content(tool_name, args_obj),

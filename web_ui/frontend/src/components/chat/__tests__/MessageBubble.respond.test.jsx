@@ -4,15 +4,24 @@
  *
  * A `Respond` tool call IS the assistant's answer: its arguments carry a
  * markdown `content` document plus an optional report attachment. It used to be
- * rendered by ToolCallContent as pretty-printed JSON, and when the backend's
- * own `json.loads` of the provider's `arguments` failed it kept that string
- * verbatim (session_manager.py:686) and re-encoded it with json.dumps — so the
- * operator saw escaped markdown source (`\"content\":`, `\n`, `\u2014`) instead
- * of their message.
+ * rendered by ToolCallContent as pretty-printed JSON, and when the provider's
+ * `arguments` could not be decoded the wire envelope (ensure_ascii-escaped JSON)
+ * was printed in the answer slot — so the operator saw escaped markdown source
+ * (`\"content\":`, `\n`, `\u2014`) instead of their message.
  *
- * These cases pin three things: the markdown pipeline is used, a STRING
+ * These cases pin four things: the markdown pipeline is used, a STRING
  * `arguments` payload renders identically to an object one (the regression),
- * and a malformed payload still shows the raw text instead of blanking.
+ * arguments the backend could not decode degrade to an explicit notice plus a
+ * COLLAPSED raw payload (never the envelope as the body), and the report
+ * attachment stays a disclosure.
+ *
+ * The two undecodable shapes, both live data:
+ *   - legacy rows whose `arguments` is still a bare string (the wire envelope
+ *     from before `decode_tool_arguments` existed);
+ *   - new rows whose `arguments` is the backend's explicit error object
+ *     `{"arguments_error", "raw_arguments"}` — what `decode_tool_arguments`
+ *     (web_ui/backend/message_display.py) substitutes when it cannot repair a
+ *     payload into an object.
  */
 
 import React from 'react';
@@ -51,8 +60,37 @@ function envelopeWithStringArguments(args) {
   return JSON.stringify({ name: 'Respond', arguments: JSON.stringify(args) });
 }
 
+/* A provider that stringified its arguments with repr() instead of json.dumps:
+ * single quotes, so neither side can parse it as JSON. */
+const PY_REPR =
+  "{'content': '# Result — 完成\\n\\nNo changes needed.', 'report_title': 'Audit'}";
+
+const ARGUMENTS_ERROR_REASON =
+  'tool arguments were not decodable JSON (Expecting property name enclosed in double quotes)';
+
+/* The envelope as it arrives for a legacy row: `arguments` is the raw string. */
+function envelopeWithRawArguments(argsString) {
+  return JSON.stringify({ name: 'Respond', arguments: argsString });
+}
+
+/* The envelope as it arrives for a row the backend could not decode. */
+function envelopeWithArgumentsError() {
+  return envelopeWithObjectArguments({
+    arguments_error: ARGUMENTS_ERROR_REASON,
+    raw_arguments: PY_REPR,
+  });
+}
+
 function renderToolCall(content) {
   return render(<MessageBubble msg={{ role: 'tool_call', content }} index={0} />);
+}
+
+function undecodedNotice() {
+  return document.querySelector('[data-testid="respond-arguments-undecoded"]');
+}
+
+function undecodedRawDetails() {
+  return document.querySelector('[data-testid="respond-arguments-raw"]');
 }
 
 describe('MessageBubble — Respond tool call renders as an assistant message', () => {
@@ -90,17 +128,69 @@ describe('MessageBubble — Respond tool call renders as an assistant message', 
     expect(document.body.textContent).not.toContain('\\"content\\":');
   });
 
-  it('falls back to the raw text when arguments are malformed (and never throws)', () => {
+  it('degrades malformed arguments to a notice plus a collapsed raw payload (and never throws)', () => {
     // Truncated JSON — exactly what a bad round trip leaves behind.
     const content = JSON.stringify({ name: 'Respond', arguments: '{"content": "# Broken' });
 
     expect(() => renderToolCall(content)).not.toThrow();
 
-    const raw = document.querySelector('.tool-call-raw');
+    // The primary slot says what happened, in one line, with no reason to
+    // quote (a legacy row carries no `arguments_error`).
+    const notice = undecodedNotice();
+    expect(notice).not.toBeNull();
+    expect(notice.textContent).toBe('Tool call arguments could not be decoded. Raw payload:');
+    expect(notice.textContent).not.toContain('name');
+
+    // The payload is present, but only inside a COLLAPSED disclosure.
+    const raw = undecodedRawDetails();
     expect(raw).not.toBeNull();
-    expect(raw.textContent).toBe(content);
-    // Nothing was invented in place of the unparseable payload.
+    expect(raw.tagName).toBe('DETAILS');
+    expect(raw.hasAttribute('open')).toBe(false);
+    expect(raw.querySelector('pre').textContent).toBe('{"content": "# Broken');
+
+    // Nothing was invented in place of the unparseable payload, and the wire
+    // envelope is no longer the body of the answer.
     expect(document.querySelector('.assistant-markdown')).toBeNull();
+    expect(document.body.textContent).not.toContain(content);
+  });
+
+  it('degrades an undecodable single-quoted repr the same way', () => {
+    const content = envelopeWithRawArguments(PY_REPR);
+    renderToolCall(content);
+
+    const notice = undecodedNotice();
+    expect(notice.textContent).toBe('Tool call arguments could not be decoded. Raw payload:');
+
+    const raw = undecodedRawDetails();
+    expect(raw.tagName).toBe('DETAILS');
+    expect(raw.hasAttribute('open')).toBe(false);
+    expect(raw.querySelector('pre').textContent).toBe(PY_REPR);
+    // The payload lives in the disclosure, not in the primary slot.
+    expect(notice.contains(raw)).toBe(false);
+
+    expect(document.querySelector('.assistant-markdown')).toBeNull();
+    expect(document.body.textContent).not.toContain('"name"');
+    expect(document.body.textContent).not.toContain('\\u2014');
+    expect(document.body.textContent).not.toContain(content);
+  });
+
+  it('surfaces arguments_error and collapses raw_arguments for the error-object shape', () => {
+    renderToolCall(envelopeWithArgumentsError());
+
+    const notice = undecodedNotice();
+    expect(notice.textContent).toBe(
+      `Tool call arguments could not be decoded (${ARGUMENTS_ERROR_REASON}). Raw payload:`,
+    );
+    expect(notice.textContent).toContain(ARGUMENTS_ERROR_REASON);
+    expect(notice.textContent).not.toContain('No changes needed');
+
+    const raw = undecodedRawDetails();
+    expect(raw.tagName).toBe('DETAILS');
+    expect(raw.hasAttribute('open')).toBe(false);
+    expect(raw.querySelector('pre').textContent).toBe(PY_REPR);
+
+    expect(document.querySelector('.assistant-markdown')).toBeNull();
+    expect(document.body.textContent).not.toContain('"arguments_error"');
   });
 
   it('leaves non-Respond tool calls on the untouched JSON display', () => {

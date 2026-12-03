@@ -7,7 +7,9 @@
  * Supports roles: user, assistant, tool_call, tool_result, reasoning, system.
  * Each role gets a distinct CSS class and alignment.
  *
- * Exports: MessageBubble (default), MessageContent, CopyButton
+ * Exports: MessageBubble (default), MessageContent, CopyButton, and the
+ * named RespondToolCallContent (exported so a test can reach its failure
+ * branches directly).
  */
 
 import React, { useState, memo } from 'react'
@@ -121,26 +123,26 @@ function ToolCallContent({ content }) {
   )
 }
 
-/* ── Tool-argument decoding (defensive) ──
+/* ── Tool-argument decoding ──
  *
  * The backend stores a tool call as
  *     json.dumps({"name": ..., "arguments": args_obj})
- * where `args_obj` is whatever `json.loads(func["arguments"])` produced — but
- * when that first parse FAILS the backend keeps the raw STRING instead
- * (`args_obj = args_str`, session_manager.py:686 / bridge.py:2737 — do not fix
- * there, the bridge is shared). That outer json.dumps then re-escapes it, so
- * `arguments` can reach the client as a *string containing an encoded JSON
- * document*:
+ * and it is `decode_tool_arguments` (web_ui/backend/message_display.py) that
+ * produces `args_obj`: it repairs the single-quoted Python reprs some providers
+ * send, and when it cannot produce an object it substitutes an explicit error
+ * object `{"arguments_error": <reason>, "raw_arguments": <raw, capped>}` — it
+ * never stores a bare string. So once the envelope is parsed, a NEW row's
+ * `arguments` is always an object: either the real arguments or that error
+ * object, and the renderer handles the error object explicitly.
  *
- *     "{\"content\": \"# Heading\\n\\n…\", \"report_title\": \"…\"}"
+ * This helper is therefore a defence for OLD persisted rows only, whose
+ * `arguments` is still an undecodable string (single-quoted repr, ``None``,
+ * etc.). It parses while the value is still a string, with a small bound so a
+ * pathological payload cannot spin.
  *
- * One JSON.parse of msg.content therefore yields `arguments` as a string, and
- * JSON.stringify()-ing that for display shows the escapes literally
- * (`\"content\":`, `\n`, `\u2014`). So decode by hand: parse while the value
- * is still a string, with a small bound so a pathological payload cannot spin.
- *
- * Returns { ok, value }. `ok === false` means "not an argument object — render
- * the raw text instead". Never throws.
+ * Returns { ok, value }. `ok === false` means "not an argument object" — the
+ * caller must render the honest undecodable card, never the wire envelope as
+ * the answer. Never throws.
  */
 const MAX_ARGUMENT_DECODE_DEPTH = 2
 
@@ -186,6 +188,38 @@ function isRespondToolCall(content) {
   return name !== null && name.trim().toLowerCase() === RESPOND_TOOL_NAME
 }
 
+/* ── Undecodable tool arguments ──
+ *
+ * Two shapes land here, and they must look the same:
+ *   (i)  OLD persisted rows, whose envelope's `arguments` is still a string
+ *        parseToolArguments cannot parse  ->  argsResult.ok === false;
+ *   (ii) NEW rows, whose `arguments` decodes to the backend's
+ *        {"arguments_error", "raw_arguments"} error object.
+ *
+ * The failure mode this exists to kill: printing the wire envelope
+ * (ensure_ascii-escaped JSON) in the answer slot, so the operator reads literal
+ * \u2014 and Python `', '` separators instead of the message they were sent.
+ * Here the primary slot carries only the reason; the payload stays reachable
+ * but collapsed, and is never fed to ReactMarkdown.
+ */
+function UndecodableArguments({ reason, raw }) {
+  const detail = typeof reason === 'string' ? reason.trim() : ''
+  const notice = `Tool call arguments could not be decoded${detail ? ` (${detail})` : ''}. Raw payload:`
+  return (
+    <div className="respond-tool-call">
+      <div data-testid="respond-arguments-undecoded">{notice}</div>
+      {/* Collapsed (no `open`) — mirrors the raw-JSON disclosure below: the
+          payload stays one click away, it is never the answer. */}
+      <details className="tool-call-details respond-raw" data-testid="respond-arguments-raw">
+        <summary className="tool-call-summary">🛠️ Raw tool call payload</summary>
+        <div className="tool-call-body">
+          <pre className="tool-call-args">{raw}</pre>
+        </div>
+      </details>
+    </div>
+  )
+}
+
 function RespondToolCallContent({ content }) {
   /* Controlled disclosure: the report body is NOT mounted while collapsed, so
    * a long report costs nothing until the operator asks for it. */
@@ -200,9 +234,17 @@ function RespondToolCallContent({ content }) {
   })()
   const argsResult = parseToolArguments(envelope ? envelope.arguments : undefined)
 
-  /* Malformed payload: fall back to the previous raw display (never blank). */
-  if (!argsResult.ok) {
-    return <pre className="tool-call-raw">{content}</pre>
+  /* Undecodable arguments: old rows (args still a string) and new rows (the
+   * backend's {"arguments_error", "raw_arguments"} object). One honest card;
+   * the envelope must never become the answer. */
+  const hasArgumentsError = argsResult.ok
+    && typeof argsResult.value.arguments_error === 'string'
+  if (!argsResult.ok || hasArgumentsError) {
+    const reason = hasArgumentsError ? argsResult.value.arguments_error : ''
+    const raw = hasArgumentsError && typeof argsResult.value.raw_arguments === 'string'
+      ? argsResult.value.raw_arguments
+      : (envelope && typeof envelope.arguments === 'string' ? envelope.arguments : content)
+    return <UndecodableArguments reason={reason} raw={raw} />
   }
 
   const args = argsResult.value
@@ -621,5 +663,11 @@ const MessageBubble = React.memo(
     prev.msg.localImagePreviews === next.msg.localImagePreviews
 )
 
-export { MessageBubble, MessageContent, CopyButton, stripSystemNoticeWrapper }
+export {
+  MessageBubble,
+  MessageContent,
+  CopyButton,
+  RespondToolCallContent,
+  stripSystemNoticeWrapper,
+}
 export default MessageBubble
