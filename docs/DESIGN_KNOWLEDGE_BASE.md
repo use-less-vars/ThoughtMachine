@@ -1,0 +1,277 @@
+# Design: the four-tier knowledge base
+
+> **Status:** SPEC + SKELETON IMPLEMENTED, tier-3 migration NOT EXECUTED (see section 9).
+> **Author:** housekeeping dispatch 037.
+> **Source:** the engineer's 5-step brief, relayed from Infra 68.
+
+---
+
+## 1. The problem this fixes
+
+The knowledge base has grown to roughly 100k tokens of append-only logs. Nothing in
+the tree states which file is current truth, which is history, and which is scratch.
+Nothing expires. Nothing is checked for whether a document still matches the code it
+describes.
+
+The only automated check that exists today is sha256 drift over 10 files:
+`scripts/check_kb_staleness.sh`. It recomputes a content digest per manifest entry and
+fails when the digest moved. It does not know what a document claims, it does not know
+what it points at, and it has no notion of a document going out of date on its own.
+
+The result is the failure mode this design addresses: a reader cannot tell a
+load-bearing rule from a three-month-old log line, and a writer has no rule for where
+the next fact goes except "append".
+
+---
+
+## 2. Four tiers
+
+Every document in the knowledge base belongs to exactly one tier. The tier decides its
+lifetime, who may write it, and whether writing it produces a record.
+
+| Tier | Lifetime | Writable by | Leaves a log entry | Example |
+|---|---|---|---|---|
+| **T0 LOG** | append-only, never edited, grows forever, archived by year | anyone, append only | n/a (it *is* the log) | `project/LOG.md`, `project/status.md` |
+| **T1 CANONICAL** | current truth, edited in place, must be re-verified | the tier owner | yes, every edit | `project/RULES.md`, `docs/CONTRACTS.md` |
+| **T2 WORKING** | task-scoped; dies when the task dies | the dispatcher that opened it | on open and on close | `project/*_ticket.md`, `project/*_design.md` |
+| **T3 SCRATCH** | disposable, auto-expires after 14 days | anyone | no | uncommitted notes, throwaway renders |
+
+A T2 document is born with a `verified_against` list of code paths and is STALE the
+moment one of those files changes in git. It also carries a hard expiry date, so a
+forgotten T2 cannot live forever just because nobody touched the code it describes.
+
+Nothing in T3 may be the only home of a fact. T3 exists so that working material has
+somewhere to go that is not a canonical file and not the log.
+
+**The tier is declared in the file's own front-matter, not in a central registry.**
+That is the deliberate inversion. A central registry is a second place that has to be
+edited correctly every time a file is added, moved, retired or renamed, and it rots
+exactly the way the prose rots: silently, and in the direction of claiming things that
+are no longer true. Front-matter travels with the file. It cannot disagree with the
+file's location, because it is inside it.
+
+---
+
+## 3. Front-matter schema
+
+```yaml
+---
+tier: 1                      # 0|1|2|3
+owner: housekeeping          # who re-verifies it
+created: 2026-12-03
+last_verified: 2026-12-03
+verified_against:            # code paths; a T2 doc goes STALE when any changes
+  - tools/knowledge_base.py
+expires_when: 2027-03-01     # hard date, or "never" for T0
+---
+```
+
+Two rules follow from the schema, and they are the whole enforcement model:
+
+1. **STALE is a state, not an accusation.** A T2 document whose `verified_against`
+   entries changed in git after `last_verified` is STALE. It is not wrong. Nobody has
+   proved it wrong. It has simply stopped being checked, and the reader is told so
+   instead of being told nothing.
+2. **EXPIRED is a deadline, not a warning.** A document past `expires_when` is EXPIRED
+   and must be re-verified (bumping `last_verified`) or deleted. An expired document is
+   not allowed to stay in place unremarked.
+
+T0 uses `expires_when: never`, because a log that expires is not a log.
+
+---
+
+## 4. The mandatory tree
+
+Eight names, each with one job, and each mapped to where it actually lives today.
+
+| Name | Job | Implemented as |
+|---|---|---|
+| `ORIENTATION.md` | the map; everything links from here | `project/ORIENTATION.md` |
+| `RULES.md` | read-on-entry rules and stop conditions | `project/RULES.md` |
+| `LORE.md` | why the machinery is weird | `project/LORE.md` |
+| `LOG.md` | the append-only T0 log | `project/LOG.md` |
+| `CONTRACTS.md` | the invariant ledger (claim ledger, not the body) | `project/CONTRACTS.md` |
+| `DISPATCH/` | per-dispatch task folders | `project/DISPATCH/` |
+| `TRASH/` | retired docs, kept only so links do not 404 | `project/TRASH/` |
+| `PRIVATE/` | never committed, never quoted | `project/PRIVATE/` |
+
+`project/CONTRACTS.md` is a **thin claim ledger that points at the body**. The body
+already exists and is not moved: `docs/CONTRACTS.md` (565 lines, invariant -> code site
+-> test) and `docs/GUARANTEES.md` (52 lines, evidence bands). The new file states the
+claims and cites those two. **Do not duplicate the body here.** Two copies of an
+invariant ledger is the second-site bug that the current `project/KB_MAP.md` exists to
+forbid.
+
+### Why everything lives under `project/` and not at the knowledge root
+
+This is a MEASURED constraint, not a preference. `tools/knowledge_base.py` (1717 lines)
+discovers domains from the hardcoded `DOMAINS` dict at :204-212 (6 entries), plus custom
+domains probed one level deep at :661-662 and listed at :741-747. Only the
+subdirectories `project/` and `personal/` are walked, non-recursively, `.md` only.
+`_initialize_kb` creates only those two (:684).
+
+Consequence: a `TRASH/` or `DISPATCH/` directory placed at the knowledge **root** is
+invisible to `KB list` by construction. It would work, and nobody would see it. So the
+five files live under `project/`, where `KB list` shows them as custom domains, and the
+three directories live under `project/` too.
+
+Second consequence, stated here as an open decision rather than papered over: the tool
+does not read, strip or validate YAML front-matter at all. There is no `yaml` import in
+:9-21. So section 3 is a convention enforced by `scripts/kb_audit.py`, not by the KB
+tool. The alternative -- teach `knowledge_base.py` to walk the root -- is the cleaner
+long-term fix and is deliberately NOT done in this change (section 10a).
+
+**Naming trap:** `project/CONTRACTS.md` must not shadow `docs/CONTRACTS.md`. They are
+different files with different jobs at different depths, and any tooling or link that
+resolves "CONTRACTS.md" without a path is a bug.
+
+---
+
+## 5. Culture rule
+
+**No secret information inside a workspace.** Everything in the workspace is
+discoverable by anyone with read access to it, except the contents of `PRIVATE/`. If a
+document must not be read, it does not belong in the workspace at all -- it belongs in a
+system that is not this one.
+
+This is not a security claim about the boundary. It is a rule about honesty inside it:
+a knowledge base that contains material some of its readers may not see cannot be
+reasoned about as a knowledge base, because every reader has to model what is missing.
+
+---
+
+## 6. Rot rules
+
+1. **New fact** -> edit the T1 file that owns the claim, and append one T0 line saying
+   what changed and why.
+2. **Task starts** -> open a T2 document with `verified_against` listing the code paths
+   the task's claims depend on.
+3. **Task ends** -> promote the durable part into a T1 file; the T2 is then allowed to
+   go stale. Promotion is the step that is skipped, so it is written as a step.
+4. **Anything past `expires_when`** -> re-verify it and bump `last_verified`, or delete
+   it. Not "leave it and hope".
+5. **Nothing is ever appended to a file that already said the opposite.** If the fact
+   changed, edit the claim. A log may record the reversal; the canonical file may not
+   contain both versions and leave the reader to pick.
+6. **Retired documents move to `TRASH/`,** and the inbound link is rewritten to say so,
+   rather than deleted, so a stale bookmark lands on an explanation instead of a 404.
+
+---
+
+## 7. Enforcement: `scripts/kb_audit.py`
+
+The audit produces four reports:
+
+1. **Stale T2** -- `verified_against` paths with git changes newer than `last_verified`.
+2. **Expired docs** -- anything past `expires_when`.
+3. **Orphans** -- documents not reachable by link from `ORIENTATION.md` or `LOG.md`.
+4. **T3 older than 14 days.**
+
+It reuses the sha256 digest idea from `scripts/check_kb_staleness.sh` but does not
+modify that script. Stated plainly so nobody over-reads this section:
+`scripts/check_kb_staleness.sh` (223 lines) does per-entry digest drift only -- its :13
+deliberately abolished mtime staleness ("WHY CONTENT AND NOT MTIME") -- and it has no
+link graph, no expiry and no TTL. There is no TTL anywhere in the repo today.
+`kb_audit.py` is the first such check.
+
+---
+
+## 8. Reconciliation: the eight new names against files that already exist
+
+| New name | Existing file that already plays this role | Measured | Verdict |
+|---|---|---|---|
+| `ORIENTATION.md` | `project/MAIN_ONBOARDING.md` (211 lines, tiered R1-R44 reading index) + `project/INFRA_ONBOARDING.md` (224 lines, infra variant) + `project/KB_MAP.md` (52 lines, 25-row content-class->home table, zero markdown links, all bare backtick paths) | three files, none of them a single entry point | `ORIENTATION.md` is the new single entry; the two onboarding files stay as the tiered reading lists it links to |
+| `RULES.md` | `project/MANDATORY_STOP.md` (47 lines) + `project/ORCHESTRATOR_GUIDE.md` (346 lines) | rules split across a stop list and a seat manual | `RULES.md` is the read-on-entry surface; the two existing files remain the depth behind it |
+| `LORE.md` | `project/lessons_learned.md` (166 lines) | EXISTS, and is distinct from `personal/lessons_learned.md` (1925 lines) | `LORE.md` is the curated "why is this weird"; the 166-line file stays as the event ledger it already is |
+| `LOG.md` | `project/status.md` (316 lines, append-per-generation) | one append-only file, already in the shape of a log | `LOG.md` is the T0 log; `status.md` continues as its longest-standing section |
+| `CONTRACTS.md` | `docs/CONTRACTS.md` (565 lines) + `docs/GUARANTEES.md` (52 lines) | body already exists at full depth | new file is a claim ledger pointing at the body; the body is not duplicated |
+| `DISPATCH/` | new | empty but for a README | new directory |
+| `TRASH/` | new | overlaps the pre-existing `_archive/` graveyard | new directory; the overlap is an open decision (section 10c) |
+| `PRIVATE/` | new | nothing equivalent exists | new directory |
+
+### Measured discoverability
+
+`project/KB_MAP.md` and `project/MAIN_ONBOARDING.md` anchor 5 of the 12 top-level docs
+measured. Unanchored -- invisible to any map -- are `ORCHESTRATOR_GUIDE.md`,
+`HANDOFF.md`, `tool_categories.md`, `docs/CONTRACTS.md`, `docs/GUARANTEES.md` and
+`docs/ONBOARDING.md`. `project/MAIN_ONBOARDING.md` itself is named nowhere but its own
+heading. Six of twelve files, including the invariant ledger that the whole contract
+gate is built on, are reachable only by someone who already knows they exist. That is
+the rot this paradigm is meant to stop.
+
+---
+
+## 9. What was NOT executed, and why
+
+The brief said, as step 3: move `lessons_learned.md` / `bugs_and_fixes.md` into
+`TRASH/` and start fresh; do not migrate 100k tokens of old logs.
+
+**NOT DONE, deliberately**, for three measured reasons:
+
+1. **The move would be data loss.** `personal/` is gitignored entirely (`.gitignore:98`),
+   and 52 of the 81 on-disk `project/*.md` files are gitignored by
+   negation-omission: `.gitignore:257` ignores
+   `.thoughtmachine/knowledge/project/**/*.md`, and only 28 `!` negations re-include the
+   29 tracked files. Moving those files into `TRASH/` would move the only copy into an
+   unversioned directory. The content would survive on disk and vanish from every clone.
+2. **`_archive/` already exists** as a graveyard. Adding a second one duplicates a
+   concept before the first has been used.
+3. **The operator was away from the keyboard** for this dispatch and could not restore
+   anything that was moved wrongly.
+
+So `TRASH/` is scaffolded, **EMPTY ON PURPOSE**, with a README that states the rule.
+Legacy files stay where they are and are linked from `ORIENTATION.md`, so the orphan
+rule in section 7 does not flag the inherited pile -- the pile is known, and marking it
+known is deliberate.
+
+### The migration, written down and gated
+
+Ordered procedure, gated on committing `personal/` first:
+
+1. Add `!` negations for every legacy file worth keeping, and commit them.
+2. *Then* move `bugs_and_fixes.md` and both `lessons_learned.md` into `project/TRASH/`
+   in one commit.
+3. Rewrite inbound links.
+4. Re-run `scripts/kb_audit.py`.
+
+Until step 1 is done, step 2 is a data-loss bug, not a cleanup.
+
+---
+
+## 10. Open decisions
+
+**(a)** Teach `knowledge_base.py` to walk the KB root so the tree can be flat --
+yes, eventually. It also needs to strip front-matter before returning content, or every
+`KB show` will print a YAML block instead of prose.
+
+**(b)** `manifest.yaml` in the knowledge root (373 lines) is read by **nothing** (repo-wide
+grep: zero hits) and is gitignored. The real manifest is section 2 of
+`project/HANDOFF.md`, parsed by `scripts/lib/kb_manifest.sh:7` and consumed by
+`scripts/gen_handoff.py:49-60` (10 hardcoded path+prose pairs). Decide whether to delete
+`manifest.yaml` or wire it. Leaving it in place is the worst of the three: a file that
+looks authoritative and is read by no code.
+
+**(c)** Whether `project/TRASH/` or the older `_archive/` becomes THE graveyard. Two
+graveyards is the duplicate-concept bug arriving on schedule.
+
+**(d)** Whether `last_verified` is bumped by hand or by a script. Hand-bumping is
+disciplined until it is forgotten; a script needs a rule for "verified how".
+
+---
+
+## 11. What can break
+
+Honest list, in order of likelihood:
+
+- **Adding new `.md` files under `knowledge/` currently fails nothing.** That is the
+  problem, not the reassurance: a new document is invisible until something names it.
+- A file starts mattering only if (a) it is added to `gen_handoff.py`'s `MANIFEST`,
+  which makes `tests/test_onboarding_bundle_contract.py:252
+  test_checked_in_handoff_matches_fresh_generation` fail until `project/HANDOFF.md` is
+  regenerated, or (b) it is listed in the staleness manifest, in which case editing it
+  fails `scripts/check_kb_staleness.sh --check` in CI
+  (`.github/workflows/python-version-matrix.yml:171-172`) until `--update` re-records
+  its sha256.
+- **Neither was triggered by this change.** This dispatch adds files and documents a
+  convention; it does not enter the staleness manifest, does not enter `MANIFEST`, and
+  does not touch `project/HANDOFF.md`.
