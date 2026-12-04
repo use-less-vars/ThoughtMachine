@@ -33,9 +33,7 @@ import threading
 import time
 
 from tools.sleep_tool import Sleep, bind_pause_event, bind_turn_cancel, unbind
-from tools.workspace import worker_runtime_process
 from tools.workspace.worker_runtime_process import (
-    PAUSE_ABANDON,
     ProcessWorkerRuntime,
     WorkerQueryPaused,
 )
@@ -145,6 +143,56 @@ def test_pause_wakes_an_in_flight_sleep_long_before_its_budget(tmp_path):
     )
 
 
+def test_the_pause_verb_answers_the_in_flight_query_at_once(tmp_path):
+    """``pause()`` ITSELF puts one pause reply on the in-flight query's queue.
+
+    The cross-process test below proves the whole chain, but its child is a
+    stand-in. THIS one runs the real ``WorkerThread.pause()``: no turn, no
+    agent, no child -- the bookkeeping pair the run loop keeps is set by hand,
+    and the reply has to be on the queue by the time ``pause()`` returns.
+    """
+    worker = _real_worker(tmp_path)
+    reply_q: "queue.Queue[object]" = queue.Queue()
+    worker._current_query_id = "q-pause-instant"
+    worker._current_reply_queue = reply_q
+
+    assert worker.pause() is True, "the pause was refused"
+
+    # Already there: no turn has run, so nothing else could have put it there.
+    envelope = json.loads(reply_q.get_nowait())
+    assert envelope["status"] == "pause", envelope
+    assert envelope["query_id"] == "q-pause-instant", envelope
+    assert envelope["content"] == "", envelope
+    assert worker._pause_replied_query_id == "q-pause-instant"
+
+    # One query, one pause reply: a second pause() adds nothing.
+    assert worker.pause() is True
+    assert reply_q.empty(), (
+        "a second pause re-answered the same query: the latch did not hold"
+    )
+
+
+def test_the_pause_verb_never_answers_into_the_shared_queue(tmp_path):
+    """No private queue (WLM handler, spawn auto-query): pause emits NOTHING.
+
+    ``_output_queue`` is drained wholesale between callers, so a pause reply
+    put there could be read as the answer to a different query entirely.
+    """
+    worker = _real_worker(tmp_path)
+    worker._drain_queue(worker._output_queue)
+    worker._current_query_id = "q-without-private-queue"
+    worker._current_reply_queue = None
+
+    assert worker.pause() is True
+
+    assert worker._output_queue.empty(), (
+        "the pause reply fell back to the shared output queue"
+    )
+    assert worker._pause_replied_query_id is None, (
+        "the latch was set for a query that was never answered"
+    )
+
+
 # ---------------------------------------------------------------------------
 # Cross-process: the real control plane wakes a real Sleep in a child
 # ---------------------------------------------------------------------------
@@ -154,9 +202,10 @@ def build_sleeping_worker(*, report_path=None):
     """A ``worker_factory`` that runs the REAL ``Sleep`` tool in the child.
 
     Built inside the child process, named by ``module:attr`` in the runtime
-    spec. It mirrors the two contracts the runtime relies on -- the
-    ``(query_id, query, reply_q)`` input triple and the control verbs -- and
-    binds the tool exactly where ``WorkerThread._run_tool_loop`` does
+    spec. It mirrors the THREE contracts the runtime relies on -- the
+    ``(query_id, query, reply_q)`` input triple, the control verbs, and the
+    pause reply a paused body owes the query it is in -- and binds the tool
+    exactly where ``WorkerThread._run_tool_loop`` does
     (worker_thread.py:4779-4792): its own ``_turn_cancel`` token and its own
     ``_pause_event`` as the pause signal.
     """
@@ -173,6 +222,14 @@ def build_sleeping_worker(*, report_path=None):
             self.status = "ready"
             self.current_task = None
             self.error = None
+            #: The in-flight query, mirroring the body's own bookkeeping
+            #: (worker_thread.py:2769, :5810-5811): ``pause()`` answers this
+            #: query on its PRIVATE queue, at the pause instant.
+            self._current_query_id = None
+            self._current_reply_queue = None
+            #: The one-shot latch: the query id whose pause reply already went
+            #: out (worker_thread.py:2770-2776).
+            self._pause_replied_query_id = None
 
         def run(self) -> None:
             while True:
@@ -183,6 +240,11 @@ def build_sleeping_worker(*, report_path=None):
                 if item is None:
                     return
                 _query_id, _query, _reply_q = item
+                # Latch first, then the new id -- the same order the real body
+                # keeps, so a pause racing this dequeue cannot answer twice.
+                self._pause_replied_query_id = None
+                self._current_query_id = _query_id
+                self._current_reply_queue = _reply_q
                 self.status = "running"
                 self._report(event="tool_call_started")
                 bind_turn_cancel(self._turn_cancel)
@@ -199,8 +261,9 @@ def build_sleeping_worker(*, report_path=None):
                     sleep_elapsed=round(time.monotonic() - started, 3),
                     envelope=envelope,
                 )
-                # A paused body must not answer the query the supervisor has
-                # already abandoned: it stays parked, as the real body does.
+                # The query was already answered -- at the pause instant, by
+                # pause() below -- so the body stays parked and then leaves
+                # without a SECOND reply, exactly as the real body does.
                 self._pause_event.wait(30.0)
                 return
 
@@ -216,6 +279,22 @@ def build_sleeping_worker(*, report_path=None):
             was_paused = self._pause_event.is_set()
             self._pause_event.set()
             self.status = "paused"
+            # The third contract (worker_thread.py:3646-3675): answer the query
+            # this pause landed ON, now, on its private queue -- once per
+            # query, never the shared _output_queue.
+            query_id = self._current_query_id
+            reply_q = self._current_reply_queue
+            if (
+                query_id is not None
+                and reply_q is not None
+                and self._pause_replied_query_id != query_id
+            ):
+                self._pause_replied_query_id = query_id
+                reply_q.put(json.dumps({
+                    "content": "",
+                    "status": "pause",
+                    "query_id": query_id,
+                }))
             self._report(
                 event="pause_applied",
                 manual_only=bool(manual_only),
@@ -283,7 +362,7 @@ def _wait_for(report_path, event: str, timeout: float = 20.0) -> "list[dict]":
 
 
 def test_a_control_pause_wakes_the_sleep_tool_inside_the_child_process(
-    tmp_path, monkeypatch
+    tmp_path,
 ):
     """MEASURED across the socket: ``control pause`` ends a real child's Sleep.
 
@@ -291,14 +370,15 @@ def test_a_control_pause_wakes_the_sleep_tool_inside_the_child_process(
     latency observed by the supervisor.
     """
 
-    # Pinned to PAUSE_ABANDON on purpose: this test asserts that the
-    # supervisor's wait ENDS when a pause lands -- the ABANDON verdict and
-    # nothing else. The production default is PAUSE_HOLD, under which that wait
-    # is SUPPOSED to continue until the child replies or its budget expires.
-    # Both policies live in tests/test_pause_in_flight_policy.py.
-    monkeypatch.setattr(
-        worker_runtime_process, "PAUSE_WHILE_IN_FLIGHT_QUERY", PAUSE_ABANDON
-    )
+    # UNPINNED on purpose: this runs the production default, PAUSE_HOLD, under
+    # which the supervisor's wait continues until the child REPLIES. It ends
+    # here because the paused body answers the query it is in at the pause
+    # instant (worker_thread.pause() -> that query's private reply queue), so
+    # the supervisor learns the pause from the child's own reply instead of by
+    # abandoning the wait. Pinning the ABANDON policy was once the only way
+    # this test could finish; that pin is gone, and the wait below still has to
+    # end well inside WAKE_DEADLINE. Both policies live in
+    # tests/test_pause_in_flight_policy.py.
 
     report = tmp_path / "sleep-report.jsonl"
     runtime = ProcessWorkerRuntime(_spec(report_path=str(report)))
