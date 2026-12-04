@@ -1,0 +1,328 @@
+# tests/test_pause_in_flight_policy.py
+"""A pause seen while waiting on an in-flight query is ONE policy, not a branch.
+
+The contract
+------------
+When a pause lands while this side is parked waiting for a dispatched query,
+there are exactly two honest answers, and which one applies is DATA -- a
+module constant -- rather than a branch a reader has to find:
+
+* ``PAUSE_ABANDON`` -- the waiter gives up at the next
+  ``DISPATCH_PAUSE_POLL_SECONDS`` slice and reports ``WorkerQueryPaused``
+  immediately. The query is abandoned there and then: nothing will answer it,
+  and its reply, if the body produces one later, must not be read as an answer.
+* ``PAUSE_HOLD`` -- the waiter keeps waiting, bounded by the query's own
+  deadline. The child has already been told to pause, so it unwinds the tool
+  it has in flight and answers when it is done; that reply is handed to the
+  caller unchanged. A held query whose child never answers still closes at the
+  deadline as a PAUSE and never as a TIMEOUT -- a timeout's answer is to KILL
+  the worker, which is the one thing a pause must never cause.
+
+``PAUSE_HOLD`` is the default (operator decision, 2026-11-25): the caller
+keeps waiting for the answer the paused child produced instead of being handed
+a verdict about its own wait. Both values live in
+``tools/workspace/worker_runtime_process.py`` as
+``PAUSE_WHILE_IN_FLIGHT_QUERY``, read at exactly one site, because the
+requirement that makes the seam worth having is that switching between them
+stays a ONE-LINE change rather than a patching campaign
+(``test_the_policy_is_read_at_exactly_one_site`` is that contract).
+
+Every test below monkeypatches the constant and relies on the read site
+resolving the module global at call time, so BOTH behaviours are pinned here:
+the policy cannot be flipped, or silently broken, without a test going red.
+
+The runtime is REAL and never started: ``__init__`` only builds state (no
+child, no socket, no spawn), so the wait under test is the real sliced waiter.
+Only a plain ``futures.Future`` is handed to it -- never resolved except where
+a test says so -- which is what makes "the pause ended the wait" a statement
+about the pause and not about the budget.
+
+Run:  python3 -m pytest tests/test_pause_in_flight_policy.py -q
+"""
+
+from __future__ import annotations
+
+import ast
+import threading
+import time
+from concurrent import futures
+from pathlib import Path
+
+import pytest
+
+from tools.workspace import worker_runtime_process
+from tools.workspace.worker_runtime_process import DISPATCH_PAUSE_POLL_SECONDS
+from tools.workspace.worker_runtime_process import PAUSE_ABANDON
+from tools.workspace.worker_runtime_process import PAUSE_HOLD
+from tools.workspace.worker_runtime_process import ProcessWorkerRuntime
+from tools.workspace.worker_runtime_process import WorkerQueryPaused
+from tools.workspace.worker_runtime_protocol import Reply
+
+#: Far longer than any assertion window below, so nothing that happens inside
+#: one can be the query's own budget running out.
+QUERY_BUDGET = 60.0
+
+#: The window a policy verdict must land inside: generous against scheduler
+#: noise (the waiter polls every 0.1s) and an order of magnitude below the
+#: budget.
+PAUSE_WINDOW = 5.0
+
+#: A budget short enough to expire inside a test, long enough that the pause is
+#: observed with several slices to spare before the deadline.
+SHORT_BUDGET = DISPATCH_PAUSE_POLL_SECONDS * 6
+
+QUERY_ID = "job-policy"
+
+
+def _runtime() -> ProcessWorkerRuntime:
+    """A REAL runtime that is never started: no child, no socket, no spawn."""
+
+    return ProcessWorkerRuntime({"worker": "alpha", "instance": 1, "epoch": 7})
+
+
+def _record_terminating_verbs(runtime: ProcessWorkerRuntime) -> "list[str]":
+    """Record every verb that could END the worker; return the recording list.
+
+    A pause must report itself and change nothing about whether the worker
+    exists, so the assertion is that this list is EMPTY. Written as instance
+    attributes so the real methods are shadowed for this instance only (and the
+    runtime under test never reaches them, which is exactly what is proven).
+    """
+
+    calls: "list[str]" = []
+
+    def _recorder(name: str):
+        def _record(*_args, **_kwargs):
+            calls.append(name)
+            return True
+
+        return _record
+
+    for name in ("stop", "kill", "close", "detach"):
+        setattr(runtime, name, _recorder(name))
+    return calls
+
+
+def _run_waiter(runtime, future, results: "list[tuple]", budget: float):
+    """Drive the runtime's REAL async waiter on a daemon thread."""
+
+    def _on_result(query_id, reply, error) -> None:
+        results.append((query_id, reply, error))
+
+    waiter = threading.Thread(
+        target=runtime._await_async_reply,
+        args=(QUERY_ID, future, budget, _on_result),
+        name="async-waiter",
+        daemon=True,
+    )
+    waiter.start()
+    return waiter
+
+
+def _enter_the_wait(waiter: threading.Thread) -> None:
+    """Give the waiter time to be INSIDE its wait before the pause is requested.
+
+    Two poll slices, so the pause cannot be observed by a waiter that has not
+    started waiting yet -- that state would prove nothing about a query already
+    in flight.
+    """
+
+    time.sleep(DISPATCH_PAUSE_POLL_SECONDS * 2)
+    assert waiter.is_alive(), (
+        "the waiter returned before any pause was requested"
+    )
+
+
+def test_abandon_policy_reports_the_pause_at_once(monkeypatch) -> None:
+    """PAUSE_ABANDON: the next slice ends the wait, and reports a PAUSE."""
+
+    monkeypatch.setattr(
+        worker_runtime_process, "PAUSE_WHILE_IN_FLIGHT_QUERY", PAUSE_ABANDON
+    )
+    runtime = _runtime()
+    terminated = _record_terminating_verbs(runtime)
+    results: "list[tuple]" = []
+
+    # NEVER resolved: only the pause can end the wait below, so the elapsed
+    # time is evidence about the pause and about nothing else.
+    future: "futures.Future[Reply]" = futures.Future()
+    runtime._pending[QUERY_ID] = future
+
+    waiter = _run_waiter(runtime, future, results, QUERY_BUDGET)
+    _enter_the_wait(waiter)
+
+    started_at = time.monotonic()
+    # THE REAL VERB, the one an operator's button reaches. On a runtime that
+    # was never started it answers ``False`` -- the control frame cannot be
+    # sent -- and that is fine: the LOCAL latch is the half under test, and it
+    # is raised before any frame goes out.
+    assert runtime.request_pause() is False
+    waiter.join(timeout=PAUSE_WINDOW)
+    elapsed = time.monotonic() - started_at
+
+    assert not waiter.is_alive(), (
+        "the abandon waiter did not return after the pause: it is still parked "
+        f"in a {QUERY_BUDGET}s budget"
+    )
+    assert elapsed < PAUSE_WINDOW, (
+        f"the pause reached the waiter after {elapsed:.1f}s of a "
+        f"{QUERY_BUDGET}s budget -- that is the budget expiring, not the policy"
+    )
+
+    assert len(results) == 1, f"on_result must fire exactly once: {results!r}"
+    query_id, reply, error = results[0]
+    assert query_id == QUERY_ID
+    assert reply is None, "no reply may be handed back as if the query had run"
+    assert isinstance(error, WorkerQueryPaused), (
+        f"a pause-abandoned query must report a PAUSE verdict, got {error!r}"
+    )
+    # Not a timeout: the caller's answer to a timeout is to KILL the worker.
+    assert not isinstance(error, TimeoutError)
+    assert error.reply.envelope.get("status") == "pause"
+
+    # Forgotten, so a reply the body still produces cannot be handed to the
+    # next dispatch under the same id.
+    assert QUERY_ID not in runtime._pending
+    # ... and nothing that ends the worker was touched.
+    assert terminated == []
+    assert runtime._lost is False
+
+
+def test_hold_policy_keeps_waiting_and_hands_over_the_childs_reply(
+    monkeypatch,
+) -> None:
+    """PAUSE_HOLD: the pause does NOT end the wait; the child's reply does.
+
+    This is the operator's default. The pause is requested against a future
+    that stays open, and the ONLY thing that may end the wait afterwards is
+    the child answering: a verdict handed over here would mean the caller lost
+    the answer the paused child had already produced.
+    """
+
+    monkeypatch.setattr(
+        worker_runtime_process, "PAUSE_WHILE_IN_FLIGHT_QUERY", PAUSE_HOLD
+    )
+    runtime = _runtime()
+    terminated = _record_terminating_verbs(runtime)
+    results: "list[tuple]" = []
+
+    reply = Reply(
+        query_id=QUERY_ID,
+        ok=True,
+        envelope={"status": "ok", "response": "child-answer"},
+        elapsed_seconds=0.0,
+    )
+    future: "futures.Future[Reply]" = futures.Future()
+    runtime._pending[QUERY_ID] = future
+
+    waiter = _run_waiter(runtime, future, results, QUERY_BUDGET)
+    _enter_the_wait(waiter)
+
+    assert runtime.request_pause() is False
+
+    # The whole point of HOLD: still waiting, several slices AFTER the pause,
+    # with the deadline nowhere near and nothing reported yet.
+    time.sleep(DISPATCH_PAUSE_POLL_SECONDS * 3)
+    assert waiter.is_alive(), (
+        "the waiter returned on the pause under PAUSE_HOLD: it handed back a "
+        "verdict about the wait instead of the child's answer"
+    )
+    assert results == [], (
+        f"nothing may be reported before the reply: {results!r}"
+    )
+
+    future.set_result(reply)
+    waiter.join(timeout=PAUSE_WINDOW)
+
+    assert not waiter.is_alive(), (
+        "the waiter never returned for a resolved reply"
+    )
+    assert len(results) == 1, f"on_result must fire exactly once: {results!r}"
+    query_id, reported, error = results[0]
+    assert query_id == QUERY_ID
+    assert reported is reply, "the child's frame must be handed over unchanged"
+    assert error is None, (
+        f"a held query that WAS answered must report no error, got {error!r}"
+    )
+    assert terminated == []
+    assert runtime._lost is False
+
+
+def test_hold_policy_never_turns_a_pause_into_a_timeout(monkeypatch) -> None:
+    """PAUSE_HOLD running out of budget closes as a PAUSE, never a TIMEOUT.
+
+    A timeout's answer is to KILL the worker, so a pause must never degrade
+    into one -- not even at the deadline of a held wait whose child never
+    answers. The verdict is a pause, carrying the terminal ``status='pause'``
+    frame, and the worker is left alone.
+    """
+
+    monkeypatch.setattr(
+        worker_runtime_process, "PAUSE_WHILE_IN_FLIGHT_QUERY", PAUSE_HOLD
+    )
+    runtime = _runtime()
+    terminated = _record_terminating_verbs(runtime)
+    results: "list[tuple]" = []
+
+    # NEVER resolved: only the deadline can end this wait, and what it must
+    # report is the pause it observed on the way there.
+    future: "futures.Future[Reply]" = futures.Future()
+    runtime._pending[QUERY_ID] = future
+
+    waiter = _run_waiter(runtime, future, results, SHORT_BUDGET)
+    _enter_the_wait(waiter)
+    assert runtime.request_pause() is False
+
+    waiter.join(timeout=PAUSE_WINDOW)
+
+    assert not waiter.is_alive(), "the held wait outlived its own deadline"
+    assert len(results) == 1, f"on_result must fire exactly once: {results!r}"
+    query_id, reply, error = results[0]
+    assert query_id == QUERY_ID
+    assert reply is None
+    assert isinstance(error, WorkerQueryPaused), (
+        "a pause that was observed must be reported as a PAUSE even at the "
+        f"deadline, got {error!r}"
+    )
+    assert not isinstance(error, TimeoutError), (
+        "a pause must never degrade into a timeout: that verdict is answered "
+        "by killing the worker"
+    )
+    assert error.reply.envelope.get("status") == "pause"
+    assert QUERY_ID not in runtime._pending
+    assert terminated == []
+    assert runtime._lost is False
+
+
+def test_the_policy_is_read_at_exactly_one_site() -> None:
+    """The switchability contract: the policy is read ONCE, and is one of two.
+
+    Counting ``ast.Name`` nodes in ``Load`` context -- not raw substrings -- so
+    prose, docstrings and comments naming the policy cannot inflate the count.
+    """
+
+    source = Path(worker_runtime_process.__file__).read_text(encoding="utf-8")
+    reads = [
+        node
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.Name)
+        and node.id == "PAUSE_WHILE_IN_FLIGHT_QUERY"
+        and isinstance(node.ctx, ast.Load)
+    ]
+
+    assert len(reads) == 1, (
+        f"PAUSE_WHILE_IN_FLIGHT_QUERY is read at {len(reads)} sites "
+        f"(lines {sorted(node.lineno for node in reads)}); a second read site "
+        "turns flipping the pause policy from a one-line change into a "
+        "patching campaign"
+    )
+
+    policy = worker_runtime_process.PAUSE_WHILE_IN_FLIGHT_QUERY
+    assert policy in (PAUSE_ABANDON, PAUSE_HOLD), (
+        f"PAUSE_WHILE_IN_FLIGHT_QUERY must be one of "
+        f"{(PAUSE_ABANDON, PAUSE_HOLD)!r}, got {policy!r}"
+    )
+
+
+if __name__ == "__main__":  # pragma: no cover
+    raise SystemExit(pytest.main([__file__, "-q"]))

@@ -102,6 +102,24 @@ ACK_TIMEOUT_SECONDS = 5.0
 #: the caller in about a tenth of a second instead of at the end of the budget.
 DISPATCH_PAUSE_POLL_SECONDS = 0.1
 
+#: The two documented values of :data:`PAUSE_WHILE_IN_FLIGHT_QUERY`.
+PAUSE_ABANDON = "abandon"
+PAUSE_HOLD = "hold"
+
+#: How a pause that lands while THIS side is waiting on an in-flight query is
+#: answered, expressed as one policy instead of as a branch buried in the wait.
+#: ``PAUSE_ABANDON`` gives up at the next poll slice and reports
+#: :class:`WorkerQueryPaused` immediately; ``PAUSE_HOLD`` keeps waiting, bounded
+#: by the query's own deadline, and reports the child's reply when it arrives.
+#: Neither value can surface a pause as a TIMEOUT -- that verdict's answer is to
+#: kill the worker, and a pause means "stop working", not "stop existing" --
+#: so under ``PAUSE_HOLD`` a pause that was observed but never answered by the
+#: deadline is still reported as :class:`WorkerQueryPaused`. Read at exactly one
+#: site, so changing the semantics is a one-line change to the value below;
+#: ``tests/test_pause_in_flight_policy.py`` pins the single read site and pins
+#: BOTH behaviours.
+PAUSE_WHILE_IN_FLIGHT_QUERY = PAUSE_HOLD
+
 #: Default bound on :meth:`ProcessWorkerRuntime.ping` (§4.4). Deliberately the
 #: same order as :data:`ACK_TIMEOUT_SECONDS`: a probe only waits for a socket
 #: round-trip, never for work to be done, and a caller with a watchdog deadline
@@ -1045,7 +1063,7 @@ class ProcessWorkerRuntime:
         query_id: str,
         timeout: float,
     ) -> "Reply":
-        """Wait for *future*, but stop waiting the moment a pause is requested.
+        """Wait for *future*, answering a pause the way the policy says.
 
         ``future.result(timeout=...)`` cannot be interrupted, so a plain wait
         turns a pause into a TIMEOUT -- and a timeout is the one verdict answered
@@ -1053,13 +1071,30 @@ class ProcessWorkerRuntime:
         deadline is still this side's (the last slice ends on it), and a pause is
         observed within one slice of being requested.
 
-        Raises :class:`WorkerQueryPaused` for the pause, and ``futures.TimeoutError``
-        -- unchanged, for the caller's existing handler -- for the deadline.
+        What is DONE with an observed pause is
+        :data:`PAUSE_WHILE_IN_FLIGHT_QUERY`, read at exactly one site below.
+        Under ``PAUSE_ABANDON`` the wait ends at the next slice and the pause is
+        raised at once. Under ``PAUSE_HOLD`` the wait continues -- the child is
+        already unwinding the tool in flight -- and its reply is returned
+        unchanged when it arrives, so the caller gets what the paused child
+        produced instead of a verdict about the wait.
+
+        Either way the pause can never surface as a TIMEOUT: at the deadline, a
+        pause that was observed raises :class:`WorkerQueryPaused`, and only a
+        query nobody paused ends in ``futures.TimeoutError`` -- unchanged, for
+        the caller's existing handler.
         """
         deadline = time.monotonic() + float(timeout)
+        pause_observed = False
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
+                if pause_observed:
+                    raise WorkerQueryPaused(
+                        f"query {query_id} was abandoned: the session was "
+                        "paused while it was in flight (§4.3)",
+                        reply=_terminal_reply(query_id, "pause"),
+                    )
                 raise futures.TimeoutError()
             try:
                 return future.result(
@@ -1067,11 +1102,13 @@ class ProcessWorkerRuntime:
                 )
             except futures.TimeoutError:
                 if self._pause_requested.is_set():
-                    raise WorkerQueryPaused(
-                        f"query {query_id} was abandoned: the session was paused "
-                        "while it was in flight (§4.3)",
-                        reply=_terminal_reply(query_id, "pause"),
-                    ) from None
+                    pause_observed = True
+                    if PAUSE_WHILE_IN_FLIGHT_QUERY == PAUSE_ABANDON:
+                        raise WorkerQueryPaused(
+                            f"query {query_id} was abandoned: the session was "
+                            "paused while it was in flight (§4.3)",
+                            reply=_terminal_reply(query_id, "pause"),
+                        ) from None
 
     def dispatch_query_async(
         self,
@@ -1157,18 +1194,20 @@ class ProcessWorkerRuntime:
         synchronous half. A bare ``future.result`` here turned a pause into a
         TIMEOUT -- the one verdict whose answer is to KILL the worker -- and it
         did so only after the whole budget had run out, long after the operator
-        asked the worker to stop *working*. Both halves therefore give up on the
-        same slice, with the same verdict.
+        asked the worker to stop *working*. Both halves therefore reach the same
+        verdict under the same policy (:data:`PAUSE_WHILE_IN_FLIGHT_QUERY`).
         """
         reply: Optional["Reply"] = None
         error: Optional[BaseException] = None
         try:
             reply = self._await_reply_or_pause(future, query_id, timeout)
         except WorkerQueryPaused as exc:
-            # ABANDONED -- neither completed nor timed out. The two consequences
-            # are the same ones the synchronous path spells out (worker_thread.py
-            # ``_action_query``): nothing may be reported as this query's answer,
-            # and the worker must NOT be killed (a pause means "stop working",
+            # PAUSED -- neither completed nor timed out: abandoned either at the
+            # next slice (``PAUSE_ABANDON``) or at its own deadline
+            # (``PAUSE_HOLD``). The two consequences are the same ones the
+            # synchronous path spells out (worker_thread.py ``_action_query``):
+            # nothing may be reported as this query's answer, and the worker
+            # must NOT be killed (a pause means "stop working",
             # not "stop existing"). Forgotten first, so a reply the body produces
             # later is dropped rather than handed to the next dispatch (§4.8).
             # Then handed to *on_result* as ``error``: that callback is the ONLY
@@ -1240,9 +1279,15 @@ class ProcessWorkerRuntime:
           ``pause`` sets the worker's park event, enters reading mode (every tool
           but ``Respond`` is refused) and unwinds the tool call in flight.
 
-        Order matters: raising the flag first means a child that never answers
-        still fails the in-flight query CLOSED (it is abandoned, not reported as
-        a timeout, and not reported as a result) instead of leaving it running.
+        Order matters: raising the flag first means the waiter in this process
+        sees the pause even when the child never answers. What it then does is
+        :data:`PAUSE_WHILE_IN_FLIGHT_QUERY`: ``PAUSE_ABANDON`` abandons the
+        in-flight query at the next slice, while the ``PAUSE_HOLD`` default
+        keeps waiting for the child's own reply and reports it when it arrives.
+        A pause is never reported as a TIMEOUT either way -- that verdict's
+        answer is to kill the worker -- so a held query whose child never
+        answers ends at its deadline as a pause, closed rather than left
+        running.
 
         Returns the ack, like :meth:`pause`. A runtime that never answers is
         ``False`` rather than an exception: the local half has already taken
