@@ -45,6 +45,7 @@ Run:  python3 -m pytest tests/test_pause_in_flight_policy.py -q
 from __future__ import annotations
 
 import ast
+import json
 import threading
 import time
 from concurrent import futures
@@ -58,6 +59,8 @@ from tools.workspace.worker_runtime_process import PAUSE_ABANDON
 from tools.workspace.worker_runtime_process import PAUSE_HOLD
 from tools.workspace.worker_runtime_process import ProcessWorkerRuntime
 from tools.workspace.worker_runtime_process import WorkerQueryPaused
+from tools.workspace.worker_runtime_process import WorkerQueryTimeout
+from tools.workspace.worker_runtime_process import WorkerRuntimeLost
 from tools.workspace.worker_runtime_protocol import Reply
 
 #: Far longer than any assertion window below, so nothing that happens inside
@@ -294,6 +297,125 @@ def test_hold_policy_never_turns_a_pause_into_a_timeout() -> None:
     assert QUERY_ID not in runtime._pending
     assert terminated == []
     assert runtime._lost is False
+
+
+#: The verdict table: one row per frame a child can put on the wire, and the
+#: verdict this side owes its caller for it. ``expected_error`` is ``None`` on
+#: the one row that is an ANSWER, and then ``expected_answer`` is what comes
+#: back for it. Each label names its own row, so a red diagnoses itself.
+VERDICT_TABLE = [
+    pytest.param(
+        "ok=True  status='paused' -- the spelling the child emits today, "
+        "which used to be RETURNED as an answer",
+        True,
+        {"status": "paused", "content": "half a turn"},
+        WorkerQueryPaused,
+        None,
+        id="paused-ok-true",
+    ),
+    pytest.param(
+        "ok=False status='pause' -- the same event, spelled the way "
+        "_terminal_reply spells it; used to be a LOST RUNTIME",
+        False,
+        {"status": "pause"},
+        WorkerQueryPaused,
+        None,
+        id="pause-ok-false",
+    ),
+    pytest.param(
+        "ok=True  status='ok' carrying a string -- a real answer, returned "
+        "unchanged",
+        True,
+        {"status": "ok", "response": "child-answer"},
+        None,
+        "child-answer",
+        id="answered-str",
+    ),
+    pytest.param(
+        "ok=True  status='ok' carrying a dict -- no string to return, so the "
+        "envelope itself is the answer, unchanged",
+        True,
+        {"status": "ok", "response": {"a": 1}},
+        None,
+        '{"status": "ok", "response": {"a": 1}}',
+        id="answered-non-str",
+    ),
+    pytest.param(
+        "ok=True  envelope=None -- a malformed frame must NOT crash the "
+        "ranking: the unchanged tail dumps the empty envelope",
+        True,
+        None,
+        None,
+        "{}",
+        id="envelope-none",
+    ),
+    pytest.param(
+        "ok=False status='timeout' -- the child's own expiry frame",
+        False,
+        {"status": "timeout", "response": None},
+        WorkerQueryTimeout,
+        None,
+        id="timeout",
+    ),
+    pytest.param(
+        "ok=False status='error' -- a real fault in the child",
+        False,
+        {"status": "error", "response": "boom"},
+        WorkerRuntimeLost,
+        None,
+        id="error",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    "label, ok, envelope, expected_error, expected_answer", VERDICT_TABLE
+)
+def test_a_paused_reply_is_a_verdict_not_an_answer(
+    label, ok, envelope, expected_error, expected_answer
+) -> None:
+    """The reply ranking: one row per frame, one verdict per row.
+
+    WHY A PAUSE IS A VERDICT. The caller of ``dispatch_query`` is a supervisor,
+    and each of the three wrong rankings sends it somewhere irreversible:
+
+    * returned as an ANSWER, a paused frame is the quietest lie of the three --
+      the caller acts on a half-written turn as though the worker had finished
+      the query, and nothing ever says the query did not complete;
+    * ``WorkerRuntimeLost`` answers a pause by respawning or killing the
+      worker, which is the one thing a pause must never cause. The operator
+      asked the worker to stop WORKING; the process is healthy and it
+      answered;
+    * ``WorkerQueryPaused`` is the only verdict true of both spellings, and it
+      is the exception :meth:`_await_reply_or_pause` already raises when the
+      pause is observed on this side instead of reported by the child -- so the
+      reported and observed paths agree.
+
+    The pause rows come first because the child builds ``ok`` from the status
+    being ``'error'`` (``worker_runtime_main.pump_query``): a paused frame
+    arrives ``ok=True``, so an ``ok``-first ranking can never see it.
+
+    ``_result_or_verdict`` is pure -- no socket, no locks, no instance state --
+    so the whole table runs on a runtime that was never started. ``timeout`` is
+    only quoted by the timeout row and is given the same generous budget the
+    rest of this file uses.
+    """
+
+    runtime = _runtime()
+    reply = Reply(
+        query_id=QUERY_ID, ok=ok, envelope=envelope, elapsed_seconds=0.0
+    )
+
+    if expected_error is None:
+        answer = runtime._result_or_verdict(QUERY_ID, reply, QUERY_BUDGET)
+        assert answer == expected_answer, (
+            f"{label}: this row is an ANSWER and must be returned unchanged, "
+            f"got {answer!r}"
+        )
+        return
+
+    with pytest.raises(expected_error):
+        runtime._result_or_verdict(QUERY_ID, reply, QUERY_BUDGET)
 
 
 def test_the_policy_is_read_at_exactly_one_site() -> None:

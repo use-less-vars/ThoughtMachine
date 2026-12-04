@@ -120,6 +120,15 @@ PAUSE_HOLD = "hold"
 #: BOTH behaviours.
 PAUSE_WHILE_IN_FLIGHT_QUERY = PAUSE_HOLD
 
+#: The two spellings a paused child uses for a reply that is neither an answer
+#: nor a failure (§4.3). ``worker_runtime_main.pump_query`` builds a reply's
+#: ``ok`` from its status being ``'error'``, so a paused frame arrives
+#: ``ok=True`` and, ranked on ``ok`` alone, would be handed back as the
+#: answer to a query that produced none. Either spelling is a VERDICT about
+#: the wait, not a result the caller may act on, so the ranking tests for
+#: them BEFORE it consults ``ok``.
+PAUSE_REPLY_STATUSES = ("pause", "paused")
+
 #: Default bound on :meth:`ProcessWorkerRuntime.ping` (§4.4). Deliberately the
 #: same order as :data:`ACK_TIMEOUT_SECONDS`: a probe only waits for a socket
 #: round-trip, never for work to be done, and a caller with a watchdog deadline
@@ -1030,6 +1039,40 @@ class ProcessWorkerRuntime:
             ) from None
         finally:
             self._accepted_events.pop(query_id, None)
+        return self._result_or_verdict(query_id, reply, timeout)
+
+    def _result_or_verdict(
+        self, query_id: str, reply: "Reply", timeout: float
+    ) -> str:
+        """Return the child's answer, or raise the verdict its frame carries.
+
+        The ranking is a verdict TABLE, not a coercion: a reply means one of an
+        answer, a pause, a query timeout, or a lost runtime, and only the first
+        is a ``str`` a caller may act on. ``timeout`` is this side's own budget,
+        carried so the timeout verdict can quote the number the wait ran
+        against.
+
+        A PAUSE IS TESTED FIRST, before ``ok`` is consulted at all. The child
+        builds a reply's ``ok`` from its status being ``'error'``
+        (``worker_runtime_main.pump_query``), so a paused frame -- either
+        spelling in :data:`PAUSE_REPLY_STATUSES` -- arrives ``ok=True``, and
+        ranked on ``ok`` alone it would be returned as a successful answer to a
+        query that produced none. Ranked one branch lower it would become
+        :class:`WorkerRuntimeLost`, which is worse: that verdict's answer is to
+        respawn or kill the worker, and the worker is in perfect health -- it
+        answered.
+
+        Pure: no socket, no locks, no instance state, so the whole table is
+        testable without a runtime, which is what makes each row's expectation
+        visible.
+        """
+        status = (reply.envelope or {}).get("status")
+        if status in PAUSE_REPLY_STATUSES:
+            raise WorkerQueryPaused(
+                f"query {query_id} was paused in the worker: the reply "
+                f"carries {status!r} (§4.3)",
+                reply=reply,
+            )
         if not reply.ok:
             # The child bounds its own wait by the SAME ``timeout_seconds`` it
             # was given (``worker_runtime_main.pump_query``) and answers its own
