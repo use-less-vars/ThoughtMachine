@@ -49,6 +49,7 @@ from tools.workspace.command_channel import (
 )
 from tools.workspace.worker_registry import WorkerRegistry as _WorkerRegistry
 from tools.workspace.worker_runtime import StaleWorkerFence, runtime_handle_for
+from tools.workspace.pause_delivery import signal_pause
 _worker_registry = _WorkerRegistry.get_instance()._worker_registry
 _registry_lock = _WorkerRegistry.get_instance()._registry_lock
 
@@ -358,7 +359,7 @@ _RUNTIME_COMMAND_VERBS = {
 }
 
 
-def _dispatch_via_runtime(handle: Any, action: str) -> None:
+def _dispatch_via_runtime(handle: Any, action: str) -> Any:
     """Deliver one command verb straight to a live runtime *handle*.
 
     Reached only when :func:`tools.workspace.worker_runtime.runtime_handle_for`
@@ -368,6 +369,11 @@ def _dispatch_via_runtime(handle: Any, action: str) -> None:
     as its fallback.  With a handle the supervisor reaches the runtime
     in-process, so the direct call is the transport and no command file is
     written: one command, one transport.
+
+    Returns the handle's own verdict (``True``/``False`` for the verbs that
+    answer one -- in process mode these are ACKNOWLEDGED, waited on under
+    ``ACK_TIMEOUT_SECONDS``), so the caller can report what actually happened
+    instead of answering ``accepted`` on no evidence at all.
 
     An action with no handle equivalent raises :class:`ValueError` rather than
     being silently swallowed -- a verb this seam cannot honour has to be
@@ -386,6 +392,38 @@ def _dispatch_via_runtime(handle: Any, action: str) -> None:
         verb,
         result,
     )
+    return result
+
+
+#: Worker statuses that mean the body is gone (or going) -- nothing can receive
+#: a command written for it.  Consulted only when NO in-memory instance matched.
+#: Deliberately NOT the same set as tools/workspace/worker_thread.py:110
+#: ({"killed", "error", "completed"}): this one also calls "stopped"/"stopping"/
+#: "failed" terminal, which is what the command-channel fan-out needs.
+#: Reconciling the two would change terminal semantics -- out of scope here.
+_TERMINAL_WORKER_STATUSES = frozenset({"killed", "stopped", "stopping", "failed"})
+
+
+def _worker_status_is_terminal(worker_dir: Path) -> bool:
+    """True when the worker's on-disk status says nothing is left to receive a command.
+
+    Deliberately narrow and fail-open: a missing or unreadable ``status.json``
+    answers ``False`` ("not known to be dead"), because the honest verb for an
+    unknown worker is ``queued`` -- delivery to a process that may still be
+    polling -- not ``no-live-instance``.  Only statuses that mean the body is
+    gone or going qualify.
+    """
+    try:
+        payload = json.loads((worker_dir / "status.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(payload, dict):
+        return False
+    for key in ("runtime_status", "status"):
+        value = payload.get(key)
+        if isinstance(value, str) and value in _TERMINAL_WORKER_STATUSES:
+            return True
+    return False
 
 
 def _write_worker_command(
@@ -395,8 +433,8 @@ def _write_worker_command(
     session_id: Optional[str],
     worker_name: str,
     instance_id: int,
-) -> None:
-    """Write a fenced ``command.json`` into *worker_dir*.
+) -> str:
+    """Write a fenced ``command.json`` into *worker_dir* and say HOW it was delivered.
 
     If the supervisor holds a live ``WorkerRuntimeHandle`` for this worker the
     command goes straight to it (:func:`_dispatch_via_runtime`) and nothing is
@@ -414,11 +452,27 @@ def _write_worker_command(
     without a thread, e.g. a pre-seeded fixture) the command is written
     UNFENCED with a warning rather than dropped, so the caller's request is
     never silently ignored.
+
+    Returns the DELIVERY token the caller reports to the operator:
+
+    ``"runtime"``
+        a live runtime handle took it and ACKNOWLEDGED (process mode waits for
+        the ack), so the command reached a body.
+    ``"runtime_refused"``
+        the handle was reachable and declined (a stop is already in flight).
+    ``"channel"``
+        written to ``command.json`` for a worker polling it in another process.
+    ``"channel_failed"``
+        neither transport delivered: no handle, and the durable write failed.
+
+    Only ``"runtime"`` is an acknowledgement; everything else is delivery
+    without confirmation, which is why the routes must not report success for
+    it.  Callers that ignore the token keep their old behaviour exactly.
     """
     handle = runtime_handle_for(session_id, worker_name, instance_id)
     if handle is not None:
         try:
-            _dispatch_via_runtime(handle, action)
+            acknowledged = _dispatch_via_runtime(handle, action)
         except Exception:
             logger.warning(
                 "Worker %s (instance %s, session %s): runtime dispatch of %s "
@@ -430,7 +484,7 @@ def _write_worker_command(
                 exc_info=True,
             )
         else:
-            return
+            return "runtime" if acknowledged is not False else "runtime_refused"
 
     generation = _read_worker_generation(worker_dir)
     if generation is None:
@@ -445,7 +499,7 @@ def _write_worker_command(
             action,
         )
         _atomic_write_json({"action": action}, worker_dir / COMMAND_FILENAME)
-        return
+        return "channel"
 
     fence = CommandFence(
         session_id=session_id or "",
@@ -463,6 +517,8 @@ def _write_worker_command(
             action,
             worker_dir,
         )
+        return "channel_failed"
+    return "channel"
 
 
 def _atomic_write_text(data: str, file_path: Path, retries: int = 3) -> None:
@@ -1831,15 +1887,36 @@ async def pause_worker(
     Without it, the legacy by-name behavior is kept (first matching directory,
     all matching threads).
 
-    Writes ``{"action": "pause"}`` to the worker's ``command.json`` so that
-    the worker thread (which polls for this file) picks it up within 2 seconds.
-    Also attempts an in-memory pause as a fast path if the thread is in the
-    registry.  Returns immediately — the worker will transition to ``paused``
-    asynchronously.
+    Pauses in process when a live thread for this worker is in the registry:
+    that thread's own ``pause(manual_only=True)`` is then the ONE write path
+    (it stamps the identity fence and the in-process ``control_seq``), and no
+    ``command.json`` is written.  Only when no in-memory instance matches is
+    the pause delivered over the fenced command channel
+    (``tools/workspace/command_channel.py``), which a worker running in a
+    separate OS process polls within ~2 seconds.  Returns immediately either
+    way — the worker transitions to ``paused`` asynchronously.
 
     Returns:
-        200 with ``{"status": "accepted", "name": name}`` on success.
-        404 if the worker directory does not exist.
+        200 with ``{"status": "acknowledged", "workers_paused": [...],
+            "in_process": true}`` when the matching live instance(s) took the
+            pause (``workers_refused`` is added if some also refused).
+        200 with ``{"status": "acknowledged", "in_process": false,
+            "delivery": "runtime"}`` when a live runtime handle took the verb
+            in process (no in-memory thread matched).
+        200 with ``{"status": "queued", "pause_command_written": true,
+            "in_process": false}`` when nothing matched in memory and the pause
+            travelled over the command channel — DELIVERY, not a confirmed
+            pause.
+        200 with ``{"status": "refused", "workers_refused": [...]}`` when
+            every matching live instance refused (a stop is already in
+            flight), or the runtime handle declined.
+        200 with ``{"status": "no-live-instance", ...}`` when nothing matched
+            in memory and nothing can receive the command: either the worker's
+            on-disk status says it is gone (``pause_command_written: true``,
+            nothing left to read it) or the durable write itself failed
+            (``pause_command_written: false``).
+        404 only if the worker directory does not exist — the body is
+            ``{"status": "not_found", "name": name}`` under ``detail``.
     """
     ensure_workspace_dirs(ws_id)
     ws_dir = _workspace_dir(ws_id)
@@ -1893,10 +1970,75 @@ async def pause_worker(
         else _worker_instance_key(worker_dir.name)[1]
     )
 
-    # Write the pause command file — the worker thread polls for this.  It
-    # carries the worker's identity fence so a stale command (or one meant
-    # for a previous incarnation of this directory) is rejected.
-    _write_worker_command(
+    # ── In-process fast path ────────────────────────────────────────────────
+    # Registry keys are tuples (session_id, worker_name[, instance_id]), so
+    # iterate all entries matching the worker name — optionally narrowed to
+    # the requested instance.
+    #
+    # A live in-memory thread is the ONLY authority on whether the pause was
+    # received, and its ``pause()`` is the canonical write path: it stamps the
+    # identity fence AND the in-process ``control_seq`` (see
+    # ``tools/workspace/worker_thread.py``).  A second, sequence-less write from
+    # this route would add nothing and could only be ignored — or, once a
+    # poller compares sequences, supersede a newer in-process control command.
+    # So the command file is written below only when NO in-memory instance
+    # matched (cross-process delivery).
+    # ── ONE canonical pause path ───────────────────────────────────────────
+    # ``signal_pause`` (tools/workspace/pause_delivery.py) is the same function
+    # the session-wide Pause button uses: it takes the registry snapshot, then
+    # signals OUTSIDE the registry lock (``pause()`` touches the worker's
+    # status file, so holding the lock can self-block against a status writer
+    # in this process), then classifies each worker by ITS OWN verdict --
+    # ``pause()`` returns False when the body is no longer live (a stop or kill
+    # is already latched), which is a REFUSAL, not an acknowledgement.
+    #
+    # Operator (REST) pause is operator-OWNED -- a later query must not
+    # silently release it -- hence ``manual_only=True``.  The receipts are the
+    # response's own shape: ``{"worker_name", "instance_id"[, "reason"]}``.
+    # The route passes this module's own registry globals (the seam's default
+    # is the thread module's): a rebound global must be what the pause sees.
+    accepted, refused = signal_pause(
+        None, name=name, instance_id=instance_id, manual_only=True,
+        registry=_worker_registry, lock=_registry_lock,
+    )
+    paused_threads: List[Dict[str, Any]] = [r.as_dict() for r in accepted]
+    refused_threads: List[Dict[str, Any]] = [r.as_dict() for r in refused]
+
+    if paused_threads or refused_threads:
+        resp: Dict[str, Any]
+        if paused_threads:
+            resp = {
+                "status": "acknowledged",
+                "name": name,
+                "workers_paused": paused_threads,
+                "in_process": True,
+            }
+            if refused_threads:
+                resp["workers_refused"] = refused_threads
+        else:
+            # Every in-memory thread found refused: the worker is dying, so the
+            # pause was NOT applied and no command file was written for it.
+            resp = {
+                "status": "refused",
+                "name": name,
+                "workers_refused": refused_threads,
+                "note": (
+                    "Stop or kill already in flight for the matching worker "
+                    "instance; the pause was not applied. Spawn a fresh "
+                    "instance instead."
+                ),
+            }
+        if target_label is not None:
+            resp["instance_id"] = instance_id
+            resp["instance_label"] = target_label
+        return resp
+
+    # ── No in-memory instance: deliver over the fenced command channel ──────
+    # A worker running in another OS process polls ``command.json`` within ~2s,
+    # so this is DELIVERY, not a confirmed pause and not an acknowledgement.
+    # Only claim "queued" when something can still receive it; a worker whose
+    # on-disk status says the body is gone gets "no-live-instance".
+    delivery = _write_worker_command(
         worker_dir,
         "pause",
         session_id=resolved_session_id,
@@ -1904,32 +2046,41 @@ async def pause_worker(
         instance_id=resolved_instance_id,
     )
 
-    # Fast-path: if the thread is in-memory (same process), signal directly.
-    # Registry keys are tuples (session_id, worker_name[, instance_id]), so
-    # iterate all entries matching the worker name — optionally narrowed to
-    # the requested instance.
-    matched: List[Any] = []
-    with _registry_lock:
-        for key, thread in list(_worker_registry.items()):
-            wname = key[1]
-            if wname != name:
-                continue
-            if instance_id is not None and (key[2] if len(key) > 2 else 1) != instance_id:
-                continue
-            matched.append(thread)
-
-    # Signal OUTSIDE the registry lock: ``pause()`` touches the worker's status
-    # file, so holding the registry lock across it can self-block against a
-    # status writer in this same process.
-    for thread in matched:
-        try:
-            # Operator (REST) pause: operator-OWNED -- a later query must not
-            # silently release it (only the resume route does).
-            thread.pause(manual_only=True)
-        except Exception:
-            pass  # File-based pause will still work
-
-    resp = {"status": "accepted", "name": name}
+    if delivery in ("runtime", "runtime_refused"):
+        # The runtime handle took the verb in process and answered for itself.
+        resp = {
+            "status": "acknowledged" if delivery == "runtime" else "refused",
+            "name": name,
+            "in_process": False,
+            "delivery": "runtime",
+        }
+    elif delivery == "channel":
+        terminal = _worker_status_is_terminal(worker_dir)
+        resp = {
+            "status": "no-live-instance" if terminal else "queued",
+            "name": name,
+            "pause_command_written": True,
+            "in_process": False,
+        }
+        if terminal:
+            resp["note"] = (
+                "No in-memory instance matched and the worker's on-disk status "
+                "says it is no longer running, so nothing can receive the "
+                "pause command that was written."
+            )
+    else:
+        # "channel_failed": no handle, and the durable write did not land.
+        resp = {
+            "status": "no-live-instance",
+            "name": name,
+            "pause_command_written": False,
+            "in_process": False,
+            "note": (
+                "No in-memory instance matched and the pause command could not "
+                "be written to the worker's command channel, so the pause was "
+                "not delivered to anything."
+            ),
+        }
     if target_label is not None:
         resp["instance_id"] = instance_id
         resp["instance_label"] = target_label
@@ -2303,7 +2454,9 @@ def _notify_workspace_permissions_changed(ws_id: str) -> None:
                     "effective permissions for %s/%s unavailable: %s", ws_id, sid, exc
                 )
                 continue
-            session_routes._notify_permissions_changed(sid, effective)
+            session_routes._notify_permissions_changed(
+                sid, effective, workspace_id=ws_id
+            )
     except Exception as exc:  # noqa: BLE001 - best-effort by contract
         logger.warning(
             "permissions_changed notice for workspace %s failed: %s", ws_id, exc

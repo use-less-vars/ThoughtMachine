@@ -713,6 +713,8 @@ class _LoopShim:
         self._turn_cancel = threading.Event()
         self._stop_event = threading.Event()
         self._park_event = threading.Event()
+        # Two SIGNALS, not one: _holding_park() reads BOTH (ITEM 3).
+        self._pause_event = threading.Event()
         # Non-None: skips the presenter lazy-init block wholesale.
         self._state_bridge = object()
         self._event_processor = None
@@ -723,6 +725,10 @@ class _LoopShim:
         self._journal_parked = False
         self._journal_cancel_reason = None
         self._journal_replay_attempts = {}
+
+    # -- the loop's LEVEL reader (ITEM 3: pause OR park) ---------------------
+    def _holding_park(self) -> bool:
+        return self._pause_event.is_set() or self._park_event.is_set()
 
     # -- side effects the loop performs around the branch: all no-ops -------
     def _publish_event(self, *args, **kwargs) -> None:

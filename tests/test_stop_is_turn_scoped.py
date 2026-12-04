@@ -288,7 +288,8 @@ def test_request_stop_legacy_no_controller_path_sets_stop_event(bridge, monkeypa
     assert bridge.request_stop() is True
 
     assert bridge._stop_event.is_set()
-    assert bridge._park_event.is_set()
+    # The teardown RELEASES any pause (``_paused_event`` is SET == paused).
+    assert bridge._paused_event.is_set() is False
     assert w1.kill_calls == 0 and w1.stop_calls == 0
     assert w1.status == "ready"
     assert any(
