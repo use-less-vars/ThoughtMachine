@@ -34,6 +34,7 @@ import time
 
 from tools.sleep_tool import Sleep, bind_pause_event, bind_turn_cancel, unbind
 from tools.workspace.worker_runtime_process import (
+    PAUSE_REPLY_STATUSES,
     ProcessWorkerRuntime,
     WorkerQueryPaused,
 )
@@ -191,6 +192,98 @@ def test_the_pause_verb_never_answers_into_the_shared_queue(tmp_path):
     assert worker._pause_replied_query_id is None, (
         "the latch was set for a query that was never answered"
     )
+
+
+def test_a_query_the_pause_answered_gets_no_second_pause_reply(tmp_path):
+    """The instant frame and the turn-boundary frame are the SAME event.
+
+    Driven for real, not simulated: ``run()`` dequeues a
+    ``(query_id, query, reply_q)`` triple, the tool loop blocks inside
+    ``Agent.process_query`` until this test has paused the worker, and only
+    then returns. The pause is therefore already applied when the turn
+    boundary (``run()``'s ``if self._holding_park():`` block) executes -- the
+    one state in which a duplicate pause reply can appear. ``pause()``
+    answers at the instant, so that boundary block must stay silent and the
+    query's private queue must hold exactly ONE pause frame.
+
+    The boundary's completion is observed, not slept for: it ends by parking
+    the worker, and the park exit sets ``status = "ready"`` only AFTER the
+    block (emission included) has run -- so seeing ``"ready"`` after
+    ``resume()`` is proof the boundary was crossed.
+    """
+    worker = _real_worker(tmp_path)
+    reply_q: "queue.Queue[object]" = queue.Queue()
+    entered = threading.Event()
+    release = threading.Event()
+
+    class _TurnHeldOpen:
+        """Minimal agent: the turn stays open until the test releases it."""
+
+        session_id = "sess-sleep-pause"
+
+        def process_query(self, query):
+            entered.set()
+            release.wait(WAKE_DEADLINE * 2)
+            return iter(())
+
+    worker._agent = _TurnHeldOpen()
+    runner = threading.Thread(
+        target=worker.run, name="sleeper-run", daemon=True
+    )
+    runner.start()
+    try:
+        worker._input_queue.put(("q-once", "hold the turn open", reply_q))
+        assert entered.wait(WAKE_DEADLINE), (
+            "the run loop never reached the turn: nothing was in flight"
+        )
+        assert worker._current_query_id == "q-once"
+
+        assert worker.pause() is True, "the pause was refused"
+        assert not reply_q.empty(), (
+            "pause() did not answer the in-flight query at the pause instant"
+        )
+
+        # Let the turn finish and cross its boundary with the pause in force.
+        release.set()
+        deadline = time.monotonic() + WAKE_DEADLINE
+        while time.monotonic() < deadline:
+            if worker.status == "paused" and worker.current_task is None:
+                break
+            time.sleep(0.01)
+        else:
+            raise AssertionError(
+                f"the pause never parked the worker (status={worker.status!r})"
+            )
+
+        assert worker.resume() is True
+        while time.monotonic() < deadline:
+            if worker.status == "ready":
+                break
+            time.sleep(0.01)
+        else:
+            raise AssertionError("the worker never left the pause")
+
+        frames = []
+        while True:
+            try:
+                frames.append(json.loads(reply_q.get_nowait()))
+            except queue.Empty:
+                break
+        pause_frames = [
+            frame for frame in frames
+            if frame.get("status") in PAUSE_REPLY_STATUSES
+            and frame.get("query_id") == "q-once"
+        ]
+        assert len(pause_frames) == 1, (
+            f"one query got {len(pause_frames)} pause replies ({frames!r}): "
+            "the pause-instant frame and the turn-boundary frame are the same "
+            "event, so a second one is a duplicate reply for a query that "
+            "already has its verdict"
+        )
+    finally:
+        release.set()
+        worker._stop_event.set()
+        runner.join(timeout=WAKE_DEADLINE)
 
 
 # ---------------------------------------------------------------------------
