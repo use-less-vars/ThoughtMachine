@@ -1881,6 +1881,48 @@ class WorkerRuntimeHandle:
         # not a refusal, so it still counts as taken.
         return self._worker.pause() is not False
 
+    def request_pause(self) -> bool:
+        """Pause a worker that may be BLOCKED inside a dispatched query (§4.3).
+
+        Deliberately NOT the same verb as :meth:`pause`.  A pause that has to
+        interrupt a dispatch parked in ``future.result`` must raise the
+        WAITER's latch (``_pause_requested`` on
+        :class:`ProcessWorkerRuntime`) BEFORE any frame is sent, and only the
+        live control plane can do that (§10); :meth:`pause` is the plain
+        ack'd frame with no latch, so it cannot abandon a query in flight.
+
+        This method exists because ``WorkerThread.pause`` asks the handle for
+        exactly this name before falling back to the command file.  Without
+        it that ``getattr`` found nothing, so the delivery silently degraded
+        to the file alone -- which a body blocked inside a tool call never
+        reads, so the pause never landed on the worker that needed it.
+        """
+        self._assert_current()
+        if self._mode != MODE_PROCESS:
+            # Thread mode has no control plane beside the query stream: the
+            # caller's own ``_pause_event`` IS the pause, and there is no
+            # parked waiter in this process to abandon.  Nothing to forward.
+            return False
+        return self._ensure_process_runtime().request_pause()
+
+    def clear_pause(self) -> bool:
+        """Release a pause handed over by :meth:`request_pause` (§4.3).
+
+        The counterpart of :meth:`request_pause`, and NOT the same verb as
+        :meth:`resume`: it lifts the waiter's latch FIRST and only then tells
+        the child, which is the order that stops a later query of this worker
+        being abandoned by a latch nobody would ever clear.
+
+        ``WorkerThread.resume`` asks the handle for exactly this name, for the
+        same reason ``pause`` asks for ``request_pause``: a child parked
+        inside a tool call never reads the command file, so the release has
+        to travel the live control plane or that child stays parked forever.
+        """
+        self._assert_current()
+        if self._mode != MODE_PROCESS:
+            return False
+        return self._ensure_process_runtime().clear_pause()
+
     def resume(self) -> bool:
         """Resume a paused worker (§4.3).
 

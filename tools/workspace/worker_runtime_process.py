@@ -1103,6 +1103,9 @@ class ProcessWorkerRuntime:
           ``reply.ok`` and ``reply.envelope``.
         * ``error`` is a :class:`WorkerQueryTimeout` -- no reply inside
           *timeout*; ``error.reply`` is the synthesised terminal frame.
+        * ``error`` is a :class:`WorkerQueryPaused` -- a pause was requested
+          while the query was in flight, so the query was ABANDONED: nothing
+          will answer it, and the worker is paused rather than stopped.
         * ``error`` is anything else -- the stream ended or the waiter was torn
           down; the runtime is gone.
 
@@ -1148,11 +1151,39 @@ class ProcessWorkerRuntime:
         timeout: float,
         on_result: Optional[Callable[[str, Optional["Reply"], Optional[BaseException]], None]],
     ) -> None:
-        """Wait for an async query's reply and hand it to *on_result* (§4.8)."""
+        """Wait for an async query's reply and hand it to *on_result* (§4.8).
+
+        The wait goes through :meth:`_await_reply_or_pause`, exactly like the
+        synchronous half. A bare ``future.result`` here turned a pause into a
+        TIMEOUT -- the one verdict whose answer is to KILL the worker -- and it
+        did so only after the whole budget had run out, long after the operator
+        asked the worker to stop *working*. Both halves therefore give up on the
+        same slice, with the same verdict.
+        """
         reply: Optional["Reply"] = None
         error: Optional[BaseException] = None
         try:
-            reply = future.result(timeout=timeout)
+            reply = self._await_reply_or_pause(future, query_id, timeout)
+        except WorkerQueryPaused as exc:
+            # ABANDONED -- neither completed nor timed out. The two consequences
+            # are the same ones the synchronous path spells out (worker_thread.py
+            # ``_action_query``): nothing may be reported as this query's answer,
+            # and the worker must NOT be killed (a pause means "stop working",
+            # not "stop existing"). Forgotten first, so a reply the body produces
+            # later is dropped rather than handed to the next dispatch (§4.8).
+            # Then handed to *on_result* as ``error``: that callback is the ONLY
+            # channel an async dispatch has, so the job record closes as a pause
+            # instead of sitting in flight forever.
+            self._pending.pop(query_id, None)
+            logging.getLogger(__name__).warning(
+                "WORKER-QUERY-ABANDONED-BY-PAUSE query=%r worker=%r: a pause was "
+                "requested while this query was in flight, so it was abandoned "
+                "rather than completed or timed out; the worker is paused, not "
+                "stopped (§4.3)",
+                query_id,
+                self._spec.get("worker"),
+            )
+            error = exc
         except futures.TimeoutError:
             # Same rule as the synchronous path: forget the query so a late
             # reply cannot be handed to the next dispatch (§4.8).
