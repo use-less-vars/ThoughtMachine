@@ -2158,6 +2158,24 @@ def runtime_dispatch_handle(worker: Any) -> Optional[Any]:
     return handle
 
 
+def worker_query_paused_type() -> type:
+    """The pause verdict raised by a dispatch a pause interrupted (§4.3).
+
+    Function-local for the same reason every other ``worker_runtime`` import in
+    this module is: this module is also loaded inside a worker's own process, and
+    a module-level import would put a supervisor-only module in that graph.
+
+    A FUNCTION rather than a name because ``_action_query`` needs it in an
+    ``except`` clause: an ``except`` expression is evaluated when an exception is
+    being matched, not at import, so this keeps the import lazy without making the
+    handler guess at the verdict's identity (a string tag or an attribute probe
+    would silently stop matching if the class moved).
+    """
+    from tools.workspace.worker_runtime_process import WorkerQueryPaused
+
+    return WorkerQueryPaused
+
+
 def deliver_query_to_worker(worker: Any, query: Any, *, timeout: float) -> Any:
     """Deliver *query* to *worker* and return the reply, over the right transport.
 
@@ -3530,6 +3548,27 @@ class WorkerThread(threading.Thread):
                         f"WLM pause delegation failed for worker '{self.worker_name}': {exc}")
             self._pause_event.set()
             self._resume_event.clear()
+            # Reaching a body that is BLOCKED inside a tool call: the command
+            # channel written below is read between events (_poll_command runs on
+            # the event loop, the idle loop and the 1s idle wake-up), and a body
+            # parked in a long tool emits none of those -- so the file alone is a
+            # pause for a worker that is already between turns. A process-mode
+            # body has a live control plane beside the query stream (§10), so use
+            # it: the child runs its own pause() NOW (park event, reading mode,
+            # the tool call in flight) and the supervisor's blocked dispatch stops
+            # waiting instead of sitting out its whole budget. Best-effort and
+            # additive: thread-mode bodies have no handle here, and a delivery
+            # fault must never turn a pause into an exception.
+            handle = runtime_dispatch_handle(self)
+            if handle is not None:
+                request_pause = getattr(handle, "request_pause", None)
+                if callable(request_pause):
+                    try:
+                        request_pause()
+                    except Exception as exc:  # noqa: BLE001 - best-effort delivery
+                        log("WARNING", "tools.worker",
+                            f"runtime pause delivery failed for worker "
+                            f"'{self.worker_name}': {exc}")
             # Write a PAUSE command for cross-process signalling (fenced, for the
             # same reason as stop(): an unaddressed payload is quarantined, and a
             # best-effort return value never changes this method's control flow).
@@ -3643,9 +3682,30 @@ class WorkerThread(threading.Thread):
             write_command(
                 self._worker_dir, "resume", self._fence(), control_seq=control_seq
             )
-            # resume() releases BOTH levels: it is the single owner that lifts
-            # a PARK, and it lifts the user's PAUSE too.
+            # BOTH releases are required -- neither is a superset of the other.
+            #   * self._pause_event is the LOCAL level (USER PAUSE, from #563):
+            #     dropping it would leave the supervisor reporting a paused worker
+            #     that is in fact running.
+            #   * handle.clear_pause() is the CHILD latch: a body blocked inside a
+            #     tool emits no _poll_command tick, so its pause arrived over the
+            #     live control plane and the release must travel back that way --
+            #     dropping it would leave that child latched and blocked forever.
+            # Do not simplify one of these away: each covers half the state.
             self._pause_event.clear()
+            # Symmetric with pause(): the child's pause may have arrived over the
+            # live control plane (a body blocked in a tool never reads the file
+            # above), so the release has to travel the same way or a worker paused
+            # mid-tool could never run again. Best-effort, like the pause half.
+            handle = runtime_dispatch_handle(self)
+            if handle is not None:
+                clear_pause = getattr(handle, "clear_pause", None)
+                if callable(clear_pause):
+                    try:
+                        clear_pause()
+                    except Exception as exc:  # noqa: BLE001 - best-effort delivery
+                        log("WARNING", "tools.worker",
+                            f"runtime resume delivery failed for worker "
+                            f"'{self.worker_name}': {exc}")
             self._park_event.clear()
             self._resume_event.set()
             # UNIT C: the worker is now actually running again, so the manual-only
@@ -9940,6 +10000,48 @@ class Worker(ToolBase):
                 instance_id=iid,
             )
             return result
+        except worker_query_paused_type() as exc:
+            # A pause landed while this query was in flight, so the query was
+            # ABANDONED -- not completed and not timed out. Two things follow, and
+            # both are the point of this handler existing at all:
+            #
+            # * nothing may be reported as its answer: an envelope that carried a
+            #   response here would tell the caller a paused worker's half-finished
+            #   turn had succeeded;
+            # * the worker must NOT be killed, which is exactly what the timeout
+            #   handler below does. A pause means "stop working", not "stop
+            #   existing": the body is parked with its containers and status
+            #   intact, waiting for the resume that releases it.
+            _close_sync_dispatch_job(
+                registry,
+                sync_job_id,
+                "paused",
+                {
+                    "error": str(exc),
+                    "status": "paused",
+                    "worker_name": self.worker_name,
+                },
+                worker_name=self.worker_name,
+                session_id=self.session_id or "",
+                instance_id=iid,
+            )
+            return {
+                "error": f"{type(exc).__name__}: {exc}",
+                "note": (
+                    "The session was paused while this query was in flight, so the "
+                    "query was abandoned rather than completed: no reply is "
+                    "reported as its answer. The worker was NOT stopped -- it is "
+                    "paused, still alive, and waiting for a resume; query it again "
+                    "once the session resumes."
+                ),
+                "worker_name": self.worker_name,
+                "job_id": sync_job_id,
+                "instance_id": iid,
+                "instance_label": _WorkerRegistry.instance_label(
+                    self.worker_name, iid
+                ),
+                "status": "paused",
+            }
         except TimeoutError as exc:
             # Cooperative stop: the query deadline elapsed with no reply. Stop
             # the worker thread so its run() loop drains, its terminal path

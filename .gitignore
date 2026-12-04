@@ -555,7 +555,19 @@ web_ui/frontend/.dist-build-stamp
 # audit is never versioned, never committed, and vanishes on the next clone.
 !docs/respond-render-audit.md
 
+# Four-tier KB paradigm (docs/DESIGN_KNOWLEDGE_BASE.md) - the canonical files
+# are re-included explicitly. See .gitignore:257 which ignores project/**/*.md.
+!.thoughtmachine/knowledge/project/ORIENTATION.md
+!.thoughtmachine/knowledge/project/RULES.md
+!.thoughtmachine/knowledge/project/LORE.md
+!.thoughtmachine/knowledge/project/LOG.md
+!.thoughtmachine/knowledge/project/CONTRACTS.md
+!.thoughtmachine/knowledge/project/DISPATCH/README.md
+!.thoughtmachine/knowledge/project/TRASH/README.md
+!.thoughtmachine/knowledge/project/PRIVATE/README.md
+!docs/DESIGN_KNOWLEDGE_BASE.md
 # UI rendering audit (branch docs/ui-rendering-audit): public tier, ships with the
 # repo -- `docs/*` above is a catch-all, so the negation is required or the audit
 # is never versioned, never committed, and vanishes on the next clone.
 !docs/DESIGN_UI_RENDERING.md
+!docs/DESIGN_INNER_SIGNALLING.md

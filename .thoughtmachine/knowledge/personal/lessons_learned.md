@@ -1874,6 +1874,73 @@ change exactly as well as no test at all. Make stubs take the parameter **explic
 (`lambda cid, deep=False:`) and pin the call with `assert_called_once_with(..., deep=True)`.
 A stub that merely does not crash is not evidence that the caller asks for the right thing.
 
+## 2026-12-01 — Dispatch tables from a peer agent must be re-derived before ...
+
+Dispatch tables from a peer agent must be re-derived before they are encoded in a tracked doc. Gen 73 / dispatch 024: two of its file:line claims were wrong (agent stream loop is agent.py:1936 with latch :1930-1932, not ~:1883; worker_thread.py:3422-3425 is inside pause(), not a stop/detach path) and one was wrong in our favour (six state sources ARE composed — agent/core/turn_demand.py:78-103 — but the only caller, agent.py:1952, supplies two of six). Method that worked: one read-only worker pass producing claim | verdict (PRESENT/PARTIAL/ABSENT) | file:line | <=3-line quote, with UNMEASURED allowed as an answer; then encode only rows with a root. A doc that copies an unverified table becomes doctrine that cannot be falsified. Sibling trap: `docs/*` is a gitignore catch-all, so a new doc is invisible to `git status` until a `!docs/<FILE>.md` negation line is added — the doc looked written but was unversioned (checked with ls_tree on the commit, not the working tree).
+
+## A computed disposition with no reader is a promise the machine does not keep
+
+`agent/core/turn_demand.py` computes `Demand` + `Disposition` + `DemandSource` for six authorities. Measured: `grep -rn 'Disposition\.'` and `'.disposition'` return ZERO hits outside that file, and the single production caller (`agent.py:1955`, `compose_demand(stop=..., paused=...)`) collapses every source into `halted = True`. So the vocabulary that says "TERMINAL_WITH_REPORT: a report is required" was arithmetically correct and operationally inert. This is why eight tests died silently while "disposing" a report: the disposition was computed and discarded one statement later.
+
+Lesson: when a design doc names a classification (disposition, severity, tier), prove it is LOAD-BEARING by grepping for its readers before building on it. `grep -rn '<EnumName>\.'` is a one-line liveness test for any vocabulary. A classification with no reader is documentation pretending to be control flow — worse than absent, because the doc then cites it as if it were wired.
+
+## Trap: compose_demand precedence inverts the test seam
+Precedence is kill > stop > timeout > token_budget > turn_budget > pause. Passing `stop=True` AND `token_budget=True` composes RESUMABLE (stop wins), NOT TERMINAL_WITH_REPORT. A test that wants a budget halt must pass `token_budget=(stop or paused)` and DROP the stop flag.
+
+## Trap: token_budget in compose_demand contradicts the operator ruling
+`compose_demand(token_budget=True)` returns `Demand.STOP`. The ruling is that the token ceiling is a RESTRICTION (compaction: Respond + SummarizeTool + write escape) and must never halt. Wiring token_budget into the mid-stream seam therefore silently converts compaction into a halt. Leave it unwired and comment the trap at the call site.
+
+## Test-authoring facts that cost a round trip each
+- `make_system_notice(text, kind=...)` WRAPS the text: content becomes `[System Notice: <text>]`, role is `user`, plus `is_system_notification: True` and `metadata['kind']`. So "notice content == detail" fails; assert `detail in content`. Notices are found in history via `(m.get('metadata') or {}).get('kind')`.
+- `AgentState.get_allowed_tools()` returns `[]` to mean UNRESTRICTED, so any filter must treat empty as a no-op or it hands the model an empty tool set.
+- The agent's mid-stream halt seam only composes from `stop`/`paused`; a budget disposition needs a monkeypatch seam on the module-global `compose_demand` (it is looked up at call time, so `monkeypatch.setattr(agent_module, 'compose_demand', ...)` works).
+- `_halt_after(n)` LATCHES true forever; a second generation (report turn) is then killed at its first event. A one-shot variant `_halt_once_after(n)` (true on exactly one poll) is required to test anything after a halt.
+
+## Worker wall discipline (repeated, still the main cost)
+The ~120 s wall is consumed BEFORE the first edit if the brief asks for a read phase. Two consecutive calls burned their entire budget reading and returned "no file was modified". Ordering that works: "apply the patch FIRST, then tests, then run, then mutation proof — if wall clock runs short, prioritise apply > test > run > mutation". Also: 118 s requested still gets cut at ~120 s with `cut_by: agent_turn_restriction`, so treat 110 s as the practical ceiling and keep each call to one file edited + one file run.
+
+## 2026-12-02 — Measure the tree before you measure the report; and a doubtful premise must not become a shipped control
+**L1. Two instruments or it is a rumour.** The timeout wiring went through: worker reported `73 passed`, and I read the guard line and the new test verbatim off disk before committing — the mutation receipt (`assert 2 == 1` on `interrupted`, the report turn re-halting) is what made the commit message honest rather than hopeful. Contrast the fence: worker claimed 6 applied edits, tree was pristine, and only `git status` in both trees caught it. The difference between the two is not worker quality, it is whether I spent one read verifying.
+**L2. A worker that soft-times-out mid-task leaves a tree in an unknown state.** Both timeout events this session left "edits applied, nothing run". Treat a timed-out worker's file claims exactly like a timed-out worker's test claims: unverified, and the destination tree must be re-read before any commit. Better: brief a timeout-prone worker to land *code first, tests second, run third*, and to say plainly what it did not reach — both workers did this well, which is why nothing false got committed.
+**L3. When the fix's premise is contested, stop at the doc, not the diff.** The fence fix hung on one unresolved question: which counter restarts, the handle's latched epoch or the persisted registry store? The worker's own note said `_allocate_generation` reads a persisted sidecar — contradicting my KB's "per-process latch". Rather than pick, I parked: branch + a dated decision doc carrying both candidate rules (R1 weaken-and-recover, R2 adopt-and-recover), the F1 consequence of each (a generation-current but unregistered body would dispatch while the operator's view shows another incarnation), and the resume checklist. A permissive fence shipped on a doubtful premise is worse than no fence, because it fails *open* in the one area ranked first (what the user SEES must not lie).
+**L4. `_epoch`'s own docstring was the objection I nearly overrode.** "Never re-derived ... a value that drifted with the live worker would make the fence agree with whatever it found." Any fix that has the fence consult the live body must answer that sentence in the same commit or it is re-introducing the exact hole the author documented. Read the docstring of the field you are about to compare against.
+**L5. Write-first survives contention.** The fence design existed only in a worker's final message until it was a file with a sha. If the draft had been lost in the tree mix-up, the doc would still have carried it. D1 is not bureaucracy; it is the only reason this session's discarded work is recoverable in one call.
+
+## Worker substrate: measured, 2026-12-03 (Gen 74)
+
+**`Worker(action="reset")` then `spawn` is the clean way to get a fresh worker context.** `Worker(spawn, force=True)` is what leaks server children (8 orphans measured with `ps`: one per force-spawn). A worker instance saturates at ~85-100k tokens and then restricts itself to Respond/SummarizeTool/WorkingDocument; after that every further instruction is wasted. Reset frees the slot and the next spawn gets instance 1 with a clean context. Never force-respawn to "refresh" a worker — reset.
+
+**Worker file tools are rooted at the HOST repo root.** Absolute container paths like `/workspace/...` are refused; use relative paths (`.worktrees/<name>/tools/x.py`). Their shell, however, sees the tree at `/workspace`. Same bytes, two names.
+
+**DockerCodeRunner has a ~30 s DEFAULT command timeout** — a batched recursive grep over /workspace (with .venv) is killed with empty stdout, which is NOT "no hits". Pass an explicit longer timeout, one command per call, and exclude `.venv`/`.worktrees`/`node_modules`.
+
+**pytest in the sandbox:** `/workspace/.venv/bin/python -m pytest` is broken (venv built for 3.12.3, the sandbox `python3` is 3.13.5, so site-packages is invisible). Working incantation: `cd <worktree> && PYTHONPATH=<worktree>:/workspace/.venv/lib/python3.12/site-packages /usr/local/bin/python3 -m pytest <file> -q`.
+
+**`git` is absent inside the worker container.** Any brief that says "commit" or "git status" will fail there; the main session owns git. Worker edits are verified by `git_read status` in the worktree from the main session.
+
+**Two-instrument rule pays for itself.** Dispatched an independent adversarial reviewer (purpose=reviewing, fresh instance) on each finished change: it found 10 real defects in the crash-forensics module (false-death on unreadable boot_id, marker clobbering on pid reuse, 0644 postmortem, swallowed retire failure, unbounded growth) and 5 in the worker-handle fix (a second birth path, an unreachable raise, the loud failure swallowed by `except Exception` → WARNING, non-atomic force loop, a test that could pass with the wiring deleted). Both rounds were worth more than the implementation round.
+
+**A refusal at the wrong layer cries wolf.** Making `ExecutionTracker.register()` refuse every pid-less `subprocess` record would have fired on EVERY tool call, because a `tool_call` event without a pid is a call-START, not a birth. The rule that survived: a record is created only where a child is born; "no child was started" creates no kill-target record and logs once at DEBUG.
+
+**PR bodies** live in `.thoughtmachine/tmp/pr-bodies/<branch>.md`; write them from the same authored text as the commit message (one text, reused verbatim). `git_write push` is refused (network:banned) — pushes and PRs remain the operator's.
+
+## 2026-12-02 — GEN 74 — instruments that lie by name (and two worker-substr...
+
+GEN 74 — instruments that lie by name (and two worker-substrate defects).
+
+1. A `-k` FILTER IS NOT A CENSUS. `pytest tests/ -k "census or inventory or pin or count"` came back 326 passed / 0 failed while `tests/test_tool_host_execution_gate.py` — which owns this repo's spawn census — had TWO red pins, because neither test's NAME contains those tokens (`test_total_tools_spawn_surface_is_three`, `test_debt_entries_name_the_host_run_async_blocker`). The green was real for the tests it selected and worthless as a statement about the census. Rule: to check a guard, run the guard's file by path (or the full suite); never infer a guard's health from a name-matched selection.
+
+2. THE SPAWN CENSUS HAS THREE PINS, NOT ONE. Adding `subprocess.run` to `tools/crash_forensics.py` tripped (a) the undeclared-file assertion, then after declaring it (b) a global pin `total == 3` (now 4, test renamed `..._is_four` — a test named "is_three" asserting 4 is the same lie it guards against), and (c) a literal debt-path set. Per-file count, global total, and set membership must ALL move together. Only `tests/test_tool_host_execution_gate.py` consumes `DECLARATIONS`; no second consumer exists.
+
+3. `policy` vs `debt` in DECLARATIONS is a factual claim, not a mood. `policy` means "refused fail-closed unless the workspace declares allow_host_resources" (precedent: `tools/ci_read_tool.py`). The crash-forensics sysctl read has no such check, so it went in as `debt` with the exit condition named. Gating it on workspace policy would have DELETED the boot identity on unconfigured workspaces — degrading evidence, not gating execution.
+
+4. BROKEN MACHINERY, worker substrate (needs fixing in the original TM workspace):
+   - `ApplyEdits` refuses a multi-line find string that starts and ends on whole-line boundaries: "matches only part of line <n> … not a whole line", with a bogus column (12206 on a 740-line file). It appears to model the file as a single line. Workaround used: python string insert in the container + `ast.parse` check. This cost three retries across two turns.
+   - `DockerCodeRunner` images have NO `git` binary, so a worker can never run `git status`/`git diff` to confirm what it changed. The orchestrator must always verify the tree itself before committing. Cheap fix: install git in the image, or add a read-only repo-status verb.
+   - `/tmp` and `/dev/shm` are mounted `noexec` in the runner, so any test that plants an executable stand-in on PATH cannot work there. Design tests that need no exec: extract the pure part (parse/decide) and pin that; leave the subprocess glue to the platform gate.
+
+5. WHEN AN INSTRUMENT CANNOT RUN, CHANGE THE INSTRUMENT, NOT THE CLAIM. My first portable-test design required a fake `sysctl` on PATH; noexec made it unexecutable and the honest move was to extract `_parse_boottime` and pin the parse (no binary needed) — which then gave a cleaner mutation receipt than the original ever would have.
+
 ## 2026-12-03 — the squash-merge tax: measure the COMMIT GRAPH, never the PR page (re-appended: the first copy was wiped by a `reset --hard` in the main checkout)
 
 Stacked PRs + squash merges produce a conflict that looks like a real disagreement and is not. Instance: #557 was squash-merged into dev, so its commit `0c3e1157` is no longer an ANCESTOR of dev though its CONTENT is. #558 (branched on #557) therefore shows "conflict" on every hunk both sides "added" — `<<<<<<< feat/worker-body-visibility / >>>>>>> dev` — when both sides are the same work in different commits.

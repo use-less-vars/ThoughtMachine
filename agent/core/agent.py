@@ -1576,8 +1576,12 @@ class Agent:
         if not self._pause_nudge_sent and tool_calls:
             nudge = make_system_notice(
                 'You were paused by the user. Do not start new work and do not call tools — '
-                'tool calls are refused. Summarize what you have done and what remains, then '
-                'reply with Respond. The session stays paused until it is resumed.',
+                'tool calls are refused. Every tool result you already received — including one '
+                'that arrived after this pause — is evidence of work that actually happened: '
+                'report that work as done, by name and by output, and never describe completed '
+                'work as work that was not done. Summarize what you have done (with that '
+                'evidence) and what remains, then reply with Respond. The session stays paused '
+                'until it is resumed.',
                 kind='pause_nudge',
                 pause_nudge=True,
             )
