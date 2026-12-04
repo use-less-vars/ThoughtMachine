@@ -2316,7 +2316,7 @@ def _job_registry_reporter(
     complete a cross-process job by watching events. The reply this side gets
     back is the authoritative signal, and this reporter turns it into the same
     terminal record an in-process job would have got: ``completed`` with the
-    envelope, ``timeout``, or ``error``.
+    envelope, ``timeout``, ``paused``, or ``error``.
 
     Every branch is best-effort and idempotent: the registry creates a record on
     demand and refuses to overwrite a terminal one, a missing registry is a
@@ -2372,6 +2372,28 @@ def _job_registry_reporter(
                         session_id=session_id or "",
                         instance_id=instance_id,
                     )
+                return
+            if isinstance(error, worker_query_paused_type()):
+                # A pause abandoned this query (§4.3). The SYNC half of the same
+                # dispatch reports exactly this verdict as "paused"
+                # (``_action_query``'s handler), and the generic ``else`` below
+                # would file a pause as an ERROR -- a verdict the operator never
+                # asked for, about a worker that is alive and waiting for a
+                # resume. Same envelope shape as the sync half, on purpose: one
+                # pause must not read two ways depending on which transport the
+                # query took.
+                registry.terminalize(
+                    job_id,
+                    status="paused",
+                    envelope={
+                        "error": str(error),
+                        "status": "paused",
+                        "worker_name": worker_name,
+                    },
+                    worker_name=worker_name,
+                    session_id=session_id or "",
+                    instance_id=instance_id,
+                )
                 return
             if isinstance(error, TimeoutError):
                 terminal = getattr(error, "reply", None)
