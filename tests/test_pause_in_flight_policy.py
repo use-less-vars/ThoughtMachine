@@ -27,9 +27,11 @@ requirement that makes the seam worth having is that switching between them
 stays a ONE-LINE change rather than a patching campaign
 (``test_the_policy_is_read_at_exactly_one_site`` is that contract).
 
-Every test below monkeypatches the constant and relies on the read site
-resolving the module global at call time, so BOTH behaviours are pinned here:
-the policy cannot be flipped, or silently broken, without a test going red.
+The HOLD tests below pin NOTHING: they run the production default and rely on
+the read site resolving the module global at call time, so flipping the policy
+is a loud red rather than a silent change of meaning. The ABANDON test pins its
+policy explicitly. Both behaviours are pinned here, and neither the policy nor
+its default can be flipped -- or silently broken -- without a test going red.
 
 The runtime is REAL and never started: ``__init__`` only builds state (no
 child, no socket, no spawn), so the wait under test is the real sliced waiter.
@@ -188,19 +190,21 @@ def test_abandon_policy_reports_the_pause_at_once(monkeypatch) -> None:
     assert runtime._lost is False
 
 
-def test_hold_policy_keeps_waiting_and_hands_over_the_childs_reply(
-    monkeypatch,
-) -> None:
-    """PAUSE_HOLD: the pause does NOT end the wait; the child's reply does.
+def test_hold_policy_keeps_waiting_and_hands_over_the_childs_reply() -> None:
+    """The DEFAULT policy: the pause does NOT end the wait; the reply does.
 
-    This is the operator's default. The pause is requested against a future
-    that stays open, and the ONLY thing that may end the wait afterwards is
-    the child answering: a verdict handed over here would mean the caller lost
-    the answer the paused child had already produced.
+    This test pins NOTHING: it runs whatever ``PAUSE_WHILE_IN_FLIGHT_QUERY``
+    the module ships with, and says so first, so the default cannot change
+    meaning in silence. The pause is requested against a future that stays
+    open, and the ONLY thing that may end the wait afterwards is the child
+    answering: a verdict handed over here would mean the caller lost the
+    answer the paused child had already produced.
     """
 
-    monkeypatch.setattr(
-        worker_runtime_process, "PAUSE_WHILE_IN_FLIGHT_QUERY", PAUSE_HOLD
+    assert worker_runtime_process.PAUSE_WHILE_IN_FLIGHT_QUERY == PAUSE_HOLD, (
+        "the operator's default (2026-11-25) is PAUSE_HOLD: the caller keeps "
+        "waiting for the paused child's reply. Flipping the policy is one "
+        "line, but it must turn this test red on purpose, not silently."
     )
     runtime = _runtime()
     terminated = _record_terminating_verbs(runtime)
@@ -248,18 +252,16 @@ def test_hold_policy_keeps_waiting_and_hands_over_the_childs_reply(
     assert runtime._lost is False
 
 
-def test_hold_policy_never_turns_a_pause_into_a_timeout(monkeypatch) -> None:
-    """PAUSE_HOLD running out of budget closes as a PAUSE, never a TIMEOUT.
+def test_hold_policy_never_turns_a_pause_into_a_timeout() -> None:
+    """The DEFAULT policy at its deadline: a PAUSE, never a TIMEOUT.
 
-    A timeout's answer is to KILL the worker, so a pause must never degrade
-    into one -- not even at the deadline of a held wait whose child never
-    answers. The verdict is a pause, carrying the terminal ``status='pause'``
-    frame, and the worker is left alone.
+    Pins nothing: this is what the shipped default does when a held wait runs
+    out of budget. A timeout's answer is to KILL the worker, so a pause must
+    never degrade into one -- not even at the deadline of a held wait whose
+    child never answers. The verdict is a pause, carrying the terminal
+    ``status='pause'`` frame, and the worker is left alone.
     """
 
-    monkeypatch.setattr(
-        worker_runtime_process, "PAUSE_WHILE_IN_FLIGHT_QUERY", PAUSE_HOLD
-    )
     runtime = _runtime()
     terminated = _record_terminating_verbs(runtime)
     results: "list[tuple]" = []
