@@ -570,3 +570,4 @@ web_ui/frontend/.dist-build-stamp
 # repo -- `docs/*` above is a catch-all, so the negation is required or the audit
 # is never versioned, never committed, and vanishes on the next clone.
 !docs/DESIGN_UI_RENDERING.md
+!docs/DESIGN_INNER_SIGNALLING.md
