@@ -311,3 +311,57 @@ Provenance: the **wave intent** below is the operator's `[O]`. Where engineering
 - Sequenced order for the next Main: **W11 → W12 → W13 → W14**, with the boot-hang and pagination fixes (status §Owed) taken *before* W11, because both waves land more UI and a 35 s boot tax is paid on every test cycle.
 
 
+
+## 2026-12-02 — Engineer's grand-unifying map: V3 phase plan (recorded, not ruled)
+
+**Provenance.** Source is an engineer letter; captured by the housekeeping seat. This is a CAPTURE of someone's plan, not a decision by this seat.
+
+**Decay note.** This is a PLAN. Live status lives in `project/PRIORITIES.md` (C-items) and in the W11-W14 wave plan above; `### W12 — Worker Instances` owns the worker-instance slot. When a phase lands, delete the phase here and keep its C-items — a phase list that outlives its delivery is exactly the rot this file exists to avoid.
+
+### Phase 0 — Stabilize the substrate
+- `terminate_all` orphan reaping; `StaleWorkerFence` R2 recovery; the `git_read` trailer fix. No new features until these close.
+
+### Phase 1 — Worker state machine + mailbox
+- An explicit worker state machine with a timeout predicate; Sleep and Join as first-class tools; the per-session mailbox from C134.
+
+### Phase 2 — Two-axis permissions
+- Vocabulary x bin (deny/ask/allow), per-endpoint network vocabulary, UI granularity, and unlocking mid-session tool toggles.
+
+### Phase 3 — Process ledger and instance UI
+- Durable process ledger, template-vs-instance worker UI, per-instance Pause/Kill (C135, C136).
+
+### Phase 4 — Resource bundles and workspace CRUD
+- Resource = credentials + binary + permissions + tools; import-by-reference versus by-copy (revocation makes the tools vanish and the gate refuse); the Electro solver as a host resource (it needs full host CPU and cannot be containerized); workspace CRUD including a display-name rename (C137); a "Machine Room" UI.
+
+### Cross-map to homes that already exist
+
+| Concept | Home that already exists |
+| --- | --- |
+| Two-axis permissions | `project/design_permission_bins_shape.md` (Pass 2b Shape A) and `project/design_permission_facts_ownership.md` |
+| Resources-first import | `project/current_map.md` ("Resources-first / import to workspace \| Phase 3. Bins implementation is the entry") |
+| Mailbox | `personal/parking_lot.md` section F-B |
+| Mid-session tool toggles / system-prompt addendum | `personal/parking_lot.md` section F-A |
+| Resources hardcoded -> vault textfile | `personal/parking_lot.md` section F-C |
+| Process ledger | `docs/ONBOARDING.md:73` row D5 |
+| Tima rebrand | `### W14 — Tima rebrand` above (ruled LAST, after W13) |
+
+### What the letter says is actually guaranteed
+- (i) No tool can run a host shell.
+- (ii) The tool executor pops any caller-supplied session id and injects the authenticated one, so identity is not forgeable from inside a tool call.
+- (iii) The kill switch stops further tool execution.
+- (iv) Claim-driven development is a lens — only claims a test is pointed at are proven, and no test currently points at the UI, so a displayed permission state is unproven.
+- (iv) is the important one and is tracked as C133.
+
+### Security notes from the letter
+**The tool executor is the single gatekeeper.** Fenced identity is session id + instance id. Nothing inside a tool call may name its own identity, because the executor strips the caller's and injects the authenticated one.
+
+**The "wrap attack".** A trusted binary that accepts an arbitrary script path cannot be contained by policy, because the policy sees the binary and not the script; mitigation is to containerize the binary (as was done for git) or narrow its interface at the integration point, and the general rule is that the permission vocabulary must describe what will actually run.
+
+### Concepts the letter raises that this seat could not find a home for (measured 2026-12-02; re-measure before acting)
+- `workspace.json` `display_name` — 0 grep hits.
+- Template view vs instance view — 0 grep hits.
+- "Machine Room" UI — 0 grep hits.
+- Import-by-reference wording — no design decision found.
+- "A detached worker's `Respond` has no catcher" — stated once, nowhere designed.
+
+The absence above was measured by grep on 2026-12-02 and is not proof the idea is wrong; it only says no one has written it down yet.

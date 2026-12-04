@@ -496,13 +496,16 @@ class AgentController:
             # no new action. PAUSING above is the session-level 'no new turns'
             # signal for the UI -- it does not mean 'abort the running turn'.
             self._agent_enter_reading_mode('request_pause[idle]')
-            if hasattr(self, 'agent') and self.agent is not None:
-                from session.context_builder import ContextBuilder
-                if hasattr(self.agent, 'conversation'):
-                    original_len = len(self.agent.conversation)
-                    self.agent.conversation = ContextBuilder._cleanup_orphaned_tool_messages(self.agent.conversation)
-                    if original_len != len(self.agent.conversation):
-                        log('WARNING', 'core.controller', f'Cleaned {original_len - len(self.agent.conversation)} orphaned tool messages on idle pause')
+            # INVARIANT: a pause may stop FURTHER tool calls; it may never hide a
+            # result the harness already handed to the model.  History must not be
+            # rewritten here.  agent.py commits the assistant message (with its
+            # tool_calls) BEFORE the tools execute, so at press time an in-flight
+            # call is indistinguishable from a lost one: the old rewrite popped its
+            # tool_calls and the real result, arriving moments later, could never
+            # be matched and was dropped as an orphan -- the model then reported
+            # phantom work.  Provider-shape repair belongs to the assembly path
+            # (SummaryBuilder.build -> ContextBuilder._cleanup_orphaned_tool_messages),
+            # which runs per request on the messages actually sent.
             self._emit_event({'type': 'session_stop', 'stop_reason': 'paused'})
 
     def get_conversation(self) -> Optional[List[Dict[str, Any]]]:
@@ -594,13 +597,16 @@ class AgentController:
             log('DEBUG', 'core.pause', f'PAUSE REQUESTED by user (state before: {old_state.value}), execution_state_change emitted')
         # Reading mode: conclude the current turn, refuse further tool calls.
         self._agent_enter_reading_mode('pause')
-        if hasattr(self, 'agent') and self.agent is not None:
-            from session.context_builder import ContextBuilder
-            if hasattr(self.agent, 'conversation'):
-                original_len = len(self.agent.conversation)
-                self.agent.conversation = ContextBuilder._cleanup_orphaned_tool_messages(self.agent.conversation)
-                if original_len != len(self.agent.conversation):
-                    log('WARNING', 'core.controller', f'Cleaned {original_len - len(self.agent.conversation)} orphaned tool messages on pause')
+        # INVARIANT: a pause may stop FURTHER tool calls; it may never hide a
+        # result the harness already handed to the model.  History must not be
+        # rewritten here.  agent.py commits the assistant message (with its
+        # tool_calls) BEFORE the tools execute, so at press time an in-flight
+        # call is indistinguishable from a lost one: the old rewrite popped its
+        # tool_calls and the real result, arriving moments later, could never
+        # be matched and was dropped as an orphan -- the model then reported
+        # phantom work.  Provider-shape repair belongs to the assembly path
+        # (SummaryBuilder.build -> ContextBuilder._cleanup_orphaned_tool_messages),
+        # which runs per request on the messages actually sent.
         # ── PAUSING -> PAUSED: with no turn in flight there is nothing to wind
         # down, so the agent is parked already. A turn that *is* in flight lands
         # on PAUSED when it finishes (the _run() finally block). ──
