@@ -1894,3 +1894,13 @@ Delivery corollary: name the rider in the squash message ("also carries docs/X.m
 WORKTREE corollary (cost us a polluted dev): `worktree_add base=<branch>` CHECKS OUT that branch. To isolate a workstream you must create a new branch FIRST, then a worktree from it — otherwise "work in a worktree" silently means "commit to the shared branch". Always verify: `git branch --show-current` inside the new worktree must name YOUR branch, not the base.
 
 GITIGNORE corollary: `docs/*` is a catch-all. A new doc under `docs/` is INVISIBLE to git until a `!docs/<file>.md` negation is added. A worktree containing only an ignored file reports a CLEAN status — so "status is clean" is not evidence that work was saved. `git add -f` is the wrong fix: it makes the file tracked while every .gitignore-respecting tool (search, globs, lint, agents' own file discovery) still skips it. Prior art to copy: `!docs/DESIGN_STATE_MACHINE.md`, `!docs/respond-render-audit.md`, `!docs/DESIGN_INNER_SIGNALLING.md`.
+
+## 2026-12-03 — the "verify the readers of a renamed signal" probe (cheap, caught nothing twice — keep doing it)
+
+When a change alters the MEANING or TYPE of something other code reads (a flag split into two, a bool return turned into a dataclass), the risk is never the code you edited — it is the reader that now gets a silently *wrong* answer and never errors. Two probes on `fix/pause-control-plane`, ~10s each via worker grep:
+1. `_park_event` split into USER PAUSE (`_pause_event`) + PARK: 52 .py refs, only 3 outside the definition file, all prose. Clean.
+2. `inject_system_notice` bool -> `NoticeOutcome` (always truthy): 7 production hits, one real consumer, no truthiness coercion. Clean.
+Both came back clean, and that is the point: the probe costs a grep and buys the right to say "no silently-wrong reader exists" instead of hoping.
+
+Trap shape to grep for after any type change: `if <call>(`, `not <call>(`, `== True/False`, `is True/False`, `bool(<call>)`.
+Deeper lesson (the week's thesis, one more time): a control that cannot do its job must REFUSE LOUDLY or QUEUE, never degrade into silence — three of the four repairs this week (pause, notices, bodies) were the same bug in different clothes: an advisory half that vanished while the binding half kept working correctly, which is worse than neither.
