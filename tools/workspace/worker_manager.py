@@ -853,8 +853,16 @@ class WorkerManager:
         phase A of this work must not act on an age reading.
 
         The import is deferred to call time so ``worker_manager`` keeps its
-        acyclic import graph: ``worker_thread`` imports this module, so this
-        module may not import anything above it at module scope.
+        acyclic import graph.
+
+        **Correction (measured 2026-12-05, at HEAD):** this paragraph used to
+        say "``worker_thread`` imports this module, so this module may not
+        import anything above it at module scope." Measured:
+        ``grep -c worker_manager tools/workspace/worker_thread.py`` returns
+        ``0`` — ``worker_thread`` does not import this module at all. The only
+        edge between the two runs the other way: this module imports
+        ``tools.workspace.worker_thread`` at function scope (line 259). The
+        deferral below is unchanged; only the stated direction was wrong.
         """
         from tools.workspace.worker_stale_watchdog import ensure_watchdog
 

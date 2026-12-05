@@ -19,6 +19,8 @@ Every workflow triggers on `pull_request` and on `push` limited to `dev` and `ma
 with one exception: `contract-gate.yml` runs only for PRs whose **base is `dev`**, plus
 `workflow_dispatch`.
 
+**Correction (measured 2026-12-05, at HEAD):** two things in the paragraph above. (a) "runs only for PRs whose **base is `dev`**, plus `workflow_dispatch`" is both self-cancelling ("only … plus") and an understatement of the exception: the measured `on:` block of `.github/workflows/contract-gate.yml` (`:30-33`) is `pull_request: branches: [dev]` plus `workflow_dispatch`, with **no `push:` trigger at all** — it is the exception in two ways, not one. The other five workflows do carry `push: branches: [dev, master]`. (b) Re-verified unchanged: **six** workflows in `.github/workflows/`, **nineteen** jobs between them (2+3+1+3+7+3 = 19), which is what `:12-13` claims.
+
 | Workflow | Jobs | Notes |
 | --- | --- | --- |
 | `contract-gate.yml` | `contract-gate`, `mutation-gate` | both gating; reports `Contract gate (docs/CONTRACTS.md)` (`:44`) and `Mutation gate (contracts)` (`:148`); PRs into `dev` only, plus dispatch |
