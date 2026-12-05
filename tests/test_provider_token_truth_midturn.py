@@ -111,3 +111,36 @@ class TestProviderTokenTruthMidTurn:
 
         # The turn still terminates normally.
         assert "agent_responded" in types
+
+    def test_token_warning_does_not_inflate_the_counter(self):
+        """A warning is the counter's own alarm, not conversation growth.
+
+        The counter decides WARNING/CRITICAL, so counting the warning text back
+        into it makes every warning raise the number that triggers the next one:
+        a ratchet that ends in CRITICAL (all tools but Respond/SummarizeTool
+        refused) with no new conversation content to justify it.  Only real
+        conversation content may move the counter -- the buffered warning still
+        reaches the model, it just is not itself counted as growth.
+        """
+        config = AgentConfig(
+            api_key="test-key",
+            enable_logging=False,
+            token_monitor_warning_threshold=1000,
+            token_monitor_critical_threshold=2000,
+        )
+        agent = Agent(config=config, session_id="test-session")
+        agent.state.current_conversation_tokens = 990
+
+        # 20 tokens of real tool output crosses WARNING (1000) and warns once.
+        agent._update_tokens_after_tool(tool_tokens=20)
+        assert len(agent._pending_warnings) == 1, agent._pending_warnings
+        warning_tokens = agent._estimate_tokens(agent._pending_warnings[0])
+        assert warning_tokens > 0
+        # Moved by the tool result ONLY: not by the warning text.
+        assert agent.state.current_conversation_tokens == 1010
+
+        # A second warning in a row (CRITICAL at 2000) must not ratchet it either.
+        agent._update_tokens_after_tool(tool_tokens=990)
+        assert len(agent._pending_warnings) == 2, agent._pending_warnings
+        assert agent.state.current_conversation_tokens == 2000
+        assert agent.state.token_state is TokenState.CRITICAL
