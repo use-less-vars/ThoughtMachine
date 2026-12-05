@@ -98,8 +98,15 @@ Module-level imports here are only ``agent.config.defaults``,
 ``tools.workspace.worker_runtime``. The registry, the observer and the handle
 resolver are resolved through *callables* that import lazily, which is what lets
 ``worker_manager.ensure_stale_monitor()`` reach this module without
-``worker_manager`` importing ``worker_thread`` (``worker_thread`` imports
-``worker_manager``; the reverse edge would close the cycle).
+``worker_manager`` importing ``worker_thread`` at module scope.
+
+**Correction (measured 2026-12-05, at HEAD):** the parenthetical here used to
+read "(``worker_thread`` imports ``worker_manager``; the reverse edge would
+close the cycle)". Measured, that edge does not exist:
+``grep -c worker_manager tools/workspace/worker_thread.py`` returns ``0``. The
+lazy-callable design still does what this docstring claims — it keeps this
+module free of a module-scope edge to ``worker_thread`` — but "would close the
+cycle" was never the reason: there is no cycle to close.
 """
 
 from __future__ import annotations
