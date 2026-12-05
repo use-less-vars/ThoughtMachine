@@ -1702,3 +1702,124 @@ def test_worktree_add_no_branch_fake_message_names_detached_sha(tmp_path):
         f"{_TRAILER}"
     )
 
+
+# ---------------------------------------------------------------------------
+# _validated_rel_paths: container normalization
+#
+# A one-element ``file_path`` array is legal input, but some transports hand
+# the array over as its ``repr``/JSON text, which used to be refused as git
+# pathspec magic (brackets).  The container is now normalized first: ``None``
+# names nothing, a bare string is a single path, a list/tuple is taken element
+# by element, and a string element that spells a serialized array is expanded
+# into the paths it contains.  Every decoded path still passes the individual
+# checks, so wildcards and pathspec magic stay refused.
+# ---------------------------------------------------------------------------
+
+
+def _rel_path_tool(**overrides):
+    """A tool whose workspace-containment check is inert.
+
+    ``_validated_rel_paths`` resolves each path through ``_validate_path``,
+    which is anchored on the *registered* workspace; these tests exercise the
+    container normalization against a bare ``tmp_path``, so containment is
+    stubbed out here (it is covered by the path-security tests).
+    """
+    tool = _tool(**overrides)
+    tool._validate_path = lambda path: path  # noqa: SLF001
+    return tool
+
+
+def _repo_with(tmp_path, *names):
+    """Create each named file under ``tmp_path``; return the resolved root."""
+    for name in names:
+        target = tmp_path / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("x\n", encoding="utf-8")
+    return tmp_path.resolve()
+
+
+def test_validated_rel_paths_accepts_single_string(tmp_path):
+    root = _repo_with(tmp_path, "a.py")
+    tool = _rel_path_tool(file_path="a.py")
+
+    assert tool._validated_rel_paths(root, "a.py") == ["a.py"]  # noqa: SLF001
+
+
+def test_validated_rel_paths_accepts_single_element_list(tmp_path):
+    """The regression: a one-element array means the one file it names."""
+    root = _repo_with(tmp_path, "a.py")
+    tool = _rel_path_tool(file_path=["a.py"])
+
+    assert tool._validated_rel_paths(root, ["a.py"]) == ["a.py"]  # noqa: SLF001
+
+
+def test_validated_rel_paths_accepts_multi_element_list(tmp_path):
+    root = _repo_with(tmp_path, "a.py", "b.py", "pkg/c.py")
+    tool = _rel_path_tool(file_path=["a.py", "b.py", "pkg/c.py"])
+
+    assert tool._validated_rel_paths(  # noqa: SLF001
+        root, ["a.py", "b.py", "pkg/c.py"]
+    ) == ["a.py", "b.py", "pkg/c.py"]
+
+
+@pytest.mark.parametrize("spelled", ["['a.py']", '["a.py"]'])
+def test_validated_rel_paths_decodes_serialized_single_element_array(
+    tmp_path, spelled
+):
+    """An array that arrives as its repr/JSON text still names its file."""
+    root = _repo_with(tmp_path, "a.py")
+    tool = _rel_path_tool(file_path=spelled)
+
+    assert tool._validated_rel_paths(root, spelled) == ["a.py"]  # noqa: SLF001
+
+
+def test_validated_rel_paths_rejects_empty_list(tmp_path):
+    root = _repo_with(tmp_path, "a.py")
+    tool = _rel_path_tool(file_path=[])
+
+    with pytest.raises(ValueError) as excinfo:
+        tool._validated_rel_paths(root, [])  # noqa: SLF001
+
+    assert "at least one named path" in str(excinfo.value)
+
+
+def test_validated_rel_paths_rejects_none(tmp_path):
+    root = _repo_with(tmp_path, "a.py")
+    tool = _rel_path_tool(file_path=None)
+
+    with pytest.raises(ValueError) as excinfo:
+        tool._validated_rel_paths(root, None)  # noqa: SLF001
+
+    assert "at least one named path" in str(excinfo.value)
+
+
+def test_validated_rel_paths_rejects_non_string_element(tmp_path):
+    root = _repo_with(tmp_path, "a.py")
+    tool = _rel_path_tool(file_path="a.py")
+
+    with pytest.raises(ValueError) as excinfo:
+        tool._validated_rel_paths(root, [1, 2])  # noqa: SLF001
+
+    assert "Invalid file path type: int" in str(excinfo.value)
+
+
+def test_validated_rel_paths_still_rejects_wildcard(tmp_path):
+    root = _repo_with(tmp_path, "a.py")
+    tool = _rel_path_tool(file_path=["*.py"])
+
+    with pytest.raises(ValueError) as excinfo:
+        tool._validated_rel_paths(root, ["*.py"])  # noqa: SLF001
+
+    assert "pathspec wildcards" in str(excinfo.value)
+
+
+def test_validated_rel_paths_still_rejects_bracket_magic(tmp_path):
+    """A bracketed non-literal is not an array, so it stays pathspec magic."""
+    root = _repo_with(tmp_path, "a.py")
+    tool = _rel_path_tool(file_path="[E2E]")
+
+    with pytest.raises(ValueError) as excinfo:
+        tool._validated_rel_paths(root, "[E2E]")  # noqa: SLF001
+
+    assert "pathspec wildcards" in str(excinfo.value)
+
