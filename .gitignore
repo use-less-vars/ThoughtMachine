@@ -574,3 +574,16 @@ web_ui/frontend/.dist-build-stamp
 !docs/DESIGN_CONTROL_CHANNEL.md
 !docs/DESIGN_NERVOUS_SYSTEM.md
 !docs/DESIGN_CONTROL_AUTHORITY.md
+
+# --- agent scratch families (2026-12-05) -------------------------------
+# The closed scratch list above (.scratch/, .tmp-test/, *.tmp) covers the
+# historical spellings. These are the same idea under names invented since;
+# without them every seat's scratch shows up as *untracked work* in a shared
+# tree, where no reviewer can tell scratch from deliverable. See
+# scripts/check_repo_hygiene.py, which classifies whatever is left.
+.tmp-pytest/
+.tmp-vitest/
+.tmp-wt-*/
+.tm-kb*/
+.thoughtmachine/pr-*.md
+
