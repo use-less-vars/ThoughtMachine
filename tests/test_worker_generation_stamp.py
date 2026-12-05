@@ -18,6 +18,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 _TESTS_DIR = Path(__file__).resolve().parent
 for _p in (str(_TESTS_DIR), str(_TESTS_DIR.parent)):
     if _p not in sys.path:
@@ -164,3 +166,62 @@ def test_clean_directory_still_derives_sidecar_plus_one(tmp_path):
         f"clean directory derived {thread._generation}, expected sidecar(5) + 1"
     )
     assert _sidecar(worker_dir) == 6
+
+
+def test_unwritable_sidecar_raises_a_named_refusal(tmp_path, monkeypatch):
+    """A stamp that cannot write must REFUSE the spawn and NAME ITS LAYER.
+
+    Fail-closed is only half the doctrine: an operator reading the traceback has
+    to be able to attribute the refusal to a layer.  A raw ``OSError`` about a
+    ``.generation_*.tmp`` file names plumbing, not the control that refused.
+    """
+    from tools.workspace import worker_thread as _wt
+
+    worker_dir = _worker_dir(tmp_path)
+    Path(worker_dir).mkdir(parents=True, exist_ok=True)
+    (Path(worker_dir) / "generation").write_text(f"{WILD_SIDECAR}\n", encoding="utf-8")
+
+    def _unwritable(gen_file, new_gen):
+        raise OSError(13, "Permission denied")
+
+    monkeypatch.setattr(
+        _wt.WorkerThread, "_write_generation_exact", staticmethod(_unwritable)
+    )
+
+    with pytest.raises(Exception) as excinfo:
+        _thread_with_epoch(tmp_path, WILD_SIDECAR)
+
+    exc = excinfo.value
+    refusal = getattr(_wt, "GenerationStampError", None)
+    assert refusal is not None, (
+        "the stamp refusal has no named type: the spawn fails with "
+        f"{type(exc).__name__}: {exc}"
+    )
+    assert isinstance(exc, refusal), (
+        f"the refusal is a bare {type(exc).__name__} ({exc}) -- it does not name "
+        "the layer that refused"
+    )
+    message = str(exc)
+    assert "test-worker-adoption" in message, f"message does not name the worker: {message}"
+    sidecar = str(Path(worker_dir) / "generation")
+    assert sidecar in message, f"message does not name the sidecar path: {message}"
+    assert "generation sidecar" in message, f"message does not name the layer: {message}"
+    assert "spawn" in message, f"message does not say the spawn refused: {message}"
+    assert ".generation_" not in message and "No such file" not in message, (
+        f"message describes temp-file plumbing rather than the refusal: {message}"
+    )
+    assert isinstance(exc.__cause__, OSError), (
+        f"the underlying cause was not chained (__cause__={exc.__cause__!r})"
+    )
+
+
+def test_successful_stamp_is_unchanged(tmp_path):
+    """CONTROL: naming the refusal must not touch the happy path."""
+    worker_dir = _worker_dir(tmp_path)
+    Path(worker_dir).mkdir(parents=True, exist_ok=True)
+    (Path(worker_dir) / "generation").write_text(f"{WILD_SIDECAR}\n", encoding="utf-8")
+
+    thread = _thread_with_epoch(tmp_path, WILD_SIDECAR)
+
+    assert thread._generation == WILD_SIDECAR + 1
+    assert _sidecar(worker_dir) == thread._generation

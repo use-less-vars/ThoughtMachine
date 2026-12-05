@@ -2102,6 +2102,29 @@ def is_initial_context_message(message: Any) -> bool:
 # ---------------------------------------------------------------------------
 
 
+class GenerationStampError(RuntimeError):
+    """F2a-b: a spawn that cannot STAMP its generation sidecar refused.
+
+    Fail-closed is half the doctrine; the other half is that the refusal names
+    its layer. A raw ``OSError`` out of the temp-file plumbing tells an operator
+    nothing about which control refused, so every stamp failure is wrapped in
+    this type, which carries the worker, the sidecar path and the cause, and is
+    chained (``raise ... from exc``) so the traceback keeps the original.
+    Subclasses ``RuntimeError`` so it is still a runtime refusal at every call
+    site that already expects one.
+    """
+
+    def __init__(self, worker_name: str, sidecar_path, cause: BaseException):
+        self.worker_name = worker_name
+        self.sidecar_path = Path(sidecar_path)
+        self.cause = cause
+        super().__init__(
+            f"[journal] cannot stamp the generation sidecar for worker "
+            f"'{worker_name}' at {self.sidecar_path} (layer: generation sidecar, "
+            f"spawn derivation): {type(cause).__name__}: {cause}"
+        )
+
+
 class WorkerQueryTransportMissing(RuntimeError):
     """A worker is stamped for a non-thread runtime but has no usable handle.
 
@@ -3997,11 +4020,16 @@ class WorkerThread(threading.Thread):
         failed write propagates -- a spawn that cannot stamp must not proceed.
         """
         gen_file = self._worker_dir / "generation"
-        with _generation_thread_lock(str(gen_file)):
-            if FileLock is None:
-                return self._write_generation_exact(gen_file, new_gen)
-            with FileLock(str(gen_file)):
-                return self._write_generation_exact(gen_file, new_gen)
+        try:
+            with _generation_thread_lock(str(gen_file)):
+                if FileLock is None:
+                    return self._write_generation_exact(gen_file, new_gen)
+                with FileLock(str(gen_file)):
+                    return self._write_generation_exact(gen_file, new_gen)
+        except Exception as exc:
+            # FAIL-CLOSED, AND NAMED: the spawn refuses, and the refusal says
+            # which layer refused instead of leaking a temp-file OSError.
+            raise GenerationStampError(self.worker_name, gen_file, exc) from exc
 
     @staticmethod
     def _write_generation_exact(gen_file: Path, new_gen: int) -> int:
@@ -6729,6 +6757,11 @@ class WorkerThread(threading.Thread):
         with _generation_thread_lock(str(gen_file)):
             for _attempt in range(_GENERATION_ALLOCATE_ATTEMPTS):
                 with FileLock(str(gen_file)):
+                    # NOT wrapped in GenerationStampError: the allocation path's
+                    # published contract is the raw write error (OSError on a
+                    # failed sidecar write, FileLockTimeoutError on the lock),
+                    # pinned by tests/test_worker_generation_allocation.py. That
+                    # contract predates F2a; only the stamp F2a ADDED is renamed.
                     new_gen, ino = self._write_generation(gen_file, ctx_path, floor)
                     if self._generation_persisted(gen_file, new_gen, ino):
                         return new_gen
