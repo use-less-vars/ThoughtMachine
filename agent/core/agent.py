@@ -1391,8 +1391,6 @@ class Agent:
                 self._pending_warning_events.append(event)
                 log('DEBUG', 'core.token', f"warning buffered: state={self.state.token_state.value if hasattr(self.state, 'token_state') else 'N/A'}, count={len(self._pending_warnings)}")
                 log('DEBUG', '**pipeline.warning**', f"Warning buffered in _update_tokens_after_tool: state={self.state.token_state.value if hasattr(self.state, 'token_state') else 'N/A'}, count={len(self._pending_warnings)}")
-                warning_tokens = self._estimate_tokens(warning_msg)
-                self.state.current_conversation_tokens += warning_tokens
             elif event['type'] == 'token_recovery':
                 # Buffer the raw event for yielding to event stream subscribers
                 self._add_conversation_data_to_event(event)
@@ -1857,8 +1855,6 @@ class Agent:
                                 is_system_notification=True
                             )
                             self._add_to_conversation(warning_msg)
-                            warning_tokens = self._estimate_tokens(warning_msg)
-                            self.state.current_conversation_tokens += warning_tokens
                             log('DEBUG', '**pipeline.token_update**', f"Token update after time_warning: tokens={self.state.current_conversation_tokens}")
                             yield self._create_token_update_event()
                             # If time is critical, log it but don't stop — soft restriction
@@ -1875,8 +1871,6 @@ class Agent:
                     if event['type'] == 'turn_warning':
                         warning_msg = Message(role='user', content='[SYSTEM NOTIFICATION] ' + event.get('warning_message', event.get('message', event.get('warning', ''))), is_system_notification=True)
                         self._add_to_conversation(warning_msg)
-                        warning_tokens = self._estimate_tokens(warning_msg)
-                        self.state.current_conversation_tokens += warning_tokens
                         log('DEBUG', '**pipeline.token_update**', f"Token update after turn_warning: tokens={self.state.current_conversation_tokens}")
                         yield self._create_token_update_event()
                     event_dict = {'type': event['type'], 'message': event.get('warning_message', event.get('message', event.get('warning', ''))), 'turn_count': event.get('turn_count', turn), 'turn': self._display_turn, 'context_length': self.state.current_conversation_tokens, 'usage': {'input': last_input_tokens, 'output': last_output_tokens, 'total_input': self.total_input_tokens, 'total_output': self.total_output_tokens}}
@@ -1891,8 +1885,6 @@ class Agent:
                     if event['type'] == 'token_warning':
                         warning_msg = Message(role='user', content='[SYSTEM NOTIFICATION] ' + event.get('warning_message', event.get('message', event.get('warning', ''))), is_system_notification=True, metadata={'warning_id': str(uuid.uuid4())})
                         self._add_to_conversation(warning_msg)
-                        warning_tokens = self._estimate_tokens(warning_msg)
-                        self.state.current_conversation_tokens += warning_tokens
                         log('DEBUG', '**pipeline.token_update**', f"Token update after token_warning: tokens={self.state.current_conversation_tokens}")
                         yield self._create_token_update_event()
                     # Yield the original event (not reconstructed) to preserve all fields
@@ -2081,8 +2073,6 @@ class Agent:
                                 if token_event['type'] == 'token_warning':
                                     warning_msg = Message(role='user', content='[SYSTEM NOTIFICATION] ' + token_event.get('warning_message', token_event.get('message', token_event.get('warning', ''))), is_system_notification=True, metadata={'warning_id': str(uuid.uuid4())})
                                     self._add_to_conversation(warning_msg)
-                                    warning_tokens = self._estimate_tokens(warning_msg)
-                                    self.state.current_conversation_tokens += warning_tokens
                                     log('DEBUG', '**pipeline.token_update**', f"Token update after token_warning: tokens={self.state.current_conversation_tokens}")
                                     yield self._create_token_update_event()
                                 # Yield the original event (not reconstructed) to preserve all fields
