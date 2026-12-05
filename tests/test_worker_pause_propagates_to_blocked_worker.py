@@ -37,8 +37,10 @@ import time
 
 import pytest
 
+from tools.workspace import worker_runtime_process
 from tools.workspace.worker_runtime import MODE_PROCESS
 from tools.workspace.worker_runtime_process import (
+    PAUSE_ABANDON,
     ProcessWorkerRuntime,
     WorkerQueryPaused,
 )
@@ -195,8 +197,18 @@ def _wait_for(report_path, event: str, timeout: float = 20.0) -> "list[dict]":
 # ---------------------------------------------------------------------------
 
 
-def test_a_session_pause_reaches_a_worker_blocked_inside_a_tool_call(tmp_path):
+def test_a_session_pause_reaches_a_worker_blocked_inside_a_tool_call(
+    tmp_path,
+    monkeypatch,
+):
     """Pause lands on a parked body AND releases the supervisor's blocked wait."""
+    # Pinned to PAUSE_ABANDON on purpose: this test asserts that the SUPERVISOR'S
+    # own wait ends when the pause lands, while the production default is
+    # PAUSE_HOLD -- under which the waiter is SUPPOSED to keep waiting for the
+    # paused child's reply (see tests/test_pause_in_flight_policy.py).
+    monkeypatch.setattr(
+        worker_runtime_process, "PAUSE_WHILE_IN_FLIGHT_QUERY", PAUSE_ABANDON
+    )
     report = tmp_path / "child-report.jsonl"
     runtime = ProcessWorkerRuntime(_spec(report_path=str(report)))
     outcome: "dict[str, object]" = {}

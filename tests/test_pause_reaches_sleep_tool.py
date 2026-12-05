@@ -33,7 +33,9 @@ import threading
 import time
 
 from tools.sleep_tool import Sleep, bind_pause_event, bind_turn_cancel, unbind
+from tools.workspace import worker_runtime_process
 from tools.workspace.worker_runtime_process import (
+    PAUSE_ABANDON,
     ProcessWorkerRuntime,
     WorkerQueryPaused,
 )
@@ -280,12 +282,24 @@ def _wait_for(report_path, event: str, timeout: float = 20.0) -> "list[dict]":
     )
 
 
-def test_a_control_pause_wakes_the_sleep_tool_inside_the_child_process(tmp_path):
+def test_a_control_pause_wakes_the_sleep_tool_inside_the_child_process(
+    tmp_path, monkeypatch
+):
     """MEASURED across the socket: ``control pause`` ends a real child's Sleep.
 
     Both halves are timed: the child's own ``Sleep`` clock and the pause -> wake
     latency observed by the supervisor.
     """
+
+    # Pinned to PAUSE_ABANDON on purpose: this test asserts that the
+    # supervisor's wait ENDS when a pause lands -- the ABANDON verdict and
+    # nothing else. The production default is PAUSE_HOLD, under which that wait
+    # is SUPPOSED to continue until the child replies or its budget expires.
+    # Both policies live in tests/test_pause_in_flight_policy.py.
+    monkeypatch.setattr(
+        worker_runtime_process, "PAUSE_WHILE_IN_FLIGHT_QUERY", PAUSE_ABANDON
+    )
+
     report = tmp_path / "sleep-report.jsonl"
     runtime = ProcessWorkerRuntime(_spec(report_path=str(report)))
     outcome: "dict[str, object]" = {}

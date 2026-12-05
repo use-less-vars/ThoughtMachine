@@ -45,7 +45,9 @@ from concurrent import futures
 
 import pytest
 
+from tools.workspace import worker_runtime_process
 from tools.workspace.worker_runtime_process import DISPATCH_PAUSE_POLL_SECONDS
+from tools.workspace.worker_runtime_process import PAUSE_ABANDON
 from tools.workspace.worker_runtime_process import ProcessWorkerRuntime
 from tools.workspace.worker_runtime_process import WorkerQueryPaused
 from tools.workspace.worker_runtime_protocol import Reply
@@ -120,8 +122,18 @@ def _enter_the_wait(waiter: threading.Thread) -> None:
     assert waiter.is_alive(), "the waiter returned before any pause was requested"
 
 
-def test_a_pause_abandons_an_in_flight_async_query_before_its_budget() -> None:
+def test_a_pause_abandons_an_in_flight_async_query_before_its_budget(
+    monkeypatch,
+) -> None:
     """The pause ends the async wait, and reports a PAUSE -- never a timeout."""
+
+    # Pinned to PAUSE_ABANDON on purpose: the file asserts the ABANDON verdict
+    # and nothing else, while the production default is now PAUSE_HOLD -- under
+    # which this very waiter is SUPPOSED to keep waiting. Both policies are
+    # covered in tests/test_pause_in_flight_policy.py.
+    monkeypatch.setattr(
+        worker_runtime_process, "PAUSE_WHILE_IN_FLIGHT_QUERY", PAUSE_ABANDON
+    )
 
     runtime = _runtime()
     terminated = _record_terminating_verbs(runtime)

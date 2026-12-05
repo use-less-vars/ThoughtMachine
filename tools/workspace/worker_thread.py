@@ -2186,7 +2186,9 @@ def deliver_query_to_worker(worker: Any, query: Any, *, timeout: float) -> Any:
 
     Exceptions are the caller's to interpret, and they are all real answers:
     :class:`TimeoutError` (``WorkerQueryTimeout`` subclasses it) for "no reply
-    in the window", ``WorkerRuntimeLost`` for "the child died under the query",
+    in the window", ``WorkerQueryPaused`` for "the worker paused while the
+    query was in flight, so there is no answer and the worker is NOT lost",
+    ``WorkerRuntimeLost`` for "the child died under the query",
     and :class:`WorkerQueryTransportMissing` for "this supervisor forgot to give
     the worker a handle".
     """
