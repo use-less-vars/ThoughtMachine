@@ -572,8 +572,5 @@ web_ui/frontend/.dist-build-stamp
 !docs/DESIGN_UI_RENDERING.md
 !docs/DESIGN_INNER_SIGNALLING.md
 !docs/DESIGN_CONTROL_CHANNEL.md
-<<<<<<< HEAD
-!docs/DESIGN_CONTROL_AUTHORITY.md
-=======
 !docs/DESIGN_NERVOUS_SYSTEM.md
->>>>>>> origin/dev
+!docs/DESIGN_CONTROL_AUTHORITY.md
