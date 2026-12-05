@@ -12,13 +12,14 @@ my claims* -- a code path or a document path are equally valid.
 from __future__ import annotations
 
 import datetime
+import os
 import re
-import subprocess
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
 __all__ = [
     "SKIP_DIRS",
+    "SKIP_FILES",
     "LEGACY_ALIASES",
     "LINK_RE",
     "PRIORITY_KEYS",
@@ -276,6 +277,11 @@ def validate(meta: dict) -> list[str]:
 #: Directory names never descended into, anywhere in the tree.
 SKIP_DIRS: frozenset[str] = frozenset({"PRIVATE", "_archive", "__pycache__"})
 
+#: File names never discovered, anywhere in the tree. HANDOFF.md is machine-generated
+#: from a manifest by scripts/gen_handoff.py: its digests are derived, so editorial
+#: front matter on it is destroyed on the next generation and would be a lie.
+SKIP_FILES: frozenset[str] = frozenset({"HANDOFF.md"})
+
 #: The six historical flat domain names mapped onto their modern keys.
 LEGACY_ALIASES: dict[str, str] = {
     "system_architecture": "project/system_architecture",
@@ -309,6 +315,8 @@ def discover(kb_root: Path) -> dict[str, Path]:
         ):
             continue
         if not relative.name.endswith(".md"):
+            continue
+        if relative.name in SKIP_FILES:
             continue
         key = relative.as_posix()[:-3]
         if not key:
@@ -477,15 +485,31 @@ class Runner(Protocol):
 
 
 def default_runner(args: list[str], cwd: str) -> tuple[int, str]:
-    """Run ``args`` under ``cwd`` with a hard timeout; return ``(rc, stdout)``."""
-    completed = subprocess.run(
+    """Run ``args`` under ``cwd`` with a hard timeout; return ``(rc, stdout)``.
+
+    Host execution has exactly ONE door in this repository: ``host_run()``
+    (``thoughtmachine/host_port.py``) owns the kill switch, the grant check,
+    the timeout and the audit trail, and a module that spawns processes
+    directly is a kill-switch violation.  The import is local so this module
+    stays stdlib-only at import time.
+
+    The bound is kept, not dropped: ``host_run`` kills the whole process group
+    on timeout and reports ``TIMEOUT_EXIT_CODE`` (a non-zero code).  A missing
+    binary, an OS error or a refusal raises ``OSError`` exactly as the plain
+    ``subprocess.run`` call did, and :func:`staleness` turns that into
+    ``unknown``.
+    """
+    from thoughtmachine.host_port import host_run  # local: keeps import cost off spawn
+
+    result = host_run(
         list(args),
+        workspace_id=os.environ.get("THOUGHTMACHINE_WORKSPACE_ID", ""),
+        session_id=os.environ.get("THOUGHTMACHINE_SESSION_ID", ""),
+        grain="git",
         cwd=cwd,
-        capture_output=True,
-        text=True,
         timeout=10,
     )
-    return completed.returncode, completed.stdout
+    return result.exit_code, result.stdout
 
 
 def staleness(
@@ -536,7 +560,9 @@ def staleness(
     ]
     try:
         code, output = run(args, str(repo_root))
-    except (FileNotFoundError, OSError, subprocess.TimeoutExpired):
+    except OSError:
+        # Missing git, an OS error, or a refused host port (``PermissionError``
+        # is an ``OSError``): the default runner raises, an injected one may too.
         return ("unknown", "git unavailable")
     if code != 0:
         return ("unknown", "git unavailable")

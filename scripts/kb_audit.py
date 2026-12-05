@@ -38,8 +38,9 @@ WHAT THIS CANNOT SEE (read before trusting the numbers)
   named ``PRIVATE`` / ``_archive`` / ``__pycache__`` (and any dot-directory) are
   never descended into - they are not part of the audited KB.
 * **The stale check needs git.** Without git, or with a kb-root outside a work
-  tree, the report says UNKNOWN and why. It never passes silently and never
-  crashes: an unrun check is not a clean check.
+  tree, the report says UNKNOWN and why, and the candidates it could not measure
+  are reported as unverified - never counted as stale. It never passes silently
+  and never crashes: an unrun check is not a clean check.
 * **Link targets outside the kb-root** are followed for reachability but are
   never orphans themselves - they are not part of the KB.
 
@@ -183,13 +184,18 @@ def report_stale(docs: Sequence[Doc], repo: Path) -> dict[str, Any]:
     candidates = [d for d in docs if d.tier == "2" and d.verified_against]
     usable, why = git_usable(repo)
     if not usable:
-        return {"status": "unknown", "reason": why, "count": len(candidates), "files": [], "skipped": []}
+        # No candidate was measured, so none of them is known to be stale: a count
+        # that was never taken must not be printed as a measurement. The candidates
+        # go to ``unverified`` WITH the reason, so an unrun check stays visible
+        # without reading as a finding.
+        return {"status": "unknown", "reason": why, "count": 0, "files": [],
+                "unverified": [{"path": d.path.as_posix(), "reason": why} for d in candidates]}
     files: list[dict[str, Any]] = []
-    skipped: list[dict[str, str]] = []
+    unverified: list[dict[str, str]] = []
     cache: dict[tuple[str, str], str] = {}
     for doc in candidates:
         if doc.last_verified is None:
-            skipped.append({"path": doc.path.as_posix(), "reason": "no parseable last_verified"})
+            unverified.append({"path": doc.path.as_posix(), "reason": "no parseable last_verified"})
             continue
         changed: list[str] = []
         unrun = ""
@@ -205,8 +211,8 @@ def report_stale(docs: Sequence[Doc], repo: Path) -> dict[str, Any]:
         if changed:
             files.append({"path": doc.path.as_posix(), "changed": changed})
         elif unrun:
-            skipped.append({"path": doc.path.as_posix(), "reason": unrun})
-    return {"status": "ok", "reason": "", "count": len(files), "files": files, "skipped": skipped}
+            unverified.append({"path": doc.path.as_posix(), "reason": unrun})
+    return {"status": "ok", "reason": "", "count": len(files), "files": files, "unverified": unverified}
 
 
 def report_expired(docs: Sequence[Doc], today: dt.date) -> dict[str, Any]:
@@ -255,7 +261,11 @@ def report_untiered(docs: Sequence[Doc]) -> dict[str, Any]:
 
 
 def _verdict(result: dict[str, Any]) -> str:
-    return (f"kb_audit: {result['stale']['count']} stale, {result['expired']['count']} expired, "
+    stale = result["stale"]
+    # A count of stale docs is only printed as a measurement when the check ran.
+    measured = (f"{stale['count']} stale" if stale["status"] == "ok"
+                else f"stale: UNKNOWN ({stale['reason']})")
+    return (f"kb_audit: {measured}, {len(stale['unverified'])} unverified, {result['expired']['count']} expired, "
             f"{result['orphans']['count']} orphans, {result['old_scratch']['count']} old-scratch, "
             f"{result['untiered']['count']} untiered")
 
@@ -275,7 +285,7 @@ def render_text(result: dict[str, Any], cwd: Path) -> str:
     out.append("== stale (tier 2: verified_against changed since last_verified) ==")
     out.append(f"count: UNKNOWN - {stale['reason']}" if stale["status"] != "ok" else f"count: {stale['count']}")
     out += [f"  {_display(i['path'], cwd)} <- changed: {', '.join(i['changed'])}" for i in stale["files"]]
-    out += [f"  (skipped) {_display(i['path'], cwd)} - {i['reason']}" for i in stale["skipped"]]
+    out += [f"  (unverified) {_display(i['path'], cwd)} - {i['reason']}" for i in stale["unverified"]]
     out.append("")
 
     expired = result["expired"]

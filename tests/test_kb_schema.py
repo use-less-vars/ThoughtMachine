@@ -278,6 +278,14 @@ def test_discover_missing_root_returns_empty(tmp_path: Path):
     assert discover(tmp_path / "kb") == {}
 
 
+def test_discover_skips_machine_generated_handoff(tmp_path: Path):
+    root = tmp_path / "kb"
+    _write(root, "project/HANDOFF.md")
+    _write(root, "project/notes.md")
+
+    assert sorted(discover(root)) == ["project/notes"]
+
+
 def test_resolve_exact_legacy_alias_and_suffix(kb_tree: Path):
     found = discover(kb_tree)
 
