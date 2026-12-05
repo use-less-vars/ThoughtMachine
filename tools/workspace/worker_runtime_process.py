@@ -790,6 +790,12 @@ class ProcessWorkerRuntime:
         #: access is a single GIL-atomic dict operation on a key only one side
         #: touches at a time, so no lock is needed to keep it coherent.
         self._pending: Dict[str, "futures.Future[Reply]"] = {}
+        #: ``query_id -> pause status`` for a PAUSE frame the reader OBSERVED but
+        #: deliberately did not resolve (§4.3). A pause frame is an observation
+        #: about the wait, not a verdict about the query, so the future stays
+        #: unresolved and ``_pending`` keeps its entry: only a real frame, the
+        #: deadline, or an explicit abandon may end the wait.
+        self._pause_observations: Dict[str, str] = {}
         #: ``query_id`` values the runtime acknowledged (§4.4): evidence that a
         #: dispatch reached the worker before its reply did.
         self._accepted: set = set()
@@ -1129,29 +1135,57 @@ class ProcessWorkerRuntime:
         """
         deadline = time.monotonic() + float(timeout)
         pause_observed = False
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                if pause_observed:
-                    raise WorkerQueryPaused(
-                        f"query {query_id} was abandoned: the session was "
-                        "paused while it was in flight (§4.3)",
-                        reply=_terminal_reply(query_id, "pause"),
-                    )
-                raise futures.TimeoutError()
-            try:
-                return future.result(
-                    timeout=min(remaining, DISPATCH_PAUSE_POLL_SECONDS)
-                )
-            except futures.TimeoutError:
-                if self._pause_requested.is_set():
+        pause_frame_status = ""
+        # The ONE read site for the policy constant (tests/test_pause_in_flight_policy.py
+        # pins this): resolved once here, compared below.
+        _pause_policy = PAUSE_WHILE_IN_FLIGHT_QUERY
+        try:
+            while True:
+                remaining = deadline - time.monotonic()
+                _observed = self._pause_observations.get(query_id)
+                if _observed is not None:
+                    # A pause FRAME is an observation about the wait, never a
+                    # verdict about the query: the reader recorded it instead of
+                    # resolving the future, so the wait continues and a real
+                    # answer can still win.
                     pause_observed = True
-                    if PAUSE_WHILE_IN_FLIGHT_QUERY == PAUSE_ABANDON:
+                    pause_frame_status = _observed
+                    if _pause_policy == PAUSE_ABANDON:
                         raise WorkerQueryPaused(
                             f"query {query_id} was abandoned: the session was "
                             "paused while it was in flight (§4.3)",
                             reply=_terminal_reply(query_id, "pause"),
-                        ) from None
+                        )
+                if remaining <= 0:
+                    if pause_observed:
+                        raise WorkerQueryPaused(
+                            (
+                                f"query {query_id} was paused in the worker: "
+                                f"the reply carries {pause_frame_status!r} "
+                                "(§4.3)"
+                                if pause_frame_status
+                                else f"query {query_id} was abandoned: the "
+                                "session was paused while it was in flight "
+                                "(§4.3)"
+                            ),
+                            reply=_terminal_reply(query_id, "pause"),
+                        )
+                    raise futures.TimeoutError()
+                try:
+                    return future.result(
+                        timeout=min(remaining, DISPATCH_PAUSE_POLL_SECONDS)
+                    )
+                except futures.TimeoutError:
+                    if self._pause_requested.is_set():
+                        pause_observed = True
+                        if _pause_policy == PAUSE_ABANDON:
+                            raise WorkerQueryPaused(
+                                f"query {query_id} was abandoned: the session "
+                                "was paused while it was in flight (§4.3)",
+                                reply=_terminal_reply(query_id, "pause"),
+                            ) from None
+        finally:
+            self._pause_observations.pop(query_id, None)
 
     def dispatch_query_async(
         self,
@@ -1711,6 +1745,13 @@ class ProcessWorkerRuntime:
             return
         if kind == Reply.KIND:
             message = Reply.from_frame(frame)
+            # A pause frame is an OBSERVATION, not a verdict: record it and
+            # leave BOTH the future and the ``_pending`` entry intact so the
+            # real answer can still win (§4.3). One frame, one query id.
+            _status = (message.envelope or {}).get("status")
+            if _status in PAUSE_REPLY_STATUSES and message.query_id in self._pending:
+                self._pause_observations[message.query_id] = str(_status)
+                return
             future = self._pending.pop(message.query_id, None)
             if future is None or future.done():
                 # Nothing is waiting: a reply for a timed-out query, or for one
