@@ -2767,13 +2767,6 @@ class WorkerThread(threading.Thread):
         # _output_queue remains the fallback for plain-string producers
         # (WLM handler, spawn auto-query). None between queries.
         self._current_reply_queue: Optional[queue.Queue] = None
-        #: The query id whose PAUSE reply has already gone out on the wire, or
-        #: None. ``pause()`` answers the query the pause landed on AT THE PAUSE
-        #: INSTANT, and the turn-boundary emission in ``run()`` consults this
-        #: latch so one query gets exactly one pause reply. Reset with every
-        #: dequeue: a latch that outlived its query would silence the next
-        #: query's pause reply.
-        self._pause_replied_query_id: Optional[str] = None
 
         # Cached authoritative token count from agent's token_update events
         self._cached_context_tokens: Optional[int] = None
@@ -3646,36 +3639,6 @@ class WorkerThread(threading.Thread):
                         f"enter_reading_mode failed for worker '{self.worker_name}': {exc}")
             # Unblock the input queue wait so it can check the pause event
             self._input_queue.put(_PARK_SENTINEL)
-            # ── Answer the query this pause landed ON, AT THE PAUSE INSTANT ──
-            # A body blocked inside a long tool emits nothing until its turn
-            # concludes, so the pause reply a HELD dispatch learns the pause
-            # from (worker_runtime_process._result_or_verdict) would arrive a
-            # whole model round trip late -- which is the same as not arriving
-            # before the caller's budget runs out. The in-flight query's private
-            # reply queue is still open, so one frame here ends that wait now.
-            #
-            # Exactly once per query: the latch is what the turn-boundary
-            # emission in run() consults, and a second pause reply is a duplicate
-            # at best. Never the shared _output_queue (it is drained wholesale),
-            # so a query with no private queue -- the WLM handler, the spawn
-            # auto-query -- is simply not answered here, and never answered into
-            # a queue that is not its own.
-            query_id = self._current_query_id
-            reply_q = self._current_reply_queue
-            if (
-                query_id is not None
-                and reply_q is not None
-                and self._pause_replied_query_id != query_id
-            ):
-                self._pause_replied_query_id = query_id
-                # Put on the CAPTURED queue rather than through _emit_reply(),
-                # which re-reads the attribute: a turn ending between two reads
-                # would otherwise land this frame on the NEXT query's queue.
-                reply_q.put(json.dumps({
-                    "content": "",
-                    "status": "pause",
-                    "query_id": query_id,
-                }))
             record("worker_pause", target=_worker_name,
                    outcome="noop" if was_paused else "applied",
                    root=root_here(),
@@ -5844,13 +5807,6 @@ class WorkerThread(threading.Thread):
                 # PHASE 2.1b: the job has left the queue and is now the single
                 # in-flight query, so it is no longer rejectable as queued.
                 self._discard_pending_job(query_id)
-                # ORDER IS LOAD-BEARING: the latch is cleared BEFORE the new id
-                # becomes visible, so a pause() running on another thread either
-                # sees the OLD query (and answers a queue nobody reads) or sees
-                # the new one together with a clear latch. The other order lets
-                # pause() set the latch and this line then wipe it -- two pause
-                # replies for one query.
-                self._pause_replied_query_id = None
                 self._current_query_id = query_id
                 self._current_reply_queue = reply_q
 
@@ -6081,19 +6037,14 @@ class WorkerThread(threading.Thread):
                     # A correlated (legacy send_query) caller needs the query id
                     # echoed so it can accept the reply; plain-string producers
                     # (WLM handler, spawn auto-query) keep the raw reply.
-                    #
-                    # ONE pause reply per query: when pause() already answered
-                    # this query at the pause instant, that frame IS the reply
-                    # and this site stays silent -- keyed on the query id, so a
-                    # latch left naming an earlier query suppresses nothing.
-                    if self._current_query_id is None:
-                        self._emit_reply(reply)
-                    elif self._pause_replied_query_id != self._current_query_id:
+                    if self._current_query_id is not None:
                         self._emit_reply(json.dumps({
                             "content": reply,
                             "status": "paused",
                             "query_id": self._current_query_id,
                         }))
+                    else:
+                        self._emit_reply(reply)
 
                     # Block until resumed (or stopped)
                     while self._holding_park() and not self._stop_event.is_set():
