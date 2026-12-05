@@ -1971,3 +1971,48 @@ Both came back clean, and that is the point: the probe costs a grep and buys the
 
 Trap shape to grep for after any type change: `if <call>(`, `not <call>(`, `== True/False`, `is True/False`, `bool(<call>)`.
 Deeper lesson (the week's thesis, one more time): a control that cannot do its job must REFUSE LOUDLY or QUEUE, never degrade into silence — three of the four repairs this week (pause, notices, bodies) were the same bug in different clothes: an advisory half that vanished while the binding half kept working correctly, which is worse than neither.
+
+## Worker/tooling measurements (Gen 75, feat/pause-policy-seam)
+
+**Worker turn budget is ~120 s, regardless of `timeout_seconds`.** Spawns requesting 200-300 s were cut at 120-139 s ("agent_turn_restriction"), and one that reported `final` had run 326 s vs a 200 s request. Consequence: a brief that cannot finish in ~2 minutes will lose whatever is last in it. Put the highest-value step FIRST, and split meaty tasks across passes instead of extending the timeout. Always read the diff; a `final` with a soft-timeout shape is not a verified result.
+
+**Container cap does NOT block execution — reuse beats creation.** At 6/6, `DockerCodeRunner` and `ContainerStartTool` both refuse ("Workspace container limit reached (6/6 ...)"), but `ContainerExecTool` against an EXISTING session container ran pytest happily all session. Never conclude "tests cannot run"; probe for an existing container first, and never remove/stop a container to free a slot (that decision belongs to the operator).
+
+**No `git` binary inside the container.** All VCS evidence (status/diff/log) must come from the host-side git tools; in-container work verifies by `sha256sum` + `cp` restores instead.
+
+**pytest output shape:** a project emitting many deprecation warnings will swallow the traceback in a `tail`. Always `-p no:warnings --tb=line`.
+
+**Parallel spawns can fail at dispatch.** Two simultaneous `Worker(spawn)` calls: one landed, one returned `WorkerRuntimeLost: ... failed in the runtime: 'error'` with **`context_ignored`** (the briefing silently never arrived — it looked like the worker rejected the task). `Worker(action="check")` showed it alive with 0 context; a retry succeeded. Recovery: check, then re-spawn. Prefer sequential spawns.
+
+**`git_write commit` file_path shape:** a multi-element array works; a SINGLE-element array is stringified and rejected as `Invalid file path '["x"]' ... pathspec wildcards not allowed`. Pass a plain string when committing one file.
+
+**Attribution technique that paid for itself:** `git_write worktree_add` at the parent commit gives a clean baseline tree; "green on parent, red on HEAD, green again with the mutant flushed out" is the only real causal proof. Removing the worktree afterwards keeps the operator's checkout tidy.
+
+**Switchability recipe (reusable).** To make a design decision flip in one line, a constant alone is not enough — three tests are:
+1. AST `Name`-Load count on the constant == 1 (prose naming it cannot inflate the count);
+2. the non-default branch pinned explicitly;
+3. the DEFAULT exercised UNPINNED plus an explicit value assertion carrying the decision and its date.
+Numbers 1 and 3 are what make a flip *loud*. In this session every "configurable" seam initially survived its own mutant (flipping the default left the suite green, and unpinning the duplicate-reply guard left it green) — a mutant that survives means the rule is a rumour, not a safeguard.
+
+**A scoped test run is not a repo-wide one.** Committing on "the files I touched pass" shipped a broken test (`test_pause_reaches_sleep_tool.py::...inside_the_child_process`). A semantic default-flip needs a `-k "<concept>"` sweep across the whole `tests/` tree before the commit, not after.
+
+## Worker and tooling measurements
+
+## 2026-12-05 — 2026-11-25 (Gen 76) · WORKER SLOT TOKEN EXHAUSTION IS UNRECO...
+
+2026-11-25 (Gen 76) · WORKER SLOT TOKEN EXHAUSTION IS UNRECOVERABLE BY THE AGENT. Measured twice, consecutively.
+- After ~92k cumulative tokens on one worker slot, tools are stripped to `Respond, SummarizeTool, WorkingDocument`: `Tool 'ContainerExecTool' not allowed. Reason: token.` No read tool, no exec tool, no file edit.
+- `Worker(action="spawn", force=True)` does NOT reset the budget. The new instance reported the identical block at 5.7 s elapsed while `token_usage` kept climbing (90,880 -> 92,936). The budget is attached to the WORKER SLOT, not to the conversation/thread. So "respawn fresh" is not a recovery path, and neither is `action='query'`.
+- Consequence: once the slot is spent, the session has NO execution instrument left, because the other routes are closed too (`host_bash: banned`, `ci: banned`, container unreachable without exec, container has no git/DNS). Everything degrades to "ask the operator to run it", which spends his time — the exact failure mode the charter ranks most expensive.
+- Also note the envelope shape: a token cut reports `cut_by: "agent_turn_restriction"` and `cut.effective_seconds: 300` while `restriction_reason: "token"`, at 13.6 s and 5.7 s elapsed. Time is not the thing that fired; the literal cannot say so (this is §7 item 1 of docs/DESIGN_CONTROL_AUTHORITY.md, reproducing live). And `requested_timeout_seconds` is `null` while I asked for 420 -- the request is silently replaced by the slot's budget and reported as `clamped: false`.
+REQUESTED FIX: operator-level reset of the worker slot (restart) must clear the token counter; and a spent slot should REFUSE new dispatches loudly rather than accepting them and returning 5-second "blocked" reports that look like work.
+
+## 2026-12-05 — 2026-11-25 (Gen 76) · CI-visibility channel is closed to the...
+
+2026-11-25 (Gen 76) · CI-visibility channel is closed to the agent, measured turn-by-turn.
+- `host_bash` FLAPS between turns. Last turn: `allow` (worker ran gh 2.45.0 + host git). This turn, same worker, verbatim refusal: `Tool requires host_bash:allow, but the effective grant is host_bash:banned (denied by: session grant)`. Any briefing that asserts "host_bash is allowed" is a claim about a past moment — the worker must probe it, and did (D4 worked as designed).
+- There is a read-only CI tool (`ci_read`) that would answer `gh run list` / `--log-failed` without a host shell. It is ALSO denied: `requires ci:read, but the effective grant is ci:banned (denied by: session grant)`. This is the broken bit: read-only CI triage currently costs a full host shell, and when the shell flaps shut there is no fallback that is not a full shell.
+- Container route is closed for CI work, measured on `audit-probe`: no `git`, no `gh`, `curl` fails DNS (`Could not resolve host: api.github.com`), no GH_TOKEN. So "use the container instead" is not an option for gh/git evidence.
+REQUESTED FIX (operator): grant `ci:read` for the session (preferred — read-only, no host shell) or accept that agents cannot observe CI, keeping CI verdicts operator-side. Do not build more workflows that assume the agent can read checks.
+- Cost model worth remembering: every push to the PR branch resets 6 workflows x ~15 min. Batch commits (code + doc correction) into ONE push rather than spending a fresh CI cycle per small fix.
+
