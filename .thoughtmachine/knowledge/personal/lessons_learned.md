@@ -1,5 +1,20 @@
 # Lessons Learned — index (2026-10-29)
 
+> **Anchored consumer — read before reflowing.** `scripts/onboard_read.sh` selects
+> two of the sections below **by heading text, never by line number**:
+> `### Tooling failures (all observed by me…` and
+> `## … LIVE tooling failures observed while running …`. Those two headings are
+> load-bearing for every new session's opening corpus. Rename or reflow either and
+> the script fails loudly (`SECTION NOT FOUND`) instead of quietly shipping a blank
+> page. Line numbers here are not stable: the file is written newest-first, so every
+> append above a section shifts it, and an excerpt pinned to a number rots into
+> whatever moved into that range — which is what happened to the first version of
+> that corpus, whose two units pointed at 372-379 and 394 and by then held the tail
+> of an unrelated bullet and an empty line. The 27 headings shaped
+> `## <date> — ## <real title>…` that sit one line above many real headings are
+> truncated duplicates left by an earlier regeneration: broken navigation targets,
+> not content.
+
 Hot file. The full lesson log (2025-04-11 to 2026-10-29) was archived on
 2026-10-29 to `personal/lessons_learned_archive_2026-10-29.md` (569,256 B,
 2,671 lines, 393 `## ` headings). This file is the index and the live append

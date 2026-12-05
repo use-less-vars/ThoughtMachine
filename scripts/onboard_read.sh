@@ -58,6 +58,33 @@ tailn() {
   TOTAL=$((TOTAL+n)); COUNT=$((COUNT+1))
 }
 
+# section <path> <awk-pattern>
+#   Emit a whole section selected BY ITS HEADING TEXT: from the first line that
+#   matches <awk-pattern> up to (but not including) the next line starting '#'.
+#   Line numbers are deliberately NOT used. The KB is written newest-first, so
+#   every append above a section shifts it, and an excerpt pinned to a number
+#   rots into whatever moved into that range. A heading that cannot be found is
+#   reported as SECTION NOT FOUND and counted as missing -- loudly, never
+#   silently, because this file is the corpus a new session is onboarded with.
+section() {
+  local path="$1" pat="$2" n txt
+  if [ ! -f "$path" ]; then
+    _header MISSING "$path"; MISSING=$((MISSING+1)); return
+  fi
+  txt=$(awk -v p="$pat" '
+    !inside && $0 ~ p { inside = 1; start = NR }
+    inside && NR > start && /^#/ { exit }
+    inside { print }
+  ' "$path")
+  if [ -z "$txt" ]; then
+    _header 'SECTION NOT FOUND' "$path :: /$pat/"; MISSING=$((MISSING+1)); return
+  fi
+  n=$(printf '%s\n' "$txt" | wc -c)
+  _header EXCERPT "$path section /$pat/ ($n bytes)"
+  printf '%s\n' "$txt"
+  TOTAL=$((TOTAL+n)); COUNT=$((COUNT+1))
+}
+
 # --- 1. the new engineer's map -------------------------------------------
 # Read this before the map of the docs: it says which of the others matter.
 full .thoughtmachine/knowledge/project/ORIENTATION.md
@@ -100,11 +127,13 @@ tailn .thoughtmachine/knowledge/personal/lessons_learned.md 45
 # fresh. `spawn force=true` rehydrates the previous transcript from disk, the
 # worker comes up saturated, every tool is refused (`Reason: token`), and it
 # answers from stale memory instead of failing loudly.
-# Lines 372-379 are the Gen 60 handoff "Tooling failures" entry, section header
-# through item 5 -- item 3 is the defect itself, quoted whole, never bare.
-# Line 394 is the same defect seen again, in the audit's own words.
-range .thoughtmachine/knowledge/personal/lessons_learned.md 372 379
-range .thoughtmachine/knowledge/personal/lessons_learned.md 394 394
+# Selected by HEADING, never by line number. The first version of these two
+# units used lines 372-379 and 394; within a day those held the tail of an
+# unrelated bullet plus a truncated duplicate heading, and a blank line. The
+# finding is recorded twice, in two voices: the Gen 60 handoff's own list (the
+# force=true starvation, item 3) and the audit's restatement (item 2).
+section .thoughtmachine/knowledge/personal/lessons_learned.md '^### Tooling failures \(all observed'
+section .thoughtmachine/knowledge/personal/lessons_learned.md '^## .*LIVE tooling failures observed while'
 
 # --- 11. what just happened ----------------------------------------------
 # The tail of the project log, verbatim: the last thing actually done.
