@@ -1,3 +1,12 @@
+---
+tier: 0
+title: Operator observations
+owner: operator
+last_verified: 2026-12-05
+verified_against: []
+expires_when: never
+---
+
 # Operator observations
 
 Private KB. Append-only, newest at top. One line per item, tagged.

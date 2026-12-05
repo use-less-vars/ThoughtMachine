@@ -1,3 +1,12 @@
+---
+tier: 1
+title: KB map - where content lives
+owner: infra
+last_verified: 2026-12-05
+verified_against: []
+expires_when: never
+---
+
 # KB_MAP — where content lives
 
 *One table. When you write something, find its class and put it in its home.

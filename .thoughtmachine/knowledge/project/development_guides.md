@@ -1,3 +1,13 @@
+---
+tier: 1
+title: Development guides - coding conventions and workflows
+owner: housekeeping
+last_verified: 2026-12-05
+verified_against:
+  - tools/file_editor.py
+expires_when: never
+---
+
 # Development Guides
 Coding conventions and workflows. **Restructured 2026-08-16**: stale/superseded guides moved to `archive_arch_b.md`; active guides kept here.
 > **LOST (2026-08-16, S2 incident):** the `DURABLE MEMORY REQUIREMENT` section (operator mandate) was uncommitted in the working tree at restore time and is not recoverable from git/workspace. Essence survives in `personal/task_tracker.md` → OPERATOR HANDOFF (durable files DECISIONS.md / BACKLOG.md / ROADMAP.md in repo root, every item statused: done / in progress / decided / deferred / superseded / needs verification; KB kept in sync). Please re-supply the section from host-side if available.
@@ -705,3 +715,7 @@ in `pyproject.toml` (62 lines), no `setup.cfg`/`.flake8`/`ruff.toml`/`.pre-commi
 and none of the six GitHub workflows mentions a linter. `ruff check` therefore only ever runs
 on its default rule set (354 pre-existing errors in `worker_thread.py` alone), so a diff that
 "adds a ruff error" adds nothing CI can see. Do not spend a turn chasing it.
+
+- **A new module under `tools/` must not `import subprocess` or spawn processes directly** — host execution has one door,
+  `thoughtmachine.host_port.host_run()` (local import; `grain="git"` for git); `tests/test_host_port_kill_switch.py` and `tests/test_tool_import_declaration_match.py` pin it, and the fix is the chokepoint, never a new allowlist entry.
+

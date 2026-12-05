@@ -1,3 +1,12 @@
+---
+tier: 3
+title: Ideas and brainstorming
+owner: housekeeping
+last_verified: 2026-12-05
+verified_against: []
+expires_when: 2027-01-05
+---
+
 # Ideas And Brainstorming
 
 Product ideas, feature concepts, brainstorming notes, and things not to forget

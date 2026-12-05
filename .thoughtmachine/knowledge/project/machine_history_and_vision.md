@@ -1,3 +1,12 @@
+---
+tier: 0
+title: Machine history and vision - how the boundary was found, and what it is for
+owner: housekeeping
+last_verified: 2026-12-05
+verified_against: []
+expires_when: never
+---
+
 # machine_history_and_vision.md — how the boundary was found, and what it is for
 
 **What this file is.** The machine's history told in the order its rules were learned,

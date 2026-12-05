@@ -1,3 +1,12 @@
+---
+tier: 1
+title: Roadmap - milestones and future plans
+owner: housekeeping
+last_verified: 2026-12-05
+verified_against: []
+expires_when: never
+---
+
 # Roadmap
 Milestones and future plans. **Restructured 2026-08-16**: completed phases (Phase 2, Phase 2.5, Tasks 1-4) moved to `archive_arch_b.md`; future-ideas retained.
 > **LOST (2026-08-16, S2 incident):** the `V3 ORDER` section (operator priority list) was uncommitted in the working tree at restore time and is not recoverable from git/workspace. The authoritative 1–14 status list survives in `personal/task_tracker.md` → OPERATOR HANDOFF. Please re-supply the section from host-side if available.

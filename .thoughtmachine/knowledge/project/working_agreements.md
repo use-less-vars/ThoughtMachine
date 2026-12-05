@@ -1,3 +1,12 @@
+---
+tier: 1
+title: Working agreements - how this project is run right now
+owner: main
+last_verified: 2026-12-05
+verified_against: []
+expires_when: never
+---
+
 # Working agreements — how this project is run right now
 
 > **Scope:** process between operator, Main and the agent. Not a design doc, not a roadmap.

@@ -1,3 +1,14 @@
+---
+tier: 1
+title: CI process - what CI actually runs, and what this repo cannot see
+owner: housekeeping
+last_verified: 2026-12-05
+verified_against:
+  - .github/workflows/python-version-matrix.yml
+  - tests/test_onboarding_bundle_contract.py
+expires_when: never
+---
+
 # CI_PROCESS.md — what CI actually runs, and what this repo cannot see
 
 **What this file is.** Which workflows exist, which jobs gate a merge, which are advisory, how a collection floor stops

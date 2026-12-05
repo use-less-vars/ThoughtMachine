@@ -59,6 +59,7 @@ Tier 2 is task-scoped (a dispatch) and carries its own `verified_against`.
 | Onboarding reading list - general | [MAIN_ONBOARDING.md](MAIN_ONBOARDING.md) |
 | Onboarding reading list - infra | [INFRA_ONBOARDING.md](INFRA_ONBOARDING.md) |
 | Content-class routing table | [KB_MAP.md](KB_MAP.md) |
+| Tool categories and the permission system | [tool_categories.md](../tool_categories.md) |
 | Dispatch folders | [DISPATCH/](DISPATCH/README.md) |
 | Retired docs | [TRASH/](TRASH/README.md) |
 | Never committed | [PRIVATE/](PRIVATE/README.md) |

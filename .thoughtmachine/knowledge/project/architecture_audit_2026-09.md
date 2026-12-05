@@ -1,3 +1,12 @@
+---
+tier: 2
+title: Architecture audit - 2026-09
+owner: housekeeping
+last_verified: 2026-12-05
+verified_against: []
+expires_when: 2027-03-05
+---
+
 # Architecture Audit — 2026-09
 
 **Status:** Phases 0–10 complete (Index + Sections 0b–10 + metadata). No BLOCKER.

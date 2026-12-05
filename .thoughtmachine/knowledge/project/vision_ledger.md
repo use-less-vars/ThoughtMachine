@@ -1,3 +1,12 @@
+---
+tier: 1
+title: Vision ledger - the five standing commitments (V1-V5)
+owner: housekeeping
+last_verified: 2026-12-05
+verified_against: []
+expires_when: never
+---
+
 # vision_ledger.md — the Vision Ledger (V1–V5)
 
 **What this file is.** Five standing commitments (V1–V5) that the machine is built to keep, each with the evidence that shows whether it is being kept. This is not a roadmap (`v3_roadmap.md`) and not an invariant list (`architecture_invariants.md`): V-items are *properties of the whole system as experienced by its operator*, and every one of them has been violated at least once in a way that was visible only after the fact. It is also not the pending-core backlog — that lives in `core.md` and uses C-IDs. Two files, two namespaces: **V** is a standing commitment the whole machine must keep, **C** is a piece of pending core work.

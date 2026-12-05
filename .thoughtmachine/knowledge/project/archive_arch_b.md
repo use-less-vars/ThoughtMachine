@@ -1,3 +1,12 @@
+---
+tier: 0
+title: Archive - architecture and guides B (2026-07-16 to 2026-07-31)
+owner: housekeeping
+last_verified: 2026-12-05
+verified_against: []
+expires_when: never
+---
+
 # Archive — Architecture & Guides B (system_architecture 2026-07-16 → 2026-07-31; development_guides stale; roadmap completed)
 Archived 2026-08-16 from .thoughtmachine/knowledge/project/{system_architecture,development_guides,roadmap}.md during KB hygiene restructure.
 ## SOURCE: system_architecture.md — dated sections 2026-07-16 → 2026-07-31

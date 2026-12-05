@@ -1,3 +1,12 @@
+---
+tier: 0
+title: Lessons learned - the rule each past mistake bought
+owner: housekeeping
+last_verified: 2026-12-05
+verified_against: []
+expires_when: never
+---
+
 # Lessons Learned — index (2026-10-29)
 
 Hot file. The full lesson log (2025-04-11 to 2026-10-29) was archived on

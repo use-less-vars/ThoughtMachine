@@ -1,3 +1,12 @@
+---
+tier: 1
+title: Priorities - pending C-items
+owner: housekeeping
+last_verified: 2026-12-05
+verified_against: []
+expires_when: never
+---
+
 # PRIORITIES.md — pending C-items
 
 **What this file is.** The active pending-work queue. Ordered. Tracked in git.

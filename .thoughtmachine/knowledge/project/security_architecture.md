@@ -1,3 +1,15 @@
+---
+tier: 1
+title: Security architecture - lay of the land
+owner: housekeeping
+last_verified: 2026-12-05
+verified_against:
+  - security/security_gate.py
+  - thoughtmachine/security.py
+  - infra/container_manager.py
+expires_when: never
+---
+
 # ThoughtMachine Security Architecture — Lay of the Land
 
 **Status:** Canonical reference (2026-06-06)

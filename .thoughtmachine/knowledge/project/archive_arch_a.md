@@ -1,3 +1,12 @@
+---
+tier: 0
+title: Archive - architecture logs A (through 2026-07-15)
+owner: housekeeping
+last_verified: 2026-12-05
+verified_against: []
+expires_when: never
+---
+
 # Archive — Architecture Logs A (system_architecture ≤ 2026-07-15)
 Archived 2026-08-16 from .thoughtmachine/knowledge/project/system_architecture.md during KB hygiene restructure.
 ## SOURCE: system_architecture.md — structural top
