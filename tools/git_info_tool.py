@@ -1,6 +1,7 @@
 # tools/git_info_tool.py
 from typing import Any, ClassVar, Dict, Literal, Optional, List, Tuple, Union
 from pydantic import Field
+import ast
 import codecs
 import logging
 import subprocess
@@ -2251,6 +2252,33 @@ class GitReadTool(ToolBase):
         output = self._run_git(repo_root, args)
         return self._with_mode(self._truncate_output(output))
 
+    @staticmethod
+    def _serialized_path_array(value: str) -> Optional[List[str]]:
+        """Return the paths spelled by a serialized path ARRAY, else ``None``.
+
+        A one-element file path array is legal input, but some transports
+        deliver it as the array's ``repr``/JSON text rather than as a list,
+        so the array reaches the tool as a single string such as
+        ``"['a.py']"``. Any such string is refused downstream anyway (its
+        brackets are git pathspec magic), so decoding it here can only turn
+        a previously-refused input into the named paths it actually spells --
+        and each decoded path still passes every individual check.
+
+        Returns ``None`` for anything that is not a fully literal bracketed
+        sequence (``"*.py"``, ``"[E2E]"``, ordinary paths, junk), which are
+        then validated as plain paths exactly as before.
+        """
+        text = value.strip()
+        if len(text) < 2 or not text.startswith("[") or not text.endswith("]"):
+            return None
+        try:
+            parsed = ast.literal_eval(text)
+        except (ValueError, SyntaxError):
+            return None
+        if not isinstance(parsed, (list, tuple)):
+            return None
+        return list(parsed)
+
     def _validated_rel_paths(self, repo_root: Path, paths) -> List[str]:
         """Normalize and workspace-validate file path(s) into repo-relative paths.
 
@@ -2263,8 +2291,35 @@ class GitReadTool(ToolBase):
         equivalent to ``git add -A``) and git pathspec wildcards / magic
         characters (``* ? [ ] : \\``) and leading ``-`` are rejected up
         front so an agent can only stage paths it actually names.
+
+        The container is normalized first: ``None`` names nothing (and is
+        rejected as empty), a bare string is a single path, and a list /
+        tuple is taken element by element. A string element that spells a
+        serialized path array (see :meth:`_serialized_path_array`) is
+        expanded into the paths it contains, so a one-element array always
+        means the one file it names no matter how it arrived.
         """
-        path_list = paths if isinstance(paths, list) else [paths]
+        if paths is None:
+            items: List[Any] = []
+        elif isinstance(paths, str):
+            items = [paths]
+        elif isinstance(paths, (list, tuple)):
+            items = list(paths)
+        else:
+            raise ValueError(
+                f"Invalid file path type: {type(paths).__name__} (expected str)"
+            )
+        path_list: List[Any] = []
+        for item in items:
+            spelled = (
+                self._serialized_path_array(item) if isinstance(item, str) else None
+            )
+            path_list.extend(spelled if spelled is not None else [item])
+        if not path_list:
+            raise ValueError(
+                "Invalid empty file path list: at least one named path is "
+                "required; stage named files only"
+            )
         rels = []
         for p in path_list:
             if not isinstance(p, str):
