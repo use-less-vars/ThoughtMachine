@@ -366,6 +366,12 @@ def test_no_sink_writes_the_same_file_and_emits_nothing(tmp_path) -> None:
         "started_at": None,
         "last_query_at": None,
         "paused_manually": True,
+        # C111 F3: the journal-health mirror is part of the payload by design,
+        # so a healthy worker's file carries the three keys explicitly (the
+        # bool is always present; an absent field must not read as False).
+        "journal_degraded": False,
+        "journal_write_failures": 0,
+        "journal_degraded_reason": None,
     }
     text = (worker._worker_dir / "status.json").read_text(encoding="utf-8")
     assert text == json.dumps(expected, indent=2, default=str)
