@@ -23,21 +23,23 @@ A fifth bucket, ``untiered``, lists files with no front-matter. It is NOT an
 error - the inherited pile predates the tiers - but it is not silent either: a
 file with no tier has no owner, no expiry and no place in the reports above.
 
+This script is the AUDIT layer, not the tool layer. ``tools/knowledge_base.py``
+advises an agent in band; this script is the out-of-band gate with exit codes.
+Both read the SAME schema: ``tools/kb_schema.py``. Nothing about front matter,
+dates, discovery, links or staleness is implemented here - it is imported.
+
 WHAT THIS CANNOT SEE (read before trusting the numbers)
 ------------------------------------------------------
-* **Front-matter is parsed here, not stripped by the KB tool.** The KB has not
-  been taught about front-matter, so readers and naive greps still see those
-  lines as content. Parsing them does not change that.
+* **Front matter is not hidden from a raw read.** ``kb_schema`` parses and strips
+  it, but readers and naive greps of the file still see those lines as content.
 * **Orphan analysis is link-based only.** A file named in prose is still an
   orphan; a link from a tier-0 log keeps a dead doc "reachable" forever.
-* **The parser is deliberately small**: ``key: scalar``, ``key:`` + ``  - item``
-  lists, inline ``[]``, and a trailing ``#`` comment on a scalar. No nested
-  maps, multi-line scalars, quoting or anchors; a ``#`` inside a quoted scalar
-  reads as a comment. What it cannot parse is ignored, never guessed at.
+* **Discovery is ``kb_schema.discover``**: ``.md`` files only, and directories
+  named ``PRIVATE`` / ``_archive`` / ``__pycache__`` (and any dot-directory) are
+  never descended into - they are not part of the audited KB.
 * **The stale check needs git.** Without git, or with a kb-root outside a work
   tree, the report says UNKNOWN and why. It never passes silently and never
   crashes: an unrun check is not a clean check.
-* **Only ``.md`` files** are audited for tier, expiry and orphanage.
 * **Link targets outside the kb-root** are followed for reachability but are
   never orphans themselves - they are not part of the KB.
 
@@ -51,7 +53,6 @@ import argparse
 import datetime as dt
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -59,95 +60,48 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Sequence
 
+# Run as ``python3 scripts/kb_audit.py`` from a checkout: the repo root must be
+# importable without installing anything, and it is derived from ``__file__`` so
+# the cwd cannot change which schema we read.
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+try:  # the one schema. There is deliberately no private fallback parser.
+    from tools import kb_schema
+except Exception as exc:  # pragma: no cover - blunt by design
+    if __name__ == "__main__":
+        sys.exit(f"kb_audit: cannot import tools/kb_schema.py from {REPO_ROOT} ({exc})")
+    raise
+
 DEFAULT_KB_ROOT = ".thoughtmachine/knowledge"
 DEFAULT_MAX_T3_AGE_DAYS = 14
 DEFAULT_HANDOFF_NAME = "HANDOFF.md"
-_FM_DELIM = "---"
-_COMMENT_RE = re.compile(r"\s+#.*$")
-_LINK_RE = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
-_SKIP_PREFIXES = ("#", "mailto:")
-_LIST_LIMIT = 40  # report caps: enough to act on, short enough to read
-
-
-# --- front-matter ----------------------------------------------------------
-
-
-def _unquote(value: str) -> str:
-    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
-        return value[1:-1]
-    return value
-
-
-def _scalar(raw: str) -> str:
-    """Strip a trailing ``#`` comment from a scalar, then unquote it."""
-    return _unquote(_COMMENT_RE.sub("", raw).strip())
-
-
-def parse_front_matter(text: str) -> tuple[dict[str, Any], bool]:
-    """Parse a leading ``---`` block into ``(meta, has_front_matter)``.
-
-    Values are ``str`` or ``list[str]``. No closing delimiter means the file is
-    untiered rather than swallowed as one giant scalar.
-    """
-    lines = text.splitlines()
-    if not lines or lines[0].strip() != _FM_DELIM:
-        return {}, False
-    meta: dict[str, Any] = {}
-    current: str | None = None
-    for line in lines[1:]:
-        if line.strip() == _FM_DELIM:
-            return meta, True
-        stripped = line.strip()
-        if not stripped:
-            current = None
-            continue
-        if stripped.startswith("- ") and current is not None:
-            item = _scalar(stripped[2:])
-            if not isinstance(meta.get(current), list):
-                meta[current] = []
-            meta[current].append(item)
-            continue
-        if ":" in stripped:
-            key, _, rest = stripped.partition(":")
-            current = key.strip()
-            rest = rest.strip()
-            meta[current] = [] if rest in ("", "[]") else _scalar(rest)
-            continue
-        current = None
-    return {}, False
-
-
-def as_date(value: Any) -> dt.date | None:
-    """Accept ``YYYY-MM-DD`` only; anything else is 'not a date'."""
-    if not isinstance(value, str):
-        return None
-    try:
-        return dt.date.fromisoformat(value.strip())
-    except ValueError:
-        return None
-
-
-def as_str(value: Any) -> str:
-    if isinstance(value, list):
-        return as_str(value[0]) if value else ""
-    return _unquote(str(value)).strip() if value is not None else ""
-
-
-def as_list(value: Any) -> list[str]:
-    if isinstance(value, list):
-        return [v for v in (as_str(item) for item in value) if v]
-    text = as_str(value)
-    if not text or text == "[]":
-        return []
-    return [part.strip() for part in text.split(",") if part.strip()]
+LIST_LIMIT = 40  # report caps: enough to act on, short enough to read
 
 
 # --- documents -------------------------------------------------------------
 
 
+def _text(value: Any) -> str:
+    """Present one front-matter value as text (lists keep their first item)."""
+    if isinstance(value, list):
+        return _text(value[0]) if value else ""
+    return "" if value is None else str(value).strip()
+
+
+def _paths(value: Any) -> list[str]:
+    """The watched-file list, whatever shape the front matter gave us."""
+    if isinstance(value, list):
+        return [item for item in (_text(entry) for entry in value) if item]
+    text = _text(value)
+    return [text] if text else []
+
+
 @dataclass
 class Doc:
     path: Path
+    meta: dict[str, Any]
     tier: str
     owner: str
     created: dt.date | None
@@ -161,26 +115,24 @@ def load_doc(path: Path) -> Doc:
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         text = ""
-    meta, has_fm = parse_front_matter(text)
+    meta, _body = kb_schema.parse_front_matter(text)
+    # A tier that does not survive ``kb_schema.validate`` is not a tier: an
+    # unreadable tier means the doc is unowned, so it lands in ``untiered``
+    # instead of vanishing between the tier-2 and tier-3 reports.
+    declared = meta.get("tier")
+    tier = "unknown"
+    if declared is not None and not kb_schema.validate({"tier": declared}):
+        tier = _text(declared) or "unknown"
     return Doc(
         path=path,
-        tier=(as_str(meta.get("tier")) if has_fm else "") or "unknown",
-        owner=as_str(meta.get("owner")),
-        created=as_date(meta.get("created")),
-        last_verified=as_date(meta.get("last_verified")),
-        verified_against=as_list(meta.get("verified_against")),
-        expires_when=as_date(meta.get("expires_when")),
+        meta=meta,
+        tier=tier,
+        owner=_text(meta.get("owner")),
+        created=kb_schema.parse_date(meta.get("created")),
+        last_verified=kb_schema.parse_date(meta.get("last_verified")),
+        verified_against=_paths(meta.get("verified_against")),
+        expires_when=kb_schema.parse_date(meta.get("expires_when")),
     )
-
-
-def markdown_files(root: Path) -> list[Path]:
-    found: list[Path] = []
-    for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(d for d in dirnames if d != ".git")
-        for name in sorted(filenames):
-            if name.lower().endswith(".md"):
-                found.append(Path(os.path.abspath(os.path.join(dirpath, name))))
-    return found
 
 
 # --- git ------------------------------------------------------------------
@@ -201,15 +153,27 @@ def git_usable(repo: Path) -> tuple[bool, str]:
     return True, ""
 
 
-def git_touched_since(repo: Path, since: dt.date, rel_path: str) -> bool:
-    """True if ``rel_path`` appears in any commit dated on or after ``since``."""
-    cmd = ["git", "-C", str(repo), "-c", "safe.directory=*", "log",
-           f"--since={since.isoformat()}", "--name-only", "--pretty=format:", "--", rel_path]
+def _git_runner(args: list[str], cwd: str) -> tuple[int, str]:
+    """``kb_schema``'s git runner, with this script's hardening and timeout.
+
+    ``-c safe.directory=*`` keeps a CI checkout owned by another uid readable;
+    the long timeout is for a cold, large history.
+    """
+    cmd = [args[0], "-c", "safe.directory=*", *args[1:]]
     try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=120)
     except (OSError, subprocess.SubprocessError):
-        return False
-    return proc.returncode == 0 and bool(proc.stdout.strip())
+        return 1, ""
+    return proc.returncode, proc.stdout
+
+
+def _one_path_verdict(doc: Doc, rel: str, repo: Path) -> str:
+    """Ask ``kb_schema.staleness`` about ONE watched path: stale/fresh/unknown."""
+    probe = {key: value for key, value in doc.meta.items() if key != "expires_when"}
+    probe["last_verified"] = doc.last_verified.isoformat() if doc.last_verified else None
+    probe["verified_against"] = [rel]
+    status, _reason = kb_schema.staleness(probe, repo, runner=_git_runner)
+    return status
 
 
 # --- reports --------------------------------------------------------------
@@ -222,20 +186,26 @@ def report_stale(docs: Sequence[Doc], repo: Path) -> dict[str, Any]:
         return {"status": "unknown", "reason": why, "count": len(candidates), "files": [], "skipped": []}
     files: list[dict[str, Any]] = []
     skipped: list[dict[str, str]] = []
-    cache: dict[tuple[str, str], bool] = {}
+    cache: dict[tuple[str, str], str] = {}
     for doc in candidates:
         if doc.last_verified is None:
             skipped.append({"path": doc.path.as_posix(), "reason": "no parseable last_verified"})
             continue
-        changed = []
+        changed: list[str] = []
+        unrun = ""
         for rel in doc.verified_against:
             key = (doc.last_verified.isoformat(), rel)
             if key not in cache:
-                cache[key] = git_touched_since(repo, doc.last_verified, rel)
-            if cache[key]:
+                cache[key] = _one_path_verdict(doc, rel, repo)
+            verdict = cache[key]
+            if verdict == "stale":
                 changed.append(rel)
+            elif verdict == "unknown":
+                unrun = "stale check could not run (git unavailable)"
         if changed:
             files.append({"path": doc.path.as_posix(), "changed": changed})
+        elif unrun:
+            skipped.append({"path": doc.path.as_posix(), "reason": unrun})
     return {"status": "ok", "reason": "", "count": len(files), "files": files, "skipped": skipped}
 
 
@@ -246,47 +216,16 @@ def report_expired(docs: Sequence[Doc], today: dt.date) -> dict[str, Any]:
     return {"count": len(files), "files": files}
 
 
-def link_targets(doc_path: Path) -> list[Path]:
-    """Every link in ``doc_path`` that resolves to a real markdown file."""
-    try:
-        text = doc_path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return []
-    out: list[Path] = []
-    for match in _LINK_RE.finditer(text):
-        target = match.group(1).strip()
-        if target.startswith("<") and target.endswith(">"):
-            target = target[1:-1].strip()
-        if not target or "://" in target or target.startswith(_SKIP_PREFIXES):
-            continue
-        target = target.split("#", 1)[0].split("?", 1)[0].strip()
-        if not target:
-            continue
-        candidate = Path(target) if target.startswith("/") else doc_path.parent / target
-        candidate = Path(os.path.abspath(os.path.normpath(str(candidate))))
-        if candidate.is_file() and candidate.suffix.lower() == ".md":
-            out.append(candidate)
-    return out
-
-
-def report_orphans(docs: Sequence[Doc], kb_root: Path) -> dict[str, Any]:
-    known = {d.path for d in docs}
-    roots = [Path(os.path.abspath(p)) for p in
-             (kb_root / "project" / "ORIENTATION.md", kb_root / "project" / "LOG.md") if p.is_file()]
-    seen: set[Path] = set()
-    queue = list(roots)
-    while queue:
-        current = queue.pop()
-        if current in seen or current not in known:
-            continue
-        seen.add(current)
-        queue.extend(t for t in link_targets(current) if t not in seen)
-    orphans = sorted(p for p in known if p not in seen)
+def report_orphans(kb: dict[str, Path]) -> dict[str, Any]:
+    """Reachability over the shared link graph, reported as paths."""
+    roots = [key for key in kb_schema.DEFAULT_ROOTS if key in kb]
+    graph = kb_schema.link_graph(kb, roots=roots)
+    orphans = [kb[key].as_posix() for key in graph["unreachable"]]
     return {
         "count": len(orphans),
-        "roots": [p.as_posix() for p in roots],
-        "files": [p.as_posix() for p in orphans[:_LIST_LIMIT]],
-        "truncated": len(orphans) > _LIST_LIMIT,
+        "roots": [kb[key].as_posix() for key in roots],
+        "files": orphans[:LIST_LIMIT],
+        "truncated": len(orphans) > LIST_LIMIT,
     }
 
 
@@ -309,7 +248,7 @@ def report_old_scratch(docs: Sequence[Doc], today: dt.date, max_age_days: int) -
 
 def report_untiered(docs: Sequence[Doc]) -> dict[str, Any]:
     files = [d.path.as_posix() for d in docs if d.tier == "unknown"]
-    return {"count": len(files), "files": files[:_LIST_LIMIT], "truncated": len(files) > _LIST_LIMIT}
+    return {"count": len(files), "files": files[:LIST_LIMIT], "truncated": len(files) > LIST_LIMIT}
 
 
 # --- output ---------------------------------------------------------------
@@ -350,7 +289,7 @@ def render_text(result: dict[str, Any], cwd: Path) -> str:
     out.append(f"count: {orphans['count']}")
     out += [f"  {_display(p, cwd)}" for p in orphans["files"]]
     if orphans["truncated"]:
-        out.append(f"  ... first {_LIST_LIMIT} shown")
+        out.append(f"  ... first {LIST_LIMIT} shown")
     out.append("")
 
     scratch = result["old_scratch"]
@@ -364,7 +303,7 @@ def render_text(result: dict[str, Any], cwd: Path) -> str:
     out.append(f"count: {untiered['count']}")
     out += [f"  {_display(p, cwd)}" for p in untiered["files"]]
     if untiered["truncated"]:
-        out.append(f"  ... first {_LIST_LIMIT} shown")
+        out.append(f"  ... first {LIST_LIMIT} shown")
     out += ["", _verdict(result)]
     return "\n".join(out)
 
@@ -394,7 +333,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
     handoff = Path(os.path.abspath(args.handoff)) if args.handoff else kb_root / "project" / DEFAULT_HANDOFF_NAME
 
-    docs = [load_doc(p) for p in markdown_files(kb_root)]
+    kb = kb_schema.discover(kb_root)
+    docs = [load_doc(path) for path in kb.values()]
     today = dt.date.today()
     result: dict[str, Any] = {
         "kb_root": kb_root.as_posix(),
@@ -402,7 +342,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "handoff": {"path": handoff.as_posix(), "exists": handoff.is_file()},
         "stale": report_stale(docs, kb_root),
         "expired": report_expired(docs, today),
-        "orphans": report_orphans(docs, kb_root),
+        "orphans": report_orphans(kb),
         "old_scratch": report_old_scratch(docs, today, args.max_t3_age_days),
         "untiered": report_untiered(docs),
     }

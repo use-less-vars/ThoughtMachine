@@ -1,0 +1,586 @@
+"""Shared, dependency-free schema helpers for the workspace knowledge base.
+
+This module is deliberately standalone: stdlib only, no YAML library, no
+pydantic, and no imports from the rest of the repository.  ``tools/knowledge_base.py``
+and ``scripts/kb_audit.py`` are expected to import it later.
+
+Nothing here may assume the knowledge base is about software.  A
+``verified_against`` entry simply names a file that, *if it changes, invalidates
+my claims* -- a code path or a document path are equally valid.
+"""
+
+from __future__ import annotations
+
+import datetime
+import re
+import subprocess
+from pathlib import Path
+from typing import Protocol, runtime_checkable
+
+__all__ = [
+    "SKIP_DIRS",
+    "LEGACY_ALIASES",
+    "LINK_RE",
+    "PRIORITY_KEYS",
+    "DEFAULT_ROOTS",
+    "Runner",
+    "parse_front_matter",
+    "render_front_matter",
+    "validate",
+    "parse_date",
+    "discover",
+    "resolve",
+    "link_graph",
+    "default_runner",
+    "staleness",
+    "badge",
+]
+
+
+# ---------------------------------------------------------------------------
+# 1. Front matter
+# ---------------------------------------------------------------------------
+
+#: Fixed emission order for the well-known keys (VERSION 1 of the format).
+PRIORITY_KEYS: tuple[str, ...] = (
+    "tier",
+    "title",
+    "owner",
+    "last_verified",
+    "verified_against",
+    "expires_when",
+)
+
+#: A ``key: value`` line.  The key may not contain a colon; everything after the
+#: first colon is the (still unparsed) value.
+_KV_RE = re.compile(r"^([^:]+):(.*)$")
+
+_NULLS = ("", "null", "~")
+
+_TIER_VALUES = (0, 1, 2, 3)
+
+
+def _unquote(value: str) -> str:
+    """Strip one layer of matching single or double quotes."""
+    s = value.strip()
+    if len(s) >= 2 and s[0] == s[-1] and s[0] in ("'", '"'):
+        return s[1:-1]
+    return s
+
+
+def _parse_scalar(raw: str):
+    """Parse one front-matter value.  Never coerces dates or ints."""
+    s = raw.strip()
+    if s.lower() in _NULLS:
+        return None
+    if len(s) >= 2 and s[0] == s[-1] and s[0] in ("'", '"'):
+        return s[1:-1]
+    if s.startswith("[") and s.endswith("]"):
+        inner = s[1:-1].strip()
+        if not inner:
+            return []
+        return [_unquote(part) for part in inner.split(",") if part.strip()]
+    return s
+
+
+def parse_front_matter(text: str) -> tuple[dict, str]:
+    """Split ``text`` into ``(meta, body)``.
+
+    A document whose first line is not ``---`` (a legacy doc) returns
+    ``({}, text)`` untouched, as does a document whose ``---`` block is never
+    closed.
+    """
+    if not isinstance(text, str) or not text:
+        return {}, text
+
+    lines = [line.rstrip("\r") for line in text.split("\n")]
+    if lines[0].strip() != "---":
+        return {}, text
+
+    close = None
+    for index in range(1, len(lines)):
+        if lines[index].strip() == "---":
+            close = index
+            break
+    if close is None:
+        return {}, text
+
+    meta: dict = {}
+    index = 1
+    while index < close:
+        stripped = lines[index].strip()
+        if not stripped or stripped.startswith("#"):
+            index += 1
+            continue
+        match = _KV_RE.match(stripped)
+        if match is None:
+            index += 1
+            continue
+
+        key = match.group(1).strip()
+        raw = match.group(2).strip()
+        index += 1
+
+        # A bare ``key:`` may be followed by an indented block list.
+        if raw == "":
+            items: list[str] = []
+            cursor = index
+            while cursor < close:
+                candidate = lines[cursor]
+                if not candidate.strip() or candidate[:1] not in (" ", "\t"):
+                    break
+                item = candidate.strip()
+                if item == "-" or item.startswith("- "):
+                    items.append(item[1:])
+                    cursor += 1
+                    continue
+                break
+            if items:
+                meta[key] = [
+                    _unquote(item) for item in items if item.strip() != ""
+                ]
+                index = cursor
+                continue
+
+        meta[key] = _parse_scalar(raw)
+
+    body = "\n".join(lines[close + 1:])
+    if body.startswith("\n"):
+        body = body[1:]
+    return meta, body
+
+
+def _render_scalar(value) -> str:
+    s = "" if value is None else str(value)
+    needs_quotes = (
+        s == ""
+        or s != s.strip()
+        or s.lower() in ("null", "~")
+        or (s.startswith("[") and s.endswith("]"))
+        or s[0] in ("'", '"')
+        or "," in s
+        or "\n" in s
+    )
+    if needs_quotes:
+        return '"' + s.replace('"', "'") + '"'
+    return s
+
+
+def _render_value(value) -> str:
+    if isinstance(value, (list, tuple)):
+        return "[" + ", ".join(_render_scalar(item) for item in value) + "]"
+    return _render_scalar(value)
+
+
+def render_front_matter(meta: dict) -> str:
+    """Render ``meta`` as a ``---`` block that ``parse_front_matter`` can read back."""
+    meta = meta if isinstance(meta, dict) else {}
+    present = [key for key, value in meta.items() if value is not None]
+
+    ordered = [key for key in PRIORITY_KEYS if key in present]
+    ordered += sorted(key for key in present if key not in PRIORITY_KEYS)
+
+    lines = ["---"]
+    for key in ordered:
+        lines.append(f"{key}: {_render_value(meta[key])}")
+    lines.append("---")
+    return "\n".join(lines) + "\n"
+
+
+def parse_date(value) -> datetime.date | None:
+    """Tolerant date parse: ``YYYY-MM-DD``, ``YYYY-MM``, ``YYYY``, or a date."""
+    if value is None:
+        return None
+    if isinstance(value, datetime.datetime):
+        return value.date()
+    if isinstance(value, datetime.date):
+        return value
+    if not isinstance(value, str):
+        return None
+
+    text = value.strip()
+    if not text:
+        return None
+
+    match = re.match(r"^(\d{4})(?:-(\d{1,2}))?(?:-(\d{1,2}))?$", text)
+    if match is None:
+        return None
+
+    year = int(match.group(1))
+    month = int(match.group(2)) if match.group(2) else 1
+    day = int(match.group(3)) if match.group(3) else 1
+    try:
+        return datetime.date(year, month, day)
+    except ValueError:
+        return None
+
+
+def validate(meta: dict) -> list[str]:
+    """Return human-readable errors; an empty list means valid."""
+    errors: list[str] = []
+    if not isinstance(meta, dict):
+        return ["front matter must be a mapping"]
+
+    if meta.get("tier") is not None:
+        tier = meta["tier"]
+        ok = False
+        if isinstance(tier, bool):
+            ok = False
+        elif isinstance(tier, int):
+            ok = tier in _TIER_VALUES
+        elif isinstance(tier, str):
+            text = tier.strip()
+            if text.isdigit():
+                ok = int(text) in _TIER_VALUES
+        if not ok:
+            errors.append(
+                f"invalid tier {tier!r}: must be 0, 1, 2 or 3"
+            )
+
+    if meta.get("last_verified") is not None:
+        if parse_date(meta["last_verified"]) is None:
+            errors.append(
+                f"invalid last_verified {meta['last_verified']!r}: "
+                "must be a date (YYYY, YYYY-MM or YYYY-MM-DD)"
+            )
+
+    if meta.get("verified_against") is not None:
+        against = meta["verified_against"]
+        if isinstance(against, str):
+            errors.append(
+                "invalid verified_against: must be a list of strings, not a bare string"
+            )
+        elif not isinstance(against, list) or not all(
+            isinstance(item, str) for item in against
+        ):
+            errors.append(
+                "invalid verified_against: must be a list of strings"
+            )
+
+    if meta.get("expires_when") is not None:
+        expires = meta["expires_when"]
+        if isinstance(expires, str) and expires.strip().lower() == "never":
+            pass
+        elif parse_date(expires) is None:
+            errors.append(
+                f"invalid expires_when {expires!r}: must be a date or the string 'never'"
+            )
+
+    return errors
+
+
+# ---------------------------------------------------------------------------
+# 2. Discovery
+# ---------------------------------------------------------------------------
+
+#: Directory names never descended into, anywhere in the tree.
+SKIP_DIRS: frozenset[str] = frozenset({"PRIVATE", "_archive", "__pycache__"})
+
+#: The six historical flat domain names mapped onto their modern keys.
+LEGACY_ALIASES: dict[str, str] = {
+    "system_architecture": "project/system_architecture",
+    "development_guides": "project/development_guides",
+    "roadmap": "project/roadmap",
+    "bugs_and_fixes": "personal/bugs_and_fixes",
+    "lessons_learned": "personal/lessons_learned",
+    "task_tracker": "personal/task_tracker",
+}
+
+
+def discover(kb_root: Path) -> dict[str, Path]:
+    """Map ``key -> Path`` for every ``*.md`` under ``kb_root`` (recursive)."""
+    root = Path(kb_root)
+    found: dict[str, Path] = {}
+    try:
+        if not root.is_dir():
+            return {}
+        candidates = sorted(root.rglob("*.md"))
+    except OSError:
+        return {}
+
+    for path in candidates:
+        try:
+            relative = path.relative_to(root)
+        except ValueError:
+            continue
+        parts = relative.parts
+        if any(
+            part in SKIP_DIRS or part.startswith(".") for part in parts
+        ):
+            continue
+        if not relative.name.endswith(".md"):
+            continue
+        key = relative.as_posix()[:-3]
+        if not key:
+            continue
+        found[key] = path
+    return found
+
+
+def resolve(kb: dict, name: str) -> Path | None:
+    """Resolve a caller-supplied name against a ``discover()`` mapping."""
+    if not name or not isinstance(name, str):
+        return None
+
+    key = name.strip().replace("\\", "/")
+    while key.startswith("./"):
+        key = key[2:]
+    if key.endswith(".md"):
+        key = key[:-3]
+    if not key:
+        return None
+
+    if key in kb:
+        return kb[key]
+
+    alias = LEGACY_ALIASES.get(key)
+    if alias is not None and alias in kb:
+        return kb[alias]
+
+    suffix = "/" + key
+    matches = [candidate for candidate in sorted(kb) if candidate.endswith(suffix)]
+    if len(matches) == 1:
+        return kb[matches[0]]
+    return None
+
+
+# ---------------------------------------------------------------------------
+# 3. Link graph
+# ---------------------------------------------------------------------------
+
+#: Inline markdown link: ``[text](target)``.
+LINK_RE = re.compile(r"\[[^\]]*\]\(([^)]*)\)")
+
+#: Entry points used to decide reachability when the caller names none.
+DEFAULT_ROOTS: tuple[str, ...] = ("project/ORIENTATION", "project/LOG")
+
+_SKIP_SCHEMES = ("http://", "https://", "mailto:")
+
+
+def _norm_segments(segments: list[str]) -> list[str]:
+    """POSIX-style normalisation of a ``/``-split path (no ``os`` needed)."""
+    out: list[str] = []
+    for segment in segments:
+        if segment in ("", "."):
+            continue
+        if segment == "..":
+            if out and out[-1] != "..":
+                out.pop()
+            else:
+                out.append("..")
+            continue
+        out.append(segment)
+    return out
+
+
+def _link_to_key(source_key: str, raw_target: str) -> str | None:
+    """Turn a raw link target into a ``discover()`` key, or ``None`` to ignore."""
+    target = raw_target.strip()
+    if not target:
+        return None
+
+    # Drop an optional markdown title: (path "Title").
+    head, _, tail = target.partition(" ")
+    if head and tail.strip()[:1] in ('"', "'"):
+        target = head
+
+    if target.startswith("<") and target.endswith(">"):
+        target = target[1:-1].strip()
+
+    if target.lower().startswith(_SKIP_SCHEMES):
+        return None
+    if target.startswith("#"):
+        return None
+
+    target = target.split("#", 1)[0].strip()
+    if not target:
+        return None
+
+    if target.startswith("/"):
+        segments = target.lstrip("/").split("/")
+    else:
+        segments = source_key.split("/")[:-1] + target.split("/")
+
+    normalised = _norm_segments(segments)
+    if not normalised:
+        return None
+
+    key = "/".join(normalised)
+    if key.endswith(".md"):
+        key = key[:-3]
+    return key or None
+
+
+def _read_body(path: Path) -> str:
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    return parse_front_matter(text)[1]
+
+
+def link_graph(kb: dict, roots: list[str] | None = None) -> dict:
+    """Build the out/in link graph, the dangling edges and the unreachable keys."""
+    out: dict[str, list[str]] = {}
+    incoming: dict[str, list[str]] = {key: [] for key in kb}
+    dangling: list[list[str]] = []
+
+    for source_key in sorted(kb):
+        targets: list[str] = []
+        for match in LINK_RE.finditer(_read_body(kb[source_key])):
+            target_key = _link_to_key(source_key, match.group(1))
+            if target_key is None:
+                continue
+            if target_key not in kb:
+                dangling.append([source_key, match.group(1).strip()])
+                continue
+            if target_key not in targets:
+                targets.append(target_key)
+            if source_key not in incoming[target_key]:
+                incoming[target_key].append(source_key)
+        out[source_key] = targets
+
+    entry_points = list(DEFAULT_ROOTS if roots is None else roots)
+
+    reachable: set[str] = set()
+    stack = [key for key in entry_points if key in kb]
+    while stack:
+        current = stack.pop()
+        if current in reachable:
+            continue
+        reachable.add(current)
+        for target in out.get(current, ()):
+            if target in kb and target not in reachable:
+                stack.append(target)
+
+    unreachable = sorted(key for key in kb if key not in reachable)
+
+    return {
+        "out": out,
+        "in": incoming,
+        "dangling": dangling,
+        "unreachable": unreachable,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 4. Staleness
+# ---------------------------------------------------------------------------
+
+
+@runtime_checkable
+class Runner(Protocol):
+    """Runs a command and returns ``(returncode, stdout)``."""
+
+    def __call__(self, args: list[str], cwd: str) -> tuple[int, str]:  # pragma: no cover
+        ...
+
+
+def default_runner(args: list[str], cwd: str) -> tuple[int, str]:
+    """Run ``args`` under ``cwd`` with a hard timeout; return ``(rc, stdout)``."""
+    completed = subprocess.run(
+        list(args),
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    return completed.returncode, completed.stdout
+
+
+def staleness(
+    meta: dict,
+    repo_root: Path,
+    *,
+    runner: Runner | None = None,
+    today: datetime.date | None = None,
+) -> tuple[str, str]:
+    """Return ``(status, reason)`` for one front-matter block."""
+    meta = meta if isinstance(meta, dict) else {}
+    today = today if today is not None else datetime.date.today()
+    run = runner if runner is not None else default_runner
+
+    # (a) an explicit expiry wins over everything else.
+    expires = meta.get("expires_when")
+    if expires is not None:
+        never = isinstance(expires, str) and expires.strip().lower() == "never"
+        if not never:
+            expiry = parse_date(expires)
+            if expiry is not None and expiry < today:
+                return ("expired", f"expired when: {expiry.isoformat()}")
+
+    # (b) no claims to check.
+    last_verified = meta.get("last_verified")
+    verified_against = meta.get("verified_against")
+    if last_verified is None or verified_against is None:
+        return ("unknown", "no last_verified/verified_against")
+
+    verified_date = parse_date(last_verified)
+    if verified_date is None:
+        return ("unknown", f"unparseable last_verified: {last_verified}")
+
+    if isinstance(verified_against, str):
+        watched = [verified_against]
+    elif isinstance(verified_against, list):
+        watched = [item for item in verified_against if isinstance(item, str)]
+    else:
+        watched = []
+
+    # (c) ask git what changed since the verification date.
+    args = [
+        "git",
+        "log",
+        f"--since={verified_date.isoformat()}",
+        "--name-only",
+        "--pretty=format:",
+    ]
+    try:
+        code, output = run(args, str(repo_root))
+    except (FileNotFoundError, OSError, subprocess.TimeoutExpired):
+        return ("unknown", "git unavailable")
+    if code != 0:
+        return ("unknown", "git unavailable")
+
+    # (d) intersect the changed set with the watched set.
+    changed = {
+        line.strip() for line in (output or "").splitlines() if line.strip()
+    }
+    tracked = sorted(changed.intersection(watched))
+    if tracked:
+        listed = ", ".join(tracked[:3])
+        return (
+            "stale",
+            f"{len(tracked)} tracked file(s) changed since "
+            f"{verified_date.isoformat()}: {listed}",
+        )
+    return ("fresh", "")
+
+
+def badge(meta: dict, status: str, reason: str = "") -> str:
+    """Render a single-line, ASCII-safe badge for one domain."""
+    meta = meta if isinstance(meta, dict) else {}
+
+    def _squash(value) -> str:
+        return " ".join(str(value).split())
+
+    parts: list[str] = []
+
+    tier = meta.get("tier")
+    if tier is not None and _squash(tier):
+        parts.append(f"tier {_squash(tier)}")
+
+    state = _squash(status)
+    if state:
+        detail = _squash(reason)
+        parts.append(f"{state}: {detail}" if detail else state)
+
+    owner = meta.get("owner")
+    if owner is not None and _squash(owner):
+        parts.append(f"owner: {_squash(owner)}")
+
+    line = "[" + " | ".join(parts) + "]"
+    try:
+        line.encode("ascii")
+    except UnicodeEncodeError:
+        line = line.encode("ascii", "replace").decode("ascii")
+    return line
