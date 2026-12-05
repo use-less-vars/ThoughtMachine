@@ -95,6 +95,40 @@ HELLO_TIMEOUT_SECONDS = 30.0
 #: act on instead of a thread parked forever behind a wedged runtime.
 ACK_TIMEOUT_SECONDS = 5.0
 
+#: How often a blocking :meth:`ProcessWorkerRuntime.dispatch_query` re-checks
+#: whether a pause was requested (§4.3). ``Future.result`` cannot be interrupted,
+#: so the wait is sliced into windows of this length: long enough that the slicing
+#: costs nothing beside the wait it interrupts, short enough that a pause reaches
+#: the caller in about a tenth of a second instead of at the end of the budget.
+DISPATCH_PAUSE_POLL_SECONDS = 0.1
+
+#: The two documented values of :data:`PAUSE_WHILE_IN_FLIGHT_QUERY`.
+PAUSE_ABANDON = "abandon"
+PAUSE_HOLD = "hold"
+
+#: How a pause that lands while THIS side is waiting on an in-flight query is
+#: answered, expressed as one policy instead of as a branch buried in the wait.
+#: ``PAUSE_ABANDON`` gives up at the next poll slice and reports
+#: :class:`WorkerQueryPaused` immediately; ``PAUSE_HOLD`` keeps waiting, bounded
+#: by the query's own deadline, and reports the child's reply when it arrives.
+#: Neither value can surface a pause as a TIMEOUT -- that verdict's answer is to
+#: kill the worker, and a pause means "stop working", not "stop existing" --
+#: so under ``PAUSE_HOLD`` a pause that was observed but never answered by the
+#: deadline is still reported as :class:`WorkerQueryPaused`. Read at exactly one
+#: site, so changing the semantics is a one-line change to the value below;
+#: ``tests/test_pause_in_flight_policy.py`` pins the single read site and pins
+#: BOTH behaviours.
+PAUSE_WHILE_IN_FLIGHT_QUERY = PAUSE_HOLD
+
+#: The two spellings a paused child uses for a reply that is neither an answer
+#: nor a failure (§4.3). ``worker_runtime_main.pump_query`` builds a reply's
+#: ``ok`` from its status being ``'error'``, so a paused frame arrives
+#: ``ok=True`` and, ranked on ``ok`` alone, would be handed back as the
+#: answer to a query that produced none. Either spelling is a VERDICT about
+#: the wait, not a result the caller may act on, so the ranking tests for
+#: them BEFORE it consults ``ok``.
+PAUSE_REPLY_STATUSES = ("pause", "paused")
+
 #: Default bound on :meth:`ProcessWorkerRuntime.ping` (§4.4). Deliberately the
 #: same order as :data:`ACK_TIMEOUT_SECONDS`: a probe only waits for a socket
 #: round-trip, never for work to be done, and a caller with a watchdog deadline
@@ -173,6 +207,33 @@ class WorkerQueryTimeout(TimeoutError):
         super().__init__(message)
         #: The terminal ``reply`` for this query: synthesised here when this side
         #: expired first, else the runtime's own frame; ``ok`` is ``False``.
+        self.reply = reply
+
+
+class WorkerQueryPaused(Exception):
+    """A pause was requested while this query was in flight (§4.3).
+
+    Deliberately neither a :class:`WorkerQueryTimeout` nor a ``RuntimeError``,
+    because both of those verdicts say something false about what happened and
+    lead the caller to the wrong action:
+
+    * a TIMEOUT is answered by killing the worker -- the one thing a pause must
+      never do, since the operator asked for the worker to stop *working*, not to
+      stop *existing*;
+    * a ``RuntimeError`` (``WorkerRuntimeLost`` / ``WorkerQueryTransportMissing``)
+      means "the transport is gone", and here it is very much alive: it
+      delivered the pause.
+
+    What is true is that the query was **abandoned**: it did not run to
+    completion, so its reply -- if the body produces one later -- must not be
+    read as an answer (§4.8), and the caller must report a paused worker rather
+    than a result.
+    """
+
+    def __init__(self, message: str, *, reply: Reply) -> None:
+        super().__init__(message)
+        #: The terminal ``reply`` for this query, with ``status='pause'`` and
+        #: ``ok`` ``False``: nothing will answer it and nothing pretends to.
         self.reply = reply
 
 
@@ -729,6 +790,12 @@ class ProcessWorkerRuntime:
         #: access is a single GIL-atomic dict operation on a key only one side
         #: touches at a time, so no lock is needed to keep it coherent.
         self._pending: Dict[str, "futures.Future[Reply]"] = {}
+        #: ``query_id -> pause status`` for a PAUSE frame the reader OBSERVED but
+        #: deliberately did not resolve (§4.3). A pause frame is an observation
+        #: about the wait, not a verdict about the query, so the future stays
+        #: unresolved and ``_pending`` keeps its entry: only a real frame, the
+        #: deadline, or an explicit abandon may end the wait.
+        self._pause_observations: Dict[str, str] = {}
         #: ``query_id`` values the runtime acknowledged (§4.4): evidence that a
         #: dispatch reached the worker before its reply did.
         self._accepted: set = set()
@@ -761,6 +828,12 @@ class ProcessWorkerRuntime:
         self._fatal: Optional[Fatal] = None
         self._lost = False
         self._started = False
+        #: Set by :meth:`request_pause`, cleared by :meth:`clear_pause`. It is the
+        #: WAITER's half of a pause: a dispatch parked in ``future.result`` cannot
+        #: be reached by anything the child does, so the caller's own pause has to
+        #: be visible in this process (§4.3). Cleared=running, set=paused, the same
+        #: polarity as the thread-side ``_park_event``.
+        self._pause_requested = threading.Event()
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -954,7 +1027,13 @@ class ProcessWorkerRuntime:
                     timeout_seconds=float(timeout),
                 )
             )
-            reply = future.result(timeout=timeout)
+            reply = self._await_reply_or_pause(future, query_id, timeout)
+        except WorkerQueryPaused:
+            # The query is abandoned, not failed: forget it so its reply (if the
+            # body ever produces one) is dropped rather than handed to the next
+            # dispatch (§4.8), and let the caller report a paused worker.
+            self._pending.pop(query_id, None)
+            raise
         except futures.TimeoutError:
             # Forget the query: a reply that arrives later must not be handed
             # to the next dispatch (§4.8), and nothing else may wait on this id.
@@ -966,6 +1045,40 @@ class ProcessWorkerRuntime:
             ) from None
         finally:
             self._accepted_events.pop(query_id, None)
+        return self._result_or_verdict(query_id, reply, timeout)
+
+    def _result_or_verdict(
+        self, query_id: str, reply: "Reply", timeout: float
+    ) -> str:
+        """Return the child's answer, or raise the verdict its frame carries.
+
+        The ranking is a verdict TABLE, not a coercion: a reply means one of an
+        answer, a pause, a query timeout, or a lost runtime, and only the first
+        is a ``str`` a caller may act on. ``timeout`` is this side's own budget,
+        carried so the timeout verdict can quote the number the wait ran
+        against.
+
+        A PAUSE IS TESTED FIRST, before ``ok`` is consulted at all. The child
+        builds a reply's ``ok`` from its status being ``'error'``
+        (``worker_runtime_main.pump_query``), so a paused frame -- either
+        spelling in :data:`PAUSE_REPLY_STATUSES` -- arrives ``ok=True``, and
+        ranked on ``ok`` alone it would be returned as a successful answer to a
+        query that produced none. Ranked one branch lower it would become
+        :class:`WorkerRuntimeLost`, which is worse: that verdict's answer is to
+        respawn or kill the worker, and the worker is in perfect health -- it
+        answered.
+
+        Pure: no socket, no locks, no instance state, so the whole table is
+        testable without a runtime, which is what makes each row's expectation
+        visible.
+        """
+        status = (reply.envelope or {}).get("status")
+        if status in PAUSE_REPLY_STATUSES:
+            raise WorkerQueryPaused(
+                f"query {query_id} was paused in the worker: the reply "
+                f"carries {status!r} (§4.3)",
+                reply=reply,
+            )
         if not reply.ok:
             # The child bounds its own wait by the SAME ``timeout_seconds`` it
             # was given (``worker_runtime_main.pump_query``) and answers its own
@@ -992,6 +1105,87 @@ class ProcessWorkerRuntime:
         if isinstance(raw, str):
             return raw
         return json.dumps(envelope)
+
+    def _await_reply_or_pause(
+        self,
+        future: "futures.Future[Reply]",
+        query_id: str,
+        timeout: float,
+    ) -> "Reply":
+        """Wait for *future*, answering a pause the way the policy says.
+
+        ``future.result(timeout=...)`` cannot be interrupted, so a plain wait
+        turns a pause into a TIMEOUT -- and a timeout is the one verdict answered
+        by killing the worker. Slicing the wait keeps both verdicts honest: the
+        deadline is still this side's (the last slice ends on it), and a pause is
+        observed within one slice of being requested.
+
+        What is DONE with an observed pause is
+        :data:`PAUSE_WHILE_IN_FLIGHT_QUERY`, read at exactly one site below.
+        Under ``PAUSE_ABANDON`` the wait ends at the next slice and the pause is
+        raised at once. Under ``PAUSE_HOLD`` the wait continues -- the child is
+        already unwinding the tool in flight -- and its reply is returned
+        unchanged when it arrives, so the caller gets what the paused child
+        produced instead of a verdict about the wait.
+
+        Either way the pause can never surface as a TIMEOUT: at the deadline, a
+        pause that was observed raises :class:`WorkerQueryPaused`, and only a
+        query nobody paused ends in ``futures.TimeoutError`` -- unchanged, for
+        the caller's existing handler.
+        """
+        deadline = time.monotonic() + float(timeout)
+        pause_observed = False
+        pause_frame_status = ""
+        # The ONE read site for the policy constant (tests/test_pause_in_flight_policy.py
+        # pins this): resolved once here, compared below.
+        _pause_policy = PAUSE_WHILE_IN_FLIGHT_QUERY
+        try:
+            while True:
+                remaining = deadline - time.monotonic()
+                _observed = self._pause_observations.get(query_id)
+                if _observed is not None:
+                    # A pause FRAME is an observation about the wait, never a
+                    # verdict about the query: the reader recorded it instead of
+                    # resolving the future, so the wait continues and a real
+                    # answer can still win.
+                    pause_observed = True
+                    pause_frame_status = _observed
+                    if _pause_policy == PAUSE_ABANDON:
+                        raise WorkerQueryPaused(
+                            f"query {query_id} was abandoned: the session was "
+                            "paused while it was in flight (§4.3)",
+                            reply=_terminal_reply(query_id, "pause"),
+                        )
+                if remaining <= 0:
+                    if pause_observed:
+                        raise WorkerQueryPaused(
+                            (
+                                f"query {query_id} was paused in the worker: "
+                                f"the reply carries {pause_frame_status!r} "
+                                "(§4.3)"
+                                if pause_frame_status
+                                else f"query {query_id} was abandoned: the "
+                                "session was paused while it was in flight "
+                                "(§4.3)"
+                            ),
+                            reply=_terminal_reply(query_id, "pause"),
+                        )
+                    raise futures.TimeoutError()
+                try:
+                    return future.result(
+                        timeout=min(remaining, DISPATCH_PAUSE_POLL_SECONDS)
+                    )
+                except futures.TimeoutError:
+                    if self._pause_requested.is_set():
+                        pause_observed = True
+                        if _pause_policy == PAUSE_ABANDON:
+                            raise WorkerQueryPaused(
+                                f"query {query_id} was abandoned: the session "
+                                "was paused while it was in flight (§4.3)",
+                                reply=_terminal_reply(query_id, "pause"),
+                            ) from None
+        finally:
+            self._pause_observations.pop(query_id, None)
 
     def dispatch_query_async(
         self,
@@ -1023,6 +1217,9 @@ class ProcessWorkerRuntime:
           ``reply.ok`` and ``reply.envelope``.
         * ``error`` is a :class:`WorkerQueryTimeout` -- no reply inside
           *timeout*; ``error.reply`` is the synthesised terminal frame.
+        * ``error`` is a :class:`WorkerQueryPaused` -- a pause was requested
+          while the query was in flight, so the query was ABANDONED: nothing
+          will answer it, and the worker is paused rather than stopped.
         * ``error`` is anything else -- the stream ended or the waiter was torn
           down; the runtime is gone.
 
@@ -1068,11 +1265,41 @@ class ProcessWorkerRuntime:
         timeout: float,
         on_result: Optional[Callable[[str, Optional["Reply"], Optional[BaseException]], None]],
     ) -> None:
-        """Wait for an async query's reply and hand it to *on_result* (§4.8)."""
+        """Wait for an async query's reply and hand it to *on_result* (§4.8).
+
+        The wait goes through :meth:`_await_reply_or_pause`, exactly like the
+        synchronous half. A bare ``future.result`` here turned a pause into a
+        TIMEOUT -- the one verdict whose answer is to KILL the worker -- and it
+        did so only after the whole budget had run out, long after the operator
+        asked the worker to stop *working*. Both halves therefore reach the same
+        verdict under the same policy (:data:`PAUSE_WHILE_IN_FLIGHT_QUERY`).
+        """
         reply: Optional["Reply"] = None
         error: Optional[BaseException] = None
         try:
-            reply = future.result(timeout=timeout)
+            reply = self._await_reply_or_pause(future, query_id, timeout)
+        except WorkerQueryPaused as exc:
+            # PAUSED -- neither completed nor timed out: abandoned either at the
+            # next slice (``PAUSE_ABANDON``) or at its own deadline
+            # (``PAUSE_HOLD``). The two consequences are the same ones the
+            # synchronous path spells out (worker_thread.py ``_action_query``):
+            # nothing may be reported as this query's answer, and the worker
+            # must NOT be killed (a pause means "stop working",
+            # not "stop existing"). Forgotten first, so a reply the body produces
+            # later is dropped rather than handed to the next dispatch (§4.8).
+            # Then handed to *on_result* as ``error``: that callback is the ONLY
+            # channel an async dispatch has, so the job record closes as a pause
+            # instead of sitting in flight forever.
+            self._pending.pop(query_id, None)
+            logging.getLogger(__name__).warning(
+                "WORKER-QUERY-ABANDONED-BY-PAUSE query=%r worker=%r: a pause was "
+                "requested while this query was in flight, so it was abandoned "
+                "rather than completed or timed out; the worker is paused, not "
+                "stopped (§4.3)",
+                query_id,
+                self._spec.get("worker"),
+            )
+            error = exc
         except futures.TimeoutError:
             # Same rule as the synchronous path: forget the query so a late
             # reply cannot be handed to the next dispatch (§4.8).
@@ -1115,6 +1342,54 @@ class ProcessWorkerRuntime:
     def resume(self, *, timeout: float = ACK_TIMEOUT_SECONDS) -> bool:
         """Resume a paused worker (§4.3); see :meth:`stop`."""
         return self._control("resume", timeout=timeout).ok
+
+    def request_pause(self, *, timeout: float = ACK_TIMEOUT_SECONDS) -> bool:
+        """Pause a worker that may be BLOCKED inside a dispatched query (§4.3).
+
+        Two halves, and both are needed:
+
+        * ``_pause_requested`` is raised HERE first, in this process, before any
+          frame is sent. That is the half the child cannot do for us: the wait a
+          pause has to interrupt runs on this side of the socket, in
+          :meth:`dispatch_query`.
+        * the ``control pause`` frame then tells the live child, whose own
+          ``pause`` sets the worker's park event, enters reading mode (every tool
+          but ``Respond`` is refused) and unwinds the tool call in flight.
+
+        Order matters: raising the flag first means the waiter in this process
+        sees the pause even when the child never answers. What it then does is
+        :data:`PAUSE_WHILE_IN_FLIGHT_QUERY`: ``PAUSE_ABANDON`` abandons the
+        in-flight query at the next slice, while the ``PAUSE_HOLD`` default
+        keeps waiting for the child's own reply and reports it when it arrives.
+        A pause is never reported as a TIMEOUT either way -- that verdict's
+        answer is to kill the worker -- so a held query whose child never
+        answers ends at its deadline as a pause, closed rather than left
+        running.
+
+        Returns the ack, like :meth:`pause`. A runtime that never answers is
+        ``False`` rather than an exception: the local half has already taken
+        effect, so there is nothing left to rescue -- and a pause must not raise
+        out of an operator's button.
+        """
+        self._pause_requested.set()
+        try:
+            return bool(self.pause(timeout=timeout))
+        except (WorkerRuntimeLost, WorkerQueryTimeout):
+            return False
+
+    def clear_pause(self, *, timeout: float = ACK_TIMEOUT_SECONDS) -> bool:
+        """Undo :meth:`request_pause`: lift the local latch, then tell the child.
+
+        The local flag is cleared first and unconditionally: it exists to stop a
+        WAITER in this process, and leaving it set after somebody explicitly
+        resumed the worker would abandon every later query of it. The frame is
+        what actually lets the body run again, so its ack is still returned.
+        """
+        self._pause_requested.clear()
+        try:
+            return bool(self.resume(timeout=timeout))
+        except (WorkerRuntimeLost, WorkerQueryTimeout):
+            return False
 
     def kill(self, *, timeout: float = ACK_TIMEOUT_SECONDS) -> bool:
         """Kill the worker, then the runtime process (§4.3, §10).
@@ -1470,6 +1745,13 @@ class ProcessWorkerRuntime:
             return
         if kind == Reply.KIND:
             message = Reply.from_frame(frame)
+            # A pause frame is an OBSERVATION, not a verdict: record it and
+            # leave BOTH the future and the ``_pending`` entry intact so the
+            # real answer can still win (§4.3). One frame, one query id.
+            _status = (message.envelope or {}).get("status")
+            if _status in PAUSE_REPLY_STATUSES and message.query_id in self._pending:
+                self._pause_observations[message.query_id] = str(_status)
+                return
             future = self._pending.pop(message.query_id, None)
             if future is None or future.done():
                 # Nothing is waiting: a reply for a timed-out query, or for one

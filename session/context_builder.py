@@ -126,6 +126,18 @@ class ContextBuilder(ABC):
         3. Assistant messages with tool_calls that don't have complete tool responses
         4. Duplicate tool messages for the same tool_call_id
         
+        INVARIANT: this may hide a tool CALL that never produced a result -- it
+        may never hide a result the harness already handed to the model.  The
+        result is evidence, and a model that loses evidence reports phantom
+        work as if it had never happened.  A system notice that lands inside a
+        tool window (a pause pressed while the tool was still running, an
+        out-of-band ``inject_system_notice``, a monitor warning) therefore does
+        NOT end that window: the notice is collected and re-emitted AFTER the
+        results it interleaves with, so ``assistant(tool_calls) -> notice ->
+        tool(result)`` is composed as ``assistant(tool_calls) ->
+        tool(result) -> notice``.  The model reads the evidence before the
+        instruction.
+
         Returns a new list with valid message sequences only.
         """
         if not messages:
@@ -144,10 +156,23 @@ class ContextBuilder(ABC):
                     if tc_id:
                         tool_call_id_to_call[tc_id] = tc
                 tool_messages = []
+                # Notices interleaved with this window's results.  Skipping
+                # over them -- instead of letting one end the scan -- is what
+                # keeps a result that arrives after a pause notice from being
+                # read as an orphan.  They are re-emitted below, after it.
+                deferred_notices = []
                 j = i + 1
-                while j < n and messages[j].get('role') == 'tool':
-                    tool_messages.append(messages[j])
-                    j += 1
+                while j < n:
+                    next_msg = messages[j]
+                    if next_msg.get('role') == 'tool':
+                        tool_messages.append(next_msg)
+                        j += 1
+                        continue
+                    if ContextBuilder._is_system_notice(next_msg):
+                        deferred_notices.append(next_msg)
+                        j += 1
+                        continue
+                    break
                 tool_call_id_to_message = {}
                 extra_tool_messages = []
                 for tool_msg in tool_messages:
@@ -183,6 +208,7 @@ class ContextBuilder(ABC):
                             cleaned_msg['content'] = recovered
                     cleaned_msg.pop('tool_calls', None)
                     result.append(cleaned_msg)
+                    result.extend(deferred_notices)
                     logger.debug(f'[DEBUG_CONTEXT] Removing incomplete tool sequence: {len(tool_call_id_to_call)} calls but only {len(tool_call_id_to_message)} valid tool messages ({missing_count} missing)')
                     if _empty_content and not recovered:
                         missing_names = sorted({str((tc.get('function') or {}).get('name') or tc.get('name') or 'unknown') for tc in tool_calls if tc.get('id') in missing_ids})
@@ -194,6 +220,9 @@ class ContextBuilder(ABC):
                         tc_id = tc.get('id')
                         if tc_id and tc_id in tool_call_id_to_message:
                             result.append(tool_call_id_to_message[tc_id])
+                    # The window is complete: every call has its result, and
+                    # only now do the notices that interleaved it follow.
+                    result.extend(deferred_notices)
                     i = j
             elif role == 'tool':
                 found_matching_assistant = False
@@ -218,6 +247,19 @@ class ContextBuilder(ABC):
                 result.append(msg)
                 i += 1
         return result
+
+    @staticmethod
+    def _is_system_notice(msg: Dict[str, Any]) -> bool:
+        """True for a system notice of either family (role ``user``, flagged).
+
+        A notice says what happened to the turn (paused, stopped); it belongs
+        to no tool call and is never evidence itself.  The flag is set
+        explicitly at every injection site (``make_system_notice``,
+        ``WebAgentBridge.inject_system_notice``) -- there is deliberately no
+        content sniffing, so a user typing ``[System Notice: ...]`` is just a
+        user message.
+        """
+        return msg.get('is_system_notification') is True
 
     @staticmethod
     def _recover_orphaned_payloads(tool_calls, missing_ids):
