@@ -1,3 +1,14 @@
+---
+tier: 1
+title: Tool categories - which permission category each tool declares, and where the gate reads it
+owner: infra
+last_verified: 2026-12-05
+verified_against:
+  - security/security_gate.py
+  - tools/base.py
+expires_when: never
+---
+
 # Tool Categories & Permission System
 
 > **File:** `.thoughtmachine/knowledge/tool_categories.md`

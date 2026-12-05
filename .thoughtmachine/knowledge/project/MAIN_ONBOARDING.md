@@ -1,3 +1,12 @@
+---
+tier: 1
+title: Main onboarding - the reading index
+owner: housekeeping
+last_verified: 2026-12-05
+verified_against: []
+expires_when: never
+---
+
 # MAIN_ONBOARDING — the reading index
 
 *You are Main. This file points at what to read. It does not summarize.

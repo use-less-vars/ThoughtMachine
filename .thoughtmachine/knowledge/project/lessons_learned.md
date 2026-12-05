@@ -1,3 +1,12 @@
+---
+tier: 0
+title: Lessons learned - what cost us time, and the rule that came out of it
+owner: housekeeping
+last_verified: 2026-12-05
+verified_against: []
+expires_when: never
+---
+
 # lessons_learned.md — what cost us time, and the rule that came out of it
 
 **How to read this file.** One section per generation. Each entry is a real event, the cost it imposed, and the rule that prevents a repeat. Entries are append-only: a rule that later turns out to be wrong gets a dated correction under it, not a deletion. If you are about to repeat something below, you are about to pay for it again.

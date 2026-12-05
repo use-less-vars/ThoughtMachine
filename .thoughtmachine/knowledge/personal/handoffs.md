@@ -1,3 +1,12 @@
+---
+tier: 0
+title: Handoffs - dated operator handoff snapshots, newest last
+owner: housekeeping
+last_verified: 2026-12-05
+verified_against: []
+expires_when: never
+---
+
 # Handoffs
 ## 2026-08-16 — Operator Handoff
 See `personal/task_tracker.md` → section "OPERATOR HANDOFF" (2026-08-16): worker-correctness merged (7c4edd4), durable-files mandate, V3 ORDER 1-14, NOT DOING NOW, NEXT DISPATCH = Infra Engineer Vault/Workspace Retention + Pollution Control (8 items + 7 tests + `source .venv/bin/activate && pytest -q`).

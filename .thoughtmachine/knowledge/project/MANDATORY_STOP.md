@@ -1,3 +1,14 @@
+---
+tier: 1
+title: Mandatory stop - read on entry
+owner: housekeeping
+last_verified: 2026-12-05
+verified_against:
+  - docs/ARCHITECTURE_MACHINE_MODEL.md
+  - docs/host-port.md
+expires_when: never
+---
+
 # MANDATORY STOP — read on entry
 
 Read-on-entry for every new Main engineer. Reviewed at every handoff.

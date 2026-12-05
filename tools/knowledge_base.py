@@ -20,6 +20,17 @@ from pydantic import Field
 
 from .base import ToolBase
 
+# --- kb_schema: shared schema helpers (fail-soft) ---
+# Front matter, discovery, staleness and badges live in the sibling module so
+# every KB surface reads one format. Guarded the same way `tools/__init__.py`
+# guards tool registration: a broken or missing schema module must never stop
+# this tool from loading, and every new path below degrades to the
+# pre-existing behaviour when it is None.
+try:
+    from . import kb_schema
+except Exception:  # pragma: no cover - defensive
+    kb_schema = None
+
 # ---------------------------------------------------------------------------
 # File-lock infrastructure for thread-safe writes
 # ---------------------------------------------------------------------------
@@ -59,6 +70,10 @@ _KB_HEADING_RE = _re.compile(r"^##[ \t]+(.*)$", _re.MULTILINE)
 _KB_ENTRY_DATE_RE = _re.compile(r"^(\d{4})-(\d{2})-(\d{2})(?![0-9])")
 _KB_ARCHIVE_DEFAULT_DAYS = 30
 
+# --- kb_schema: health/tree reporting knobs ---
+_KB_REPORT_CAP = 20            # detail lines listed per report section
+_KB_LIFETIME_WINDOW_DAYS = 30  # `Lifetime:` horizon applied to `expires_when`
+
 
 def _kb_split_blocks(content: str) -> Tuple[str, List[Tuple[str, str]]]:
     """Split *content* into ``(preamble, [(heading_text, block_text), ...])``.
@@ -76,6 +91,18 @@ def _kb_split_blocks(content: str) -> Tuple[str, List[Tuple[str, str]]]:
         end = matches[index + 1].start() if index + 1 < len(matches) else len(content)
         blocks.append((match.group(1).strip(), content[match.start():end]))
     return preamble, blocks
+
+
+# --- kb_schema: front-matter reader ---
+def _kb_front_matter(path: Path) -> dict:
+    """Return the front matter of *path* (``{}`` when absent or unreadable)."""
+    if kb_schema is None:
+        return {}
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return {}
+    return kb_schema.parse_front_matter(text)[0]
 
 
 def _kb_atomic_write(path: Path, text: str) -> None:
@@ -298,11 +325,13 @@ class KnowledgeBaseTool(ToolBase):
       - **task_tracker**: Current tasks and open items
 
     Modes:
-      - **list**: List all domains with last-modified dates
+      - **list**: List all domains with last-modified dates (``tree=true`` renders
+        an indented navigation tree with a tier/staleness/owner badge per file)
       - **read**: Return full content of a domain file (supports optional max_tokens and section parameters)
       - **append**: Append a timestamped entry to a domain file (supports ``append_section`` for section-targeted appends)
       - **update**: Replace a section's content in a domain file
       - **status**: Show current status from task_tracker + recent entries across all files
+      - **health**: Schema/health report (front matter, tiers, staleness, links); read-only
       - **search**: Search all KB files for a query (substring, case-insensitive)
       - **create_domain**: Create a new domain file
       - **archive**: Move dated entries older than ``older_than_days`` (default 30) out of a domain file into ``_archive/``
@@ -331,8 +360,8 @@ class KnowledgeBaseTool(ToolBase):
     # Security capabilities required by this tool
     requires_capabilities: ClassVar[List[str]] = ["read_files", "write_files"]
 
-    mode: Literal["list", "read", "append", "update", "status", "search", "create_domain", "summary", "archive"] = Field(
-        ..., description="Operation mode: list, read (with optional max_tokens and section), append (with optional append_section for section-targeted appends), update, status, search, create_domain, summary, or archive (with optional older_than_days, default 30)"
+    mode: Literal["list", "read", "append", "update", "status", "search", "create_domain", "summary", "archive", "health"] = Field(
+        ..., description="Operation mode: list (with optional tree), read (with optional max_tokens and section), append (with optional append_section for section-targeted appends), update, status, search, create_domain, summary, archive (with optional older_than_days, default 30), or health"
     )
     domain: Optional[str] = Field(
         None,
@@ -401,6 +430,14 @@ class KnowledgeBaseTool(ToolBase):
             ".thoughtmachine/knowledge/) or global (user-wide, "
             "~/.thoughtmachine/global/, read-only for agents: writes are "
             "refused there, use workspace for writable notes)."
+        ),
+    )
+    tree: bool = Field(
+        False,
+        description=(
+            "List mode: render an indented navigation view of the workspace KB "
+            "with a per-file [tier | staleness | owner] badge instead of the "
+            "domain table. Ignored for scope=global."
         ),
     )
 
@@ -526,8 +563,10 @@ class KnowledgeBaseTool(ToolBase):
                 return self._mode_summary(kb_root)
             elif self.mode == "archive":
                 return self._mode_archive(kb_root)
+            elif self.mode == "health":
+                return self._mode_health(kb_root)
             else:
-                return f"Unknown mode: {self.mode}. Supported modes: list, read, append, update, status, search, create_domain, summary, archive."
+                return f"Unknown mode: {self.mode}. Supported modes: list, read, append, update, status, search, create_domain, summary, archive, health."
         except Exception as e:
             self._log_tool_error(f"Unexpected error in {self.mode} mode: {e}")
             return f"An unexpected error occurred: {e}. Please try again or check the knowledge base files."
@@ -657,13 +696,26 @@ class KnowledgeBaseTool(ToolBase):
                 return file_path, rel_path
             return file_path, rel_path
 
-        # Scan filesystem for custom domain files
-        for subdir in ["project", "personal"]:
-            candidate = kb_root / subdir / f"{domain_name}.md"
-            _assert_inside_kb(candidate)
-            if candidate.exists():
-                rel = f"{subdir}/{domain_name}.md"
-                return candidate, rel
+        # --- kb_schema: discovery ---
+        # One recursive walk replaces the hardcoded project/personal probe, so
+        # nested domains resolve too. The six legacy names keep working: the
+        # registry above catches the DOMAINS entries, `resolve` the rest.
+        if kb_schema is not None:
+            resolved = kb_schema.resolve(kb_schema.discover(kb_root), domain_name)
+            if resolved is not None:
+                _assert_inside_kb(resolved)
+                return resolved, resolved.relative_to(kb_root).as_posix()
+            # A traversal-shaped name never matches a discovered key; keep the
+            # old containment check so it still fails with the same error.
+            _assert_inside_kb(kb_root / "project" / f"{domain_name}.md")
+        else:
+            # Schema module unavailable: historical two-subdir probe, verbatim.
+            for subdir in ["project", "personal"]:
+                candidate = kb_root / subdir / f"{domain_name}.md"
+                _assert_inside_kb(candidate)
+                if candidate.exists():
+                    rel = f"{subdir}/{domain_name}.md"
+                    return candidate, rel
 
         raise ValueError(
             f"Unknown domain '{domain_name}'. "
@@ -712,6 +764,12 @@ class KnowledgeBaseTool(ToolBase):
         """
         if self.scope == "global":
             return self._mode_list_global(kb_root)
+
+        # --- kb_schema: tree view ---
+        # Opt-in navigation view. The table below stays the default (and is
+        # byte-identical) whenever `tree` is false or the module is absent.
+        if self.tree and kb_schema is not None:
+            return self._mode_list_tree(kb_root)
 
         # ── Workspace scope (existing behaviour) ──────────────────────────
         lines = ["## Knowledge Base - Available Domains\n"]
@@ -1002,8 +1060,19 @@ class KnowledgeBaseTool(ToolBase):
         # Create the file with a template header
         title = domain_name.replace("_", " ").title()
         desc = self.description if self.description else "Documentation and notes for this topic."
+        # --- kb_schema: birth docs with front matter ---
+        front_matter = ""
+        if kb_schema is not None:
+            front_matter = kb_schema.render_front_matter({
+                "tier": 2,
+                "title": title,
+                "owner": category,
+                "last_verified": datetime.now().strftime("%Y-%m-%d"),
+                "verified_against": [],
+                "expires_when": "never",
+            })
         template = (
-            f"# {title}\n\n"
+            f"{front_matter}# {title}\n\n"
             f"{desc}\n\n"
             f"## Overview\n"
             f"(To be populated)\n"
@@ -1099,6 +1168,22 @@ class KnowledgeBaseTool(ToolBase):
             return None
         return (match_heading, match_start, match_end)
 
+    def _kb_metadata_line(self, kb_root: Path, meta: dict) -> str:
+        """Return the metadata lines placed right after the `## Domain:` header.
+
+        Empty string for a legacy doc (no front matter) or when the schema
+        module is gone, so those reads stay byte-identical.
+        """
+        # --- kb_schema: read/summary metadata line ---
+        if kb_schema is None or not meta:
+            return ""
+        status, reason = kb_schema.staleness(meta, _kb_git_tree(kb_root) or kb_root)
+        line = kb_schema.badge(meta, "unknown", "") if status == "unknown" else kb_schema.badge(meta, status, reason)
+        errors = kb_schema.validate(meta)
+        if errors:
+            line += "\n> WARNING: invalid front matter - " + "; ".join(errors[:3])
+        return line + "\n\n"
+
     def _mode_read(self, kb_root: Path) -> str:
         """Return content of the specified domain file.
 
@@ -1130,6 +1215,16 @@ class KnowledgeBaseTool(ToolBase):
 
         self._log_debug(f"Read {len(content)} characters from {rel_path}")
 
+        # --- kb_schema: strip front matter, badge the header ---
+        # Everything below measures the BODY: section lookup, token accounting
+        # and truncation, so the badge line never eats the max_tokens budget.
+        # A legacy doc yields body == content, byte for byte.
+        meta: dict = {}
+        preamble = ""
+        if kb_schema is not None:
+            meta, content = kb_schema.parse_front_matter(content)
+            preamble = self._kb_metadata_line(kb_root, meta)
+
         # --- Step 1: Handle section extraction (if section is provided) ---
         if self.section:
             found_section = self._find_section(content, rel_path)
@@ -1160,13 +1255,13 @@ class KnowledgeBaseTool(ToolBase):
                     )
                     self._log_debug(f"Truncated section to {self.max_tokens} tokens")
 
-            return f"## Domain: {domain_name}\n\n{section_content}"
+            return f"## Domain: {domain_name}\n\n{preamble}{section_content}"
 
         # --- Step 2: Handle max_tokens-only truncation ---
         if self.max_tokens is not None:
             full_tokens = len(content) // 4
             if full_tokens <= self.max_tokens:
-                result = f"## Domain: {domain_name}\n\n{content}"
+                result = f"## Domain: {domain_name}\n\n{preamble}{content}"
                 self._log_debug(f"Content fits within {self.max_tokens} tokens ({full_tokens} total)")
                 return result
 
@@ -1179,14 +1274,14 @@ class KnowledgeBaseTool(ToolBase):
                 f"or mode=read section=\"...\" for specific sections.]"
             )
             self._log_debug(f"Truncated content to {self.max_tokens} tokens (was {full_tokens})")
-            return f"## Domain: {domain_name}\n\n{truncated}"
+            return f"## Domain: {domain_name}\n\n{preamble}{truncated}"
 
         # --- Step 3: Auto-truncation (neither section nor max_tokens given) ---
         full_tokens = len(content) // 4
         if full_tokens <= 4000:
             # File is small enough — return full content
             self._log_debug(f"File is {full_tokens} tokens, <= 4000, returning full content")
-            return f"## Domain: {domain_name}\n\n{content}"
+            return f"## Domain: {domain_name}\n\n{preamble}{content}"
 
         # Auto-truncate to 4000 tokens with smart suggestion
         trunc_chars = 4000 * 4
@@ -1203,7 +1298,7 @@ class KnowledgeBaseTool(ToolBase):
             f"Use the alternatives above for better results.]"
         )
         self._log_debug(f"Auto-truncated {domain_name} from {full_tokens} tokens to 4000")
-        return f"## Domain: {domain_name}\n\n{warning}\n{truncated}"
+        return f"## Domain: {domain_name}\n\n{preamble}{warning}\n{truncated}"
 
     def _mode_summary(self, kb_root: Path) -> str:
         """
@@ -1231,6 +1326,13 @@ class KnowledgeBaseTool(ToolBase):
             self._log_tool_error(f"Error reading {file_path}: {e}")
             return f"Error reading '{rel_path}': {e}"
 
+        # --- kb_schema: summary badge (body measured, front matter excluded) ---
+        meta: dict = {}
+        preamble = ""
+        if kb_schema is not None:
+            meta, content = kb_schema.parse_front_matter(content)
+            preamble = self._kb_metadata_line(kb_root, meta)
+
         file_size = len(content)
         total_tokens = file_size // 4
         line_count = len(content.split("\n"))
@@ -1239,7 +1341,7 @@ class KnowledgeBaseTool(ToolBase):
 
         # Build the table
         lines = [
-            f"📐 **{domain_name}** ({file_size:,} bytes / ~{total_tokens:,} tokens — {line_count} lines)\n",
+            f"📐 **{domain_name}** ({file_size:,} bytes / ~{total_tokens:,} tokens — {line_count} lines)\n" + preamble,
             "| Section | Lines | Tokens |",
             "|---------|-------|--------|",
         ]
@@ -1304,6 +1406,22 @@ class KnowledgeBaseTool(ToolBase):
         lock = _get_file_lock(str(file_path))
         with lock:
             try:
+                # --- kb_schema: refuse to extend an invalid doc ---
+                meta: dict = {}
+                if kb_schema is not None and file_path.exists():
+                    try:
+                        meta, _body = kb_schema.parse_front_matter(file_path.read_text(encoding="utf-8"))
+                    except OSError:
+                        meta = {}
+                errors = kb_schema.validate(meta) if meta else []
+                if errors:
+                    keys = [k for k in ("tier", "last_verified", "verified_against", "expires_when") if k in meta and kb_schema.validate({k: meta[k]})]
+                    return (
+                        f"Error: refusing to append to '{rel_path}'; invalid front matter in "
+                        f"{', '.join(keys) or 'front matter'} ({'; '.join(errors)}). "
+                        f"Fix the front matter in {rel_path} before appending."
+                    )
+                legacy_no_meta = kb_schema is not None and not meta
                 if self.append_section:
                     # Section-aware append: insert under a named ## heading
                     self._log_debug(f"append_section='{self.append_section}', inserting under that heading")
@@ -1348,6 +1466,11 @@ class KnowledgeBaseTool(ToolBase):
             token_est = 0
 
         result = f"✅ Entry appended to **{domain_name}** (`{rel_path}`).\n\n**Summary:** {entry_summary}"
+        if legacy_no_meta:
+            result += (
+                f"\n\n(hint: {rel_path} has no front matter; "
+                f"tiers, lifetimes and staleness stay dark for this doc)"
+            )
         if token_est > APPEND_SIZE_WARNING_TOKENS:
             result += (
                 f"\n\n⚠️ This file is now ~{token_est:,} tokens. "
@@ -1516,6 +1639,12 @@ class KnowledgeBaseTool(ToolBase):
                 self._log_tool_error(f"Error reading {file_path} for update: {e}")
                 return f"Error reading '{rel_path}': {e}"
 
+            # --- kb_schema: body only -- front matter is re-rendered on top ---
+            meta: dict = {}
+            if kb_schema is not None:
+                meta, content = kb_schema.parse_front_matter(content)
+            front_matter = kb_schema.render_front_matter(meta) if (kb_schema is not None and meta) else ""
+
             # Locate the section with the SAME matcher used by read mode, so a
             # section that read() resolves is never silently missed by update().
             found_section = self._find_section(content, rel_path)
@@ -1549,12 +1678,13 @@ class KnowledgeBaseTool(ToolBase):
             if match_end_line < len(lines):
                 next_section = _line_start(match_end_line) - 1
                 updated_content = (
-                    content[:section_start]
+                    front_matter
+                    + content[:section_start]
                     + f"## {clean_section}\n{self.new_content}\n"
                     + content[next_section:]
                 )
             else:
-                updated_content = content[:section_start] + f"## {clean_section}\n{self.new_content}\n"
+                updated_content = front_matter + content[:section_start] + f"## {clean_section}\n{self.new_content}\n"
 
             try:
                 file_path.write_text(updated_content, encoding="utf-8")
@@ -1715,3 +1845,163 @@ class KnowledgeBaseTool(ToolBase):
                       "and `mode=read` with `max_tokens` for safe reading.")
 
         return "\n".join(lines)
+
+    def _mode_health(self, kb_root: Path) -> str:
+        """Report KB schema health: front matter, tiers, staleness, links.
+
+        Read-only and cheap: one discovery walk, one front-matter read and at
+        most one staleness verdict per file.
+        """
+        # --- kb_schema: health mode ---
+        if kb_schema is None:
+            return (
+                f"KB root: {kb_root}\n"
+                "Problems:\n"
+                "  - schema module unavailable (tools/kb_schema.py)"
+            )
+
+        kb = kb_schema.discover(kb_root)
+
+        # Repo root for staleness: nearest `.git` at or above the KB (a
+        # directory in a main checkout, a pointer file in a linked worktree).
+        # With none, staleness is asked about the KB root itself, where it
+        # answers 'unknown' instead of judging some unrelated tree.
+        repo_root = _kb_git_tree(kb_root) or kb_root
+        today = datetime.now().date()
+
+        tier_counts = {"0": 0, "1": 0, "2": 0, "3": 0}
+        unset_tiers = 0
+        with_meta = 0
+        problems: List[str] = []
+        stale_lines: List[str] = []
+        staleness_counts = {"fresh": 0, "stale": 0, "expired": 0, "unknown": 0}
+        lifetime: List[str] = []
+
+        for key in sorted(kb):
+            meta = _kb_front_matter(kb[key])
+            if meta:
+                with_meta += 1
+
+            tier = meta.get("tier")
+            tier_text = str(tier).strip() if tier is not None else ""
+            if tier_text in tier_counts:
+                tier_counts[tier_text] += 1
+            else:
+                unset_tiers += 1
+
+            errors = kb_schema.validate(meta)
+            if errors:
+                problems.append(f"  - {key}: {'; '.join(errors)}")
+
+            # Exactly one verdict per file: staleness shells out to git, and it
+            # already returns 'unknown' without a git call when a file makes no
+            # verification claims.
+            status, reason = kb_schema.staleness(meta, repo_root)
+            staleness_counts[status] = staleness_counts.get(status, 0) + 1
+            if status in ("stale", "expired"):
+                stale_lines.append(f"  - {key}: {status} ({reason})")
+
+            expires = kb_schema.parse_date(meta.get("expires_when"))
+            if expires is not None:
+                days = (expires - today).days
+                if days < 0:
+                    lifetime.append(f"  - {key}: expired ({expires.isoformat()})")
+                elif days <= _KB_LIFETIME_WINDOW_DAYS:
+                    unit = "day" if days == 1 else "days"
+                    lifetime.append(
+                        f"  - {key}: expires {expires.isoformat()} (in {days} {unit})"
+                    )
+
+        graph = kb_schema.link_graph(kb)
+        link_total = sum(len(targets) for targets in graph["out"].values())
+
+        lines = [f"KB root: {kb_root}"]
+        lines.append(
+            f"Files: {len(kb)} found, {with_meta} with front matter, "
+            f"{len(kb) - with_meta} legacy (no front matter)"
+        )
+        lines.append(
+            "Tiers: "
+            + " ".join(f"t{name}={count}" for name, count in tier_counts.items())
+            + f" unset={unset_tiers}"
+        )
+
+        lines.append("Problems:")
+        lines.extend(problems or ["  none"])
+
+        lines.append(
+            "Staleness: "
+            + " ".join(f"{name}={count}" for name, count in staleness_counts.items())
+        )
+        lines.extend(stale_lines[:_KB_REPORT_CAP] or ["  none"])
+        if len(stale_lines) > _KB_REPORT_CAP:
+            lines.append(f"  ... and {len(stale_lines) - _KB_REPORT_CAP} more")
+
+        lines.append(
+            f"Links: {len(graph['out'])} files, {link_total} links, "
+            f"{len(graph['dangling'])} dangling"
+        )
+        for source, raw_target in graph["dangling"]:
+            lines.append(f"  - {source} -> {raw_target}")
+
+        lines.append(f"Unreachable: {len(graph['unreachable'])}")
+        for key in graph["unreachable"][:_KB_REPORT_CAP]:
+            lines.append(f"  - {key}")
+        if len(graph["unreachable"]) > _KB_REPORT_CAP:
+            lines.append(
+                f"  ... and {len(graph['unreachable']) - _KB_REPORT_CAP} more"
+            )
+
+        lines.append("Lifetime:")
+        lines.extend(lifetime or ["  none"])
+
+        return "\n".join(lines)
+
+    def _mode_list_tree(self, kb_root: Path) -> str:
+        """Render the workspace KB as an indented navigation tree.
+
+        Directories are ``dir/`` header lines, two spaces of indent per path
+        depth; every file line is ``<name>.md  <badge>``, the badge being
+        ``kb_schema.badge`` -- ``[tier | staleness | owner]`` with absent
+        segments omitted.
+        """
+        # --- kb_schema: tree view ---
+        kb = kb_schema.discover(kb_root)
+        repo_root = _kb_git_tree(kb_root) or kb_root
+
+        lines = ["## Knowledge Base - Workspace Tree\n"]
+        if not kb:
+            lines.append("(no domain files yet)")
+            return "\n".join(lines)
+
+        # Nested dict of the discovered keys: directory name -> subtree, file
+        # name -> Path. Walking sorted keys keeps the output stable.
+        tree: Dict[str, object] = {}
+        for key in sorted(kb):
+            node = tree
+            parts = key.split("/")
+            for part in parts[:-1]:
+                child = node.get(part)
+                if not isinstance(child, dict):
+                    child = {}
+                    node[part] = child
+                node = child
+            node[parts[-1]] = kb[key]
+
+        def _render(node: Dict[str, object], depth: int) -> None:
+            indent = "  " * depth
+            for name in sorted(node):
+                child = node[name]
+                if isinstance(child, dict):
+                    lines.append(f"{indent}{name}/")
+                    _render(child, depth + 1)
+                    continue
+                meta = _kb_front_matter(child)
+                status, reason = kb_schema.staleness(meta, repo_root)
+                lines.append(
+                    f"{indent}{child.name}  {kb_schema.badge(meta, status, reason)}"
+                )
+
+        _render(tree, 0)
+        return "\n".join(lines)
+

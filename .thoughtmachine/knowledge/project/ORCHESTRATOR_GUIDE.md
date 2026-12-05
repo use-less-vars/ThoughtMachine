@@ -1,3 +1,13 @@
+---
+tier: 1
+title: Orchestrator guide - how to run workers without believing the brief
+owner: housekeeping
+last_verified: 2026-12-05
+verified_against:
+  - tools/workspace/worker.py
+expires_when: never
+---
+
 # ORCHESTRATOR_GUIDE.md — how to run workers without believing the brief
 
 **What this file is.** The operating manual for the seat that never touches the

@@ -54,17 +54,19 @@ file's location, because it is inside it.
 
 ## 3. Front-matter schema
 
-```yaml
----
-tier: 1                      # 0|1|2|3
-owner: housekeeping          # who re-verifies it
-created: 2026-12-03
-last_verified: 2026-12-03
-verified_against:            # code paths; a T2 doc goes STALE when any changes
-  - tools/knowledge_base.py
-expires_when: 2027-03-01     # hard date, or "never" for T0
----
-```
+The normative list is executable, not prose: `tools/kb_schema.py` is the one schema.
+`parse_front_matter` reads the block, `validate` says what is malformed, and `staleness`
+turns the claims into a verdict. Both the tool layer and the audit layer import that
+module, so this section cannot drift from the code. The keys, one line each:
+
+* `tier` -- 0, 1, 2 or 3; the only thing that decides which rules apply.
+* `title` -- the document's own name, for a reader who arrived by file path.
+* `owner` -- who re-verifies it.
+* `last_verified` -- the date the claims were last checked.
+* `verified_against` -- code or document paths; a T2 doc goes STALE when any changes.
+* `expires_when` -- a hard date, or the literal `never` (a T0 log never expires).
+
+`created` is also read, as the fallback date for the tier-3 age report.
 
 Two rules follow from the schema, and they are the whole enforcement model:
 
@@ -275,3 +277,25 @@ Honest list, in order of likelihood:
 - **Neither was triggered by this change.** This dispatch adds files and documents a
   convention; it does not enter the staleness manifest, does not enter `MANIFEST`, and
   does not touch `project/HANDOFF.md`.
+
+---
+
+## 12. The tool layer vs the audit layer
+
+There are two consumers of the paradigm and they must not merge. One advises an agent
+while it works; the other has to be able to fail a build. The moment either grows its own
+copy of the schema, they start disagreeing about what STALE means, and the reader is back
+to trusting whichever wording they happened to see.
+
+| Layer | Runs | Shape | Job |
+|---|---|---|---|
+| `tools/knowledge_base.py` (`KnowledgeBaseTool`) | where the agent runs, in band | advisory, read-mostly | `health`, the tree view and per-document badges: tells a reader what it is looking at |
+| `scripts/kb_audit.py` | out of band, in CI | authoritative gate with exit codes | stale / expired / orphan / old-scratch reports; fails the build under `--strict` |
+| `tools/kb_schema.py` | imported by both | the schema itself | `parse_front_matter`, `validate`, `staleness` -- the one definition both agree on |
+
+The audit is not a mode of the tool and does not become one: it is a separate CLI with
+the audits the tool does not have (orphans, expiries, TTL, exit codes). Sharing
+`tools/kb_schema.py` is the only coupling allowed.
+
+Job reports are NOT KB content. They live in the job registry; neither layer reads them
+and nothing here should be merged into them.

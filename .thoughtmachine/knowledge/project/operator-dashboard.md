@@ -1,3 +1,12 @@
+---
+tier: 2
+title: Operator dashboard - ticket counts
+owner: housekeeping
+last_verified: 2026-12-05
+verified_against: []
+expires_when: 2026-12-31
+---
+
 # Operator dashboard
 **INTERIM — COUNTS RE-SCRAPED AT `6e01a004`, BODY PROSE STALE AT 4c700791 — DO NOT TRUST AS COMPLETE UNTIL chore/ticket-front-matter-backfill CLOSES**
 **Partition:** 213 = 13 closed + 3 superseded + 166 open + 31 with no scrapeable `Status:` line. **as of 2026-10-31, HEAD `6e01a004`**

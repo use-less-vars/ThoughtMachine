@@ -1,3 +1,12 @@
+---
+tier: 1
+title: Infra onboarding - the reading index
+owner: infra
+last_verified: 2026-12-05
+verified_against: []
+expires_when: never
+---
+
 # INFRA_ONBOARDING — the reading index
 
 *You are Infra. This file points at what to read. It does not summarize.

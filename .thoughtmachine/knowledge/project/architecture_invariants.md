@@ -1,3 +1,14 @@
+---
+tier: 1
+title: Architecture invariants - the rules that must not be re-derived
+owner: infra
+last_verified: 2026-12-05
+verified_against:
+  - security/security_gate.py
+  - infra/container_manager.py
+expires_when: never
+---
+
 # architecture_invariants — the rules that must not be re-derived
 
 **Status:** read-on-entry index. Created Gen 58 (stabilization sprint).

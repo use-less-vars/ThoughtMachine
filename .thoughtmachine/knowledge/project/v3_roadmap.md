@@ -1,3 +1,12 @@
+---
+tier: 1
+title: ThoughtMachine - V3 roadmap
+owner: main
+last_verified: 2026-12-05
+verified_against: []
+expires_when: never
+---
+
 # ThoughtMachine — V3 Roadmap
 
 **Status:** active. Supersedes `project/battle_plan.md`.

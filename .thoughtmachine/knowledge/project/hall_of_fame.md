@@ -1,3 +1,12 @@
+---
+tier: 0
+title: The Hall of Fame
+owner: operator
+last_verified: 2026-12-05
+verified_against: []
+expires_when: never
+---
+
 # The Hall of Fame
 *This file is Operator-owned. The engineers are nominated by the machine's performance, but enshrined by the Operator.*
 

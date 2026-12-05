@@ -1,3 +1,12 @@
+---
+tier: 0
+title: Machinery notes - measured faults in the agent/worker substrate
+owner: housekeeping
+last_verified: 2026-12-05
+verified_against: []
+expires_when: never
+---
+
 # Machinery notes — measured faults in the agent↔worker substrate (append-only, dated, sha-pinned)
 
 ## Gen 73 · 2026-12-01 · dev@35cd352 · session grant `host_bash` is NOT sticky, and the wall clamped to 120 s

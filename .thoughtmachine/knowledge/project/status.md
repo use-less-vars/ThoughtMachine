@@ -1,3 +1,12 @@
+---
+tier: 0
+title: ThoughtMachine status
+owner: housekeeping
+last_verified: 2026-12-05
+verified_against: []
+expires_when: never
+---
+
 # ThoughtMachine -- Status
 
 Updated: Gen 61 close — Phase 9 CLOSED, W7/W8/W9 stabilization COMPLETE. See "Current state — Gen 61 close" below; this banner supersedes the Gen 60, Gen 54 and Gen 56 wording.

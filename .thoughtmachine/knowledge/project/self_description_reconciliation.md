@@ -1,3 +1,14 @@
+---
+tier: 2
+title: Self-description reconciliation
+owner: housekeeping
+last_verified: 2026-12-05
+verified_against:
+  - tools/git_write_tool.py
+  - resources/worker_templates/default.json
+expires_when: 2027-03-05
+---
+
 # Self-Description Reconciliation
 
 This document reconciles six self-descriptions emitted by the working session's own
