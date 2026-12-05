@@ -17,6 +17,12 @@ cannot tell three very different things apart:
 So this script classifies every untracked path into one of those classes, and
 prints the smallest facts that decide the human case: how old and how big.
 
+Collapsing is part of that. ``git status -uall`` lists every file inside an
+untracked directory, and a worktree is one decision over thousands of files, so
+a line names the shortest path that decides it - the worktree, the scratch
+directory - and says how many files sit under it. An unclaimed file is never
+folded into a neighbour: each one is its own decision, one line each.
+
 WHAT THIS IS NOT
 ----------------
 This CANNOT be a CI working-tree check. CI checks out a branch and never sees the
@@ -33,6 +39,7 @@ tree - deciding what to do with an unowned artifact is the human's call.
 from __future__ import annotations
 
 import argparse
+import collections
 import fnmatch
 import json
 import os
@@ -83,6 +90,12 @@ UNOWNED_ADVICE = "unowned: commit it, move it under .thoughtmachine/, or delete 
 #: Bound on the age/size walk, so one runaway directory cannot hang a dispatch.
 WALK_CAP = 20_000
 
+#: One report line: a class, the anchor it was decided on, the files underneath
+#: that anchor, and the anchor's age and size.
+Record = collections.namedtuple(
+    "Record", ("cls", "anchor", "rels", "age_days", "total_bytes", "truncated")
+)
+
 
 def _components(rel_posix):
     """Split a repo-relative POSIX path into non-empty components."""
@@ -94,27 +107,62 @@ def _is_under(parts, prefix):
     return bool(prefix) and parts[: len(prefix)] == prefix
 
 
-def classify_path(rel_posix, *, worktree_rels, scratch_patterns):
-    """Classify one repo-relative POSIX path. Pure: no git, no filesystem.
+def classify_entry(rel_posix, *, worktree_rels, scratch_patterns):
+    """Classify one repo-relative POSIX path and name the path that decides it.
 
-    The rules run in order, so a worktree nested inside a scratch directory
-    stays a worktree, and a scratch directory inside an allowed path stays
-    scratch. Anything matched by no rule is ``UNOWNED_ARTIFACT``: the default is
-    "a human must look", never "fine".
+    Returns ``(class, anchor)``. The anchor is the shortest path a human can act
+    on: the registered worktree, or the scratch directory, or - for a drop-box
+    and for an unclaimed file - the path itself, because each of those is its own
+    decision and must not be folded into a neighbour.
+
+    Pure: no git, no filesystem. The rules run in order, so a worktree nested
+    inside a scratch directory stays a worktree, and a scratch directory inside
+    an allowed path stays scratch. Anything matched by no rule is
+    ``UNOWNED_ARTIFACT``: the default is "a human must look", never "fine".
     """
     parts = _components(rel_posix)
     if not parts:
-        return UNOWNED_ARTIFACT
+        return (UNOWNED_ARTIFACT, rel_posix)
     for worktree in worktree_rels:
-        if _is_under(parts, _components(worktree)):
-            return LIVE_WORKTREE
-    for part in parts:
+        prefix = _components(worktree)
+        if _is_under(parts, prefix):
+            return (LIVE_WORKTREE, "/".join(prefix))
+    for index, part in enumerate(parts):
         if any(fnmatch.fnmatchcase(part, pattern) for pattern in scratch_patterns):
-            return DEAD_SCRATCH
+            return (DEAD_SCRATCH, "/".join(parts[: index + 1]))
     for allowed in ALLOWED_PATHS:
         if _is_under(parts, _components(allowed)):
-            return ALLOWED
-    return UNOWNED_ARTIFACT
+            return (ALLOWED, rel_posix)
+    return (UNOWNED_ARTIFACT, rel_posix)
+
+
+def classify_path(rel_posix, *, worktree_rels, scratch_patterns):
+    """The class alone. ``classify_entry`` is the same rule with the anchor."""
+    return classify_entry(
+        rel_posix, worktree_rels=worktree_rels, scratch_patterns=scratch_patterns
+    )[0]
+
+
+def collapse(entries):
+    """Group ``(class, anchor, rel)`` entries onto their anchors.
+
+    Returns ``[(class, anchor, [rel, ...])]`` in first-seen order. The anchor is
+    carried in, not re-derived: only ``classify_entry`` knows it, because only it
+    is handed the registered worktree set.
+
+    Collapsing is not cosmetic. ``-uall`` lists every file inside an untracked
+    directory, and a worktree is thousands of files with one decision between
+    them; a line each would bury the few lines that matter.
+    """
+    order = []
+    files = {}
+    for cls, anchor, rel in entries:
+        key = (cls, anchor)
+        if key not in files:
+            files[key] = []
+            order.append(key)
+        files[key].append(rel)
+    return [(cls, anchor, files[(cls, anchor)]) for cls, anchor in order]
 
 
 def summarise(class_names):
@@ -243,37 +291,55 @@ def _human_size(total):
     return f"{total / 1024 ** 2:.1f}M"
 
 
-def render_text(records):
-    """One line per path, grouped by class, then a summary line."""
+def render_text(records, path_counts):
+    """One line per anchor, grouped by class, then a summary line.
+
+    The summary counts PATHS, not anchors: "how many untracked files are there"
+    is the fact that motivated the guard, and collapsing must not hide it.
+    """
     out = []
     for name in CLASSES:
-        group = sorted((r for r in records if r[0] == name), key=lambda r: r[1])
+        group = sorted((r for r in records if r.cls == name), key=lambda r: r.anchor)
         if not group:
             continue
         out.append(f"{name} ({len(group)})")
-        for _cls, rel, age_days, total_bytes, truncated in group:
-            mark = "+" if truncated else ""
+        for record in group:
+            mark = "+" if record.truncated else ""
+            files = f"  [{len(record.rels)} files]" if len(record.rels) > 1 else ""
             out.append(
-                f"  {name:<16}  {_human_age(age_days):>7}  "
-                f"{_human_size(total_bytes):>7}{mark}  {rel}"
+                f"  {name:<16}  {_human_age(record.age_days):>7}  "
+                f"{_human_size(record.total_bytes):>7}{mark}  {record.anchor}{files}"
             )
-    counts = summarise(r[0] for r in records)
-    tally = ", ".join(f"{name}={counts[name]}" for name in CLASSES)
-    out.append(f"hygiene: {len(records)} untracked path(s): {tally}")
+    tally = ", ".join(f"{name}={path_counts[name]}" for name in CLASSES)
+    out.append(
+        f"hygiene: {sum(path_counts.values())} untracked path(s) "
+        f"in {len(records)} anchor(s): {tally}"
+    )
     return "\n".join(out)
 
 
-def build_payload(root, records):
-    counts = summarise(r[0] for r in records)
+def build_payload(root, records, path_counts):
+    """``counts`` is per-class PATHS, ``anchor_counts`` per-class report lines."""
     classes = {}
     for name in CLASSES:
         classes[name] = [
-            {"path": rel, "age_days": round(age_days, 3), "bytes": total_bytes}
-            for _cls, rel, age_days, total_bytes, _truncated in sorted(
-                (r for r in records if r[0] == name), key=lambda r: r[1]
+            {
+                "path": record.anchor,
+                "files": len(record.rels),
+                "age_days": round(record.age_days, 3),
+                "bytes": record.total_bytes,
+            }
+            for record in sorted(
+                (r for r in records if r.cls == name), key=lambda r: r.anchor
             )
         ]
-    return {"root": root.as_posix(), "classes": classes, "counts": counts, "git": "ok"}
+    return {
+        "root": root.as_posix(),
+        "classes": classes,
+        "counts": path_counts,
+        "anchor_counts": summarise(r.cls for r in records),
+        "git": "ok",
+    }
 
 
 def main(argv=None):
@@ -291,6 +357,11 @@ def main(argv=None):
         help="exit 1 if any path is an unowned artifact (for dispatch-time gates)",
     )
     parser.add_argument("--json", action="store_true", help="machine-readable report")
+    parser.add_argument(
+        "--no-collapse",
+        action="store_true",
+        help="one line per file instead of one line per worktree or scratch anchor",
+    )
     args = parser.parse_args(argv)
 
     root = resolve_root(args.root)
@@ -300,24 +371,35 @@ def main(argv=None):
         return 2
     untracked, worktrees = collected
 
-    records = []
+    analysed = []
     for rel in untracked:
-        cls = classify_path(rel, worktree_rels=worktrees, scratch_patterns=SCRATCH_PATTERNS)
-        age_days, total_bytes, truncated = age_and_size(root / rel)
-        records.append((cls, rel, age_days, total_bytes, truncated))
+        cls, anchor = classify_entry(
+            rel, worktree_rels=worktrees, scratch_patterns=SCRATCH_PATTERNS
+        )
+        analysed.append((cls, anchor, rel))
+    path_counts = summarise(cls for cls, _anchor, _rel in analysed)
 
-    counts = summarise(r[0] for r in records)
-    if args.json:
-        print(json.dumps(build_payload(root, records), indent=2, sort_keys=False))
+    if args.no_collapse:
+        grouped = [(cls, rel, [rel]) for cls, _anchor, rel in analysed]
     else:
-        print(render_text(records))
+        grouped = collapse(analysed)
+
+    records = []
+    for cls, anchor, rels in grouped:
+        age_days, total_bytes, truncated = age_and_size(root / anchor)
+        records.append(Record(cls, anchor, rels, age_days, total_bytes, truncated))
+
+    if args.json:
+        print(json.dumps(build_payload(root, records, path_counts), indent=2, sort_keys=False))
+    else:
+        print(render_text(records, path_counts))
         merged = merged_worktrees(root, worktrees)
         if merged:
             print("hygiene: worktree HEAD already merged into current HEAD: " + ", ".join(merged))
-        if args.strict and counts[UNOWNED_ARTIFACT]:
+        if args.strict and path_counts[UNOWNED_ARTIFACT]:
             print(UNOWNED_ADVICE)
 
-    return 1 if (args.strict and counts[UNOWNED_ARTIFACT]) else 0
+    return 1 if (args.strict and path_counts[UNOWNED_ARTIFACT]) else 0
 
 
 if __name__ == "__main__":

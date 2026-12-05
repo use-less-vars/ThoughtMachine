@@ -120,3 +120,77 @@ def test_no_git_means_exit_2_and_says_so(tmp_path):
     )
     assert done.returncode == 2
     assert "git unavailable, classification skipped" in done.stdout.decode()
+
+
+# --- anchors and collapsing --------------------------------------------------
+#
+# ``git status -uall`` lists every FILE inside an untracked directory, so the raw
+# entry list for this repo is one line per file inside ~40 worktrees. The anchor
+# is what a human acts on, and it is what these tests pin.
+
+
+def _entries(paths):
+    """``classify_entry`` plus the path itself - exactly what ``main`` feeds to ``collapse``."""
+    entries = []
+    for rel in paths:
+        cls, anchor = HYGIENE.classify_entry(
+            rel, worktree_rels=WORKTREES, scratch_patterns=HYGIENE.SCRATCH_PATTERNS
+        )
+        entries.append((cls, anchor, rel))
+    return entries
+
+
+def test_classify_entry_anchors():
+    # A worktree anchors on the worktree itself, never on a file inside it.
+    assert _entries([".worktrees/foo/tests/x.py"])[0][:2] == (
+        HYGIENE.LIVE_WORKTREE,
+        ".worktrees/foo",
+    )
+    # Scratch anchors on the FIRST component that matched the pattern.
+    assert _entries([".tmp-wt-jsr/tests/x.py"])[0][:2] == (
+        HYGIENE.DEAD_SCRATCH,
+        ".tmp-wt-jsr",
+    )
+    assert _entries([".tmp-pytest/a/b/out.txt"])[0][:2] == (
+        HYGIENE.DEAD_SCRATCH,
+        ".tmp-pytest",
+    )
+    # A drop-box file and an unclaimed file anchor on themselves: each is a decision.
+    assert _entries([".thoughtmachine/pr/foo.md"])[0][:2] == (
+        HYGIENE.ALLOWED,
+        ".thoughtmachine/pr/foo.md",
+    )
+    assert _entries([".thoughtmachine/pr-f2a-body.md"])[0][:2] == (
+        HYGIENE.UNOWNED_ARTIFACT,
+        ".thoughtmachine/pr-f2a-body.md",
+    )
+
+
+def test_collapse_folds_a_worktree_to_one_record():
+    paths = [".tmp-wt-f1/a.py", ".tmp-wt-f1/tests/b.py", ".tmp-wt-f1/deep/c/d.py"]
+    records = HYGIENE.collapse(_entries(paths))
+    assert len(records) == 1
+    cls, anchor, rels = records[0]
+    assert (cls, anchor) == (HYGIENE.DEAD_SCRATCH, ".tmp-wt-f1")
+    assert len(rels) == 3
+
+
+def test_collapse_folds_one_scratch_directory_to_one_record():
+    records = HYGIENE.collapse(_entries([".tmp-pytest/a", ".tmp-pytest/b"]))
+    assert len(records) == 1
+    assert len(records[0][2]) == 2
+
+
+def test_collapse_never_folds_unowned_files_together():
+    # A directory of unclaimed files is N decisions, not one.
+    records = HYGIENE.collapse(_entries(["docs/a.md", "docs/b.md"]))
+    assert len(records) == 2
+    assert [rels for _cls, _anchor, rels in records] == [["docs/a.md"], ["docs/b.md"]]
+
+
+def test_summary_counts_paths_not_anchors():
+    entries = _entries([".tmp-wt-f1/a.py", ".tmp-wt-f1/b.py", ".tmp-wt-f1/c.py"])
+    assert len(HYGIENE.collapse(entries)) == 1
+    counts = HYGIENE.summarise(cls for cls, _anchor, _rel in entries)
+    assert counts[HYGIENE.DEAD_SCRATCH] == 3
+
