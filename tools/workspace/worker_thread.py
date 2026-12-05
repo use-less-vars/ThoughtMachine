@@ -2015,6 +2015,37 @@ def _adopt_predecessor_journal(
         return None
 
 
+def _capped_predecessor_journal(
+    worker_dir: Path,
+    generation: int,
+) -> Optional[InflightRecord]:
+    """The predecessor's record that the ATTEMPT CAP alone kept from adoption.
+
+    ``_adopt_predecessor_journal`` returns ``None`` for many reasons and R3
+    belongs to its caller, so the caller needs to tell ONE of them apart: a
+    record that was adoptable on every axis EXCEPT the cap (status
+    ``inflight``, a STRICTLY older incarnation, ``attempts + 1 > MAX_ATTEMPTS``).
+    Only that one names a job that will never be replayed and must therefore be
+    closed as ``interrupted``.
+
+    Everything else -- no record, an unusable journal, another status, our own
+    or a newer incarnation's record, a record still under the cap -- is ``None``:
+    those are normal, not dangling.  Never raises.
+    """
+    try:
+        existing, axes, _read_reason = read_inflight_unfenced(worker_dir)
+        if existing is None or existing.status != STATUS_INFLIGHT:
+            return None
+        author = record_incarnation(existing, axes)
+        if type(author) is not int or author >= generation:
+            return None
+        if existing.attempts + 1 <= MAX_ATTEMPTS:
+            return None
+        return existing
+    except Exception:  # bookkeeping must never fail a turn
+        return None
+
+
 # ---------------------------------------------------------------------------
 # Initial-context ("briefing") delivery
 # ---------------------------------------------------------------------------
@@ -4131,6 +4162,7 @@ class WorkerThread(threading.Thread):
         last_tool: Optional[Dict[str, str]] = None,
         reason: Optional[str] = None,
         attempts: int = 0,
+        write_point: str = "write",
     ) -> bool:
         """Journal this turn as *status*; True when the record reached disk.
 
@@ -4183,6 +4215,7 @@ class WorkerThread(threading.Thread):
             log("WARNING", "tools.worker",
                 f"[journal] write failed for worker '{self.worker_name}' "
                 f"(query_id={query_id}, status={status}): {exc}")
+            self._journal_note_refusal(write_point, exc)
             return False
         if refusal is not None:
             # A refusal is NOT an error to act on here: the only recorded
@@ -4192,8 +4225,61 @@ class WorkerThread(threading.Thread):
             log("WARNING", "tools.worker",
                 f"[journal] write refused for worker '{self.worker_name}' "
                 f"(query_id={query_id}, status={status}): {refusal}")
+            self._journal_note_refusal(write_point, refusal)
             return False
         return True
+
+    def _journal_note_refusal(self, write_point: str, detail: Any) -> None:
+        """Make a REFUSED/FAILED journal write AUDIBLE, and never raise (C111 F3a).
+
+        A refusal is a NORMAL outcome -- ``write_inflight`` fails closed on
+        foreign work in progress -- but the consequence was invisible: every
+        call site discarded the verdict, so the turn ran UNJOURNALLED and
+        nobody could tell.  So the refusal is recorded on the thread:
+
+        * ``_journal_degraded`` -- the latest ``{write_point, reason}``;
+        * ``_journal_write_failures`` -- a MONOTONE counter of refusals;
+        * ONE ``journal_degraded`` event per DISTINCT refusal.  WP2 fires on
+          every tool call, so a repeating refusal must not spam: the
+          ``(write_point, reason)`` pair is published once and merely counted
+          afterwards.
+
+        OBSERVATIONAL ONLY (contract 4): nothing here may fail, delay or alter
+        the turn.  A journal that cannot be written is never a turn that
+        cannot run -- the whole body is guarded and swallows.
+        """
+        try:
+            reason = str(detail) if detail is not None else "unknown"
+            previous = getattr(self, "_journal_write_failures", 0)
+            count = previous + 1 if isinstance(previous, int) else 1
+            self._journal_write_failures = count
+            self._journal_degraded = {
+                "write_point": write_point,
+                "reason": reason,
+            }
+            notified = getattr(self, "_journal_degraded_notified", None)
+            if notified is None:
+                notified = set()
+                self._journal_degraded_notified = notified
+            key = (write_point, reason)
+            if key in notified:
+                return
+            notified.add(key)
+            publish = getattr(self, "_publish_event", None)
+            if publish is None:
+                return
+            publish("journal_degraded", {
+                "journal_degraded": True,
+                "write_point": write_point,
+                "reason": reason,
+                "worker_name": self.worker_name,
+                "session_id": self.session_id or "",
+                "instance_id": self.instance_id,
+                "failure_count": count,
+            })
+        except Exception:
+            # Contract 4: bookkeeping must never fail, delay or alter a turn.
+            pass
 
     def _journal_clear(self) -> None:
         """Drop THIS incarnation's journal record (WRITE POINT 3).
@@ -4226,6 +4312,7 @@ class WorkerThread(threading.Thread):
             log("WARNING", "tools.worker",
                 f"[journal] clear refused for worker '{self.worker_name}': "
                 f"{reason}")
+            self._journal_note_refusal("wp3:clear", reason)
 
     def _journal_cancel(self, *, reason: str) -> None:
         """Flip THIS incarnation's journal record to ``cancelled`` (S7b-3).
@@ -4334,6 +4421,89 @@ class WorkerThread(threading.Thread):
             log("WARNING", "tools.worker",
                 f"[journal] terminalize failed for worker '{self.worker_name}' "
                 f"(query_id={job_id}): {exc}")
+
+    def _journal_close_capped_job(self, record: Any) -> None:
+        """Terminalize the job a CAP-blocked record NAMES, as ``interrupted`` (R3).
+
+        ``_adopt_predecessor_journal`` declines a record already at
+        :data:`MAX_ATTEMPTS` and delegates R3 to its caller (:1963-1966), but
+        the call site had no ``else``: the job the record names stayed
+        ``inflight`` forever while its record stayed on disk, so a caller
+        blocked in ``wait_for_job`` could never learn that the turn will not be
+        replayed.
+
+        The id is the RECORD's ``query_id``, never ``self._current_query_id``:
+        this turn belongs to the successor, the abandoned turn belongs to the
+        record.  Only a CAP refusal reaches here -- ``recoverable`` /
+        ``cancelled`` / ``adopted`` records are not dangling, and their jobs are
+        not this incarnation's to close.
+
+        Best effort and OBSERVATIONAL (contract 4): never raises, never blocks
+        the turn; an unavailable registry is logged and the turn runs on.
+        """
+        job_id = getattr(record, "query_id", None)
+        if not job_id:
+            return
+        reason = (
+            "attempt cap reached: the dead predecessor's turn for query %r was "
+            "not adopted (attempts=%r, MAX_ATTEMPTS=%r), so it will never be "
+            "replayed" % (job_id, getattr(record, "attempts", None), MAX_ATTEMPTS)
+        )
+        try:
+            registry = _get_worker_job_registry()
+        except Exception as exc:
+            log("WARNING", "tools.worker",
+                f"[journal] job registry unavailable for worker "
+                f"'{self.worker_name}' (capped query_id={job_id}): {exc}")
+            return
+        if registry is None:
+            return
+        try:
+            closed = registry.terminalize(
+                job_id,
+                status="interrupted",
+                envelope={
+                    "content": reason,
+                    "status": "interrupted",
+                    "reason": reason,
+                },
+                worker_name=self.worker_name,
+                session_id=self.session_id or "",
+                instance_id=self.instance_id,
+            )
+        except Exception as exc:
+            log("WARNING", "tools.worker",
+                f"[journal] terminalize failed for capped query_id={job_id}: "
+                f"{exc}")
+            return
+
+        # VERIFY before claiming: ``terminalize`` no-ops on an already-terminal
+        # record and a stub/broken registry may return ``None``, so the FACT of
+        # the call is not evidence that the close happened.  Read the record
+        # back and believe only what it says.
+        try:
+            stored = closed if isinstance(closed, dict) else registry.job(job_id)
+        except Exception as exc:
+            log("WARNING", "tools.worker",
+                f"[journal] could not read back capped query_id={job_id} after "
+                f"terminalize ({exc}); NOT claiming a close: {reason}")
+            return
+        if not isinstance(stored, dict):
+            log("WARNING", "tools.worker",
+                f"[journal] could not close the dangling job '{job_id}' "
+                f"(unknown job: the registry holds no such record after "
+                f"terminalize); the turn runs on: {reason}")
+            return
+        stored_status = stored.get("status")
+        if stored_status != "interrupted":
+            log("WARNING", "tools.worker",
+                f"[journal] could not close the dangling job '{job_id}' as "
+                f"interrupted (registry reports status={stored_status!r}, so "
+                f"the terminalize was a NO-OP); the turn runs on: {reason}")
+            return
+        log("WARNING", "tools.worker",
+            f"[journal] closed the dangling job '{job_id}' as interrupted "
+            f"(verified: status={stored_status!r}): {reason}")
 
     def _poll_command(self) -> None:
         """Consume one command from this worker's fenced cross-process channel.
@@ -4955,6 +5125,22 @@ class WorkerThread(threading.Thread):
                 self._input_queue.put(
                     (_adopted_record.query_id, _adopted_record.query, None)
                 )
+            else:
+                # NOTHING TO ADOPT IS THE NORMAL CASE; ONE REASON IS NOT.
+                # ``_adopt_predecessor_journal`` declines a record already at
+                # ``MAX_ATTEMPTS`` and delegates R3 to its caller (:1963-1966),
+                # so the job that record NAMES must be closed here as
+                # ``interrupted`` -- otherwise it stays ``inflight`` forever and
+                # a caller blocked in ``wait_for_job`` waits on a turn nobody
+                # can ever replay.  A record declined for any OTHER reason
+                # (``recoverable``/``cancelled``/``adopted``, our own, or a
+                # newer incarnation's) is not dangling: those jobs are not this
+                # incarnation's to close.
+                _capped_record = _capped_predecessor_journal(
+                    self._worker_dir, self._generation
+                )
+                if _capped_record is not None:
+                    self._journal_close_capped_job(_capped_record)
 
         # ── WRITE POINT 1: journal the turn BEFORE it runs ──────────────────
         # Placed here, not earlier, so the two early returns above (no agent,
@@ -4987,6 +5173,7 @@ class WorkerThread(threading.Thread):
             attempts=self._journal_replay_attempts.pop(
                 self._current_query_id, 0
             ),
+            write_point="wp1:turn_start",
         )
 
         # A pause is reported to the bus/status file ONCE per turn, even though
@@ -5269,6 +5456,7 @@ class WorkerThread(threading.Thread):
                             status=STATUS_INFLIGHT,
                             created_at=_journal_created_at,
                             last_tool=_journal_last_tool,
+                            write_point="wp2:tool_call",
                         )
 
                 elif event_type == "stopped":
