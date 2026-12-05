@@ -3944,8 +3944,6 @@ class WorkerThread(threading.Thread):
         verbatim" pinned every incarnation to the spec value, which is why a
         successor could not out-rank its predecessor's journal record.
         """
-        if epoch is None:
-            return self._allocate_generation()
         recorded = 0
         try:
             raw = (self._worker_dir / "generation").read_text(encoding="utf-8").strip()
@@ -3955,7 +3953,73 @@ class WorkerThread(threading.Thread):
             # out-rank, and an unreadable one must not block a spawn (the fence
             # floor in ``worker_runtime_main`` is the check that fails closed).
             recorded = 0
-        return max(int(epoch), recorded + 1)
+        # F2a: the journal record in THIS directory is a THIRD axis. Deriving
+        # from the sidecar alone let a stale sidecar hand the successor the
+        # very generation the record carries (measured: sidecar 7, record 8,
+        # derived 8), and the adoption fence -- which requires the record to be
+        # STRICTLY OLDER -- then refused the predecessor's row forever.
+        journal_gen = self._read_journal_generation()
+        if epoch is None:
+            return self._allocate_generation(floor=journal_gen)
+        # F2a(b): STAMP what we derived. A derivation that only reads leaves the
+        # lag on disk for the next incarnation to re-derive.
+        return self._stamp_generation(
+            max(int(epoch), recorded + 1, journal_gen + 1)
+        )
+
+    def _read_journal_generation(self) -> int:
+        """``generation`` of the inflight record in this dir, or 0 (F2a).
+
+        The record a successor must ADOPT is an axis of derivation in its own
+        right: it can sit ABOVE the sidecar (the predecessor wrote the record
+        and died before the sidecar caught up). Anything unreadable contributes
+        0 -- this may only RAISE the derived generation, never lower it, and it
+        must never make a spawn fail.
+        """
+        try:
+            from tools.workspace.inflight_journal import read_inflight_unfenced
+
+            record = read_inflight_unfenced(self._worker_dir)[0]
+        except Exception:
+            return 0
+        if record is None:
+            return 0
+        try:
+            return int(getattr(record, "generation", 0) or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    def _stamp_generation(self, new_gen: int) -> int:
+        """Persist ``new_gen`` as the sidecar and return it (F2a-b).
+
+        Same single-lock discipline as ``_allocate_generation``: one
+        ``FileLock`` on the sidecar, nested in the per-worker thread lock, and a
+        failed write propagates -- a spawn that cannot stamp must not proceed.
+        """
+        gen_file = self._worker_dir / "generation"
+        with _generation_thread_lock(str(gen_file)):
+            if FileLock is None:
+                return self._write_generation_exact(gen_file, new_gen)
+            with FileLock(str(gen_file)):
+                return self._write_generation_exact(gen_file, new_gen)
+
+    @staticmethod
+    def _write_generation_exact(gen_file: Path, new_gen: int) -> int:
+        """Atomically write ``new_gen`` verbatim (no read-modify-write)."""
+        fd, tmp_path_str = tempfile.mkstemp(
+            dir=str(gen_file.parent), prefix=".generation_", suffix=".tmp",
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(str(new_gen))
+            os.replace(tmp_path_str, str(gen_file))
+        except BaseException:
+            try:
+                os.unlink(tmp_path_str)
+            except OSError:
+                pass
+            raise
+        return new_gen
 
     def polls_command(self) -> bool:
         """Does THIS body read ``command.json``? (C3-2)
@@ -6601,7 +6665,7 @@ class WorkerThread(threading.Thread):
     def _context_path(self) -> Path:
         return self._worker_dir / "context.json"
 
-    def _allocate_generation(self) -> int:
+    def _allocate_generation(self, floor: int = 0) -> int:
         """F2: allocate a monotonic per-worker generation token.
 
         Every new WorkerThread instance holds a strictly higher generation than
@@ -6659,13 +6723,13 @@ class WorkerThread(threading.Thread):
                     f"monotonicity is NOT guaranteed across concurrent spawns",
                 )
             with _generation_thread_lock(str(gen_file)):
-                new_gen, _ino = self._write_generation(gen_file, ctx_path)
+                new_gen, _ino = self._write_generation(gen_file, ctx_path, floor)
             return new_gen
 
         with _generation_thread_lock(str(gen_file)):
             for _attempt in range(_GENERATION_ALLOCATE_ATTEMPTS):
                 with FileLock(str(gen_file)):
-                    new_gen, ino = self._write_generation(gen_file, ctx_path)
+                    new_gen, ino = self._write_generation(gen_file, ctx_path, floor)
                     if self._generation_persisted(gen_file, new_gen, ino):
                         return new_gen
         raise RuntimeError(
@@ -6676,7 +6740,7 @@ class WorkerThread(threading.Thread):
             f"observed persisted"
         )
 
-    def _write_generation(self, gen_file: Path, ctx_path: Path) -> tuple:
+    def _write_generation(self, gen_file: Path, ctx_path: Path, floor: int = 0) -> tuple:
         """Read-modify-write the sidecar; return ``(epoch, renamed_inode)``.
 
         The caller MUST already hold the ``FileLock`` on ``gen_file`` -- that is
@@ -6692,7 +6756,9 @@ class WorkerThread(threading.Thread):
                 base = max(base, int(json.loads(ctx_path.read_text(encoding="utf-8")).get("generation") or 0))
             except (json.JSONDecodeError, OSError, TypeError, ValueError):
                 pass
-        new_gen = base + 1
+        # F2a: ``floor`` carries an axis this counter does not own (the journal
+        # record's own generation), so the allocation can only go ABOVE it.
+        new_gen = max(base, floor) + 1
         fd, tmp_path_str = tempfile.mkstemp(
             dir=str(self._worker_dir), prefix=".generation_", suffix=".tmp",
         )
