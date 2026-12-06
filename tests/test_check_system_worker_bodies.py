@@ -24,8 +24,10 @@ string-based patch no longer reaches.
 
 from __future__ import annotations
 
+import errno
 import importlib
 import json
+import os
 import sys
 import threading
 from types import ModuleType, SimpleNamespace
@@ -34,7 +36,10 @@ import pytest
 
 WS = "ws-l4-test"
 OTHER_WS = "ws-other"
-PID = 4242
+#: A legal pid (``pid_max`` is 4194304 on a stock Linux box), which is the whole
+#: point: what makes it DEAD in these legs is the kernel answer pinned for it,
+#: never the luck of a runner not happening to own that number.
+DEAD_PID = 4242
 FOREIGN_PID = 5001
 
 DOCUMENTED_FIELDS = (
@@ -91,7 +96,7 @@ def _tool(**kwargs):
 
 def _record(**over):
     payload = {
-        "pid": PID,
+        "pid": DEAD_PID,
         "worker": "w",
         "instance": 1,
         "generation": 3,
@@ -115,12 +120,46 @@ def _write(record_dir, payload, name=None):
     return path
 
 
+def _kernel_raises(monkeypatch, pid, exc):
+    """Make the KERNEL's liveness answer for *pid* be *exc* -- and only that pid.
+
+    ``ProcTable.alive`` asks ``os.kill(pid, 0)`` and then decides what the answer
+    MEANS (``ProcessLookupError`` -> dead, ``PermissionError`` -> alive, any
+    other refusal -> alive). This pins the syscall -- the instrument -- for one
+    pid and lets every other pid reach the real kernel, so the branch logic under
+    test is still the product's own. Faking ``ProcTable.alive`` itself would
+    make these legs assert against their own fake.
+
+    ``worker_bodies`` reaches the syscall as ``os.kill`` through its own
+    ``import os``, i.e. this very module object.
+    """
+    real_kill = os.kill
+    target = int(pid)
+
+    def kill(probed_pid, sig):
+        if int(probed_pid) == target:
+            raise exc
+        return real_kill(probed_pid, sig)
+
+    monkeypatch.setattr(os, "kill", kill)
+
+
+def _kernel_says_dead(monkeypatch, pid):
+    """No such process for *pid*: the one answer ``alive`` may read as False."""
+    _kernel_raises(monkeypatch, pid, ProcessLookupError(errno.ESRCH, "No such process"))
+
+
 # ---------------------------------------------------------------------------
 # (a) The documented fields
 # ---------------------------------------------------------------------------
 
 
-def test_query_reports_the_documented_fields(record_dir, workspace, registry):
+def test_query_reports_the_documented_fields(
+    record_dir, workspace, registry, monkeypatch
+):
+    # DEAD because the kernel's answer for this pid is pinned below, not because
+    # 4242 happens to be unused on the machine running this test.
+    _kernel_says_dead(monkeypatch, DEAD_PID)
     path = _write(record_dir, _record())
 
     result = _tool()._query_worker_bodies(WS)
@@ -129,13 +168,13 @@ def test_query_reports_the_documented_fields(record_dir, workspace, registry):
     body = result["bodies"][0]
     for field in DOCUMENTED_FIELDS:
         assert field in body, f"{field} is advertised and must be reported"
-    assert body["pid"] == PID
+    assert body["pid"] == DEAD_PID
     assert body["worker"] == "w"
     assert body["instance"] == 1
     assert body["generation"] == 3
     assert body["path"] == str(path)
-    # This pid is a fake one: nothing in /proc answers for it, and no body was
-    # ever spawned, so the report may not claim either.
+    # The kernel answers "no such process" for this pid and no body was ever
+    # spawned, so the report may not claim either.
     assert body["alive"] is False
     assert body["identity_ok"] is False
     assert result["foreign_count"] == 0
@@ -152,6 +191,78 @@ def test_generation_falls_back_to_epoch_for_older_records(record_dir, workspace,
     body = _tool()._query_worker_bodies(WS)["bodies"][0]
 
     assert body["generation"] == 3
+
+
+# ---------------------------------------------------------------------------
+# (a2) A live pid is not a live body: liveness is a kernel answer, identity is
+#      the product's own measurement, and only the two together name a body
+# ---------------------------------------------------------------------------
+
+
+def test_a_reused_pid_is_live_but_refuted_by_identity(record_dir, workspace, registry):
+    """A RECYCLED pid reads alive, and the body is still refuted.
+
+    ``os.getpid()`` is this interpreter, so the pid is live by construction and
+    nothing here depends on what the machine happens to be running. The record
+    claims that pid as a spawned body; the report must say the pid EXISTS
+    (``alive``) while identity fails (no spawn marker in the cmdline, starttime
+    not the recorded one) -- and the named-leak gate, which conjoins the two,
+    must not list it. That is the doctrine in test form: pid reuse is refuted by
+    identity, never by liveness.
+    """
+    live_pid = os.getpid()
+    _write(record_dir, _record(pid=live_pid))
+
+    result = _tool()._query_worker_bodies(WS)
+
+    assert result["count"] == 1
+    body = result["bodies"][0]
+    assert body["pid"] == live_pid
+    assert body["alive"] is True, "this process IS that pid: the kernel says alive"
+    assert body["identity_ok"] is False, (
+        "a recycled pid is not the body the record names: its cmdline carries no "
+        "spawn marker and its starttime is not the recorded one"
+    )
+    if result["identity_supported"]:
+        assert result["bodies_without_instance"] == [], (
+            "a reused pid is a stale record, not a leak: the gate needs identity_ok "
+            "as well as alive, so it may not name this body"
+        )
+    else:
+        # No process table to read: the field is unknowable (None), never [].
+        assert result["bodies_without_instance"] is None
+
+
+@pytest.mark.parametrize(
+    "exc, why",
+    [
+        (PermissionError(errno.EPERM, "Operation not permitted"),
+         "exists, just not ours to signal"),
+        (OSError(errno.EIO, "Input/output error"), "the probe could not answer"),
+    ],
+    ids=["permission-denied", "bare-oserror"],
+)
+def test_an_unanswerable_probe_answers_alive_never_dead(
+    record_dir, workspace, registry, monkeypatch, exc, why
+):
+    """The documented fail-safe: doubt is not death.
+
+    ``alive`` is read by the reaper as "verified gone" when it is False, so a
+    probe that cannot answer must answer True and leave the refusal to the
+    identity check. Both non-``ProcessLookupError`` refusals are pinned here, so
+    True-on-unanswerable is a contract rather than an accident.
+    """
+    _write(record_dir, _record())
+    _kernel_raises(monkeypatch, DEAD_PID, exc)
+
+    result = _tool()._query_worker_bodies(WS)
+
+    body = result["bodies"][0]
+    assert body["alive"] is True, (
+        f"os.kill raised {type(exc).__name__} ({why}): an answer that is not "
+        "'no such process' may never be reported as dead"
+    )
+    assert result["alive_count"] == 1
 
 
 # ---------------------------------------------------------------------------
