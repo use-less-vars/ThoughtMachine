@@ -32,6 +32,8 @@ from types import SimpleNamespace
 import pytest
 
 import infra.container_manager as container_manager
+from infra.container_exec_kill import KILL_DEADLINE_SECONDS as _KILL_DEADLINE
+from infra.container_exec_kill import TERM_GRACE_SECONDS as _TERM_GRACE
 from infra.container_manager import ContainerManager
 from tools import cancellation
 from web_ui.backend.bridge import WebAgentBridge
@@ -49,6 +51,13 @@ def _is_kill(cmd):
     return cmd[:2] == ["python", "-c"] and "--token" in cmd
 
 
+#: The caller-side budget the kill exec must be held to, DERIVED from the killer's
+#: own numbers: its worst case is TERM grace (2 s) plus a KILL pass that may spend
+#: its whole 5 s deadline, plus the exec round trip.  The kill deadline ALONE
+#: would mask the escalation path entirely (2 + 5 = 7 > 5).
+_KILL_EXEC_BUDGET = _TERM_GRACE + _KILL_DEADLINE + 2.0
+
+
 def _token_of(exec_kwargs):
     """The token the launch wrapper exported, read out of its script text."""
     script = exec_kwargs["cmd"][2]
@@ -58,13 +67,14 @@ def _token_of(exec_kwargs):
 class _BlockingContainer:
     """A container whose PAYLOAD ``exec_run`` blocks until *release* is set.
 
-    The KILL exec is answered immediately from ``kill_receipt`` instead: in the
-    real system it is a second, deadline-bounded exec, and blocking it here
-    would deadlock the very pause path under test.
+    The KILL exec is answered immediately from ``kill_receipt`` instead -- in the
+    real system it is a second, deadline-bounded exec -- UNLESS
+    *kill_never_returns* models a daemon that never answers at all.
     """
 
     def __init__(self, container_id="c1", block_seconds=30.0, kill_receipt=None,
-                 kill_raises=None):
+                 kill_raises=None, kill_never_returns=False,
+                 kill_delay_seconds=0.0):
         self.id = container_id
         self.name = container_id
         self.status = "running"
@@ -76,6 +86,9 @@ class _BlockingContainer:
         self.exec_calls = []
         self.kill_calls = []
         self.kill_raises = kill_raises
+        self.kill_never_returns = kill_never_returns
+        self.kill_delay_seconds = kill_delay_seconds
+        self.kill_release = threading.Event()
         self.kill_receipt = dict(kill_receipt or {
             "killed": True,
             "method": "pidfile+tree",
@@ -100,6 +113,16 @@ class _BlockingContainer:
         cmd = list(kwargs.get("cmd") or [])
         if _is_kill(cmd):
             self.kill_calls.append(kwargs)
+            if self.kill_never_returns:
+                # A daemon that never answers: the kill is issued and no receipt
+                # ever comes back.  Released on teardown so the stranded killer
+                # thread does not outlive the test.
+                self.kill_release.wait()
+                return (0, (b"", b""))
+            if self.kill_delay_seconds:
+                # A kill that genuinely needs the ESCALATE pass: it answers, but
+                # only after the killer's own TERM grace + KILL budget.
+                time.sleep(self.kill_delay_seconds)
             if self.kill_raises is not None:
                 raise self.kill_raises
             receipt = dict(self.kill_receipt)
@@ -352,6 +375,79 @@ def test_kill_failure_does_not_propagate_and_is_reported(tmp_path):
     )
     assert "death was NOT confirmed" in result["note"]
     assert elapsed < 5.0
+    assert cm.dropped == []
+
+
+def test_escalated_kill_is_observed_not_masked_as_a_deadline(tmp_path):
+    """THE PIN FOR THE NUMBER: an escalated kill must be OBSERVED, not timed out.
+
+    The killer's own worst case is TERM grace (2 s) plus a KILL pass that may
+    spend its whole deadline (5 s), so a kill that needs the escalate-and-SIGKILL
+    pass -- precisely the obstinate child F3 exists for -- answers at up to ~7 s.
+    A caller budget of ``KILL_DEADLINE_SECONDS`` alone (5 s) would therefore turn
+    EVERY escalated kill into ``deadline exceeded``: a receipt that
+    systematically under-reports the kills that matter is a control that cannot
+    do its job.  Here the kill exec answers truthfully after ~6 s -- inside the
+    killer's own 7 s worst case, outside a 5 s caller budget -- so the budget
+    must be the killer's worst case plus the round trip, and this is the test
+    that says so.
+    """
+    ctr = _BlockingContainer(block_seconds=30.0, kill_delay_seconds=6.0)
+    cm = _make_manager(ctr, tmp_path)
+
+    result, elapsed = _run_with_cancel(ctr, cm)
+
+    receipt = result["kill"]
+    # The REAL receipt, not a deadline: killed, with the evidence that says so.
+    assert receipt["killed"] is True, receipt
+    assert "reason" not in receipt, receipt
+    assert receipt["survivors"] == []
+    assert receipt["token"] == _token_of(ctr.exec_calls[0])
+    assert "WAS killed" in result["note"]
+    assert elapsed < _KILL_EXEC_BUDGET + 1.0, elapsed
+    assert ctr.killed is False
+    assert cm.dropped == []
+
+
+def test_kill_exec_deadline_is_a_receipt_not_a_hang(tmp_path):
+    """THE PIN: a kill exec that never answers must not become the pause's hang.
+
+    ``_interrupt`` calls ``_kill_exec`` INLINE on the return path, so pause
+    latency inherits the killer's budget.  ``exec_run`` has no timeout parameter
+    in the SDK, so with the wait unbounded a daemon that never answers makes the
+    PAUSE itself unbounded -- the exact failure F3 exists to prevent.  The
+    deadline is a RECEIPT, and it makes no claim it cannot support: no
+    ``survivors`` key at all, because an empty survivor list would assert that
+    nothing survived and a deadline is precisely the case where there is no
+    evidence.
+    """
+    ctr = _BlockingContainer(block_seconds=30.0, kill_never_returns=True)
+    cm = _make_manager(ctr, tmp_path)
+
+    try:
+        result, elapsed = _run_with_cancel(ctr, cm)
+    finally:
+        # Release the stranded killer thread; the deadline leaks it by design.
+        ctr.kill_release.set()
+
+    receipt = result["kill"]
+    assert result["status"] == "interrupted"
+    assert result["reason"] == "stopped_by_operator"
+    # BOUNDED: the caller budget plus at most one 0.5 s poll slice and slack.
+    # Before the deadline existed this line was unreachable -- the exec never
+    # returned and neither did the pause.
+    assert elapsed < _KILL_EXEC_BUDGET + 1.0, elapsed
+    assert receipt["killed"] is False
+    assert receipt["reason"].startswith("deadline exceeded")
+    # The handle is still reported: we know WHAT we failed to kill.
+    assert receipt["method"] == "pidfile+tree"
+    assert receipt["token"] == _token_of(ctr.exec_calls[0])
+    # THE DISCIPLINE: absence, not ``[]`` and not ``None``.
+    assert "survivors" not in receipt
+    assert "death was NOT confirmed" in result["note"]
+    # A deadline is a receipt, not an escalation: one kill exec, no container kill.
+    assert len(ctr.kill_calls) == 1
+    assert ctr.killed is False
     assert cm.dropped == []
 
 
