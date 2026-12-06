@@ -145,28 +145,19 @@ ALLOWED_OFFENDERS: tuple[tuple[str, str], ...] = (
         "design.",
     ),
     (
-        "scripts/gen_handoff.py",
-        "onboarding/knowledge-base generator: `subprocess.check_output(args, "
-        "text=True, encoding=\"utf-8\")` at line 86 behind `sh()`, whose only "
-        "callers are `git rev-parse --show-toplevel`, `git rev-parse --short dev` "
-        "and `git log -1/-5 dev` (lines 302-323). Run by hand and from tests; "
-        "nothing in agent/, tools/ or web_ui/ imports it. Tracked debt, not "
-        "approved design.",
-    ),
-    (
-        "scripts/kb_audit.py",
-        "hand/CI knowledge-base audit (`python scripts/kb_audit.py`): `import "
-        "subprocess` at line 56, then `subprocess.run` of `git -C <repo> "
-        "rev-parse --is-inside-work-tree` (timeout=30) at line 194 and of `git -C "
-        "<repo> -c safe.directory=* log --since=<date> --name-only "
-        "--pretty=format: -- <path>` (timeout=120) at line 209.  Nothing in "
-        "agent/, tools/ or web_ui/ imports it and it is absent from "
-        "[project.scripts].  NOT migrated because no read-only git grain fits: "
-        "AUTHORIZED_VALUES['git'] holds only the write tiers (the port is "
-        "argv-blind, so a `read` grain is refused by design) and a hand/CI script "
-        "has no registered session, so it would have to supply its own "
-        "effective_permissions to be let in.  Tracked debt, not approved design; "
-        "the exit condition is a read-only git grain in the port.",
+        "scripts/git_read.py",
+        "THE single audited read-only git spawner for the hand-run/CI scripts "
+        "(`import subprocess` plus one `subprocess.run` in `run()`): every spawn "
+        "is argv-validated FIRST -- the subcommand must be in READ_SUBCOMMANDS, "
+        "a DENIED_FLAGS token (-C, -c, --git-dir, --work-tree, --output, "
+        "--exec, --upload-pack, --no-index, --config-env) is refused before any "
+        "process starts, and the worktree/remote verbs are narrowed to "
+        "`list`/`-v`/`get-url`/`show`; there is no shell and no raw `-c`. "
+        "`scripts/kb_audit.py` and `scripts/gen_handoff.py` were removed from "
+        "this list because they now delegate here and no longer spawn anything. "
+        "Tracked debt, not approved design; exit condition: `host_git_read()` in "
+        "thoughtmachine/host_port.py once a read-only git grain plus a "
+        "session-less CLI actor path exist.",
     ),
     (
         "scripts/mutation_gate.py",
@@ -186,11 +177,13 @@ ALLOWED_OFFENDERS: tuple[tuple[str, str], ...] = (
     (
         "scripts/verify_fix.py",
         "red-before gate documented in scripts/verify_fix.md: `_git()` spawns `git "
-        "<args>` with a timeout (line 399) plus `git rev-parse --show-toplevel` "
-        "(line 409), and `run_pytest()` spawns `[sys.executable, \"-m\", "
-        "\"pytest\", <selector>, \"-q\"]` (line 488) in a throwaway worktree. A "
-        "human/CI verification path, not a tool path. Tracked debt, not approved "
-        "design.",
+        "<args>` with a timeout (line 416) for the WORKTREE WRITE verbs "
+        "(`worktree add|remove --force|unlock|prune`, which scripts/git_read.py "
+        "refuses by design), and `run_pytest()` spawns `[sys.executable, \"-m\", "
+        "\"pytest\", <selector>, \"-q\"]` (line 509) in a throwaway worktree. Its "
+        "read-only git calls (`rev-parse --show-toplevel`, `rev-parse --verify`) "
+        "go through scripts.git_read.py. A human/CI verification path, not a tool "
+        "path. Tracked debt, not approved design.",
     ),
     (
         "security/sandboxed_execution.py",
@@ -308,12 +301,14 @@ ALLOWED_OFFENDERS: tuple[tuple[str, str], ...] = (
 #: BOTH directions: one site more is red, and one site fewer is red too -- the
 #: pin may only ever be tightened deliberately, never drift.  Measured by running
 #: this module's own scanner -- with :data:`SPAWN_SUBPROCESS_ATTRS` in force --
-#: over the real tree on 2026-12-03: 51 sites in 23 files (48 in 22 before
-#: ``scripts/kb_audit.py`` was exempted), 49 of them across these 22
-#: pins plus 2 in the sanctioned
-#: ``thoughtmachine/host_port.py``.  The pre-whitelist census was 77 sites in
-#: the then-21 files; the 31 that went away were exception classes, the
-#: completed-result record and the stdio constants, none of which can spawn.
+#: over the real tree: 47 sites in 22 files, 45 of them across these 21 pins
+#: plus 2 in the sanctioned ``thoughtmachine/host_port.py``.  The
+#: pre-whitelist census was 77 sites in the then-21 files; the 30 that went
+#: away were exception classes, the completed-result record and the stdio
+#: constants, none of which can spawn.  ``scripts/kb_audit.py`` and
+#: ``scripts/gen_handoff.py`` are no longer pinned because they no longer
+#: spawn: both now delegate to ``scripts/git_read.py``, which is pinned here as
+#: the one audited read-only git spawner.
 PINNED_SITE_COUNTS: dict[str, int] = {
     "infra/containers/executor.py": 2,
     "infra/workspace_lifecycle_manager.py": 1,
@@ -321,11 +316,10 @@ PINNED_SITE_COUNTS: dict[str, int] = {
     "scripts/ci_assert_collected.py": 2,
     "scripts/ci_doctor_poller.py": 4,
     "scripts/doctor_checks.py": 2,
-    "scripts/gen_handoff.py": 2,
-    "scripts/kb_audit.py": 3,
+    "scripts/git_read.py": 2,
     "scripts/mutation_gate.py": 3,
     "scripts/tm_witness.py": 1,
-    "scripts/verify_fix.py": 4,
+    "scripts/verify_fix.py": 3,
     "security/sandboxed_execution.py": 2,
     "thoughtmachine/doctor.py": 2,
     "tools/ci_read_tool.py": 2,

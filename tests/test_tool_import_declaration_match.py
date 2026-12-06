@@ -189,28 +189,34 @@ ALLOWED_EXCEPTIONS = (
     # off-the-tool-path status is pinned by
     # test_doctor_exception_stays_off_the_tool_path below.
     "scripts/doctor_checks.py",
-    # Onboarding generator: `subprocess.check_output` at line 86 behind `sh()`,
-    # whose only callers are `git rev-parse` / `git log` reads (lines 302-323).
-    # Run by hand and from tests; nothing in agent/, tools/ or web_ui/ imports it.
-    "scripts/gen_handoff.py",
-    # Knowledge-base audit: `import subprocess` at line 56, `subprocess.run` of
-    # `git -C <repo> rev-parse --is-inside-work-tree` (line 194) and of `git -C
-    # <repo> -c safe.directory=* log --since=... --name-only --pretty=format:
-    # -- <path>` (line 209).  Run by hand/CI (`python scripts/kb_audit.py`);
-    # nothing in agent/, tools/ or web_ui/ imports it and it is absent from
-    # [project.scripts].  Not migrated because no read-only git grain exists in
-    # host_port (AUTHORIZED_VALUES['git'] is write-tier only, the port is
-    # argv-blind) and a hand/CI script has no registered session.
-    "scripts/kb_audit.py",
+    # THE single audited read-only git spawner for the hand-run/CI scripts.  Its
+    # `import subprocess` and its one `subprocess.run` (line 203) are the ONLY
+    # way scripts/ may reach git read-only: the argv is validated before the
+    # spawn (READ_SUBCOMMANDS allowlist, DENIED_FLAGS refused, worktree/remote
+    # verbs narrowed), a `cwd` is required rather than a raw `-C`, and git is
+    # never invoked through a shell.  `scripts/kb_audit.py` and
+    # `scripts/gen_handoff.py` were DELETED from this allowlist rather than
+    # relocated because both now delegate here and import no subprocess at all:
+    # the hole was closed, so the exemption is retired with it.
+    # Exit condition, identical to the other git callers: migrate to
+    # `host_git_read()` in thoughtmachine/host_port.py once a read-only git
+    # grain (AUTHORIZED_VALUES['git'] is write-tier only and the port is
+    # argv-blind) plus a session-less CLI actor path exist -- only then can a
+    # hand-run script validate an argv against a policy instead of its own
+    # allowlist.  Until then this module must stay the single spawner.
+    "scripts/git_read.py",
     # Mutation gate: `subprocess.run([sys.executable, "-m", "pytest", ...])`
     # (lines 500 and 539) in a disposable copy: spawns a fresh interpreter to
     # import the mutated module (in-process pytest would read a cached module
     # and prove nothing); a developer/CI script with no agent session, so the
     # host-resource kill switch cannot apply.
     "scripts/mutation_gate.py",
-    # Red-before gate: `subprocess.run(["git", ...])` (lines 399, 409) and
-    # `[sys.executable, "-m", "pytest", <selector>, "-q"]` (line 488) in a
-    # throwaway worktree.  Human/CI verification path, not a tool path.
+    # Red-before gate: `subprocess.run(["git", ...])` in `_git()` (line 416)
+    # for the `git worktree add|remove|unlock|prune` WRITE verbs, which
+    # scripts/git_read.py refuses by design, and `[sys.executable, "-m",
+    # "pytest", <selector>, "-q"]` (line 509) in a throwaway worktree.  Its
+    # read-only git calls go through scripts.git_read.py.  Human/CI
+    # verification path, not a tool path.
     "scripts/verify_fix.py",
 )
 
@@ -260,8 +266,7 @@ PINNED_IMPORTERS = (
     "scripts/ci_assert_collected.py",
     "scripts/ci_doctor_poller.py",
     "scripts/doctor_checks.py",
-    "scripts/gen_handoff.py",
-    "scripts/kb_audit.py",
+    "scripts/git_read.py",
     "scripts/mutation_gate.py",
     "scripts/verify_fix.py",
     "security/sandboxed_execution.py",
