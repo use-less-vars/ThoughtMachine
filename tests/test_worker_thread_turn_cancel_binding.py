@@ -88,6 +88,17 @@ class _BlockingContainer:
 
     def exec_run(self, **kwargs):
         self.exec_calls.append(kwargs)
+        cmd = list(kwargs.get("cmd") or [])
+        if cmd[:2] == ["python", "-c"] and "--token" in cmd:
+            # Mechanism C's kill exec must not be modelled as blocking (see the
+            # same rule in tests/test_container_exec_interrupt.py:58-64): it is a
+            # second, deadline-bounded exec, and the payload exec above is the
+            # only thing that hangs.
+            return (0, (json.dumps({
+                "killed": True, "method": "pidfile+tree", "pid": 4242,
+                "signalled": [4242], "survivors": [], "final_state": "Z",
+                "token": cmd[cmd.index("--token") + 1],
+            }).encode(), b""))
         self.entered.set()
         self.release.wait(self.block_seconds)
         return (0, (b"out", b"err"))

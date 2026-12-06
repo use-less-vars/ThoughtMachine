@@ -33,6 +33,7 @@ imports nothing from ``tests/test_container_exec_interrupt.py`` or
 from __future__ import annotations
 
 import copy
+import json
 import threading
 import time
 
@@ -91,6 +92,16 @@ class _BlockingContainer:
 
     def exec_run(self, **kwargs):
         self.exec_calls.append(kwargs)
+        cmd = list(kwargs.get("cmd") or [])
+        if cmd[:2] == ["python", "-c"] and "--token" in cmd:
+            # Mechanism C's kill exec: a SECOND, deadline-bounded exec in the
+            # same container.  Blocking it here serialises it behind the hung
+            # payload exec and measures the KILL as if it were the WAIT.
+            return (0, (json.dumps({
+                "killed": True, "method": "pidfile+tree", "pid": 4242,
+                "signalled": [4242], "survivors": [], "final_state": "Z",
+                "token": cmd[cmd.index("--token") + 1],
+            }).encode(), b""))
         self.release.wait(self.block_seconds)
         return (0, (b"out", b"err"))
 
