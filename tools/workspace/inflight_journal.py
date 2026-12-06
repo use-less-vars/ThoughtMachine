@@ -199,6 +199,61 @@ _ADOPT_FUTURE_REASON = "refused: record belongs to a newer incarnation"
 _ADOPT_UNUSABLE_REASON = "refused: cannot adopt an unusable inflight journal: %s"
 _ADOPT_ATTEMPTS_REASON = "refused: attempts %r does not follow on from %r"
 
+#: Reasons :func:`reclaim_inflight` reports: the SEVEN refusal classes the F2b
+#: ruling names, as constants rather than prose, so a test asserts on the
+#: constant and re-wording a message can never silently change the contract.
+#: Only ``recoverable`` is archivable -- every other status has an owner or a
+#: consumer, and a third consumer racing them is how a live turn gets eaten.
+_RECLAIM_REFUSAL_UNUSABLE = "refused: unusable record"
+_RECLAIM_REFUSAL_NO_INCARNATION = (
+    "refused: no incarnation on the record: the author cannot be established"
+)
+_RECLAIM_REFUSAL_AUTHOR_CHANGED = "refused: the on-disk author changed"
+_RECLAIM_REFUSAL_NOT_OLDER = (
+    "refused: the record's incarnation is not older than this one"
+)
+_RECLAIM_REFUSAL_CANCELLED = (
+    "refused: terminal husk: clear_inflight owns this, not reclaim "
+    "(status='cancelled')"
+)
+_RECLAIM_REFUSAL_INFLIGHT = (
+    "refused: inflight has consumers (adoption below the cap, the capped close "
+    "at it); reclaim does not race them (status='inflight')"
+)
+_RECLAIM_REFUSAL_ADOPTED = (
+    "refused: a live incarnation already took that turn over; archiving it "
+    "would erase a takeover someone is relying on (status='adopted')"
+)
+
+#: NOT one of the seven: the fail-closed TAIL of the status gate. Unreachable
+#: today -- :meth:`InflightRecord.from_payload` rejects any status outside
+#: :data:`JOURNAL_STATUSES`, so an unknown one already died above as unusable --
+#: but if that tuple grows a new member it lands HERE and is refused. Refusing
+#: by default is the correct posture for a control of this shape: whoever adds a
+#: status must come here and decide whether it is archivable, rather than
+#: inheriting an archive nobody reasoned about.
+_RECLAIM_REFUSAL_UNKNOWN_STATUS = (
+    "refused: status is not archivable and this control has no ruling for it"
+)
+
+#: NOT one of the seven either: the amendment-3 collision bound. Two archives of
+#: the same author inside the same UTC second share a fixed name, so the second
+#: is suffixed ``.2``, ``.3``, ...; a bounded search that runs out REFUSES rather
+#: than overwriting, because an overwritten archive is evidence destroyed
+#: silently by ``os.replace``.
+_RECLAIM_ARCHIVE_COLLISION = (
+    "refused: no free archive name after %d attempts; refusing rather than "
+    "overwriting an archive"
+)
+
+#: How many collision suffixes to try before giving up. Bounded on purpose.
+_RECLAIM_ARCHIVE_ATTEMPTS = 64
+
+#: Prefix of the archive file name: ``inflight.reclaimed.<author>.<stamp>.json``.
+#: Nothing in the codebase reads this name (``journal_path`` is fixed), which is
+#: what makes the archive inert evidence rather than a second live journal.
+_RECLAIM_ARCHIVE_PREFIX = "inflight.reclaimed."
+
 #: Log channel used by the worker for the same bookkeeping warnings.
 _LOG_CHANNEL = "tools.worker"
 
@@ -1027,3 +1082,268 @@ def clear_inflight(
     except OSError as exc:
         return "cannot clear inflight journal: %s" % exc
     return None
+
+
+def _reclaim_archive_stamp() -> str:
+    """UTC archive stamp ``YYYYMMDDTHHMMSSZ``, derived from :func:`utcnow_iso`.
+
+    One helper, so the archive name has exactly one source of time and a test
+    can freeze it. Second resolution is deliberate: it is what makes two
+    archives of the same author inside one second collide at all, which is the
+    hazard amendment 3 fixes BELOW this function rather than here.
+    """
+    return datetime.fromisoformat(utcnow_iso()).strftime("%Y%m%dT%H%M%SZ")
+
+
+def _reclaim_archive_target(worker_dir: Path, author: int) -> Optional[Path]:
+    """A FREE archive path for *author* in this second, or ``None``.
+
+    ``inflight.reclaimed.<author>.<stamp>.json``, in the SAME directory as the
+    journal so the ``os.replace`` that lands it cannot cross a filesystem
+    boundary. If that name is taken -- two archives of one author in one UTC
+    second -- the suffix ``.2``, ``.3``, ... goes BEFORE ``.json``, because a
+    second ``os.replace`` onto the same name would destroy the first archive
+    silently. The search is bounded; ``None`` means the caller must refuse.
+    """
+    stamp = _reclaim_archive_stamp()
+    base = Path(worker_dir)
+    for attempt in range(1, _RECLAIM_ARCHIVE_ATTEMPTS + 1):
+        suffix = "" if attempt == 1 else ".%d" % attempt
+        candidate = base / (
+            "%s%d.%s%s.json" % (_RECLAIM_ARCHIVE_PREFIX, author, stamp, suffix)
+        )
+        if not candidate.exists():
+            return candidate
+    return None
+
+
+def reclaim_inflight(
+    worker_dir: Path,
+    fence: CommandFence,
+    *,
+    generation: int,
+    expected_author: Optional[int] = None,
+    reason: str,
+) -> Tuple[Optional[str], Optional[str]]:
+    """Archive a record this directory's living incarnation cannot own (F2b).
+
+    THE PROBLEM THIS CURES. A worker detached mid-turn leaves a ``recoverable``
+    record behind. Nothing ever reads that status as a decision input again, so
+    the row sits in the slot directory for the life of the slot, and
+    :func:`_refusal_for_existing` refuses every later write against it: the
+    worker then runs permanently unjournalled. Until now the only cure was
+    deleting a file by hand.
+
+    WHAT IT DOES, AND WHY IT IS THIS SMALL. The record is ARCHIVED (renamed to
+    ``inflight.reclaimed.<author>.<YYYYMMDDTHHMMSSZ>.json`` in the same
+    directory), never deleted and never re-stamped. Nothing reads that name --
+    ``journal_path`` is fixed -- so the archive is inert evidence, and a wrong
+    reclaim is recoverable by hand: that is the difference between a control and
+    a hazard. It is NOT re-stamped ``adopted``, because ``adopted`` claims a live
+    incarnation took the turn over, which would be a lie on disk.
+
+    Returns ``(archive_path, refusal_reason)``. Exactly one is non-None, except
+    the "nothing journalled" case where both are None (already clean, idempotent
+    -- the same shape :func:`clear_inflight` uses for "already clear"). NEVER
+    raises: a journal operation must never fail the caller.
+
+    THE PREDICATE IS THE GENERATION AXIS ONLY. Ownership is decided by
+    :func:`record_incarnation` against the CALLER's own *generation*, which is
+    the same authority adoption already trusts. Live-ness is deliberately NOT
+    asked of a liveness probe (``worker_is_live`` cannot answer for a
+    thread-mode predecessor and fails OPEN) nor of heartbeat age (also fails
+    OPEN): a predicate that fails open must never gate an archive. If the author
+    cannot be established, this REFUSES and names it.
+
+    Refusals, in the order they are checked -- the SEVEN classes, each a
+    constant so a test asserts on the vocabulary rather than on prose:
+    unusable/corrupt payload (never archive evidence you cannot read); no
+    incarnation on the record; the on-disk author changed between inspection and
+    reclaim; the author is not strictly older than *generation*; status
+    ``cancelled`` (:func:`clear_inflight` owns it); status ``inflight`` (it has
+    consumers); status ``adopted`` (a live incarnation already took it over).
+    ONLY ``recoverable`` is archivable -- the one class with no consumer at all.
+
+    *expected_author* is the incumbent the CALLER inspected. When given, the
+    on-disk author must equal it both before and after the double read: the
+    caller archives what it inspected, never what happens to be there now.
+
+    *reason* is the operator's own note and is only reported in the log: this
+    function invents no vocabulary for why a human asked.
+
+    TOCTOU BOUND, stated honestly. There is no lock here and none is added: the
+    module's invariant is that at most ONE live incarnation writes this file at
+    a time, and a lock invented in this one function would be a different
+    control. The payload is therefore read TWICE -- once to decide, once inside
+    the window immediately before the ``os.replace`` -- and the author must
+    agree on both reads. That NARROWS the window; it does not close it. An
+    honest bound beats a false claim.
+    """
+    worker_dir = Path(worker_dir)
+    target = journal_path(worker_dir)
+
+    # 1. Nothing journalled: already clean, and idempotent.
+    data, read_reason = _read_payload(target)
+    if data is None:
+        if read_reason is None:
+            return None, None
+        # 2. Never archive evidence we cannot read -- the same rule the read
+        #    path follows.
+        return None, "%s (%s): %s" % (_RECLAIM_REFUSAL_UNUSABLE, target, read_reason)
+
+    record = InflightRecord.from_payload(data)
+    if record is None:
+        # 2 (continued): readable JSON, unusable record. Still evidence.
+        return None, "%s (%s): %s" % (
+            _RECLAIM_REFUSAL_UNUSABLE,
+            target,
+            _MALFORMED_REASON,
+        )
+
+    # 3. Establish the author. No predicate, no archive.
+    author = record_incarnation(record, _raw_fence_axes(data))
+    if not isinstance(author, int):
+        _warn(
+            "Refused to reclaim an inflight journal record with no incarnation "
+            "for worker '%s' (instance_id=%s, epoch=%s, status=%r): the author "
+            "cannot be established"
+            % (fence.worker_name, fence.instance_id, fence.epoch, record.status)
+        )
+        return None, "%s (status=%r)" % (
+            _RECLAIM_REFUSAL_NO_INCARNATION,
+            record.status,
+        )
+
+    # 4. TOCTOU: the caller archives what it INSPECTED.
+    if expected_author is not None and author != expected_author:
+        _warn(
+            "Refused to reclaim an inflight journal record for worker '%s' "
+            "(instance_id=%s, epoch=%s): the on-disk author changed (observed "
+            "%r, found %r, status=%r)"
+            % (
+                fence.worker_name,
+                fence.instance_id,
+                fence.epoch,
+                expected_author,
+                author,
+                record.status,
+            )
+        )
+        return None, "%s: observed %r, found %r (status=%r)" % (
+            _RECLAIM_REFUSAL_AUTHOR_CHANGED,
+            expected_author,
+            author,
+            record.status,
+        )
+
+    # 5. The spine of the control: only a STRICTLY OLDER incarnation's record
+    #    may be reclaimed. A control that cannot prove death must refuse.
+    if author >= generation:
+        _warn(
+            "Refused to reclaim an inflight journal record for worker '%s' "
+            "(instance_id=%s, epoch=%s): the record's incarnation is not older "
+            "than this one (author=%r, generation=%r, status=%r)"
+            % (
+                fence.worker_name,
+                fence.instance_id,
+                fence.epoch,
+                author,
+                generation,
+                record.status,
+            )
+        )
+        return None, (
+            "%s (author=%r, generation=%r, status=%r); a live or newer "
+            "incarnation's record is never reclaimed"
+            % (_RECLAIM_REFUSAL_NOT_OLDER, author, generation, record.status)
+        )
+
+    # 6. Status gate. ``recoverable`` is the ONLY archivable status; every other
+    #    member of JOURNAL_STATUSES is refused above or below by name.
+    status = record.status
+    if status == STATUS_CANCELLED:
+        return None, _RECLAIM_REFUSAL_CANCELLED
+    if status == STATUS_INFLIGHT:
+        return None, _RECLAIM_REFUSAL_INFLIGHT
+    if status == STATUS_ADOPTED:
+        return None, _RECLAIM_REFUSAL_ADOPTED
+    if status != STATUS_RECOVERABLE:
+        # Fail closed. Unreachable while JOURNAL_STATUSES is what it is today
+        # (from_payload already rejected anything else), but a status added
+        # there must be DECIDED, not inherited -- see the constant's note.
+        return None, "%s (status=%r)" % (_RECLAIM_REFUSAL_UNKNOWN_STATUS, status)
+
+    # 7. The double read: re-establish the author in the window immediately
+    #    before the replace, and require it to agree with BOTH observations.
+    again, again_reason = _read_payload(target)
+    if again is None:
+        if again_reason is None:
+            # The row went away between the two reads: already clean.
+            return None, None
+        return None, "%s (%s): %s" % (
+            _RECLAIM_REFUSAL_UNUSABLE,
+            target,
+            again_reason,
+        )
+    again_record = InflightRecord.from_payload(again)
+    if again_record is None:
+        return None, "%s (%s): %s" % (
+            _RECLAIM_REFUSAL_UNUSABLE,
+            target,
+            _MALFORMED_REASON,
+        )
+    again_author = record_incarnation(again_record, _raw_fence_axes(again))
+    if again_author != author or (
+        expected_author is not None and again_author != expected_author
+    ):
+        _warn(
+            "Refused to reclaim an inflight journal record for worker '%s' "
+            "(instance_id=%s, epoch=%s): the on-disk author changed during the "
+            "reclaim (observed %r, found %r, status=%r)"
+            % (
+                fence.worker_name,
+                fence.instance_id,
+                fence.epoch,
+                author,
+                again_author,
+                again_record.status,
+            )
+        )
+        return None, "%s: observed %r, found %r (status=%r)" % (
+            _RECLAIM_REFUSAL_AUTHOR_CHANGED,
+            author,
+            again_author,
+            again_record.status,
+        )
+
+    archive_target = _reclaim_archive_target(worker_dir, author)
+    if archive_target is None:
+        _warn(
+            "Refused to reclaim an inflight journal record for worker '%s' "
+            "(instance_id=%s, epoch=%s, author=%r): no free archive name"
+            % (fence.worker_name, fence.instance_id, fence.epoch, author)
+        )
+        return None, _RECLAIM_ARCHIVE_COLLISION % _RECLAIM_ARCHIVE_ATTEMPTS
+
+    try:
+        os.replace(target, archive_target)
+    except OSError as exc:
+        return None, "cannot archive inflight journal: %s" % exc
+
+    _warn(
+        "Archived an unownable inflight journal record for worker '%s' "
+        "(instance_id=%s, epoch=%s, author=%r, generation=%r, status=%r) as "
+        "'%s' (%s)"
+        % (
+            fence.worker_name,
+            fence.instance_id,
+            fence.epoch,
+            author,
+            generation,
+            status,
+            archive_target.name,
+            reason,
+        )
+    )
+    return str(archive_target), None
+
