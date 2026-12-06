@@ -173,3 +173,40 @@ Four habits follow, and all four are cheap:
 - "Unverified" is a status, not a verdict, and it is not the same as "verified wrong". The `ls_tree` re-root claim and the auth-e2e exclusion were both parked as UNVERIFIED in the same audit; one turned out false and the other true. Parking both was correct, and the failure mode to avoid is closing either on the strength of the word alone.
 - When the instrument yields an approximate number, say so in the same sentence that quotes it. The branch count here is "150+" from an operator count with no command recorded — usable as an order of magnitude, unusable as a fact, and the entry has to carry that distinction or the next reader will launder it into a precise number.
 - A paste retires the paragraph that reconstructed it — record the retirement. When an instrument's output arrives verbatim, the paragraph that inferred the same thing loses its reason to exist; removing it is itself a finding. Here the reconstruction landed on the same eleven names, which is a fact about that week, not a property of the method. Say so where the paragraph was, rather than tidying it away.
+
+## 2026-12-05 · Gen 76/77 · The worker-memory defect: three layers, three fixes, four corrections to our own record
+
+A worker killed mid-turn used to be unrecoverable in a way that *looked* like recovery. Measured, not reasoned: `dev` = `1d6c50c3`; shipped as #572, #574, #576, #577, #578, #579.
+
+**The defect has three layers, and only the first two are fixed.**
+1. **The record cannot carry work.** `InflightRecord` = `{query_id, query, attempts, last_tool{name,args_hash}, reason, generation}`. There is no tool output, and `_save_context()` is deliberately not called mid-turn (`worker_thread.py:868-877`). Recovery replays a QUESTION. This layer is **not** fixed: it is a cost/latency decision, not a bug.
+2. **The wedge.** A stale `inflight` row whose generation EQUALS the successor's is declined by adoption, the generation gate reads equality as "mine", and the fence then refuses WP1/WP2/WP3 for the life of the slot — the turn runs unjournalled, silently (invisible before #572, audible after). Fixed by deriving the generation from THREE ledgers (`max(epoch, sidecar+1, record+1)`, #576): both directions of drift are real in the wild — one slot's sidecar lagged its record (7 vs 8), another's led it (434 vs 432). Never trust one ledger.
+3. **The orphan.** A `recoverable` record left by a dead incarnation has NO consumer anywhere: `clear_inflight(` has one production caller, `read_inflight(` one, `adopt_inflight(` one (which declines that status by design), and `STATUS_RECOVERABLE` is written once and never read as a decision input. The row therefore blocks every later write forever. #578 adds `reclaim_inflight`: it **archives** the row (`inflight.reclaimed.<author>.<stamp>.json`, same directory) instead of deleting it, refuses in seven named cases, and trusts only the generation axis as proof of death — `worker_is_live` and heartbeat age both FAIL OPEN and cannot answer for a thread-mode predecessor, and a predicate that fails open must never gate an archive. NOTE: #578 ships the control, not a caller; spawn deliberately still leaves a park byte-identical (`tests/test_worker_adoption_at_spawn.py`), because a park is the operator's to resume.
+
+**Four corrections to our own record — each caught by measurement, none by confidence.**
+- "clear_inflight has no generation gate" — FALSE, C120 shipped it (`inflight_journal.py:924`, gate `:986`, pinned at `tests/test_inflight_journal.py:333-404`). The false claim reached a published PR body before it was checked.
+- "There is no resume-side consumer" — half false: adoption DOES enqueue the recovered query (`worker_thread.py` ~:5083-5112). It replays the query, never the work — which is the real defect, and a weaker claim than the one made.
+- "The wedge is confirmed in the wild" — overreach: adoption is lazy (turn start), and that slot never took a turn after the kill. What the wild proves is narrower: a complete record with no output survives a restart untouched.
+- A "RED receipt" that was not one: the first run failed on a broken harness (`AttributeError: WorkerThread.worker_dir`), not on the defect. Rejected, the original blob was restored by hash, a real RED forced (`3 failed, 1 passed`), and only then was the green accepted.
+
+**Rules worth keeping, each paid for.**
+- A refusal that cannot name its layer is a rumour with a stack trace. Name the control, the object and the path — and if a published test pins the exception TYPE, honour it by SUBCLASSING (`GenerationStampError(OSError)`) instead of leaving the path unnamed.
+- The message must describe the layer it names: a shared template written from one layer's point of view produced "cannot stamp the generation sidecar … (layer: generation allocation)" — the right label in the wrong sentence.
+- A design that exists only in a dispatch message is lost the moment a worker summarises; two slices died that way. Write the design to a working doc and hand over the PATH.
+- Deleting a record destroys evidence; archiving it is recoverable. When a control cannot prove it is safe, it must REFUSE, not degrade into a different control.
+
+## 2026-12-05 · Gen 76 · What a restart DOES keep, and the three mitigations that were actually measured
+
+Salvaged from a parked stash that was otherwise superseded. The claims below survived re-measurement; the ones that did not are listed at the end.
+
+**A conversation survives a graceful restart; an in-flight TURN does not.** Two independent probes. (a) A token seeded into a worker slot with an explicit no-disk instruction was quoted back after the backend restarted, and the worker then corrected a false premise planted in the question — it retained the conversation, not just a fact. Corroboration that the process really restarted: the per-thread budget moved from 300 to 600, a value set at spawn by the new process. (b) The kill case is different: with a 4-minute sweep running, two completed tool results and a third in flight, a Ctrl+C plus restart left the worker unable to report ANY of the three — not the task, not the integer it had printed, not the marker it had invented. The transcript rolls back to the last COMPLETED turn.
+
+So: do not build a `last_context.json` flush. Persistence already works for conversations; the real gap is that tool calls and results inside a killed turn are lost, and the honest fix is to journal each completed tool call+result as it lands and either resume the partial turn or surface it ("an interrupted turn ran X, Y, last output Z") instead of silently rolling back.
+
+**Why "amnesia" is usually a wall, not a loss.** When context crosses the critical threshold, the toolset is stripped to Respond/SummarizeTool. A worker that can no longer read a file says "I cannot see anything", which reads exactly like memory loss and is not. The recoverable move, measured: put `SummarizeTool` as an explicit CALL 1 in the query, ordered and non-negotiable. 90,275 tokens -> 68,950, all tools restored, 48 tool calls, 125 s. Forbidding summarisation "to protect evidence" cost four dead dispatches.
+
+**A summarised worker still knows the code and GUESSES line numbers.** It offered 3904/3912 and ~5070 for a region whose real bounds are 4902-4962. Every anchor coming back from a summarised worker must be re-verified before it reaches a commit, a PR body or a KB entry.
+
+**Names that do not do what they look like.** `worker_name: "default2"` in a context dict does NOT spawn a second worker — the envelope comes back `worker_name: "default"`, `instance_id: 1`, and the registry label for a second instance is `default#2`. Ask for instance 2 explicitly or do not count on a second slot.
+
+**Superseded in the same stash, kept here as a warning:** that clear_inflight had no generation gate (false, C120 shipped it); that there was no resume-side consumer (half false — the query is replayed, the work is not); and a recommendation to build a `last_context.json` feature (killed by the restart measurement above).
