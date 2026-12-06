@@ -89,6 +89,24 @@ Each step: **ACTION / OBSERVE / DISK EVIDENCE / PASS / FAIL / today's known beha
 - **FAIL (today, expected):** the process is alive at `t2` and still alive at `t2 + 60 s`. This is DEFECT A, the kill switch.
 - **Today — DEFECT A:** an interrupted exec abandons only the **wait**. `infra/container_manager.py:2730-2749` says so in its own note ("still be running: interrupting the wait cannot kill a process that was never launched as a killable handle"), and `tests/test_container_exec_interrupt.py:133` pins the wait returning promptly *without killing* (`:156`). The only kill is the hard-timeout path (`infra/container_manager.py:2762-2769` → `container.kill()` + `_drop_container`, and `_drop_container` itself only removes registry entries, `:5119-5122`). So: the tool returns, the process keeps running, unobserved. A FAIL here is the measurement, not a mistake.
 
+### Step 4b — Read the DEATH from `/proc`, not from the entry list
+
+*Step 4 asks whether the process is alive. This step fixes how the answer must be read, because the entry list can lie.*
+
+- **ACTION:** take the in-container PID recorded in S5 into `$PID` on the host, then run this **verbatim** at `t2` (immediately after Step 3's tool result) and again at `t2 + 60 s`:
+
+```
+PID=<the in-container pid printed by S5>
+date -u +%FT%T.%3NZ; docker exec $CTR sh -c "sed -n '1,4p' /proc/$PID/status; [ -d /proc/$PID ] && echo ENTRY_PRESENT || echo ENTRY_GONE"
+```
+
+  Paste both outputs with their timestamps. Do **not** substitute `docker exec $CTR ps -e | grep`, and do not answer from `docker top`.
+- **OBSERVE:** the `State:` line of `/proc/<pid>/status` for **that** PID, and the `ENTRY_PRESENT` / `ENTRY_GONE` word on the next line.
+- **DISK EVIDENCE:** the two timestamped outputs; then the receipt the run left behind — the exec envelope's own fields (`infra/container_manager.py:2708-2722`: `status`, `interrupted`, `reason`, `exec`, `container_id`, `command`, `elapsed`, `exit_code`) and, in process mode, the paused envelope's `partial.kill` block (`tools/workspace/worker_thread.py:_partial_evidence`; keys `killed`, `method`, `pid`, `final_state`, `survivors`, `token`). Save the envelope verbatim as **`$EVIDENCE/step4b-envelope.json`** and record its path in §4 — that file, not the entry list, is what the fix will be verified against.
+- **PASS (post-fix):** the `State:` line reads `Z (zombie)` or `X (dead)`, **or** `ENTRY_GONE` is printed — and, when `ENTRY_GONE` is printed, the receipt's `pid` equals `$PID`, so the death you read is that of the same process. The receipt must show `killed=true` with `$PID` in `signalled` and `survivors` empty; a non-empty `survivors` is a FAIL even if the entry vanished.
+- **FAIL:** `State:` still reads `S (sleeping)` or `R (running)` at `t2 + 60 s` — DEFECT A stands. Also a FAIL: `/proc/$PID/status` reads `S` while `grep` finds nothing, i.e. the entry list was used as evidence of death.
+- **Today — why this step exists:** the exec is launched through a wrapper (`tail`-style entrypoint), so the **entry** you see in `ps` is the wrapper, not the payload. The wrapper can exit — and the entry vanish — while the payload it started keeps running, so "the process no longer appears in `ps`" is a **false positive for death**. `/proc/<pid>/status` is read from the process itself: `State: Z` means it exited and is awaiting reaping (`final_state:"Z"` in the receipt, `reaped:false` is normal — the pidfile is deliberately left stale), `State: X` means fully gone, `ENTRY_GONE` means the kernel dropped it. Only those three readings, or a receipt naming `$PID` as signalled, are evidence that a process died.
+
 ### Step 5 — Stop during a `docker build`
 
 - **ACTION:** measure a slow build's normal duration first; then start it again and press Stop at `t0`.
@@ -146,6 +164,7 @@ One row per step. Fill during the run; this table is the record.
 | 2 | Resume + restate work | | | | | |
 | 3 | Pause worker during container exec | | | | | |
 | 4 | **Kill switch: process alive after tool returned?** | | | | | |
+| 4b | Read the death from `/proc/<pid>/status` (State Z/X) or `ENTRY_GONE` | | | | `$EVIDENCE/step4b-envelope.json` | |
 | 5 | Stop during `docker build` | | | | | |
 | 6 | Stop five times — banner count | | | | | |
 | 7 | Pause + immediate resume (4 trials) | | | | | |

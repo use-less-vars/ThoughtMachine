@@ -29,9 +29,12 @@ a raise), and the journal is a real file under pytest's ``tmp_path``.
 """
 
 import json
+import threading
+from types import SimpleNamespace
 
 import pytest
 
+from tools import cancellation
 from tools.workspace import worker as worker_module
 from tools.workspace import worker_thread as worker_thread_module
 from tools.workspace.inflight_journal import InflightRecord, write_inflight
@@ -247,6 +250,78 @@ def test_partial_never_claims_files_touched(tmp_path, monkeypatch):
 
     assert "files_touched" not in envelope["partial"], envelope["partial"]
     assert "files_touched" not in envelope, envelope
+
+
+def test_partial_carries_the_exec_kill_receipt_only_when_one_exists(
+    tmp_path, monkeypatch
+):
+    """The exec kill receipt rides in ``partial`` -- BOTH directions.
+
+    A pause that interrupted a container exec must be able to say what the kill
+    actually proved, and a pause that interrupted nothing must say NOTHING: the
+    key is absent, never ``null``/``{}`` (which would read as "a kill was tried
+    and here is the result").  The receipt is published by the exec interrupt on
+    the worker's own thread (tools run inline) and taken -- read ONCE -- by this
+    block, so one kill can never be reported by two envelopes.
+    """
+    thread = _spawn_worker(tmp_path, monkeypatch)
+    receipt = {
+        "killed": True,
+        "method": "pidfile+tree",
+        "pid": 4242,
+        "signalled": [4242],
+        "final_state": "Z",
+        "survivors": [],
+        "reaped": False,
+    }
+
+    # STORY 1: nothing was interrupted -> the key is ABSENT.
+    envelope = _paused_envelope(thread, monkeypatch)
+    assert "partial" in envelope, envelope
+    assert "kill" not in envelope["partial"], envelope["partial"]
+    assert "kill" not in envelope, envelope
+
+    # STORY 2: the exec path published a receipt on this thread -> the helper
+    # reports it, and only ONCE (the take removes it).
+    cancellation.publish_exec_interrupt(
+        receipt, reason="paused", container_id="c1", command="sleep 30"
+    )
+    evidence = worker_thread_module._partial_evidence(
+        SimpleNamespace(ident=threading.get_ident())
+    )
+    assert evidence.get("kill") == receipt, evidence
+    assert "kill" not in worker_thread_module._partial_evidence(
+        SimpleNamespace(ident=threading.get_ident())
+    ), "a receipt must not be reported twice"
+
+    # ...and the ENVELOPE reads that same slot for the worker's own thread,
+    # which is where the pause path publishes it (tools run inline).
+    monkeypatch.setitem(
+        cancellation._exec_interrupts,
+        thread.ident,
+        {
+            "receipt": receipt,
+            "reason": "paused",
+            "container_id": "c1",
+            "command": "sleep 30",
+        },
+    )
+    envelope = _paused_envelope(thread, monkeypatch)
+    assert envelope["partial"].get("kill") == receipt, envelope["partial"]
+
+    # STORY 3: a CANCEL's receipt is not this envelope's evidence.
+    monkeypatch.setitem(
+        cancellation._exec_interrupts,
+        thread.ident,
+        {
+            "receipt": receipt,
+            "reason": "stopped_by_operator",
+            "container_id": "c1",
+            "command": "sleep 30",
+        },
+    )
+    envelope = _paused_envelope(thread, monkeypatch)
+    assert "kill" not in envelope["partial"], envelope["partial"]
 
 
 def test_partial_survives_a_thread_without_a_journal(tmp_path, monkeypatch):

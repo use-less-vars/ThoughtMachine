@@ -8,9 +8,13 @@ turn's cancellation token between them.
 What these tests pin:
   * an interrupted wait returns an ``interrupted`` payload quickly instead of
     blocking for the whole timeout;
-  * it does NOT kill or drop the container (interrupting the WAIT is not the
-    same as killing the process, and the in-container process was never
-    launched as a killable handle);
+  * it KILLS the in-container payload through the token the launch wrapper
+    recorded (mechanism C, ``infra/container_exec_kill.py``) and reports the
+    kill receipt, but it still does NOT kill or drop the CONTAINER -- a dead
+    command is not a dead container;
+  * a payload with no killable handle reports NO ``kill`` key at all, and a
+    failed kill is reported (``killed: false`` + named reason) instead of
+    raising into the pause path.
   * the timeout path is unchanged (still kills + drops + raises TimeoutError);
   * the normal path is unchanged;
   * the Stop button (``WebAgentBridge._interrupt_agent_turn``) sets the main
@@ -19,6 +23,8 @@ What these tests pin:
 
 from __future__ import annotations
 
+import json
+import re
 import threading
 import time
 from types import SimpleNamespace
@@ -36,10 +42,29 @@ from web_ui.backend.bridge import WebAgentBridge
 # ---------------------------------------------------------------------------
 
 
-class _BlockingContainer:
-    """A container whose ``exec_run`` blocks until *release* is set."""
+#: The kill exec is recognised by this argv SHAPE (mechanism C's CLI).  It cannot
+#: be recognised by a marker string: the source is shipped as the code argument,
+#: so the file's own prose mentions every name the marker could look for.
+def _is_kill(cmd):
+    return cmd[:2] == ["python", "-c"] and "--token" in cmd
 
-    def __init__(self, container_id="c1", block_seconds=30.0):
+
+def _token_of(exec_kwargs):
+    """The token the launch wrapper exported, read out of its script text."""
+    script = exec_kwargs["cmd"][2]
+    return re.search(r"TM_EXEC_TOKEN=([A-Za-z0-9_-]+)", script).group(1)
+
+
+class _BlockingContainer:
+    """A container whose PAYLOAD ``exec_run`` blocks until *release* is set.
+
+    The KILL exec is answered immediately from ``kill_receipt`` instead: in the
+    real system it is a second, deadline-bounded exec, and blocking it here
+    would deadlock the very pause path under test.
+    """
+
+    def __init__(self, container_id="c1", block_seconds=30.0, kill_receipt=None,
+                 kill_raises=None):
         self.id = container_id
         self.name = container_id
         self.status = "running"
@@ -49,6 +74,17 @@ class _BlockingContainer:
         self.block_seconds = block_seconds
         self.killed = False
         self.exec_calls = []
+        self.kill_calls = []
+        self.kill_raises = kill_raises
+        self.kill_receipt = dict(kill_receipt or {
+            "killed": True,
+            "method": "pidfile+tree",
+            "pid": 4242,
+            "signalled": [4242],
+            "final_state": "Z",
+            "survivors": [],
+            "reaped": False,
+        })
 
     def reload(self):
         return None
@@ -61,6 +97,14 @@ class _BlockingContainer:
         return None
 
     def exec_run(self, **kwargs):
+        cmd = list(kwargs.get("cmd") or [])
+        if _is_kill(cmd):
+            self.kill_calls.append(kwargs)
+            if self.kill_raises is not None:
+                raise self.kill_raises
+            receipt = dict(self.kill_receipt)
+            receipt["token"] = cmd[cmd.index("--token") + 1]
+            return (0, (json.dumps(receipt).encode(), b""))
         self.exec_calls.append(kwargs)
         self.release.wait(self.block_seconds)
         return (0, (b"out", b"err"))
@@ -130,18 +174,33 @@ def _clean_token():
 # ---------------------------------------------------------------------------
 
 
-def test_interrupted_wait_returns_promptly_without_killing(tmp_path):
-    ctr = _BlockingContainer(block_seconds=30.0)
-    cm = _make_manager(ctr, tmp_path)
+def _run_with_cancel(ctr, cm, command="sleep 30", timeout=25, delay=0.2):
+    """Run an exec that cancels itself *delay* seconds in; return (result, elapsed)."""
     token = threading.Event()
     cancellation.bind_turn_cancel(token)
-
-    threading.Timer(0.2, lambda: (setattr(token, "reason", "stopped_by_operator"),
-                                  token.set())).start()
+    threading.Timer(delay, lambda: (setattr(token, "reason", "stopped_by_operator"),
+                                    token.set())).start()
     started = time.monotonic()
-    result = cm.exec("c1", command="sleep 30", timeout=25)
+    result = cm.exec("c1", command=command, timeout=timeout)
     elapsed = time.monotonic() - started
     ctr.release.set()
+    return result, elapsed
+
+
+def test_interrupted_wait_kills_the_payload_and_returns_promptly(tmp_path):
+    """F3 PIN, FLIPPED (mechanism C).
+
+    The OLD contract pinned here was: "we stopped waiting, the process was NOT
+    killed" -- a pause that only stops listening is a control degrading into a
+    different control (charter F3).  The launch wrapper now records the payload's
+    pid under a per-exec token, so an interrupt KILLS that pid through a second
+    exec and reports the receipt.  What did NOT change: the CONTAINER is not
+    killed and not dropped -- one dead command is not a dead container.
+    """
+    ctr = _BlockingContainer(block_seconds=30.0)
+    cm = _make_manager(ctr, tmp_path)
+
+    result, elapsed = _run_with_cancel(ctr, cm)
 
     assert result["status"] == "interrupted"
     assert result["interrupted"] is True
@@ -150,15 +209,28 @@ def test_interrupted_wait_returns_promptly_without_killing(tmp_path):
     assert result["container_id"] == "c1"
     assert result["command"] == "sleep 30"
     assert result["exit_code"] is None
-    # Honest note: we stopped waiting, the process was not killed.
-    assert "NOT killed" in result["note"]
-    # Quick: nowhere near the 25 s timeout, and no kill / drop happened.
+    # The note now says what actually happened, and the receipt proves it.
+    assert "NOT killed" not in result["note"]
+    assert "WAS killed" in result["note"]
+    assert result["kill"]["killed"] is True
+    # One kill exec, in the SAME container, aimed at the launch wrapper's token.
+    assert len(ctr.kill_calls) == 1
+    _kill_cmd = ctr.kill_calls[0]["cmd"]
+    assert _kill_cmd[:2] == ["python", "-c"]
+    assert _kill_cmd[3:] == ["--token", _token_of(ctr.exec_calls[0])]
+    # The killer travels as SOURCE (the container has no worktree to import from).
+    source = _kill_cmd[2]
+    compile(source, "<remote>", "exec")
+    assert not re.search(r"^\s*(from|import)\s+infra\b", source, re.MULTILINE)
+    # One argv element, not a shell string: the source arrives unquoted.
+    assert source.count("\n") > 100
+    # Quick: nowhere near the 25 s timeout, and no CONTAINER kill / drop.
     assert elapsed < 5.0
     assert ctr.killed is False
     assert cm.dropped == []
 
 
-def test_paused_wait_returns_promptly(tmp_path):
+def test_paused_wait_kills_the_payload_and_returns_promptly(tmp_path):
     """A worker PAUSE must abandon the wait, with its own reason string.
 
     Pause is not a cancel: the turn is meant to CONCLUDE (reading mode).  But a
@@ -184,9 +256,17 @@ def test_paused_wait_returns_promptly(tmp_path):
     assert result["container_id"] == "c1"
     assert result["command"] == "sleep 30"
     assert result["exit_code"] is None
-    # Honest note: we stopped waiting, the process was not killed.
-    assert "NOT killed" in result["note"]
-    # Quick: nowhere near the 25 s timeout, and no kill / drop happened.
+    # F3 PIN, FLIPPED (mechanism C): the pause now KILLS the payload instead of
+    # reporting that it merely stopped waiting (the old "NOT killed" contract).
+    assert "NOT killed" not in result["note"]
+    assert "WAS killed" in result["note"]
+    assert result["kill"]["killed"] is True
+    assert len(ctr.kill_calls) == 1
+    _kill_cmd = ctr.kill_calls[0]["cmd"]
+    assert _kill_cmd[:2] == ["python", "-c"]
+    assert _kill_cmd[3:] == ["--token", _token_of(ctr.exec_calls[0])]
+    compile(_kill_cmd[2], "<remote>", "exec")
+    # Quick: nowhere near the 25 s timeout, and no CONTAINER kill / drop.
     assert elapsed < 5.0
     assert ctr.killed is False
     assert cm.dropped == []
@@ -214,6 +294,85 @@ def test_timeout_path_still_kills_and_drops(tmp_path):
     assert time.monotonic() - started < 5.0
     assert ctr.killed is True
     assert cm.dropped == ["c1"]
+
+
+def test_launch_wraps_the_payload_behind_a_token_pidfile(tmp_path):
+    """Mechanism C's launch shape: pidfile write, exported token, then ``exec "$@"``.
+
+    The payload must reach the process BYTE-FOR-BYTE (no re-quoting by us), and
+    the wrapper must stay plain POSIX sh -- dash runs it as-is.
+    """
+    ctr = _BlockingContainer(block_seconds=0.01)
+    cm = _make_manager(ctr, tmp_path)
+
+    cm.exec("c1", command="echo hi", timeout=5)
+
+    assert len(ctr.exec_calls) == 1
+    cmd = ctr.exec_calls[0]["cmd"]
+    token = _token_of(ctr.exec_calls[0])
+    assert cmd[0] == "/bin/sh" and cmd[1] == "-c"
+    assert f"/tmp/.tm-exec-{token}.pid" in cmd[2]
+    assert 'exec "$@"' in cmd[2]
+    assert cmd[3] == "tm-exec"
+    assert cmd[4:] == ["/bin/sh", "-c", "echo hi"]
+
+
+def test_tokens_are_fresh_per_exec_and_never_retained(tmp_path):
+    """The token is a FRAME local: no module global, no manager attribute.
+
+    The authority to kill a pid must not outlive the call that owns it, so a
+    second exec gets a second token and nothing outside ``exec`` holds either.
+    """
+    ctr = _BlockingContainer(block_seconds=0.01)
+    cm = _make_manager(ctr, tmp_path)
+
+    cm.exec("c1", command="echo one", timeout=5)
+    cm.exec("c1", command="echo two", timeout=5)
+
+    first, second = (_token_of(call) for call in ctr.exec_calls)
+    assert first != second
+    for token in (first, second):
+        assert [n for n, v in vars(cm).items() if isinstance(v, str) and token in v] == []
+        assert [n for n, v in vars(container_manager).items()
+                if isinstance(v, str) and token in v] == []
+
+
+def test_kill_failure_does_not_propagate_and_is_reported(tmp_path):
+    """A pause must not fail because the kill did: report, never raise."""
+    ctr = _BlockingContainer(block_seconds=30.0,
+                             kill_raises=RuntimeError("no python in container"))
+    cm = _make_manager(ctr, tmp_path)
+
+    result, elapsed = _run_with_cancel(ctr, cm)
+
+    assert result["status"] == "interrupted"
+    assert result["kill"]["killed"] is False
+    assert result["kill"]["reason"] == (
+        "kill_failed: RuntimeError: no python in container"
+    )
+    assert "death was NOT confirmed" in result["note"]
+    assert elapsed < 5.0
+    assert cm.dropped == []
+
+
+def test_interrupted_exec_without_a_wrapper_has_no_kill_key(monkeypatch, tmp_path):
+    """No handle means NO ``kill`` key -- the absence is the honest signal."""
+    def _boom(token, argv):
+        raise RuntimeError("wrapper unavailable")
+
+    monkeypatch.setattr(container_manager, "_render_exec_wrapper", _boom)
+    ctr = _BlockingContainer(block_seconds=30.0)
+    cm = _make_manager(ctr, tmp_path)
+
+    result, elapsed = _run_with_cancel(ctr, cm)
+
+    assert "kill" not in result
+    assert "NOT killed" in result["note"]
+    assert "no killable handle" in result["note"]
+    # Nothing was wrapped on the way in either, and nothing was killed.
+    assert ctr.exec_calls[0]["cmd"] == ["/bin/sh", "-c", "sleep 30"]
+    assert ctr.kill_calls == []
+    assert elapsed < 5.0
 
 
 # ---------------------------------------------------------------------------

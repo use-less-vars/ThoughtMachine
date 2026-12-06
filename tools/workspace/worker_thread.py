@@ -2254,7 +2254,7 @@ def _partial_evidence(thread: Any) -> Dict[str, Any]:
     attached BESIDE ``status`` on the paused envelope (never inside anything
     answer-shaped, because a key under a reply is read as a reply).
 
-    Every field here has a SOURCE, and there are exactly two of them:
+    Every field here has a SOURCE, and there are exactly three of them:
 
     * ``tool_calls`` -- ``thread._tool_call_count``, the counter the run loop
       bumps on each ``tool_call`` event and resets per turn. An int always; a
@@ -2265,6 +2265,15 @@ def _partial_evidence(thread: Any) -> Dict[str, Any]:
       nothing is journalled. The record's ``args_hash`` is deliberately
       DROPPED: it is idempotency bookkeeping for the journal, not evidence for
       a human reading an envelope.
+    * ``kill`` -- the kill receipt the exec that this PAUSE interrupted
+      published on this worker's own thread
+      (``tools.cancellation.take_exec_interrupt``). Present ONLY when such a
+      receipt exists: absent means "no exec was interrupted here" (no
+      container exec in flight, no killable handle, or a cross-process worker
+      whose receipt lives in the child), never "killed nothing" dressed up as a
+      receipt. Subtracting it on read makes the report at-most-once, and the
+      turn boundary clears leftovers, so a kill from an earlier turn can never
+      be presented as this pause's evidence.
 
     ``files_touched`` is ABSENT, on purpose and not as an oversight: this
     runtime keeps no files-touched tracker, so there is nothing to report. An
@@ -2300,6 +2309,19 @@ def _partial_evidence(thread: Any) -> Dict[str, Any]:
             name = last_tool.get("name")
             if isinstance(name, str):
                 evidence["last_tool"] = name
+    except Exception:  # noqa: BLE001 - evidence must not fail the verdict
+        pass
+    try:
+        # The receipt the PAUSE's own exec interrupt published on THIS worker's
+        # thread (tools run inline, so the exec's thread is the worker's).  A
+        # cancel's receipt is not this envelope's evidence: a pause is what this
+        # block is about.
+        from tools.cancellation import take_exec_interrupt
+        published = take_exec_interrupt(getattr(thread, "ident", None))
+        if isinstance(published, dict) and published.get("reason") == "paused":
+            receipt = published.get("receipt")
+            if isinstance(receipt, dict):
+                evidence["kill"] = receipt
     except Exception:  # noqa: BLE001 - evidence must not fail the verdict
         pass
     return evidence

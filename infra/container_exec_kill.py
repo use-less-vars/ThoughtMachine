@@ -45,6 +45,28 @@ that answers to a recycled number.  ``proc_root`` and the pid directory are
 arguments for the same reason: the reader must be pointed at the namespace it is
 actually inside.
 
+DELIVERY (measured, not chosen): the target container has NO worktree, so the kill
+cannot be started as ``python -m infra.container_exec_kill`` -- there is no
+``infra/`` package on the container's filesystem to import.  The caller therefore
+ships this file's SOURCE as ONE argv element (:func:`remote_source`)::
+
+    ["python", "-c", remote_source(), "--token", <token>]
+
+The argv is built as a LIST and handed to the exec API directly: never a shell
+string, so there is no quoting, no ``$``-expansion and no length-inflating escape
+pass.  Under ``-c`` the interpreter runs the module with ``__name__ == "__main__"``,
+so the ``raise SystemExit(main())`` guard at the bottom fires, and :func:`main`
+reads its arguments through :func:`_cli_argv` -- ``sys.argv[1:]``, which is
+``["--token", T, ...]`` for BOTH ``-m`` and ``-c`` (under ``-c`` the interpreter
+puts ``"-c"`` itself in ``sys.argv[0]``).  The ``python -m`` form is kept for
+HUMANS and for development only, because it is the one form that needs an
+importable package.
+
+The argv trick is a workaround, not the design: it spends ~24 KB of the exec argv
+budget on every kill, so the DURABLE FIX is to bake this file into the executor
+IMAGE (the Dockerfile) and invoke it as a file path.  Until then the source
+carried on the argv is the only copy the container has.
+
 The VERDICT IS ABOUT THE SET, because the set is what does the work.  ``killed`` is
 true only when the parent AND every collected descendant is dead; a surviving child
 under a dead parent yields ``killed: false`` with that child in ``survivors``, and
@@ -79,8 +101,10 @@ import os
 import shlex
 import signal
 import string
+import sys
 import time
 import uuid
+from pathlib import Path
 
 #: Default procfs root.  Injectable everywhere: tests pass a fake tree.
 DEFAULT_PROC_ROOT = "/proc"
@@ -519,8 +543,38 @@ def kill_exec(token: str, pid_dir: str = DEFAULT_PID_DIR,
 
 
 # ---------------------------------------------------------------------------
+# DELIVERY: how this file reaches a container that has no worktree
+# ---------------------------------------------------------------------------
+
+
+def remote_source() -> str:
+    """This file's SOURCE, to be shipped as ONE argv element to ``python -c``.
+
+    The target container has no worktree, so ``python -m infra.container_exec_kill``
+    cannot work there -- there is no ``infra/`` to import.  Read from ``__file__``
+    rather than embedded in the caller, so the code that runs in the container IS
+    this file, byte for byte, with no second copy to drift.
+    """
+    return Path(__file__).read_text(encoding="utf-8")
+
+
+# ---------------------------------------------------------------------------
 # CLI: the STEP 4 wiring runs THIS inside the container, as a second exec
 # ---------------------------------------------------------------------------
+
+
+def _cli_argv(argv):
+    """The arguments to parse, for BOTH ways this module is started.
+
+    ``python -m infra.container_exec_kill --token T`` and
+    ``python -c <this file> --token T`` differ only in ``sys.argv[0]``: the module
+    path under ``-m``, the literal ``"-c"`` under ``-c``.  In both cases the real
+    arguments are ``sys.argv[1:]``, so an explicit ``argv`` (a test, an embedder)
+    wins and ``None`` means "read the command line".
+    """
+    if argv is not None:
+        return list(argv)
+    return list(sys.argv[1:])
 
 
 def _token_argument(value: str) -> str:
@@ -533,16 +587,18 @@ def _token_argument(value: str) -> str:
 
 
 def main(argv=None) -> int:
-    """``python -m infra.container_exec_kill --token T [--pid-dir D] [--deadline S]``.
+    """``--token T [--pid-dir D] [--deadline S]``, started either way.
 
     Prints ONE JSON receipt object on stdout and returns 0.  A REFUSAL is a receipt
     too and prints the same way -- as JSON, never as a traceback -- because the
     caller parses stdout: an exception would force it to guess the verdict.
 
-    Runs with nothing but the standard library and this module (``infra`` is an
-    empty namespace package here), so it works inside a container that has no
-    worktree: ``python -m infra.container_exec_kill ...`` from the directory holding
-    ``infra/``.
+    Runs with nothing but the standard library and this file, so it works inside a
+    container that has no worktree.  The DELIVERY form the wiring uses is
+    ``python -c <:func:`remote_source`> --token T``, which runs this module as
+    ``__main__``; ``python -m infra.container_exec_kill --token T`` is the HUMANS
+    form and needs ``infra/`` importable.  Both parse the same arguments -- see
+    :func:`_cli_argv`.
     """
     parser = argparse.ArgumentParser(
         prog="python -m infra.container_exec_kill",
@@ -556,7 +612,7 @@ def main(argv=None) -> int:
     parser.add_argument("--deadline", type=float, default=KILL_DEADLINE_SECONDS,
                         help="hard budget for the whole kill, in seconds "
                              f"(default {KILL_DEADLINE_SECONDS})")
-    arguments = parser.parse_args(argv)
+    arguments = parser.parse_args(_cli_argv(argv))
 
     receipt = kill_exec(arguments.token, pid_dir=arguments.pid_dir,
                         deadline=arguments.deadline)

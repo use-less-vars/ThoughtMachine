@@ -21,7 +21,10 @@ Two measured traps are what most of these tests are actually about:
 from __future__ import annotations
 
 import json
+import re
 import signal
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -478,6 +481,53 @@ def test_a_child_that_ignores_term_dies_on_kill_and_the_set_is_killed(tmp_path):
 # ---------------------------------------------------------------------------
 # CLI: what the pause path will exec inside the container
 # ---------------------------------------------------------------------------
+
+
+# ---------------------------------------------------------------------------
+# delivery: the source IS the killer that runs in the container
+# ---------------------------------------------------------------------------
+
+
+def test_remote_source_is_this_file_and_compiles_on_its_own():
+    """What the wiring ships is a RUNNABLE program, not an import of one.
+
+    The target container has no worktree, so ``python -m infra.container_exec_kill``
+    cannot be used; the caller passes ``remote_source()`` to ``python -c`` instead.
+    That only works if the text is this file and needs nothing from the tree.
+    """
+    source = kill_switch.remote_source()
+
+    assert isinstance(source, str)
+    assert len(source) > 10_000            # the whole module, not a stub
+    compile(source, "<remote>", "exec")    # syntactically a program
+    # Nothing may be imported from the worktree: the container has no ``infra/``.
+    assert not re.search(r"^\s*(from|import)\s+infra\b", source, re.MULTILINE)
+    # And the entry point the ``-c`` form relies on is present.
+    assert "def main(" in source
+    assert 'if __name__ == "__main__":' in source
+    # Byte-for-byte the file on disk, so there is no second copy to drift.
+    assert source == Path(kill_switch.__file__).read_text(encoding="utf-8")
+
+
+def test_the_c_form_reads_its_arguments_from_sys_argv(
+        monkeypatch, tmp_path, capsys):
+    """``python -c <source> --token T``: ``sys.argv[0]`` is the literal ``-c``.
+
+    Under ``-m`` the module path sits in ``sys.argv[0]``; under ``-c`` it is the
+    string ``"-c"``.  In both shapes the real arguments are ``sys.argv[1:]``, so
+    ``main()`` with no argument must parse the command line, not ``sys.argv[0]``.
+    """
+    pid_dir = _pid_dir(tmp_path)          # empty: a refusal by construction
+    monkeypatch.setattr(sys, "argv", ["-c", "--token", "abc",
+                                       "--pid-dir", str(pid_dir)])
+
+    code = kill_switch.main()              # no argv: read sys.argv
+
+    payload = json.loads(capsys.readouterr().out)
+    assert code == 0
+    assert payload["killed"] is False
+    assert payload["reason"] == kill_switch.REFUSAL_NO_PIDFILE
+    assert payload["token"] == "abc"
 
 
 def test_the_cli_prints_one_json_receipt_and_exits_zero_on_a_refusal(tmp_path, capsys):
