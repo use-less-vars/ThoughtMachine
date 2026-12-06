@@ -409,6 +409,8 @@ web_ui/frontend/.npmrc
 # place, and `docs/*` is a catch-all, so this line is what makes the file
 # committable at all.
 !docs/worktree-sop.md
+!docs/pr-ownership.md
+!docs/gen79-tooling-handoff.md
 .worktrees/
 
 # Internal audit working documents -- deliberately NOT published to docs/.

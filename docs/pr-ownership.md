@@ -1,0 +1,68 @@
+# PR / branch ownership ledger
+
+Measured 2026-12-06 on `docs/gen79-handoff` with `git_read` only. Every sha below is
+the full 40-character object id, read from a ref, not copied from a conversation.
+
+**Shas are pins, not descriptions. If the sha disagrees with the row, the row is
+stale and must be re-measured before anything is merged, rebased or killed.**
+
+Re-measure one row with:
+
+```
+git_read rev_parse refs/heads/<branch>
+git_read rev_parse refs/remotes/origin/<branch>    # same sha = pushed
+```
+
+Scope of what git can prove: a sha, whether a branch exists on `origin`, and whether
+a branch is an ancestor of `dev` (i.e. merged). PR numbers, CI conclusions and local
+test runs are operator/UI facts and are marked as such below where they appear.
+
+## Right now
+
+| PR | branch | owner | head sha | state | gate / next action |
+|---|---|---|---|---|---|
+| #580 | chore/repo-hygiene-guard | Agent 1 | 11b2cbd65579a24b70227a3a0e7f6a5aef5f3bff | pushed — local and `origin` refs identical; not an ancestor of `origin/dev`; CI re-running | merge only when the macOS Platform Matrix check is green. Local run by the main agent on this sha: `tests/test_repo_hygiene_allowlist.py` 27 passed, `tests/test_api_key_hygiene.py` 40 passed, and the negative control bites |
+| #584 | fix/query-draft-survives-remount | Agent 1 | 6bfa284c2d9fc4caaf03dc313807c087eb928c27 | pushed — local and `origin` refs identical; not an ancestor of `origin/dev`; 14/14 checks green when last seen | merge |
+| no PR yet | fix/pause-killswitch | Main agent | 998cab5f608eb008a3adb70e5cd85143792877af | 4 commits, unpushed — no `origin` ref exists | gates: (a) full non-docker sweep on exactly 998cab5f608eb008a3adb70e5cd85143792877af — RAN, RED: `/tmp/sweep3.exit` says `EXIT=1`; summary verbatim `3 failed, 9276 passed, 78 skipped, 2 deselected, 1 xfailed, 40 warnings, 14 subtests passed in 632.38s (0:10:32)`; FAILED `tests/test_server_import_no_signal_hijack.py::test_server_import_does_not_hijack_signal_handlers`, `tests/test_server_import_no_signal_hijack.py::test_cli_import_does_not_hijack_signal_handlers`, `tests/test_tm_witness.py::test_forwarded_sighup_is_unhandled_signal` — qualifier: the same three tests PASSED in a previous full sweep on 1e6fe937 and FAILED on base b434e0913f00add18a06724dfeff346565a3cf4a in a 6-file batch, so they are order- or environment-dependent, CONFIRMED: the base full sweep at b434e0913f00add18a06724dfeff346565a3cf4a reproduced all three (`/tmp/base_sweep.exit` = `EXIT=1`; `3 failed, 9235 passed, 78 skipped, 2 deselected, 1 xfailed, 40 warnings, 14 subtests passed in 635.81s (0:10:35)`), so no red is branch-attributable — this branch adds none; (b) manual protocol step 4b, which needs a clean restart first. Must be rebased before merge — `origin/dev` has already moved to a947ba841760f6b2f3da2643eee1a04f33b45454 while this branch sits on b434e0913f00add18a06724dfeff346565a3cf4a |
+| no PR yet | fix/container-refusal-names-holders | Main agent | d5264db345b2d85f76eed9fe3d4c425520c8e003 | 1 commit, unpushed — no `origin` ref exists | gate: `tests/docker/test_container_lifecycle.py` is EDITED BUT NEVER RUN and needs a live docker daemon; run it on the operator's host, then push |
+| no PR yet | docs/gen79-handoff | Main agent | a9f60b776637ea349fdf6faceec1e330a84eb900 | unpushed — no `origin` ref exists; the branch tip contains the two docs and this ledger itself, so the row can never pin the commit that adds it — read `git_read rev_parse refs/heads/docs/gen79-handoff` when the pin matters. | commit, push, review, merge |
+| #582 | docs/gen76-kb-corrected | Agent 1 | 3b591bb9bc2e5d2da94997c2676ad144dfbfc71f | MERGED — ancestor of `origin/dev`, merged as a947ba841760f6b2f3da2643eee1a04f33b45454 ("Merge pull request #582 from use-less-vars/docs/gen76-kb-corrected") | nothing |
+| no PR yet | KB split: `machinery_facts` / `session_log` / `problems_for_engineers`, plus a hard size cap in `scripts/kb_audit.py` | Agent 1 | none | ruled design-first | do NOT execute the file moves until the pause/stop protocol is verified; design doc and the size check only |
+| UNKNOWN | fix/pause-control-plane | UNATTRIBUTED — do not guess | 36b8b826db42f6877d7f586305e76020f00e49ff | branch exists and is pushed — local and `origin` refs identical; not an ancestor of `dev` | the operator confirms the owner before anyone touches it. An unfalsifiable owner is worse than a blank |
+
+Two facts this table records rather than hides:
+
+- `dev` locally is b434e0913f00add18a06724dfeff346565a3cf4a; `origin/dev` is
+  a947ba841760f6b2f3da2643eee1a04f33b45454. Anything cut from local `dev` today is
+  one commit stale.
+- A worktree branch named `wt/03ee2b77-a7f4-439e-a611-5e18190e61ec` also exists, at
+  c8b2f618c123ddc3dbe2561039bdf892e7381ad3 (2026-11-24, pasted-image retention). It is
+  not `fix/pause-control-plane` and carries no ownership claim here.
+
+## Known suite-level reds (not owned by any branch)
+
+Three tests fail at full-suite scale on **both** the base commit and a feature branch, and pass in
+isolation on both. Measured 2026-12-06 in the same container with the same invocation
+(`python -m pytest tests -q -m "not docker" -p no:randomly -p no:cacheprovider`):
+
+- base `b434e0913f00add18a06724dfeff346565a3cf4a`: `3 failed, 9235 passed, 78 skipped, 2 deselected, 1 xfailed, 40 warnings, 14 subtests passed in 635.81s` (`/tmp/base_sweep.log`, `EXIT=1`)
+- branch `fix/pause-killswitch` `998cab5f608eb008a3adb70e5cd85143792877af`: `3 failed, 9276 passed, 78 skipped, 2 deselected, 1 xfailed, 40 warnings, 14 subtests passed in 632.38s` (`/tmp/sweep3.log`, `EXIT=1`)
+- the same two files in isolation on both trees: 26 passed, 2 skipped in ~15 s
+
+The three, identical on both sides: `tests/test_server_import_no_signal_hijack.py::test_server_import_does_not_hijack_signal_handlers`, `tests/test_server_import_no_signal_hijack.py::test_cli_import_does_not_hijack_signal_handlers`, and `tests/test_tm_witness.py::test_forwarded_sighup_is_unhandled_signal`.
+
+Consequence for reading any sweep: a full-suite run reports `3 failed` on a clean tree. A branch does
+not own those three, and a green sweep claim that omits them is false. The mechanism is order-dependent,
+not established: `tests/test_tm_witness.py:604` forks inside a multi-threaded pytest process (the suite
+itself warns about it), and the two hijack probes see a SIGINT handler already installed at import time.
+Fixing them is separate work and belongs to nobody in this ledger until someone takes it.
+
+## Lanes
+
+- Agent 1 owns frontend/UI, CI and macOS failures, and KB structure.
+- Main agent owns backend transactions, container exec/kill mechanics, protocol instrumentation, and sha-pinned ledgers.
+- The operator owns everything an agent cannot do: pushes (agents have no credentials or egress), merges, removing operator-grain containers, and the UI presses for protocol steps 1, 2, 6 and 7.
+
+## Triage
+
+Has a PR number and touches frontend, CI or docs → Agent 1; touches exec, pause, containers or the protocol → main agent; needs a human hand on the machine → operator.
