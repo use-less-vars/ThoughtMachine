@@ -149,6 +149,11 @@ def git_usable(repo: Path) -> tuple[bool, str]:
         # away from the caller's declared directory), so the repo IS the cwd.
         proc = git_read.run(("rev-parse", "--is-inside-work-tree"),
                             cwd=str(repo), timeout=30)
+    except git_read.GitArgRefused:
+        # A refused argv is OUR bug, never a degraded measurement: GitArgRefused
+        # is a PermissionError, hence an OSError, so the clause below would turn
+        # the loud refusal of scripts.git_read into the quiet word "unverified".
+        raise
     except (OSError, git_read.GitUnavailableError) as exc:
         return False, f"git could not be executed ({exc})"
     if proc.returncode != 0 or proc.stdout.strip() != "true":
@@ -167,6 +172,12 @@ def _git_runner(args: list[str], cwd: str) -> tuple[int, str]:
     """
     try:
         proc = git_read.run(args[1:], cwd=cwd, timeout=120, safe_directory=True)
+    except git_read.GitArgRefused:
+        # Never degrade a refusal into "git unavailable" (the return below): a
+        # refused argv means a denied token reached the spawner, which is a bug
+        # and must be loud. GitArgRefused is a PermissionError, so the OSError
+        # clause would otherwise swallow it here too.
+        raise
     except (OSError, git_read.GitUnavailableError):
         return 1, ""
     return proc.returncode, proc.stdout

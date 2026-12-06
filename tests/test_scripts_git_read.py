@@ -392,3 +392,47 @@ def test_text_reads_the_real_head_sha():
     assert sha is not None
     assert len(sha) == 40
     assert all(character in "0123456789abcdef" for character in sha)
+
+
+
+# ---------------------------------------------------------------------------
+# the callers must not swallow a refusal
+# ---------------------------------------------------------------------------
+
+
+def _refusing_run(*args, **kwargs):
+    """Stand in for ``git_read.run`` and refuse, the way a denied token does."""
+    raise git_read.GitArgRefused("refusing to run git: '-C' was refused")
+
+
+def test_kb_audit_git_usable_propagates_a_refusal_instead_of_going_unverified(
+    monkeypatch, tmp_path
+):
+    """``GitArgRefused`` is a ``PermissionError``, so it IS the ``OSError`` that
+    ``git_usable`` used to catch: the loud refusal of this module silently became
+    the word "unverified" -- in the one report whose whole job is to be loud.  The
+    refusal has to reach the caller.
+    """
+    import scripts.kb_audit as kb_audit
+
+    # The PATH probe runs first and short-circuits on a missing git binary.
+    monkeypatch.setattr(kb_audit.shutil, "which", lambda name: "/usr/bin/git")
+    monkeypatch.setattr(git_read, "run", _refusing_run)
+
+    with pytest.raises(git_read.GitArgRefused, match="was refused"):
+        kb_audit.git_usable(tmp_path)
+
+
+def test_kb_audit_git_runner_propagates_a_refusal_instead_of_git_unavailable(
+    monkeypatch,
+):
+    """The ``kb_schema`` runner has its own broad clause; a refusal must not
+    leave it as ``(1, "")``, which the report reads as "git unavailable".
+    """
+    import scripts.kb_audit as kb_audit
+
+    monkeypatch.setattr(git_read, "run", _refusing_run)
+
+    with pytest.raises(git_read.GitArgRefused, match="was refused"):
+        kb_audit._git_runner(["git", "log", "--name-only"], str(REPO_ROOT))
+

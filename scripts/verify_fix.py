@@ -424,6 +424,11 @@ def repo_root() -> Optional[Path]:
     """Resolve the repository root from the current working directory."""
     try:
         proc = git_read.run(("rev-parse", "--show-toplevel"), timeout=60.0)
+    except git_read.GitArgRefused:
+        # A refused argv is a bug in OUR call, not a degraded environment, and
+        # GitArgRefused is a PermissionError (an OSError): the clause below would
+        # report it as "git rev-parse failed" and carry on with no root.
+        raise
     except (OSError, git_read.GitUnavailableError) as exc:
         _eprint(f"verify_fix: git rev-parse failed: {exc}")
         return None
@@ -439,6 +444,12 @@ def resolve_commit(root: Path, rev: str) -> Optional[str]:
     try:
         proc = git_read.run(("rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}"),
                             cwd=str(root), timeout=120.0)
+    except git_read.GitArgRefused:
+        # *rev* comes from the command line, so a token like ``--output=/x``
+        # reaches the spawner as ``--output=/x^{commit}`` and is refused there.
+        # Reporting that as "this commit does not exist" (the ``None`` below) would
+        # blame the repository for the caller's argv; a refusal must be loud.
+        raise
     except (OSError, git_read.GitUnavailableError) as exc:
         _eprint(f"verify_fix: git rev-parse --verify {rev} failed: {exc}")
         return None
