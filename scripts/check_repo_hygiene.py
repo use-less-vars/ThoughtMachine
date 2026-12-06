@@ -23,6 +23,13 @@ a line names the shortest path that decides it - the worktree, the scratch
 directory - and says how many files sit under it. An unclaimed file is never
 folded into a neighbour: each one is its own decision, one line each.
 
+One trap this must not fall into. A top-level ``.tmp-wt-*/`` may be a worktree of
+a DIFFERENT clone: its ``.git`` is a file naming an admin dir in that other
+clone's ``.git``, so ``git worktree list`` here never mentions it, and stamping it
+``dead-scratch`` invites an ``rm -rf`` over somebody's uncommitted work. Such an
+entry (and a nested clone, whose ``.git`` is a directory) is reported as
+``live-worktree`` with the foreign target carried alongside it.
+
 WHAT THIS IS NOT
 ----------------
 This CANNOT be a CI working-tree check. CI checks out a branch and never sees the
@@ -93,7 +100,9 @@ WALK_CAP = 20_000
 #: One report line: a class, the anchor it was decided on, the files underneath
 #: that anchor, and the anchor's age and size.
 Record = collections.namedtuple(
-    "Record", ("cls", "anchor", "rels", "age_days", "total_bytes", "truncated")
+    "Record",
+    ("cls", "anchor", "rels", "age_days", "total_bytes", "truncated", "foreign_target"),
+    defaults=(None,),
 )
 
 
@@ -141,6 +150,57 @@ def classify_path(rel_posix, *, worktree_rels, scratch_patterns):
     return classify_entry(
         rel_posix, worktree_rels=worktree_rels, scratch_patterns=scratch_patterns
     )[0]
+
+
+def foreign_worktree_target(entry_path, repo_git_dir):
+    """The outside path owning ``entry_path``'s worktree, or None if it is ours.
+
+    A linked worktree keeps its admin data in ``<entry>/.git`` (a FILE whose first
+    line is ``gitdir: <path>``); a nested clone keeps it in ``<entry>/.git/`` (a
+    DIRECTORY). Both are somebody's checkout, so neither may be called scratch.
+    When the admin dir is not inside THIS repo's ``repo_git_dir``, the entry is a
+    FOREIGN worktree: ``rm -rf``-able, but prunable only from the clone that owns
+    it. Returns the foreign admin dir, the entry itself for a nested clone, or
+    None when the entry is not a worktree or belongs to this repo.
+
+    Pure: reads ``<entry>/.git`` only, so it is testable without a real repo.
+    """
+    entry = Path(entry_path)
+    dot_git = entry / ".git"
+    if dot_git.is_dir():
+        return entry.as_posix()
+    if not dot_git.is_file():
+        return None
+    try:
+        first_line = dot_git.read_text(encoding="utf-8", errors="surrogateescape").splitlines()[0]
+    except (OSError, IndexError):
+        return None
+    line = first_line.strip()
+    if not line.startswith("gitdir:"):
+        return None
+    raw = line[len("gitdir:"):].strip()
+    if not raw:
+        return None
+    target = Path(raw)
+    if not target.is_absolute():
+        target = entry / target
+    target = Path(os.path.realpath(target))
+    if target.is_relative_to(Path(os.path.realpath(repo_git_dir))):
+        return None
+    return target.as_posix()
+
+
+def find_foreign_worktrees(root, untracked, repo_git_dir):
+    """Map each untracked top-level FOREIGN worktree directory to its target."""
+    found = {}
+    for top in sorted({rel.split("/", 1)[0] for rel in untracked}):
+        entry = root / top
+        if not entry.is_dir():
+            continue
+        target = foreign_worktree_target(entry, repo_git_dir)
+        if target is not None:
+            found[top] = target
+    return found
 
 
 def collapse(entries):
@@ -235,6 +295,20 @@ def resolve_root(explicit):
     return Path(__file__).resolve().parent.parent
 
 
+def _repo_git_dir(root):
+    """This checkout's git admin dir, shared by any worktree of the same clone.
+
+    ``rev-parse --git-common-dir`` is authoritative: a linked worktree's own
+    ``.git`` is a file pointing at ``<common>/worktrees/<name>``, so anchoring the
+    comparison there would make every sibling worktree look foreign.
+    """
+    common = _git(root, ("rev-parse", "--git-common-dir"))
+    if common and common.strip():
+        path = Path(common.strip())
+        return Path(os.path.realpath(path if path.is_absolute() else root / path))
+    return Path(os.path.realpath(root / ".git"))
+
+
 def collect(root):
     """Return ``(untracked_rels, worktree_rels)``, or None when git cannot answer.
 
@@ -306,15 +380,22 @@ def render_text(records, path_counts):
         for record in group:
             mark = "+" if record.truncated else ""
             files = f"  [{len(record.rels)} files]" if len(record.rels) > 1 else ""
+            owner = f"  [foreign: {record.foreign_target}]" if record.foreign_target else ""
             out.append(
                 f"  {name:<16}  {_human_age(record.age_days):>7}  "
-                f"{_human_size(record.total_bytes):>7}{mark}  {record.anchor}{files}"
+                f"{_human_size(record.total_bytes):>7}{mark}  {record.anchor}{files}{owner}"
             )
     tally = ", ".join(f"{name}={path_counts[name]}" for name in CLASSES)
     out.append(
         f"hygiene: {sum(path_counts.values())} untracked path(s) "
         f"in {len(records)} anchor(s): {tally}"
     )
+    foreign = [r for r in records if r.foreign_target]
+    if foreign:
+        out.append(
+            f"hygiene: {len(foreign)} foreign worktree(s) belong to another clone - their "
+            "admin dir lives in that clone's .git, so `git worktree prune` must run THERE"
+        )
     return "\n".join(out)
 
 
@@ -322,17 +403,17 @@ def build_payload(root, records, path_counts):
     """``counts`` is per-class PATHS, ``anchor_counts`` per-class report lines."""
     classes = {}
     for name in CLASSES:
-        classes[name] = [
-            {
+        classes[name] = []
+        for record in sorted((r for r in records if r.cls == name), key=lambda r: r.anchor):
+            item = {
                 "path": record.anchor,
                 "files": len(record.rels),
                 "age_days": round(record.age_days, 3),
                 "bytes": record.total_bytes,
             }
-            for record in sorted(
-                (r for r in records if r.cls == name), key=lambda r: r.anchor
-            )
-        ]
+            if record.foreign_target:
+                item["foreign_target"] = record.foreign_target
+            classes[name].append(item)
     return {
         "root": root.as_posix(),
         "classes": classes,
@@ -371,8 +452,15 @@ def main(argv=None):
         return 2
     untracked, worktrees = collected
 
+    foreign = find_foreign_worktrees(root, untracked, _repo_git_dir(root))
     analysed = []
     for rel in untracked:
+        top = rel.split("/", 1)[0]
+        if top in foreign:
+            # Another clone's worktree: `git worktree list` here cannot see it,
+            # so the scratch-by-name rule must not be allowed to fire.
+            analysed.append((LIVE_WORKTREE, top, rel))
+            continue
         cls, anchor = classify_entry(
             rel, worktree_rels=worktrees, scratch_patterns=SCRATCH_PATTERNS
         )
@@ -387,7 +475,10 @@ def main(argv=None):
     records = []
     for cls, anchor, rels in grouped:
         age_days, total_bytes, truncated = age_and_size(root / anchor)
-        records.append(Record(cls, anchor, rels, age_days, total_bytes, truncated))
+        target = foreign.get(anchor.split("/", 1)[0]) if cls == LIVE_WORKTREE else None
+        records.append(
+            Record(cls, anchor, rels, age_days, total_bytes, truncated, target)
+        )
 
     if args.json:
         print(json.dumps(build_payload(root, records, path_counts), indent=2, sort_keys=False))

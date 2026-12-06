@@ -188,6 +188,75 @@ def test_collapse_never_folds_unowned_files_together():
     assert [rels for _cls, _anchor, rels in records] == [["docs/a.md"], ["docs/b.md"]]
 
 
+# --- foreign worktrees: an admin dir in a DIFFERENT clone --------------------
+#
+# A top-level ``.tmp-wt-*/`` is scratch by NAME, and ``git worktree list`` here
+# cannot correct that for a worktree of another clone - its admin dir lives in
+# that clone's .git, so this repo's git never mentions it. Calling it
+# dead-scratch is how somebody's uncommitted work gets ``rm -rf``'d.
+
+FOREIGN_GITDIR = "/home/somebody/OtherClone/.git/worktrees/-tmp-wt-f1"
+
+
+def _linked_worktree(parent, name, gitdir_target):
+    """A directory whose ``.git`` is a FILE, as a linked worktree has."""
+    entry = parent / name
+    entry.mkdir()
+    (entry / ".git").write_text(f"gitdir: {gitdir_target}\n", encoding="utf-8")
+    return entry
+
+
+def test_gitdir_outside_this_repo_is_a_foreign_target(tmp_path):
+    repo_git = tmp_path / "repo" / ".git"
+    repo_git.mkdir(parents=True)
+    entry = _linked_worktree(tmp_path, ".tmp-wt-f1", FOREIGN_GITDIR)
+    assert HYGIENE.foreign_worktree_target(entry, repo_git) == FOREIGN_GITDIR
+
+
+def test_gitdir_inside_this_repo_is_ours(tmp_path):
+    repo_git = tmp_path / "repo" / ".git"
+    ours = repo_git / "worktrees" / "foo"
+    ours.mkdir(parents=True)
+    entry = _linked_worktree(tmp_path, ".worktrees-foo", ours)
+    assert HYGIENE.foreign_worktree_target(entry, repo_git) is None
+
+
+def test_directory_without_dot_git_is_not_foreign(tmp_path):
+    entry = tmp_path / ".tmp-pytest"
+    entry.mkdir()
+    assert HYGIENE.foreign_worktree_target(entry, tmp_path / "repo" / ".git") is None
+
+
+def test_nested_clone_is_not_scratch(tmp_path):
+    # ``<entry>/.git`` as a DIRECTORY: a nested clone, never dead scratch.
+    entry = tmp_path / ".tmp-wt-jsr"
+    (entry / ".git").mkdir(parents=True)
+    assert HYGIENE.foreign_worktree_target(entry, tmp_path / "repo" / ".git") == entry.as_posix()
+
+
+def test_foreign_worktree_dirs_are_collected_by_top_level_component(tmp_path):
+    repo_git = tmp_path / "repo" / ".git"
+    repo_git.mkdir(parents=True)
+    _linked_worktree(tmp_path, ".tmp-wt-f1", FOREIGN_GITDIR)
+    plain = tmp_path / ".tmp-pytest"
+    plain.mkdir()
+    found = HYGIENE.find_foreign_worktrees(
+        tmp_path, [".tmp-wt-f1/tests/x.py", ".tmp-wt-f1/.git", ".tmp-pytest/a.log"], repo_git
+    )
+    assert found == {".tmp-wt-f1": FOREIGN_GITDIR}
+
+
+def test_report_says_foreign_worktrees_prune_elsewhere(tmp_path):
+    record = HYGIENE.Record(
+        HYGIENE.LIVE_WORKTREE, ".tmp-wt-f1", [".tmp-wt-f1/.git"], 0.5, 10, False, FOREIGN_GITDIR
+    )
+    counts = {name: (1 if name == HYGIENE.LIVE_WORKTREE else 0) for name in HYGIENE.CLASSES}
+    text = HYGIENE.render_text([record], counts)
+    assert f"[foreign: {FOREIGN_GITDIR}]" in text
+    assert "1 foreign worktree(s)" in text
+    assert "prune" in text
+
+
 def test_summary_counts_paths_not_anchors():
     entries = _entries([".tmp-wt-f1/a.py", ".tmp-wt-f1/b.py", ".tmp-wt-f1/c.py"])
     assert len(HYGIENE.collapse(entries)) == 1
