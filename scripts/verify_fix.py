@@ -59,6 +59,15 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional, Sequence
 
+#: This checkout's root, on ``sys.path`` so ``scripts.git_read`` imports whether
+#: this file is run as ``python scripts/verify_fix.py`` (``sys.path[0]`` is
+#: ``scripts/``) or loaded by path from a test.
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from scripts import git_read  # noqa: E402 - the sys.path shim above runs first
+
 __version__ = "1.0.0"
 
 SCHEMA_VERSION = 1
@@ -394,7 +403,15 @@ def _eprint(message: str = "") -> None:
 
 def _git(root: Path, *args: str,
          timeout_s: float = 120.0) -> Optional[subprocess.CompletedProcess]:
-    """Run ``git <args>`` in *root*; ``None`` when the call could not be made."""
+    """Run ``git <args>`` in *root*; ``None`` when the call could not be made.
+
+    This is the WRITE path and stays a direct spawn: every caller passes a
+    ``git worktree`` verb that creates or deletes a directory (``add``,
+    ``remove --force``, ``unlock``, ``prune``), and ``scripts.git_read`` refuses
+    all of them by design -- it spawns read-only git only.  Read-only git calls
+    go through ``git_read`` instead (see :func:`repo_root`,
+    :func:`resolve_commit`), so nothing read-only is spawned here.
+    """
     try:
         return subprocess.run(["git", *args], cwd=str(root), capture_output=True,
                               text=True, timeout=timeout_s)
@@ -406,9 +423,8 @@ def _git(root: Path, *args: str,
 def repo_root() -> Optional[Path]:
     """Resolve the repository root from the current working directory."""
     try:
-        proc = subprocess.run(["git", "rev-parse", "--show-toplevel"],
-                              capture_output=True, text=True, timeout=60.0)
-    except (OSError, subprocess.SubprocessError) as exc:
+        proc = git_read.run(("rev-parse", "--show-toplevel"), timeout=60.0)
+    except (OSError, git_read.GitUnavailableError) as exc:
         _eprint(f"verify_fix: git rev-parse failed: {exc}")
         return None
     if proc.returncode != 0:
@@ -420,8 +436,13 @@ def repo_root() -> Optional[Path]:
 
 def resolve_commit(root: Path, rev: str) -> Optional[str]:
     """Resolve *rev* to a full commit SHA, or ``None`` when it does not exist."""
-    proc = _git(root, "rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}")
-    if proc is None or proc.returncode != 0:
+    try:
+        proc = git_read.run(("rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}"),
+                            cwd=str(root), timeout=120.0)
+    except (OSError, git_read.GitUnavailableError) as exc:
+        _eprint(f"verify_fix: git rev-parse --verify {rev} failed: {exc}")
+        return None
+    if proc.returncode != 0:
         return None
     return proc.stdout.strip() or None
 

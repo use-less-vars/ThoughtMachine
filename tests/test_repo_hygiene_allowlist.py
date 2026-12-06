@@ -8,10 +8,12 @@ directory that merely *contains* scratch is not itself scratch. A wrong answer
 here silently reaps somebody's work, so each rule needs a test that goes red
 when the rule breaks.
 
-What is NOT tested here is the report: age, size and grouping are presentation.
-What is tested is the classifier, the four class constants, the summary counts,
-the git-unavailable exit path, and the ``.gitignore`` families the script relies
-on being ignored in the first place.
+What is NOT tested here is the report's arithmetic: age, size and grouping are
+presentation. What is tested is the classifier, the class constants, the summary
+counts, the worktree verdicts the FILESYSTEM decides, the namespace
+reconciliation between git's listing and this checkout, the git-unavailable exit
+path, and the ``.gitignore`` families the script relies on being ignored in the
+first place.
 
 Dependency-free beyond pytest itself: no docker, no network, no vault, no git.
 """
@@ -76,8 +78,15 @@ def test_unclaimed_artifacts_need_a_human():
 
 
 def test_class_constants_are_distinct():
-    names = [HYGIENE.ALLOWED, HYGIENE.LIVE_WORKTREE, HYGIENE.DEAD_SCRATCH, HYGIENE.UNOWNED_ARTIFACT]
-    assert len(set(names)) == 4
+    names = [
+        HYGIENE.ALLOWED,
+        HYGIENE.LIVE_WORKTREE,
+        HYGIENE.ORPHANED_WORKTREE,
+        HYGIENE.UNKNOWN_WORKTREE,
+        HYGIENE.DEAD_SCRATCH,
+        HYGIENE.UNOWNED_ARTIFACT,
+    ]
+    assert len(set(names)) == 6
     assert set(HYGIENE.CLASSES) == set(names)
 
 
@@ -87,6 +96,8 @@ def test_summarise_counts_every_class():
     )
     assert counts == {
         HYGIENE.LIVE_WORKTREE: 0,
+        HYGIENE.ORPHANED_WORKTREE: 0,
+        HYGIENE.UNKNOWN_WORKTREE: 0,
         HYGIENE.DEAD_SCRATCH: 2,
         HYGIENE.ALLOWED: 0,
         HYGIENE.UNOWNED_ARTIFACT: 1,
@@ -262,4 +273,178 @@ def test_summary_counts_paths_not_anchors():
     assert len(HYGIENE.collapse(entries)) == 1
     counts = HYGIENE.summarise(cls for cls, _anchor, _rel in entries)
     assert counts[HYGIENE.DEAD_SCRATCH] == 3
+
+
+# --- worktree-ness is read off the FILESYSTEM --------------------------------
+#
+# The bug these pin. ``collect`` used to skip (``continue``) a ``git worktree
+# list`` line whose path did not resolve under the root, so that worktree never
+# entered the worktree set - and the scratch-by-NAME rule then labelled it
+# dead-scratch, i.e. "safe to reap". A directory that is a real checkout is never
+# scratch, whether the listing never mentions it, names it in another namespace,
+# or names admin data that is gone.
+
+
+def _orphaned_worktree(root, name=".tmp-wt-orphan", target="/gone/admin/wt"):
+    """A linked worktree whose ``.git`` names an admin dir that does not exist."""
+    (root / ".git").mkdir(exist_ok=True)
+    entry = _linked_worktree(root, name, target)
+    (entry / "tests").mkdir()
+    (entry / "tests" / "x.py").write_text("the only copy\n", encoding="utf-8")
+    return entry
+
+
+def test_orphaned_worktree_is_reported_as_orphaned_not_scratch(tmp_path):
+    _orphaned_worktree(tmp_path)
+    untracked = [".tmp-wt-orphan/.git", ".tmp-wt-orphan/tests/x.py"]
+
+    entries, facts = HYGIENE.classify_untracked(tmp_path, untracked, set(), tmp_path / ".git")
+    counts = HYGIENE.summarise(cls for cls, _anchor, _rel in entries)
+    assert counts[HYGIENE.ORPHANED_WORKTREE] == 2
+    assert counts[HYGIENE.DEAD_SCRATCH] == 0
+
+    records = HYGIENE.build_records(tmp_path, HYGIENE.collapse(entries), facts)
+    assert [record.cls for record in records] == [HYGIENE.ORPHANED_WORKTREE]
+    assert records[0].anchor == ".tmp-wt-orphan"
+    assert "/gone/admin/wt" in records[0].note
+
+    text = HYGIENE.render_text(records, counts)
+    assert "orphaned-worktree (" in text
+    assert "dead-scratch (" not in text  # no scratch GROUP; the tally's "=0" is not one
+    assert "salvage" in text
+
+
+def test_filesystem_wins_over_bookkeeping(tmp_path):
+    """A worktree git never lists is still a worktree: the directory is the fact."""
+    repo_git = tmp_path / ".git"
+    admin = repo_git / "worktrees" / "x"
+    admin.mkdir(parents=True)
+    entry = _linked_worktree(tmp_path, ".tmp-wt-unlisted", admin)
+    (entry / "tests").mkdir()
+    (entry / "tests" / "x.py").write_text("", encoding="utf-8")
+
+    untracked = [".tmp-wt-unlisted/tests/x.py"]
+    entries, facts = HYGIENE.classify_untracked(tmp_path, untracked, set(), repo_git)
+    assert entries[0][:2] == (HYGIENE.LIVE_WORKTREE, ".tmp-wt-unlisted")
+    # Its admin dir is inside THIS clone's .git, so nobody else owns it.
+    assert facts[".tmp-wt-unlisted"].foreign_target is None
+
+
+def test_collect_records_and_recovers_namespace_mismatches(tmp_path, monkeypatch):
+    (tmp_path / ".worktrees").mkdir()
+    _linked_worktree(tmp_path / ".worktrees", "foo", FOREIGN_GITDIR)
+
+    def fake_git(root_arg, args):
+        if args[0] == "status":
+            return "?? .worktrees/foo/a.py\0"
+        if args[0] == "worktree":
+            return "worktree /workspace/.worktrees/foo\n\nworktree /srv/elsewhere/wt"
+        raise AssertionError(f"unexpected git call: {args!r}")
+
+    monkeypatch.setattr(HYGIENE, "_git", fake_git)
+    collected = HYGIENE.collect(tmp_path)
+
+    assert collected.untracked == [".worktrees/foo/a.py"]
+    assert ".worktrees/foo" in collected.worktrees
+    assert [m.listed for m in collected.mismatches] == [
+        "/workspace/.worktrees/foo",
+        "/srv/elsewhere/wt",
+    ]
+    # Recovered from its tail: the worktree stays in the worktree set here.
+    assert collected.mismatches[0].path == ".worktrees/foo"
+    # Nothing in this checkout matches that tail - reported as "no path", never
+    # dropped, and never handed to the scratch patterns.
+    assert collected.mismatches[1].path is None
+    assert collected.mismatches[1].root == tmp_path.as_posix()
+
+
+def test_report_prints_every_namespace_mismatch(tmp_path):
+    recovered = HYGIENE.NamespaceMismatch(
+        "/workspace/.worktrees/foo",
+        tmp_path.as_posix(),
+        ".worktrees/foo",
+        "git listed it but it does not resolve under this root",
+    )
+    nowhere = HYGIENE.NamespaceMismatch(
+        "/srv/elsewhere/wt",
+        tmp_path.as_posix(),
+        None,
+        "git listed it but it does not resolve under this root",
+    )
+    counts = {name: 0 for name in HYGIENE.CLASSES}
+    text = HYGIENE.render_text([], counts, [recovered, nowhere])
+    assert "/workspace/.worktrees/foo" in text
+    assert "/srv/elsewhere/wt" in text
+    assert ".worktrees/foo" in text
+    assert "unknown worktree" in text
+    assert text.count("namespace mismatch") == 2
+
+
+def test_the_silent_scratch_demotion_is_gone(tmp_path):
+    _orphaned_worktree(tmp_path)
+    rel = ".tmp-wt-orphan/tests/x.py"
+
+    # The old data path: the unresolvable listing line was dropped, so the worktree
+    # set stayed empty and the scratch-by-NAME rule fired. This is the bug.
+    assert (
+        HYGIENE.classify_path(
+            rel, worktree_rels=set(), scratch_patterns=HYGIENE.SCRATCH_PATTERNS
+        )
+        == HYGIENE.DEAD_SCRATCH
+    )
+    # The fix: the filesystem says worktree, so no scratch rule may claim it.
+    entries, _facts = HYGIENE.classify_untracked(tmp_path, [rel], set(), tmp_path / ".git")
+    assert entries[0][0] == HYGIENE.ORPHANED_WORKTREE
+
+
+def test_unreadable_dot_git_is_unknown_worktree_with_a_reason(tmp_path):
+    (tmp_path / ".git").mkdir()
+    entry = tmp_path / ".tmp-wt-broken"
+    entry.mkdir()
+    (entry / ".git").write_text("this names no gitdir\n", encoding="utf-8")
+    (entry / "x.py").write_text("", encoding="utf-8")
+
+    untracked = [".tmp-wt-broken/x.py"]
+    entries, facts = HYGIENE.classify_untracked(tmp_path, untracked, set(), tmp_path / ".git")
+    assert entries[0][0] == HYGIENE.UNKNOWN_WORKTREE
+
+    records = HYGIENE.build_records(tmp_path, HYGIENE.collapse(entries), facts)
+    counts = HYGIENE.summarise(cls for cls, _anchor, _rel in entries)
+    text = HYGIENE.render_text(records, counts)
+    assert "unknown-worktree (" in text
+    assert "[reason: " in text
+
+
+def test_payload_carries_the_reason_and_the_mismatches(tmp_path):
+    record = HYGIENE.Record(
+        HYGIENE.ORPHANED_WORKTREE,
+        ".tmp-wt-orphan",
+        [".tmp-wt-orphan/.git"],
+        0.5,
+        10,
+        False,
+        None,
+        ".git names a target that no longer exists: /gone/admin/wt",
+    )
+    mismatch = HYGIENE.NamespaceMismatch(
+        "/workspace/.worktrees/foo",
+        tmp_path.as_posix(),
+        ".worktrees/foo",
+        "git listed it but it does not resolve under this root",
+    )
+    counts = {name: 0 for name in HYGIENE.CLASSES}
+    counts[HYGIENE.ORPHANED_WORKTREE] = 1
+
+    payload = HYGIENE.build_payload(tmp_path, [record], counts, [mismatch])
+    item = payload["classes"][HYGIENE.ORPHANED_WORKTREE][0]
+    assert "/gone/admin/wt" in item["reason"]
+    assert payload["namespace_mismatches"] == [
+        {
+            "listed": "/workspace/.worktrees/foo",
+            "root": tmp_path.as_posix(),
+            "path": ".worktrees/foo",
+            "reason": "git listed it but it does not resolve under this root",
+        }
+    ]
+    assert payload["counts"][HYGIENE.DEAD_SCRATCH] == 0
 

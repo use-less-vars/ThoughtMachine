@@ -30,6 +30,26 @@ clone's ``.git``, so ``git worktree list`` here never mentions it, and stamping 
 entry (and a nested clone, whose ``.git`` is a directory) is reported as
 ``live-worktree`` with the foreign target carried alongside it.
 
+WORKTREE-NESS IS READ OFF THE FILESYSTEM, NOT OFF GIT'S BOOKKEEPING
+-------------------------------------------------------------------
+A direct child of the root that holds a ``.git`` entry IS a worktree, full stop,
+whether or not ``git worktree list`` mentions it. Bookkeeping is a hint; the
+directory on disk is the fact. Each worktree is then classified by resolving the
+target its ``.git`` names: a target that is gone is ``orphaned-worktree`` (salvage
+then archive - never delete it, and never let the scratch patterns claim it), a
+target inside this repo's common dir is ``live-worktree``, a target elsewhere is
+``live-worktree`` with a ``[foreign: ...]`` annotation, and an entry that cannot
+be read at all is ``unknown-worktree`` with the reason attached.
+
+The listing also has to be reconciled with the tree. git names a worktree by
+absolute path, and a path minted in another namespace (a container's
+``/workspace/...`` against a host checkout) is not textually under the root.
+Dropping such a line would leave the worktree out of the worktree set, where the
+scratch patterns would take it - the exact misdiagnosis this script exists to
+prevent. So every such listing is recovered from its path TAIL and reported as a
+namespace mismatch in its own line: a disagreement that is printed cannot be
+swallowed.
+
 WHAT THIS IS NOT
 ----------------
 This CANNOT be a CI working-tree check. CI checks out a branch and never sees the
@@ -50,18 +70,35 @@ import collections
 import fnmatch
 import json
 import os
-import subprocess
 import sys
 import time
 from pathlib import Path
 
+#: This checkout's root. It also goes on ``sys.path`` so ``scripts.git_read``
+#: imports whether this file is run as ``python scripts/check_repo_hygiene.py``
+#: (where ``sys.path[0]`` is ``scripts/``, not the root) or loaded by path.
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from scripts import git_read  # noqa: E402 - the sys.path shim above runs first
+
 #: Classes, in report order. The order is also the precedence of the rules.
 ALLOWED = "allowed"
 LIVE_WORKTREE = "live-worktree"
+ORPHANED_WORKTREE = "orphaned-worktree"
+UNKNOWN_WORKTREE = "unknown-worktree"
 DEAD_SCRATCH = "dead-scratch"
 UNOWNED_ARTIFACT = "unowned-artifact"
 
-CLASSES = (LIVE_WORKTREE, DEAD_SCRATCH, ALLOWED, UNOWNED_ARTIFACT)
+CLASSES = (
+    LIVE_WORKTREE,
+    ORPHANED_WORKTREE,
+    UNKNOWN_WORKTREE,
+    DEAD_SCRATCH,
+    ALLOWED,
+    UNOWNED_ARTIFACT,
+)
 
 #: Directory (or file) names that are scratch by construction, matched with
 #: fnmatch against every component of a path. Deliberately a closed list: an
@@ -101,8 +138,17 @@ WALK_CAP = 20_000
 #: that anchor, and the anchor's age and size.
 Record = collections.namedtuple(
     "Record",
-    ("cls", "anchor", "rels", "age_days", "total_bytes", "truncated", "foreign_target"),
-    defaults=(None,),
+    (
+        "cls",
+        "anchor",
+        "rels",
+        "age_days",
+        "total_bytes",
+        "truncated",
+        "foreign_target",
+        "note",
+    ),
+    defaults=(None, None),
 )
 
 
@@ -152,6 +198,41 @@ def classify_path(rel_posix, *, worktree_rels, scratch_patterns):
     )[0]
 
 
+def _dot_git_target(entry_path):
+    """What ``<entry>/.git`` is, and what it names: ``(kind, target)``.
+
+    ``kind`` is ``"dir"`` (a nested clone - the target is the entry itself),
+    ``"file"`` (a linked worktree - the target is the resolved ``gitdir:``),
+    ``"missing"`` (no worktree here) or ``"broken"`` (an unreadable ``.git``).
+    """
+    entry = Path(entry_path)
+    dot_git = entry / ".git"
+    if dot_git.is_dir():
+        return ("dir", entry)
+    if not dot_git.exists():  # absent, or a symlink that dangles
+        return ("missing", None)
+    if not dot_git.is_file():
+        return ("broken", None)
+    try:
+        first_line = dot_git.read_text(encoding="utf-8", errors="surrogateescape").splitlines()[0]
+    except (OSError, IndexError):
+        return ("broken", None)
+    line = first_line.strip()
+    if not line.startswith("gitdir:"):
+        return ("broken", None)
+    raw = line[len("gitdir:"):].strip()
+    if not raw:
+        return ("broken", None)
+    target = Path(raw)
+    if not target.is_absolute():
+        target = entry / target
+    return ("file", Path(os.path.realpath(target)))
+
+
+#: One worktree verdict: its class, the foreign target (if any) and the reason.
+WorktreeFact = collections.namedtuple("WorktreeFact", ("cls", "foreign_target", "reason"))
+
+
 def foreign_worktree_target(entry_path, repo_git_dir):
     """The outside path owning ``entry_path``'s worktree, or None if it is ours.
 
@@ -165,40 +246,84 @@ def foreign_worktree_target(entry_path, repo_git_dir):
 
     Pure: reads ``<entry>/.git`` only, so it is testable without a real repo.
     """
-    entry = Path(entry_path)
-    dot_git = entry / ".git"
-    if dot_git.is_dir():
-        return entry.as_posix()
-    if not dot_git.is_file():
+    kind, target = _dot_git_target(entry_path)
+    if kind == "dir":
+        return Path(entry_path).as_posix()
+    if kind != "file":
         return None
-    try:
-        first_line = dot_git.read_text(encoding="utf-8", errors="surrogateescape").splitlines()[0]
-    except (OSError, IndexError):
-        return None
-    line = first_line.strip()
-    if not line.startswith("gitdir:"):
-        return None
-    raw = line[len("gitdir:"):].strip()
-    if not raw:
-        return None
-    target = Path(raw)
-    if not target.is_absolute():
-        target = entry / target
-    target = Path(os.path.realpath(target))
     if target.is_relative_to(Path(os.path.realpath(repo_git_dir))):
         return None
     return target.as_posix()
 
 
-def find_foreign_worktrees(root, untracked, repo_git_dir):
-    """Map each untracked top-level FOREIGN worktree directory to its target."""
+def worktree_fact(entry_path, repo_git_dir):
+    """Classify a worktree directory by resolving the target its ``.git`` names.
+
+    ``None`` means "not a worktree at all" (there is no ``.git`` entry).
+    Otherwise the verdict is one of:
+
+    * the ``.git`` target is GONE -> ``ORPHANED_WORKTREE``: salvage what is there
+      and archive it, never delete it, never let the scratch patterns claim it;
+    * the target is inside this repo's common dir -> ``LIVE_WORKTREE``;
+    * the target is elsewhere -> ``LIVE_WORKTREE`` with the foreign target
+      carried alongside it;
+    * the ``.git`` entry itself is unreadable -> ``UNKNOWN_WORKTREE`` with the
+      reason, because an unclassifiable worktree is reported, never skipped.
+    """
+    entry = Path(entry_path)
+    kind, target = _dot_git_target(entry)
+    if kind == "missing":
+        return None
+    if kind == "broken":
+        return WorktreeFact(
+            UNKNOWN_WORKTREE, None, "unreadable .git entry - it names nothing usable"
+        )
+    if kind == "dir":
+        return WorktreeFact(
+            LIVE_WORKTREE, entry.as_posix(), "nested clone - its admin dir is its own .git"
+        )
+    if not target.exists():
+        return WorktreeFact(
+            ORPHANED_WORKTREE,
+            None,
+            f".git names a target that no longer exists: {target.as_posix()}",
+        )
+    if target.is_relative_to(Path(os.path.realpath(repo_git_dir))):
+        return WorktreeFact(LIVE_WORKTREE, None, None)
+    return WorktreeFact(LIVE_WORKTREE, target.as_posix(), "admin dir lives in another clone")
+
+
+def find_worktrees(root, untracked, repo_git_dir):
+    """Map each untracked top-level directory that IS a worktree to its fact.
+
+    The FILESYSTEM decides, not git's bookkeeping: a direct child of ``root``
+    holding a ``.git`` entry (file or directory) is a worktree even when the
+    listing never mentions it. A bookkeeping miss must never demote a checkout
+    into the scratch patterns - that is how somebody's work gets reaped.
+    """
     found = {}
     for top in sorted({rel.split("/", 1)[0] for rel in untracked}):
         entry = root / top
         if not entry.is_dir():
             continue
-        target = foreign_worktree_target(entry, repo_git_dir)
-        if target is not None:
+        fact = worktree_fact(entry, repo_git_dir)
+        if fact is not None:
+            found[top] = fact
+    return found
+
+
+def find_foreign_worktrees(root, untracked, repo_git_dir):
+    """Map each untracked top-level FOREIGN worktree directory to its target.
+
+    Defined on ``foreign_worktree_target``, not on ``worktree_fact``: a target
+    that is GONE is still the path that says whose clone the directory came from,
+    and the worktree verdict would drop it (an orphaned worktree carries no
+    foreign target, because no admin dir is left to prune from).
+    """
+    found = {}
+    for top in sorted({rel.split("/", 1)[0] for rel in untracked}):
+        target = foreign_worktree_target(root / top, repo_git_dir)
+        if target:
             found[top] = target
     return found
 
@@ -269,20 +394,19 @@ def age_and_size(path, *, now=None, cap=WALK_CAP):
 
 
 def _git(root, args):
-    """Run git with an argv list (never a shell). Returns stdout text or None."""
+    """Run git read-only with an argv list (never a shell). stdout text or None.
+
+    Delegated to ``scripts.git_read``: that module owns the audited spawn (no
+    shell, a read-only subcommand allowlist, denied flags refused before the
+    process starts) and returns exactly the ``str | None`` this helper has always
+    promised. It RAISES when the git binary is missing, which this swallows into
+    ``None`` so a missing git keeps degrading to "classification skipped"
+    instead of crashing the report.
+    """
     try:
-        done = subprocess.run(
-            ["git", *args],
-            cwd=str(root),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            check=False,
-        )
-    except OSError:
+        return git_read.text(args, cwd=str(root))
+    except git_read.GitUnavailableError:
         return None  # git is not installed at all
-    if done.returncode != 0:
-        return None
-    return done.stdout.decode("utf-8", "surrogateescape")
 
 
 def resolve_root(explicit):
@@ -292,7 +416,7 @@ def resolve_root(explicit):
     toplevel = _git(Path.cwd(), ("rev-parse", "--show-toplevel"))
     if toplevel:
         return Path(toplevel.strip()).resolve()
-    return Path(__file__).resolve().parent.parent
+    return _REPO_ROOT
 
 
 def _repo_git_dir(root):
@@ -309,10 +433,52 @@ def _repo_git_dir(root):
     return Path(os.path.realpath(root / ".git"))
 
 
+#: A ``git worktree list`` line that does not resolve under the root: the path
+#: git printed, the root it was compared against, the path this checkout
+#: recovered from that listing (None when no tail matches anything here), and why.
+NamespaceMismatch = collections.namedtuple(
+    "NamespaceMismatch", ("listed", "root", "path", "reason")
+)
+
+#: Everything ``collect`` knows: untracked paths, registered worktrees, mismatches.
+Collected = collections.namedtuple("Collected", ("untracked", "worktrees", "mismatches"))
+
+
+def recover_rel_path(root, listed):
+    """The repo-relative path ``listed`` names HERE, or None when nothing matches.
+
+    git prints an ABSOLUTE path minted in whatever namespace it ran in, so a
+    listing made in a container (``/workspace/.worktrees/foo``) does not resolve
+    against a host checkout even when it names a worktree of the very same tree.
+    The path TAIL is therefore matched against the root: the longest tail that
+    holds a ``.git`` entry wins (that is what makes a directory a worktree), else
+    the longest tail that exists at all, else nothing.
+    """
+    parts = [part for part in Path(listed).as_posix().split("/") if part not in ("", ".")]
+    root = Path(root)
+    for start in range(1, len(parts)):
+        tail = parts[start:]
+        if (root.joinpath(*tail) / ".git").exists():
+            return "/".join(tail)
+    for start in range(1, len(parts)):
+        tail = parts[start:]
+        if root.joinpath(*tail).exists():
+            return "/".join(tail)
+    return None
+
+
 def collect(root):
-    """Return ``(untracked_rels, worktree_rels)``, or None when git cannot answer.
+    """What git says about ``root``, reconciled with the tree, or None if it cannot.
 
     ``None`` is not "clean": the caller must say so out loud and exit 2.
+
+    A ``worktree list`` line whose path does not resolve under ``root`` used to be
+    dropped with a bare ``continue``. That is the data loss this no longer
+    commits: the line goes into ``mismatches`` with the path recovered from its
+    tail, and a recovered path joins the worktree set so the classifier still sees
+    a worktree there. When no tail matches anything in this checkout the mismatch
+    is STILL reported - the caller turns it into an ``unknown-worktree`` record,
+    never into scratch.
     """
     status = _git(root, ("status", "--porcelain", "-z", "-uall"))
     if status is None:
@@ -323,18 +489,31 @@ def collect(root):
             untracked.append(entry[3:])
 
     worktrees = set()
+    mismatches = []
     listing = _git(root, ("worktree", "list", "--porcelain")) or ""
     for line in listing.splitlines():
         if not line.startswith("worktree "):
             continue
+        listed = line[len("worktree "):]
         try:
-            relative = Path(line[len("worktree "):]).resolve().relative_to(root)
+            relative = Path(listed).resolve().relative_to(root)
         except ValueError:
-            continue  # a worktree outside this checkout cannot collide with a relative path
+            recovered = recover_rel_path(root, listed)
+            mismatches.append(
+                NamespaceMismatch(
+                    listed,
+                    root.as_posix(),
+                    recovered,
+                    "git listed it but it does not resolve under this root",
+                )
+            )
+            if recovered is not None:
+                worktrees.add(recovered)
+            continue
         posix = relative.as_posix()
         if posix != ".":
             worktrees.add(posix)
-    return (sorted(untracked), worktrees)
+    return Collected(sorted(untracked), worktrees, tuple(mismatches))
 
 
 def merged_worktrees(root, worktrees):
@@ -345,7 +524,9 @@ def merged_worktrees(root, worktrees):
     """
     merged = []
     for worktree in sorted(worktrees):
-        head = _git(root, ("-C", worktree, "rev-parse", "HEAD"))
+        # ``-C`` is a DENIED_FLAG in scripts.git_read (it redirects git away from
+        # the cwd the caller declared), so the cwd IS the worktree here.
+        head = _git(root / worktree, ("rev-parse", "HEAD"))
         if head is None:
             continue
         if _git(root, ("merge-base", "--is-ancestor", head.strip(), "HEAD")) is not None:
@@ -365,11 +546,15 @@ def _human_size(total):
     return f"{total / 1024 ** 2:.1f}M"
 
 
-def render_text(records, path_counts):
+def render_text(records, path_counts, mismatches=()):
     """One line per anchor, grouped by class, then a summary line.
 
     The summary counts PATHS, not anchors: "how many untracked files are there"
     is the fact that motivated the guard, and collapsing must not hide it.
+
+    ``mismatches`` are ``git worktree list`` lines that did not resolve under the
+    root, plus whatever this checkout recovered from each: a disagreement that is
+    printed cannot be swallowed, so every one of them gets its own line.
     """
     out = []
     for name in CLASSES:
@@ -381,9 +566,10 @@ def render_text(records, path_counts):
             mark = "+" if record.truncated else ""
             files = f"  [{len(record.rels)} files]" if len(record.rels) > 1 else ""
             owner = f"  [foreign: {record.foreign_target}]" if record.foreign_target else ""
+            note = f"  [reason: {record.note}]" if record.note else ""
             out.append(
                 f"  {name:<16}  {_human_age(record.age_days):>7}  "
-                f"{_human_size(record.total_bytes):>7}{mark}  {record.anchor}{files}{owner}"
+                f"{_human_size(record.total_bytes):>7}{mark}  {record.anchor}{files}{owner}{note}"
             )
     tally = ", ".join(f"{name}={path_counts[name]}" for name in CLASSES)
     out.append(
@@ -396,10 +582,34 @@ def render_text(records, path_counts):
             f"hygiene: {len(foreign)} foreign worktree(s) belong to another clone - their "
             "admin dir lives in that clone's .git, so `git worktree prune` must run THERE"
         )
+    orphaned = [r for r in records if r.cls == ORPHANED_WORKTREE]
+    if orphaned:
+        out.append(
+            f"hygiene: {len(orphaned)} orphaned worktree(s) name admin data that is gone - "
+            "salvage what is inside them and archive the directory, and do NOT delete "
+            "them as scratch"
+        )
+    unknown = [r for r in records if r.cls == UNKNOWN_WORKTREE]
+    if unknown:
+        out.append(
+            f"hygiene: {len(unknown)} worktree(s) could not be classified - read the "
+            "reason on the line and decide by hand, they are NOT scratch"
+        )
+    for mismatch in mismatches:
+        out.append(
+            "hygiene: namespace mismatch: git listed "
+            f"{mismatch.listed!r} which does not resolve under {mismatch.root!r} - "
+            + (
+                f"treated as worktree {mismatch.path!r}"
+                if mismatch.path
+                else "no path in this checkout matches it: reported as an unknown "
+                "worktree, never as scratch"
+            )
+        )
     return "\n".join(out)
 
 
-def build_payload(root, records, path_counts):
+def build_payload(root, records, path_counts, mismatches=()):
     """``counts`` is per-class PATHS, ``anchor_counts`` per-class report lines."""
     classes = {}
     for name in CLASSES:
@@ -413,14 +623,81 @@ def build_payload(root, records, path_counts):
             }
             if record.foreign_target:
                 item["foreign_target"] = record.foreign_target
+            if record.note:
+                item["reason"] = record.note
             classes[name].append(item)
     return {
         "root": root.as_posix(),
         "classes": classes,
         "counts": path_counts,
         "anchor_counts": summarise(r.cls for r in records),
+        "namespace_mismatches": [
+            {"listed": m.listed, "root": m.root, "path": m.path, "reason": m.reason}
+            for m in mismatches
+        ],
         "git": "ok",
     }
+
+
+def classify_untracked(root, untracked, registered, repo_git_dir):
+    """Classify every untracked path, letting the FILESYSTEM settle worktree-ness.
+
+    ``registered`` is what ``git worktree list`` named, already reconciled to
+    repo-relative paths. The worktree verdicts come from the tree itself (see
+    ``find_worktrees``), so a worktree git never mentions is still a worktree, and
+    one that cannot be read is still reported rather than falling through to the
+    scratch patterns - the misdiagnosis that silently reaped somebody's work.
+
+    Returns ``(entries, facts)``: the ``(class, anchor, rel)`` triples ``main``
+    feeds to ``collapse``, and the verdicts keyed by (top-level) worktree path so
+    the report can carry the foreign target and the reason.
+    """
+    facts = find_worktrees(root, untracked, repo_git_dir)
+    for worktree in sorted(registered):
+        if worktree in facts:
+            continue
+        facts[worktree] = worktree_fact(root / worktree, repo_git_dir) or WorktreeFact(
+            UNKNOWN_WORKTREE,
+            None,
+            "listed by git but no .git entry exists at that path - unclassifiable",
+        )
+    worktree_rels = set(registered) | set(facts)
+    entries = []
+    for rel in untracked:
+        cls, anchor = classify_entry(
+            rel, worktree_rels=worktree_rels, scratch_patterns=SCRATCH_PATTERNS
+        )
+        fact = facts.get(anchor) or facts.get(anchor.split("/", 1)[0])
+        if fact is not None:
+            cls = fact.cls
+        entries.append((cls, anchor, rel))
+    return (entries, facts)
+
+
+def build_records(root, grouped, facts):
+    """One ``Record`` per anchor, carrying the worktree verdict when there is one.
+
+    The verdict supplies what the anchor alone cannot say: the foreign admin dir
+    (so the report says where to prune) and the reason a worktree is orphaned or
+    unclassifiable (so the human knows why it is not scratch).
+    """
+    records = []
+    for cls, anchor, rels in grouped:
+        age_days, total_bytes, truncated = age_and_size(root / anchor)
+        fact = facts.get(anchor) or facts.get(anchor.split("/", 1)[0])
+        records.append(
+            Record(
+                cls,
+                anchor,
+                rels,
+                age_days,
+                total_bytes,
+                truncated,
+                fact.foreign_target if fact else None,
+                fact.reason if fact else None,
+            )
+        )
+    return records
 
 
 def main(argv=None):
@@ -450,21 +727,9 @@ def main(argv=None):
     if collected is None:
         print(GIT_UNAVAILABLE)
         return 2
-    untracked, worktrees = collected
+    untracked, worktrees, mismatches = collected
 
-    foreign = find_foreign_worktrees(root, untracked, _repo_git_dir(root))
-    analysed = []
-    for rel in untracked:
-        top = rel.split("/", 1)[0]
-        if top in foreign:
-            # Another clone's worktree: `git worktree list` here cannot see it,
-            # so the scratch-by-name rule must not be allowed to fire.
-            analysed.append((LIVE_WORKTREE, top, rel))
-            continue
-        cls, anchor = classify_entry(
-            rel, worktree_rels=worktrees, scratch_patterns=SCRATCH_PATTERNS
-        )
-        analysed.append((cls, anchor, rel))
+    analysed, facts = classify_untracked(root, untracked, worktrees, _repo_git_dir(root))
     path_counts = summarise(cls for cls, _anchor, _rel in analysed)
 
     if args.no_collapse:
@@ -472,18 +737,18 @@ def main(argv=None):
     else:
         grouped = collapse(analysed)
 
-    records = []
-    for cls, anchor, rels in grouped:
-        age_days, total_bytes, truncated = age_and_size(root / anchor)
-        target = foreign.get(anchor.split("/", 1)[0]) if cls == LIVE_WORKTREE else None
-        records.append(
-            Record(cls, anchor, rels, age_days, total_bytes, truncated, target)
-        )
+    records = build_records(root, grouped, facts)
 
     if args.json:
-        print(json.dumps(build_payload(root, records, path_counts), indent=2, sort_keys=False))
+        print(
+            json.dumps(
+                build_payload(root, records, path_counts, mismatches),
+                indent=2,
+                sort_keys=False,
+            )
+        )
     else:
-        print(render_text(records, path_counts))
+        print(render_text(records, path_counts, mismatches))
         merged = merged_worktrees(root, worktrees)
         if merged:
             print("hygiene: worktree HEAD already merged into current HEAD: " + ", ".join(merged))

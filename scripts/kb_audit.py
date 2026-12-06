@@ -55,7 +55,6 @@ import datetime as dt
 import json
 import os
 import shutil
-import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -67,6 +66,8 @@ from typing import Any, Sequence
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
+
+from scripts import git_read  # noqa: E402 - the sys.path shim above runs first
 
 try:  # the one schema. There is deliberately no private fallback parser.
     from tools import kb_schema
@@ -144,9 +145,11 @@ def git_usable(repo: Path) -> tuple[bool, str]:
     if shutil.which("git") is None:
         return False, "git not found on PATH"
     try:
-        proc = subprocess.run(["git", "-C", str(repo), "rev-parse", "--is-inside-work-tree"],
-                              capture_output=True, text=True, timeout=30)
-    except (OSError, subprocess.SubprocessError) as exc:
+        # ``-C <repo>`` is a DENIED_FLAG in scripts.git_read (it redirects git
+        # away from the caller's declared directory), so the repo IS the cwd.
+        proc = git_read.run(("rev-parse", "--is-inside-work-tree"),
+                            cwd=str(repo), timeout=30)
+    except (OSError, git_read.GitUnavailableError) as exc:
         return False, f"git could not be executed ({exc})"
     if proc.returncode != 0 or proc.stdout.strip() != "true":
         detail = (proc.stderr or proc.stdout).strip().splitlines()
@@ -157,13 +160,14 @@ def git_usable(repo: Path) -> tuple[bool, str]:
 def _git_runner(args: list[str], cwd: str) -> tuple[int, str]:
     """``kb_schema``'s git runner, with this script's hardening and timeout.
 
-    ``-c safe.directory=*`` keeps a CI checkout owned by another uid readable;
-    the long timeout is for a cold, large history.
+    ``safe_directory=True`` keeps a CI checkout owned by another uid readable and
+    is prepended INSIDE ``scripts.git_read`` (a raw ``-c`` is refused there); the
+    long timeout is for a cold, large history.  ``args[0]`` is the git executable
+    and is dropped: the module owns that token, the caller owns only the argv.
     """
-    cmd = [args[0], "-c", "safe.directory=*", *args[1:]]
     try:
-        proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=120)
-    except (OSError, subprocess.SubprocessError):
+        proc = git_read.run(args[1:], cwd=cwd, timeout=120, safe_directory=True)
+    except (OSError, git_read.GitUnavailableError):
         return 1, ""
     return proc.returncode, proc.stdout
 
