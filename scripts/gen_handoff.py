@@ -40,8 +40,16 @@ import argparse
 import hashlib
 import pathlib
 import re
-import subprocess
 import sys
+
+#: This checkout's root. It goes on ``sys.path`` so ``scripts.git_read`` imports
+#: whether this file is run as ``python scripts/gen_handoff.py`` (where
+#: ``sys.path[0]`` is ``scripts/``, not the root) or imported by a test.
+_REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from scripts import git_read  # noqa: E402 - the sys.path shim above runs first
 
 KB = ".thoughtmachine/knowledge/project"
 
@@ -80,10 +88,27 @@ ADVISORY = frozenset({f"{KB}/PRIORITIES.md"})
 
 
 def sh(*args: str) -> str:
-    # encoding pinned: git emits UTF-8, but a Windows/macOS locale default
-    # (cp1252, ascii) would decode it with the wrong codec and either raise or
-    # mangle non-ASCII subjects.
-    return subprocess.check_output(args, text=True, encoding="utf-8").strip()
+    """One read-only git read, stripped, or raise.
+
+    Delegated to ``scripts.git_read``, which owns the audited spawn (no shell, a
+    read-only subcommand allowlist, denied flags refused before the process
+    starts) and pins UTF-8 with ``surrogateescape`` -- the encoding matters here
+    because a Windows/macOS locale default (cp1252, ascii) would either raise or
+    mangle a non-ASCII commit subject.
+
+    The argv is the git argv only: ``git`` itself is owned by the module.  A
+    ``None`` from ``git_read.text`` means git RAN AND FAILED, and that must not
+    become an empty string: ``check_output`` raised there, so a failed read still
+    raises instead of writing a router with a blank sha or subject.
+    """
+    output = git_read.text(args)
+    if output is None:
+        raise RuntimeError(
+            f"git {' '.join(args)} failed; refusing to generate a router from a "
+            "git fact that could not be read (pass --root/--dev-sha/--dev-subject/"
+            "--recent-file to run without git)"
+        )
+    return output
 
 
 #: The CLOSED vocabulary, as a BOLD STATUS TOKEN and nothing else.
@@ -324,7 +349,7 @@ def main(argv=None) -> int:
     if args.root is not None:
         root = pathlib.Path(args.root).resolve()
     else:
-        root = pathlib.Path(sh("git", "rev-parse", "--show-toplevel"))
+        root = pathlib.Path(sh("rev-parse", "--show-toplevel"))
     priorities = root / KB / "PRIORITIES.md"
     handoff = root / KB / "HANDOFF.md"
     control_plane = root / "docs" / "CONTROL_PLANE.md"
@@ -337,15 +362,15 @@ def main(argv=None) -> int:
     if args.dev_sha is not None:
         dev_sha = args.dev_sha
     else:
-        dev_sha = sh("git", "rev-parse", "--short", "dev")
+        dev_sha = sh("rev-parse", "--short", "dev")
     if args.dev_subject is not None:
         dev_subj = args.dev_subject
     else:
-        dev_subj = sh("git", "log", "-1", "--format=%s", "dev")
+        dev_subj = sh("log", "-1", "--format=%s", "dev")
     if args.recent_file is not None:
         recent = pathlib.Path(args.recent_file).read_text(encoding="utf-8").strip()
     else:
-        recent = sh("git", "log", "-5", "--oneline", "dev")
+        recent = sh("log", "-5", "--oneline", "dev")
 
     # The WHOLE file, never ``.split("## Archived")[0]``: cutting at the heading
     # made every live item filed below it invisible to the router.
