@@ -7643,7 +7643,9 @@ class Worker(ToolBase):
         "spawn call BLOCKS until the worker finishes. The 'query' value becomes "
         "the worker's first instruction. Other keys (e.g., config) are passed "
         "as metadata. You may also pass a plain string, which will be treated "
-        "as the query. "
+        "as the query; a plain string that is a JSON OBJECT (e.g. a "
+        "context dict that reached you as text) is parsed and used as that "
+        "dict instead, so a JSON-encoded briefing is delivered as a briefing. "
         "On 'query'/'submit_query' the context is PREPENDED to worker_query as a "
         "labelled 'Follow-up context for this query:' block, so a follow-up "
         "keeps the briefing channel. worker_query is authoritative there: a "
@@ -7726,9 +7728,10 @@ class Worker(ToolBase):
     CONTEXT_ACTIONS: ClassVar[tuple[str, ...]] = ("spawn", "query", "submit_query")
 
     #: ``context`` exactly as the caller supplied it.  ``coerce_context`` below
-    #: rewrites a plain string to ``{"query": <str>}``, which erases the
-    #: difference between "raw briefing text" and a genuine dict carrying a
-    #: 'query' key; the follow-up renderer needs that difference.
+    #: rewrites a plain string to ``{"query": <str>}`` (or PARSES it when it is
+    #: a JSON object), which erases the difference between "raw briefing text"
+    #: and a genuine dict carrying a 'query' key; the follow-up renderer needs
+    #: that difference, so a string that does not parse as an object is kept.
     _raw_context: Any = PrivateAttr(default=None)
 
     @model_validator(mode='wrap')
@@ -7745,8 +7748,30 @@ class Worker(ToolBase):
     @field_validator('context', mode='before')
     @classmethod
     def coerce_context(cls, v: Any) -> Any:
-        """If the LLM passes a plain string as context, wrap it as a query dict."""
+        """If the LLM passes a plain string as context, wrap it as a query dict.
+
+        EXCEPT when that string IS a JSON object: then it is that context.  A
+        dict-valued ``context`` arrives as TEXT whenever the transport
+        stringifies the tool arguments, and wrapping the whole document as
+        ``{"query": <json text>}`` made ``_fold_query_into_context`` see a
+        second, DIFFERENT task -- so ``worker_query`` plus a JSON-encoded
+        briefing was refused as "Ambiguous task", naming a competing task that
+        never existed, and the briefing was dropped.  Parsing here fixes the
+        diagnosis at its source: the ambiguity check stays exactly as it is,
+        it is simply given the context the caller meant.
+
+        A string that does NOT parse stays RAW TEXT (``{"query": <string>}``):
+        that is the documented 'this string is the task' spelling, and a
+        follow-up uses it verbatim as briefing text.  Refusing it instead would
+        trade one silent drop for a hard break of a working spelling.
+        """
         if isinstance(v, str):
+            try:
+                parsed = json.loads(v)
+            except (TypeError, ValueError):
+                parsed = None
+            if isinstance(parsed, dict):
+                return parsed
             return {"query": v}
         return v
 
