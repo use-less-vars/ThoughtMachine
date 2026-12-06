@@ -4645,7 +4645,29 @@ class ContainerManager:
         except Exception:
             return None
 
-    def build_image(self, tag=None, nocache=False):
+    def set_build_interrupt_predicate(self, predicate=None):
+        """Register the interruption predicate used by the NEXT ``build_image``.
+
+        WHY THIS SEAM EXISTS: ``build_image``'s call signature is pinned by
+        existing expectations (``build_image.assert_called_once_with(tag=None,
+        nocache=False)``), so a caller CANNOT hand an interruption predicate
+        over as a keyword argument without changing every recorded call. This
+        setter lets a caller (``ContainerBuildTool``) supply the predicate
+        WITHOUT touching that signature; ``build_image``'s own ``should_interrupt``
+        parameter stays available for direct callers.
+
+        Args:
+            predicate: zero-argument callable returning a truthy reason string
+                (e.g. ``"paused"``) to stop reading the build stream, or a
+                falsy value to keep going. ``None`` clears the binding.
+
+        The binding is CONSUMED by the next ``build_image`` call and never
+        persists: that build clears it as it starts, so one turn's predicate
+        cannot abandon a later build nobody asked to interrupt.
+        """
+        self._build_interrupt_predicate = predicate
+
+    def build_image(self, tag=None, nocache=False, should_interrupt=None):
         """Build a Docker image from ONLY the vault-managed Dockerfile.
 
         Vault-gated: always builds from the vault-managed ``<workspace>/Dockerfile``
@@ -4666,14 +4688,36 @@ class ContainerManager:
                 (forwarded to ``_run_image_build`` -> ``client.api.build``) AND
                 bypassing the build-hash reuse gate below, so an unchanged
                 build hash cannot short-circuit an explicitly forced build.
+            should_interrupt: optional zero-argument predicate returning a
+                truthy reason string to STOP READING the build stream (or a
+                falsy value to keep going); when omitted, the predicate
+                registered via :meth:`set_build_interrupt_predicate` is used.
 
         Returns:
             Dict with EXACTLY ``image_tag`` and ``build_log`` (the build log,
-            truncated to 100KB with a truncation notice).
+            truncated to 100KB with a truncation notice) -- or, when the read
+            was interrupted, a dict with EXACTLY ``status`` ("interrupted"),
+            ``interrupted``, ``reason``, ``build_log`` (the partial tail) and
+            ``note`` (the honest sentence: the daemon was NOT told to stop and
+            there is no kill handle for a build in flight). No ``image_tag`` is
+            claimed on that path: nothing was built.
 
         Raises:
             RuntimeError: If the vault Dockerfile is missing or the build fails.
         """
+        # CONSUME-ONCE: take the registered predicate and CLEAR it here,
+        # before anything below can raise. A binding registered for ONE turn
+        # must not stay armed for every later build on this manager -- another
+        # session, another thread or a plain direct caller never asked to be
+        # interruptible, and a stale pause predicate could abandon a build
+        # nobody asked to abandon. An explicit ``should_interrupt`` wins; the
+        # registered one is still cleared either way.
+        _registered_interrupt = getattr(
+            self, "_build_interrupt_predicate", None
+        )
+        self._build_interrupt_predicate = None
+        if should_interrupt is None:
+            should_interrupt = _registered_interrupt
         if not DOCKER_AVAILABLE or self.client is None:
             raise RuntimeError("Docker Python SDK not available")
 
@@ -4788,17 +4832,22 @@ class ContainerManager:
                     getattr(self, "session_permissions", None),
                     getattr(self, "session_id", None),
                 )
-                _, log_lines = dex._run_image_build(
-                    self.client, tmpdir, "Dockerfile", tag,
+                _build_kwargs = dict(
                     nocache=nocache,
                     labels={dex.EXECUTOR_BUILD_HASH_LABEL: build_hash},
                     networkmode=("none" if _net_mode == "none" else None),
+                )
+                if should_interrupt is not None:
+                    _build_kwargs["should_interrupt"] = should_interrupt
+                _build_outcome = dex._run_image_build(
+                    self.client, tmpdir, "Dockerfile", tag, **_build_kwargs
                 )
         except RuntimeError:
             raise
         except Exception as e:
             raise RuntimeError(f"Docker build failed: {e}") from e
 
+        log_lines = _build_outcome[1]
         build_log = "\n".join(log_lines)
         if len(build_log) > EXEC_OUTPUT_LIMIT_BYTES:
             # Keep BOTH ends inside the same 100KB budget: the head shows which
@@ -4812,6 +4861,27 @@ class ContainerManager:
                 + _TRUNCATION_NOTICE
                 + build_log[-tail_budget:]
             )
+
+        _interrupted_reason = getattr(_build_outcome, "interrupted_reason", None)
+        if _interrupted_reason:
+            # Nothing was built and the daemon was never told to stop: report
+            # the partial log plus the honest note, never a fake image tag.
+            from infra.containers.executor import BUILD_INTERRUPTED_NOTE
+
+            log(
+                "WARNING",
+                "docker.container_manager",
+                f"Build read interrupted ({_interrupted_reason}); the daemon was "
+                "NOT told to stop and may still be building",
+            )
+            return {
+                "status": "interrupted",
+                "interrupted": True,
+                "reason": _interrupted_reason,
+                "build_log": build_log,
+                "note": BUILD_INTERRUPTED_NOTE,
+            }
+
         return {"image_tag": tag, "build_log": build_log}
 
     def get_logs(self, container_id, tail=100, since=None):
