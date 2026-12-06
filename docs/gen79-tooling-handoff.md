@@ -156,3 +156,72 @@ Error: log: does not honour format; see the operation list for the arguments it 
   cannot be created in one step.
 
 **Points at.** The `git_read` / `git_write` tool surface.
+
+## T8 — Worker stop/spawn asymmetry: `query` refuses, `spawn` revives
+
+**Provenance.** Reported by the operator — measured on the host by another engineer during a
+restart, 2026-12-06, not run from this seat. The one line marked "reproduced again" below is the
+only part observed from here.
+
+**Symptom.** After a host restart the worker reads as stopped to every probing verb, the natural
+recovery call (`query`) refuses instead of reviving it, and only `spawn` brings back the same
+instance from durable storage. The tool's own description calls a stop a "recoverable park"; that
+is true only via `spawn`.
+
+**Repro (reported).** Restart the host with a live `default` worker, then in order: `inspect` the
+worker, `check` it, `Worker(action="query")`, `Worker(action="spawn")`.
+
+**Observation (verbatim, reported).**
+
+```
+inspect : has_runtime_handle: false
+          child_pid: null
+          parent_pid: <a NEW pid, not the one from before the restart>
+check   : status: "stopped"
+Worker(query) -> Worker 'default' is not running
+Worker(spawn) -> instance_id: 1            # the SAME id as before the restart
+```
+
+After `spawn` the worker answers from durable storage: the `instance_id` is unchanged and its
+history survived the restart.
+
+**Reproduced again from this seat at 2026-12-06.** A `query` issued straight after the restart
+returned exactly `Worker 'default' is not running`, and the `spawn` that followed revived the same
+`instance_id`.
+
+**Points at.** The worker lifecycle verbs. Recovery is reachable only through `spawn`, and `query`
+— the verb a caller reaches for first — is the one that refuses. Either `query` should revive after
+a restart, or a stop must not be described as a "recoverable park" without saying which verb
+recovers it.
+
+## T9 — `runtime_lost` does not say what happened to the query
+
+**Provenance.** Reported by the operator — measured on the host during a restart, 2026-12-06, not
+run from this seat.
+
+**Symptom.** The lost-runtime envelope states that the caller's context was ignored but not whether
+the query itself was appended to the worker's history, so a reader has to infer a fact the envelope
+already knows — on the one path where they have the least information.
+
+**Repro (reported).** Provoke a worker runtime loss (§4.4) with a large context, read the envelope,
+then ask the worker whether it holds the query.
+
+**Observation (verbatim, reported).**
+
+```
+WorkerRuntimeLost: ... 'runtime_lost' (§4.4)
+spawned: false
+context_ignored: briefing, purpose, style
+```
+
+Nothing in it says the query was not recorded. The operator inferred that it was not, then verified
+the inference by asking the worker. Explicit wording would remove an inference from the recovery
+path.
+
+**Related, and still UNMEASURED.** Whether recall is N turns verbatim, or a rolling summary plus
+recent verbatim, cannot be distinguished within one session — from the inside the two look the
+same. An old-session probe is needed. Until that probe exists, any claim about worker memory is
+narration, not measurement.
+
+**Points at.** The `runtime_lost` envelope in §4.4, and any recall or KB write-up that describes
+worker memory.
