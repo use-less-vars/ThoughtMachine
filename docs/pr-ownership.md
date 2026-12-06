@@ -30,14 +30,31 @@ test runs are operator/UI facts and are marked as such below where they appear.
 | no PR yet | KB split: `machinery_facts` / `session_log` / `problems_for_engineers`, plus a hard size cap in `scripts/kb_audit.py` | Agent 1 | none | ruled design-first | do NOT execute the file moves until the pause/stop protocol is verified; design doc and the size check only |
 | UNKNOWN | fix/pause-control-plane | UNATTRIBUTED — do not guess | 36b8b826db42f6877d7f586305e76020f00e49ff | branch exists and is pushed — local and `origin` refs identical; not an ancestor of `dev` | the operator confirms the owner before anyone touches it. An unfalsifiable owner is worse than a blank |
 
+## Re-measured after #585 merged (the rows named here are stale; the table above is not edited)
+
+| what | sha | read from |
+|---|---|---|
+| `origin/dev` | 2e7549b24a16f511e028efc93f46f68a814871eb | `refs/remotes/origin/dev` — `Merge pull request #585 from use-less-vars/docs/gen79-handoff`, 2026-12-06 23:11:35 +0100; this is `dev`'s real tip |
+| `dev` locally | 3ea26bfd57146d98d924ba61c2e874bf5f46bfd0 | `refs/heads/dev` — `Merge pull request #580 from use-less-vars/chore/repo-hygiene-guard`; ONE commit behind `origin/dev` |
+| #580 `chore/repo-hygiene-guard` | 11b2cbd65579a24b70227a3a0e7f6a5aef5f3bff merged as 3ea26bfd57146d98d924ba61c2e874bf5f46bfd0 | `refs/remotes/origin/dev` — MERGED, and the merge commit IS the sha the row above still prints as the local `dev` tip, so that row's claim of "not an ancestor of `origin/dev`" is stale |
+| #584 `fix/query-draft-survives-remount` | 6bfa284c2d9fc4caaf03dc313807c087eb928c27 merged as 26d94bad1a310d327fac55168030d7ef3559bd2f | `refs/remotes/origin/dev` — MERGED as this merge commit |
+| #585 `docs/gen79-handoff` | 168c34f5468df60bd31189d44d0af49955e52219 merged as 2e7549b24a16f511e028efc93f46f68a814871eb | `refs/remotes/origin/dev` — MERGED only up to 168c34f5468df60bd31189d44d0af49955e52219, the branch tip as pushed when it merged |
+| `docs/gen79-handoff` ledger commits after that | 5013f928f126f09cf716167d94330e07fd8691e9 and 435d42a2b66709a2603deef130266c1bd7c40c2c | `refs/heads/docs/gen79-handoff` — NOT in `origin/dev` (`merge_base --is_ancestor` says so for both); the commit that adds this section is a third one, so these need a follow-up PR |
+| `fix/pause-killswitch` | 998cab5f608eb008a3adb70e5cd85143792877af | `refs/heads/fix/pause-killswitch` = `refs/remotes/origin/fix/pause-killswitch` — PUSHED |
+| `fix/container-refusal-names-holders` | d5264db345b2d85f76eed9fe3d4c425520c8e003 | `refs/heads/fix/container-refusal-names-holders` = `refs/remotes/origin/fix/container-refusal-names-holders` — PUSHED |
+| gate (b) baseline for the pause/stop protocol | 2e7549b24a16f511e028efc93f46f68a814871eb | `refs/remotes/origin/dev` — gate (b) above says "on dev 3ea26bfd…"; run it on THIS sha instead, because 3ea26bfd57146d98d924ba61c2e874bf5f46bfd0 is no longer `dev` |
+
 Two facts this table records rather than hides:
 
 - `dev` locally is 3ea26bfd57146d98d924ba61c2e874bf5f46bfd0; `origin/dev` is
-  the same sha, 3ea26bfd57146d98d924ba61c2e874bf5f46bfd0 (re-measured 2026-12-06 with
-  `git_read rev_parse HEAD` and `git_read rev_parse origin/dev` — previously recorded as
-  b434e0913f00add18a06724dfeff346565a3cf4a and a947ba841760f6b2f3da2643eee1a04f33b45454,
-  which is now stale). The local branch is level with `origin`, so nothing cut from local
-  `dev` today is stale.
+  2e7549b24a16f511e028efc93f46f68a814871eb (`Merge pull request #585`, measured 2026-12-06
+  with `git_read rev_parse refs/heads/dev` and `git_read rev_parse refs/remotes/origin/dev`),
+  so the local branch is ONE commit behind: 3ea26bfd57146d98d924ba61c2e874bf5f46bfd0 is the
+  `Merge pull request #580` commit, not `dev`'s tip. Nothing here is ahead of `origin`, but
+  anything cut from local `dev` today is missing everything #585 merged, 168c34f5468df60bd31189d44d0af49955e52219
+  and the ledger commits on top of it. The earlier reading in this bullet's place — local
+  `dev` level with `origin` at 3ea26bfd57146d98d924ba61c2e874bf5f46bfd0, and before that the
+  b434e0913f00add18a06724dfeff346565a3cf4a / a947ba841760f6b2f3da2643eee1a04f33b45454 pair — is now stale.
 - A worktree branch named `wt/03ee2b77-a7f4-439e-a611-5e18190e61ec` also exists, at
   c8b2f618c123ddc3dbe2561039bdf892e7381ad3 (2026-11-24, pasted-image retention). It is
   not `fix/pause-control-plane` and carries no ownership claim here.
