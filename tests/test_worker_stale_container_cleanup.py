@@ -382,23 +382,96 @@ class ContainerLimitCountsActiveOnlyTest(unittest.TestCase):
             self.assertIn("container limit reached (2/2", result["error"])
             self.assertIn("2/2 consuming container(s)", result["error"])
 
-    # ── (b2) the at-limit message tells the user to REMOVE, not stop ───
+    # ── (b2) the leading phrase is frozen; the enumeration is appended ─────
 
-    def test_start_at_limit_message_says_remove_not_stop(self):
-        """limit=1 with ONE active container: the refusal names the
-        REMEDY as removing a persistent container (not stopping a running
-        one)."""
+    def test_start_at_limit_message_pins_the_leading_phrase(self):
+        """limit=1 with ONE active container: the leading phrase and its A/L
+        numbers are byte-identical to the pre-fix message, so every existing
+        matcher keeps matching; the holder enumeration comes after it."""
         with tempfile.TemporaryDirectory() as tmp:
             entries = [self._entry("c1", "running")]
             manager = self._make_manager(tmp, entries, limit=1)
             result = self._start(manager)
-            self.assertEqual(
-                result,
-                {"error": "Workspace container limit reached (1/1 consuming "
-                          "container(s)); remove an existing container with "
-                          "ContainerRemoveTool to free a slot"},
-                result,
+            self.assertEqual(set(result), {"error"}, result)
+            self.assertTrue(
+                result["error"].startswith(
+                    "Workspace container limit reached (1/1 consuming "
+                    "container(s))"),
+                result["error"],
             )
+
+    # ── (f) the at-limit refusal NAMES its holders ─────────────────────────
+    #
+    # Bug: an operator told "remove an existing container" while no container
+    # was named had to go hunting, and nothing said which containers can free
+    # a slot. The refusal now enumerates the slot-consuming (persistent-class,
+    # non-terminal) entries it is already holding -- no extra daemon call.
+
+    def test_at_limit_refusal_names_every_active_holder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            entries = [self._entry("c1", "running"),
+                       self._entry("c2", "restarting"),
+                       self._entry("c3", "created")]
+            manager = self._make_manager(tmp, entries, limit=3)
+            error = self._start(manager)["error"]
+            self.assertIn("Workspace container limit reached (3/3 consuming "
+                          "container(s))", error)
+            for name, status in (("ws-c1", "running"),
+                                 ("ws-c2", "restarting"),
+                                 ("ws-c3", "created")):
+                self.assertIn(f"{name} ({status})", error)
+
+    def test_at_limit_refusal_does_not_name_a_terminal_container(self):
+        """An EXITED container frees its slot, so naming it would send the
+        operator to delete a container that is not the one holding a slot."""
+        with tempfile.TemporaryDirectory() as tmp:
+            entries = [self._entry("c1", "running"),
+                       self._entry("c2", "running"),
+                       self._entry("c3", "exited")]
+            manager = self._make_manager(tmp, entries, limit=2)
+            error = self._start(manager)["error"]
+            self.assertIn("(2/2 consuming container(s))", error)
+            self.assertIn("ws-c1 (running)", error)
+            self.assertIn("ws-c2 (running)", error)
+            self.assertNotIn("ws-c3", error)
+
+    def test_at_limit_refusal_is_one_bounded_line(self):
+        """Capped enumeration: at most ``_LIMIT_HOLDERS_CAP`` holders named,
+        the rest summarised as ``+N more``, and the whole message stays a
+        single line under ~400 characters however many holders there are."""
+        from infra.container_manager import _LIMIT_HOLDERS_CAP
+        with tempfile.TemporaryDirectory() as tmp:
+            entries = [self._entry(f"c{i}", "running") for i in range(1, 21)]
+            manager = self._make_manager(tmp, entries, limit=20)
+            error = self._start(manager)["error"]
+            self.assertNotIn("\n", error, error)
+            self.assertLess(len(error), 400, f"{len(error)} chars: {error}")
+            for i in range(1, _LIMIT_HOLDERS_CAP + 1):
+                self.assertIn(f"ws-c{i} (running)", error)
+            self.assertIn(f"+{20 - _LIMIT_HOLDERS_CAP} more", error)
+            self.assertNotIn("ws-c20 ", error)
+            # the remedy is narrowed to what can actually free a slot, and it
+            # names the in-app routes rather than a tool name alone
+            self.assertIn("stopping/removing a RUNNING holder above", error)
+            self.assertIn("max_containers", error)
+            self.assertIn("exited containers never consume a slot", error)
+            self.assertIn("DELETE /api/workspace/{id}/containers/{name}", error)
+            self.assertIn("POST /api/workspace/{id}/containers/{record_id}/action",
+                          error)
+
+    def test_the_routes_named_by_the_refusal_exist_in_the_backend(self):
+        """The two routes quoted in the message must be the ones the backend
+        actually serves (``workspace_container_delete`` and
+        ``workspace_container_action``)."""
+        server = os.path.join(_SRC_ROOT, "web_ui", "backend", "server.py")
+        with open(server, encoding="utf-8") as fh:
+            source = fh.read()
+        self.assertIn(
+            '@app.delete("/api/workspace/{workspace_id}/containers/'
+            '{container_name}")', source)
+        self.assertIn(
+            '@app.post("/api/workspace/{workspace_id}/containers/'
+            '{record_id}/action")', source)
 
     # ── (c) stop one of N running -> next start() SUCCEEDS ───────────────
 

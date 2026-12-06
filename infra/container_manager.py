@@ -2055,10 +2055,21 @@ class ContainerManager:
                 f"Workspace container limit reached: active={len(active_containers)} "
                 f"exited={len(containers) - len(active_containers)} limit={limit} "
                 f"workspace_id={self.workspace_id}")
-            return {"error": f"Workspace container limit reached "
-                             f"({len(active_containers)}/{limit} consuming "
-                             f"container(s)); remove an existing container with "
-                             f"ContainerRemoveTool to free a slot"}
+            # The refusal NAMES its holders: an operator who is told "remove a
+            # container" while no container is named has to go hunting, and the
+            # counting rule (terminal states free a slot; only persistent-class
+            # containers consume one) is invisible from the outside. The leading
+            # phrase and its A/L numbers are unchanged so existing matchers still
+            # match; everything added is a `; `-separated clause.
+            return {"error": (
+                f"Workspace container limit reached "
+                f"({len(active_containers)}/{limit} consuming "
+                f"container(s)); holders: "
+                f"{_describe_limit_holders(active_containers)}"
+                f"; free a slot by stopping/removing a RUNNING holder above "
+                f"({_LIMIT_REMEDY_ROUTES})"
+                f" or raise max_containers"
+                f"; exited containers never consume a slot")}
 
         # ── Desired isolation from session permissions (all paths) ─────────
         computed = self._compute_config(
@@ -6066,6 +6077,47 @@ def _gc_should_skip(container) -> bool:
     except UnknownLifecycleClass:
         return True
     return policy.own_lifecycle
+
+
+#: How many slot-holding containers the at-limit refusal NAMES before it
+#: summarises the rest as ``+N more``. Four is the widest that keeps the whole
+#: one-line message under ~400 characters once the two in-app routes are quoted
+#: (the routes alone are ~115 characters); the default limit is 6, so a
+#: pathological workspace with a raised ``max_containers`` is what the cap
+#: actually bites on. Never truncate silently -- the ``+N more`` tail is the
+#: difference between "here are the holders" and "here are some of them".
+_LIMIT_HOLDERS_CAP = 4
+
+#: The in-app routes that free a slot, quoted verbatim from
+#: ``web_ui/backend/server.py`` (``workspace_container_delete`` and
+#: ``workspace_container_action``). Kept as one constant so the refusal text
+#: cannot drift from the routes it names.
+_LIMIT_REMEDY_ROUTES = (
+    "DELETE /api/workspace/{id}/containers/{name} | "
+    "POST /api/workspace/{id}/containers/{record_id}/action "
+    '{"action": "remove"}'
+)
+
+
+def _describe_limit_holders(entries, cap=_LIMIT_HOLDERS_CAP) -> str:
+    """``name (status), name (status), +N more`` for the slot-holding entries.
+
+    Read straight off the entries the caller already holds (no daemon call),
+    in list order, capped at ``cap`` names with an explicit ``+N more`` tail.
+    A holder with no name falls back to its container id, and a missing status
+    reads ``unknown`` -- the refusal must never be the thing that raises.
+    """
+    holders = []
+    for entry in entries or []:
+        entry = entry or {}
+        name = entry.get("name") or entry.get("container_id") or "?"
+        status = entry.get("status") or "unknown"
+        holders.append(f"{name} ({status})")
+    if not holders:
+        return "none"
+    if cap and len(holders) > cap:
+        return ", ".join(holders[:cap]) + f" +{len(holders) - cap} more"
+    return ", ".join(holders)
 
 
 def _container_name(container):
