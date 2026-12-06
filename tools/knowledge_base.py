@@ -1937,12 +1937,46 @@ class KnowledgeBaseTool(ToolBase):
         if len(stale_lines) > _KB_REPORT_CAP:
             lines.append(f"  ... and {len(stale_lines) - _KB_REPORT_CAP} more")
 
+        # A link whose target is not a discovered key is NOT automatically a
+        # defect: it may point outside the KB (fine) or at a file the view
+        # deliberately excludes (fine too).  Only a target that exists nowhere
+        # is broken, so report the three classes separately and loudly favour
+        # the only one a reader can act on.
+        edges = kb_schema.classify_dangling(kb, graph["dangling"])
+        broken = edges["broken"]
+        excluded = edges["excluded"]
+        external = edges["external"]
+
         lines.append(
             f"Links: {len(graph['out'])} files, {link_total} links, "
-            f"{len(graph['dangling'])} dangling"
+            f"{len(graph['dangling'])} not a KB key"
         )
-        for source, raw_target in graph["dangling"]:
-            lines.append(f"  - {source} -> {raw_target}")
+
+        lines.append(f"Broken: {len(broken)}")
+        if broken:
+            lines.extend(f"  - {edge['source']} -> {edge['target']}" for edge in broken)
+        else:
+            lines.append("  none")
+
+        lines.append(f"Excluded by view: {len(excluded)}")
+        if excluded:
+            lines.extend(
+                f"  - {edge['source']} -> {edge['target']} ({edge['resolved']})"
+                for edge in excluded
+            )
+        else:
+            lines.append("  none")
+
+        lines.append(f"External (not a defect): {len(external)}")
+        if external:
+            lines.extend(
+                f"  - {edge['source']} -> {edge['target']}"
+                for edge in external[:_KB_REPORT_CAP]
+            )
+            if len(external) > _KB_REPORT_CAP:
+                lines.append(f"  ... and {len(external) - _KB_REPORT_CAP} more")
+        else:
+            lines.append("  none")
 
         lines.append(f"Unreachable: {len(graph['unreachable'])}")
         for key in graph["unreachable"][:_KB_REPORT_CAP]:

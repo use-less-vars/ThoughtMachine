@@ -35,6 +35,7 @@ parse_date = kb.parse_date
 discover = kb.discover
 resolve = kb.resolve
 link_graph = kb.link_graph
+classify_dangling = kb.classify_dangling
 staleness = kb.staleness
 badge = kb.badge
 default_runner = kb.default_runner
@@ -358,6 +359,81 @@ def test_link_graph_custom_roots_and_empty_graph(linked_kb: Path):
 
     empty = link_graph({})
     assert empty == {"out": {}, "in": {}, "dangling": [], "unreachable": []}
+
+
+def test_link_graph_records_a_repeated_link_once(tmp_path: Path):
+    """The same target linked twice by one file is ONE edge, not two records."""
+    root = tmp_path / "kb"
+    _write(
+        root,
+        "project/LOG.md",
+        "# Log\n\n[gone](missing/nowhere.md)\n[gone again](missing/nowhere.md)\n",
+    )
+
+    graph = link_graph(discover(root))
+
+    assert graph["dangling"] == [["project/LOG", "missing/nowhere.md"]]
+
+
+@pytest.fixture()
+def classified_kb(tmp_path: Path) -> Path:
+    """A KB with one edge of each kind: external, excluded (x2) and broken."""
+    root = tmp_path / "kb"
+    _write(
+        root,
+        "project/ORIENTATION.md",
+        "# Orientation\n\n"
+        "[contracts](../../docs/CONTRACTS.md)\n"
+        "[handoff](HANDOFF.md)\n"
+        "[private](PRIVATE/README.md)\n"
+        "[gone](missing/nowhere.md)\n"
+        "[gone again](missing/nowhere.md)\n",
+    )
+    # Both exist INSIDE the root but discover() drops them (SKIP_FILES/SKIP_DIRS).
+    _write(root, "project/HANDOFF.md", "# Handoff\n")
+    _write(root, "project/PRIVATE/README.md", "# Private\n")
+    # Real, and OUTSIDE the root: not the KB's to own.
+    _write(tmp_path / "docs", "CONTRACTS.md", "# Contracts\n")
+    return root
+
+
+def test_classify_dangling_splits_external_excluded_and_broken(
+    classified_kb: Path,
+):
+    kb_map = discover(classified_kb)
+    graph = link_graph(kb_map)
+    edges = classify_dangling(kb_map, graph["dangling"])
+
+    assert set(edges) == {"broken", "excluded", "external"}
+    # The duplicate link contributes one record to the deduped union.
+    assert len(graph["dangling"]) == 4
+
+    assert [(edge["source"], edge["target"]) for edge in edges["external"]] == [
+        ("project/ORIENTATION", "../../docs/CONTRACTS.md")
+    ]
+    assert [
+        (edge["source"], edge["target"], edge["resolved"])
+        for edge in edges["excluded"]
+    ] == [
+        ("project/ORIENTATION", "HANDOFF.md", "project/HANDOFF.md"),
+        ("project/ORIENTATION", "PRIVATE/README.md", "project/PRIVATE/README.md"),
+    ]
+    assert [(edge["source"], edge["target"]) for edge in edges["broken"]] == [
+        ("project/ORIENTATION", "missing/nowhere.md")
+    ]
+
+    # Every dangling edge is classified exactly once: the key stays the union.
+    assert sum(len(edges[kind]) for kind in edges) == len(graph["dangling"])
+
+
+def test_classify_dangling_of_an_empty_graph(linked_kb: Path):
+    kb_map = discover(linked_kb)
+    assert classify_dangling(kb_map, []) == {
+        "broken": [],
+        "excluded": [],
+        "external": [],
+    }
+    assert classify_dangling({}, []) == {"broken": [], "excluded": [], "external": []}
 
 
 # ---------------------------------------------------------------------------
