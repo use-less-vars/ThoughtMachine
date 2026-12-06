@@ -2243,6 +2243,68 @@ def worker_query_paused_type() -> type:
     return WorkerQueryPaused
 
 
+def _partial_evidence(thread: Any) -> Dict[str, Any]:
+    """What a paused query ACTUALLY got done before the pause abandoned it.
+
+    A pause is not a timeout: the query is abandoned, no reply is reported as
+    its answer, and the worker is left parked. But "no answer" is not "nothing
+    happened" -- the worker may have run a dozen tool calls before the pause
+    reached it, and a bare ``status: "paused"`` cannot be told apart from a
+    worker that was parked before its first thought. This is the evidence block
+    attached BESIDE ``status`` on the paused envelope (never inside anything
+    answer-shaped, because a key under a reply is read as a reply).
+
+    Every field here has a SOURCE, and there are exactly two of them:
+
+    * ``tool_calls`` -- ``thread._tool_call_count``, the counter the run loop
+      bumps on each ``tool_call`` event and resets per turn. An int always; a
+      missing or non-int attribute reports ``0`` rather than a guess.
+    * ``last_tool`` -- the ``name`` of ``last_tool`` on the FENCED in-flight
+      journal record (``read_inflight(thread._worker_dir, thread._fence())``),
+      i.e. the tool the worker was running when it was parked. ``None`` when
+      nothing is journalled. The record's ``args_hash`` is deliberately
+      DROPPED: it is idempotency bookkeeping for the journal, not evidence for
+      a human reading an envelope.
+
+    ``files_touched`` is ABSENT, on purpose and not as an oversight: this
+    runtime keeps no files-touched tracker, so there is nothing to report. An
+    empty list would be a CLAIM ("touched no files") where the truth is "not
+    tracked here".
+
+    ASYMMETRY, named rather than papered over: the async mirror of this
+    verdict -- ``_job_registry_reporter._report``'s ``WorkerQueryPaused``
+    branch -- builds its envelope from ``(job_id, worker_name, session_id,
+    instance_id, error)`` with NO thread handle in scope, so it carries no
+    ``partial`` block. Resolving a thread from there would be one hop too far:
+    the reporter runs on the runtime's daemon waiter thread, its worker may be
+    cross-process (where ``_tool_call_count`` lives in the CHILD and the
+    supervisor's copy would honestly read 0 for a worker that ran eleven
+    tools), and inventing a zero is exactly the kind of false evidence this
+    helper exists to avoid. A caller that needs the evidence can query
+    ``job_status``, or use the synchronous path.
+
+    Never raises: this runs inside an ``except`` handler, where a failure would
+    replace the verdict it was called to annotate.
+    """
+    evidence: Dict[str, Any] = {"tool_calls": 0, "last_tool": None}
+    try:
+        count = getattr(thread, "_tool_call_count", 0)
+        if type(count) is int and count >= 0:
+            evidence["tool_calls"] = count
+    except Exception:  # noqa: BLE001 - evidence must not fail the verdict
+        pass
+    try:
+        record, _reason = read_inflight(thread._worker_dir, thread._fence())
+        last_tool = getattr(record, "last_tool", None) if record is not None else None
+        if isinstance(last_tool, dict):
+            name = last_tool.get("name")
+            if isinstance(name, str):
+                evidence["last_tool"] = name
+    except Exception:  # noqa: BLE001 - evidence must not fail the verdict
+        pass
+    return evidence
+
+
 def deliver_query_to_worker(worker: Any, query: Any, *, timeout: float) -> Any:
     """Deliver *query* to *worker* and return the reply, over the right transport.
 
@@ -10414,6 +10476,12 @@ class Worker(ToolBase):
                     self.worker_name, iid
                 ),
                 "status": "paused",
+                # BESIDE ``status``, never inside anything answer-shaped: what
+                # the abandoned query got done before the pause reached it. A
+                # caller that only saw "paused" could not tell a worker parked
+                # before its first thought from one parked on its twelfth tool
+                # call (see _partial_evidence).
+                "partial": _partial_evidence(thread),
             }
         except TimeoutError as exc:
             # Cooperative stop: the query deadline elapsed with no reply. Stop

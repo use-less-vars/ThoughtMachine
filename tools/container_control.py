@@ -94,6 +94,15 @@ try:
 except ImportError:
     ContainerManager = None
 
+# The honest interruption sentence lives with the build-stream handling; it is
+# imported (never re-typed here) so the tool and the executor can never drift.
+# Guarded because ``infra.containers.executor`` imports the docker SDK eagerly:
+# without the SDK the build path raises long before this ever needs a value.
+try:
+    from infra.containers.executor import BUILD_INTERRUPTED_NOTE
+except ImportError:  # pragma: no cover - docker SDK missing
+    BUILD_INTERRUPTED_NOTE = ""
+
 # Guarded security import for the DockerSetupError fallback (mirrors
 # docker_code_runner). Container control tools report failures as JSON via
 # RuntimeError, so this is kept for import parity with the runner.
@@ -855,16 +864,25 @@ class ContainerBuildTool(_ContainerControlBase):
     Returns JSON with structure:
     {
       "success": bool,
-      "status": "ok" | "error",
+      "status": "ok" | "error" | "interrupted",
       "image_tag": str,
       "build_log": str,
       "duration": float,
+      "interrupted": bool,        (only when status == "interrupted")
+      "reason": str,              (only when status == "interrupted")
+      "note": str,                (only when status == "interrupted")
       "error": str (optional)
     }
 
     ``build_log`` is present on the failure path too: the daemon's build
     failure text and the tail of the collected build log explain WHY a build
     failed, so it must not be dropped with the success fields.
+
+    An INTERRUPTED build (``status == "interrupted"``) means the client
+    stopped READING the build stream because the turn was paused/cancelled.
+    There is no kill handle for a build in flight: the daemon was never told to
+    stop and may still be building that image. ``build_log`` then carries the
+    partial log tail and ``note`` says exactly that.
     """
     tool: Literal["ContainerBuildTool"] = "ContainerBuildTool"
 
@@ -881,11 +899,60 @@ class ContainerBuildTool(_ContainerControlBase):
         ),
     )
 
+    def _build_interrupt_reason(self):
+        """Reason this turn must stop reading a build stream (else ``None``).
+
+        Mirrors ``WorkerThread._wait_interrupt_reason``: the PAUSE is checked
+        first, then only a BOUND turn token (an unbound fallback token is not a
+        reason to abandon work). Built here, at the tool boundary, and threaded
+        down as a predicate -- ``infra/`` never imports ``tools/``.
+        """
+        try:
+            from tools.sleep_tool import (
+                _tls, cancel_reason, is_interrupted, pause_requested,
+            )
+        except Exception:  # pragma: no cover - cancellation plumbing absent
+            return None
+        try:
+            if pause_requested():
+                return "paused"
+            if getattr(_tls, "event", None) is not None and is_interrupted():
+                return cancel_reason() or "turn_cancelled"
+        except Exception:  # pragma: no cover - never break a build over this
+            return None
+        return None
+
     def execute(self) -> str:
         start_time = time.time()
         try:
             manager = self._make_manager()
+            # Thread the interruption predicate through the SEAM, not through
+            # the call: build_image's call signature is pinned by existing
+            # expectations (``assert_called_once_with(tag=None, nocache=False)``).
+            _set_predicate = getattr(
+                manager, "set_build_interrupt_predicate", None
+            )
+            if _set_predicate is not None:
+                _set_predicate(self._build_interrupt_reason)
             result = manager.build_image(tag=self.tag, nocache=self.nocache)
+            # A paused turn stops the build READ: nothing was built and the
+            # daemon was never told to stop. Surface it instead of reporting a
+            # successful build of an image that may not exist yet.
+            if isinstance(result, dict) and result.get("status") == "interrupted":
+                return self._respond(
+                    False,
+                    status="interrupted",
+                    interrupted=True,
+                    reason=result.get("reason"),
+                    build_log=result.get("build_log", "") or "",
+                    note=result.get("note") or BUILD_INTERRUPTED_NOTE,
+                    duration=time.time() - start_time,
+                    error=(
+                        "The build was interrupted while its log stream was "
+                        "being read. The Docker daemon was NOT told to stop: "
+                        "the image may still be building."
+                    ),
+                )
             return self._respond(
                 True,
                 status="ok",

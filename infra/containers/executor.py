@@ -89,6 +89,39 @@ _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__f
 EXECUTOR_REQUIREMENTS = os.path.join(_REPO_ROOT, "requirements.txt")
 EXECUTOR_RUNTIME_DOCKERFILE = os.path.join(_REPO_ROOT, "resources", "default_dockerfile.txt")
 
+# ── Build interruption ───────────────────────────────────────────────────────
+# A pause can stop the CLIENT from reading a build stream, and nothing more:
+# the daemon was never asked to stop the build and there is no kill handle for
+# a build in flight. This sentence says exactly that, and is carried verbatim
+# into whatever response a caller shows the agent.
+BUILD_INTERRUPTED_NOTE = (
+    "Build interrupted: the client stopped reading the build stream. The "
+    "daemon was NOT told to stop and may still be building this image — "
+    "there is no kill handle for a build in flight."
+)
+
+# Bound on the log tail returned by an INTERRUPTED build. Same 50-line
+# convention the build-error path already uses.
+_BUILD_INTERRUPTED_TAIL_LINES = 50
+
+
+class _BuildOutcome(tuple):
+    """``(image_id, log_lines)`` plus an optional interruption reason.
+
+    A tuple SUBCLASS so every existing caller keeps unpacking it as a plain
+    2-tuple (``image_id, _ =``, ``_, log_lines =``, doubles returning 2-tuples)
+    while an interrupted build can still report WHY it stopped reading.
+
+    The reason is an ATTRIBUTE, never a third element: unpacking ALWAYS yields
+    exactly two values. An interrupted build yields ``(None, log_tail)`` with
+    ``interrupted_reason`` set on the attribute.
+    """
+
+    def __new__(cls, image_id, log_lines, interrupted_reason=None):
+        obj = super().__new__(cls, (image_id, log_lines))
+        obj.interrupted_reason = interrupted_reason
+        return obj
+
 
 def _hash_executor_build_bytes(req_b: bytes, df_b: bytes) -> str:
     """Hash executor build sources (same algorithm as resource_container_manager)."""
@@ -159,7 +192,18 @@ def _compute_image_tag(workspace_path: str) -> str:
     return f"agent-executor-{path_hash}"
 
 
-def _run_image_build(client, build_path, dockerfile, tag, nocache=False, on_line=None, labels=None, networkmode=None):
+def _close_build_stream(build_logs) -> None:
+    """Stop reading a build stream without letting cleanup failure escape."""
+    close = getattr(build_logs, "close", None)
+    if close is None:
+        return
+    try:
+        close()
+    except Exception:  # noqa: BLE001 - cleanup must never mask the interrupt
+        pass
+
+
+def _run_image_build(client, build_path, dockerfile, tag, nocache=False, on_line=None, labels=None, networkmode=None, should_interrupt=None):
     """Run ``client.api.build`` over a host directory, streaming log lines.
 
     Shared by :meth:`DockerExecutor._build_image` and
@@ -176,11 +220,22 @@ def _run_image_build(client, build_path, dockerfile, tag, nocache=False, on_line
         labels: optional dict of labels applied to the built image (e.g.
             ``{EXECUTOR_BUILD_HASH_LABEL: hash}``); only passed to the
             daemon when not None.
+        should_interrupt: optional predicate consulted ONCE PER PULLED CHUNK,
+            BEFORE that chunk is folded into the log. It returns a truthy
+            reason string (e.g. ``"paused"``) to stop reading, or a falsy
+            value to keep going. Stopping only stops THIS CLIENT from
+            reading: the daemon was never told to stop.
 
     Returns:
-        (image_id, log_lines) where log_lines is the list of non-empty
+        A :class:`_BuildOutcome`, which is ALWAYS a two-element tuple
+        ``(image_id, log_lines)``, where log_lines is the list of non-empty
         ``stream`` chunks (plus BuildError lines or the daemon ``error`` chunk
-        on failure).
+        on failure). When the read was cut short the value is STILL two
+        elements -- ``(None, log_tail)``, never a 3-tuple -- with ``image_id``
+        None, ``log_tail`` bounded to the last
+        ``_BUILD_INTERRUPTED_TAIL_LINES`` lines, and the reason carried on the
+        ``interrupted_reason`` ATTRIBUTE: read it as
+        ``outcome.interrupted_reason``, never by unpacking a third value.
 
     Raises:
         RuntimeError: If the build fails (BuildError wrapped with its logs) or
@@ -188,6 +243,7 @@ def _run_image_build(client, build_path, dockerfile, tag, nocache=False, on_line
     """
     log_lines: list[str] = []
     image_id = None
+    interrupted_reason = None
     try:
         build_kwargs = dict(
             path=build_path,
@@ -208,6 +264,20 @@ def _run_image_build(client, build_path, dockerfile, tag, nocache=False, on_line
             build_kwargs["network_mode"] = networkmode
         build_logs = client.api.build(**build_kwargs)
         for chunk in build_logs:
+            # Consulted once per PULLED chunk and BEFORE the chunk is folded,
+            # so an interrupt never tears a line in half: at the moment the
+            # predicate fires, exactly the already-folded chunks are in the
+            # log and the chunk just pulled is dropped.
+            if should_interrupt is not None:
+                _reason = should_interrupt()
+                if _reason:
+                    interrupted_reason = (
+                        _reason if isinstance(_reason, str) else "interrupted"
+                    )
+                    # Stop READING. There is no kill handle for a build in
+                    # flight: the daemon keeps building this image.
+                    _close_build_stream(build_logs)
+                    break
             if "stream" in chunk:
                 line = chunk["stream"].strip()
                 if line:
@@ -251,9 +321,16 @@ def _run_image_build(client, build_path, dockerfile, tag, nocache=False, on_line
             f"Build logs:\n" + "\n".join(error_lines)
         ) from e
 
+    if interrupted_reason is not None:
+        # Nothing was built: return the partial tail (bounded, like the error
+        # path) plus the reason the read stopped.
+        return _BuildOutcome(
+            None, log_lines[-_BUILD_INTERRUPTED_TAIL_LINES:], interrupted_reason
+        )
+
     if image_id is None:
         raise RuntimeError("Docker build completed but no image ID was returned")
-    return image_id, log_lines
+    return _BuildOutcome(image_id, log_lines)
 
 
 def _resolve_workspace_id(workspace_path: str):
