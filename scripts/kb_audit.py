@@ -58,7 +58,7 @@ import shutil
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Optional, Sequence
 
 # Run as ``python3 scripts/kb_audit.py`` from a checkout: the repo root must be
 # importable without installing anything, and it is derived from ``__file__`` so
@@ -80,6 +80,20 @@ DEFAULT_KB_ROOT = ".thoughtmachine/knowledge"
 DEFAULT_MAX_T3_AGE_DAYS = 14
 DEFAULT_HANDOFF_NAME = "HANDOFF.md"
 LIST_LIMIT = 40  # report caps: enough to act on, short enough to read
+
+# --- size ratchet ---------------------------------------------------------
+#
+# A threshold would fail on day one: every current file is already too big. A
+# ratchet freezes the size each file has TODAY as a ceiling and only ever
+# complains about growth. Lowering a ceiling is always allowed; raising one is
+# a reviewed act, printed to the terminal so a reviewer sees it.
+DEFAULT_BASELINE_PATH = Path(__file__).resolve().parent / "kb_size_baseline.json"
+DEFAULT_FREE_BYTES = 16384
+BASELINE_VERSION = 1
+BASELINE_NOTE = ("Frozen ceilings: these are the sizes the KB had when the ratchet was "
+                 "installed, not targets. Growth is a finding; lowering any ceiling is always "
+                 "allowed.")
+MARKDOWN_SUFFIX = ".md"
 
 
 # --- documents -------------------------------------------------------------
@@ -275,6 +289,135 @@ def report_untiered(docs: Sequence[Doc]) -> dict[str, Any]:
 # --- output ---------------------------------------------------------------
 
 
+def measure_markdown(kb_root: Path) -> dict[str, dict[str, int]]:
+    """Bytes and lines for every ``.md`` file under the kb root, keys POSIX-relative.
+
+    Discovery is deliberately NOT ``kb_schema.discover``: that skips PRIVATE,
+    ``_archive`` and dot-directories, and an archive that grows is still growth.
+    Only ``.md`` is measured: context cost is text, and a 5 MB screenshot is not
+    a KB size problem.
+    """
+    measured: dict[str, dict[str, int]] = {}
+    if not kb_root.is_dir():
+        return measured
+    for path in kb_root.rglob("*"):
+        if not path.is_file() or path.suffix.lower() != MARKDOWN_SUFFIX:
+            continue
+        try:
+            raw = path.read_bytes()
+        except OSError:
+            continue
+        rel = path.relative_to(kb_root).as_posix()
+        measured[rel] = {"bytes": len(raw), "lines": len(raw.decode("utf-8", errors="replace").splitlines())}
+    return measured
+
+
+def load_baseline(path: Path) -> dict[str, Any]:
+    """The frozen ceilings, or an empty baseline if the file is absent/unreadable."""
+    empty: dict[str, Any] = {"version": BASELINE_VERSION, "free_bytes": DEFAULT_FREE_BYTES, "files": {}}
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return empty
+    if not isinstance(payload, dict):
+        return empty
+    files = payload.get("files")
+    if not isinstance(files, dict):
+        payload["files"] = {}
+    else:
+        payload["files"] = {str(k): v for k, v in files.items() if isinstance(v, dict)}
+    try:
+        payload["free_bytes"] = int(payload.get("free_bytes", DEFAULT_FREE_BYTES))
+    except (TypeError, ValueError):
+        payload["free_bytes"] = DEFAULT_FREE_BYTES
+    return payload
+
+
+def report_size_ratchet(kb_root: Path, baseline: dict[str, Any],
+                        free_bytes: Optional[int] = None) -> dict[str, Any]:
+    """Growth past a frozen ceiling is a finding; shrink and absence are advisories."""
+    ceiling_bytes = baseline.get("free_bytes", DEFAULT_FREE_BYTES) if free_bytes is None else int(free_bytes)
+    entries: dict[str, Any] = baseline.get("files") or {}
+    live = measure_markdown(kb_root)
+
+    files: list[dict[str, Any]] = []
+    advisories: list[dict[str, str]] = []
+    for rel in sorted(entries):
+        entry = entries[rel]
+        try:
+            ceiling = int(entry.get("bytes"))
+        except (TypeError, ValueError):
+            continue
+        current = live.get(rel)
+        if current is None:
+            advisories.append({"path": rel, "kind": "obsolete", "message": (
+                f"{rel}: baselined but not on disk - the entry is obsolete and can be dropped")})
+            continue
+        if current["bytes"] > ceiling:
+            delta = current["bytes"] - ceiling
+            files.append({"path": rel, "bytes": current["bytes"], "lines": current["lines"],
+                          "ceiling": ceiling, "delta": delta,
+                          "message": (f"{rel}: {current['bytes']} bytes exceeds its frozen ceiling of "
+                                      f"{ceiling} bytes by {delta} bytes - split the file, or raise the "
+                                      f"ceiling deliberately with --update-baseline")})
+        elif current["bytes"] < ceiling:
+            delta = ceiling - current["bytes"]
+            advisories.append({"path": rel, "kind": "slack", "message": (
+                f"{rel}: ceiling is slack - {current['bytes']} bytes now, ceiling {ceiling}; it can be "
+                f"lowered by {delta} bytes")})
+
+    for rel in sorted(live):
+        if rel in entries:
+            continue
+        current = live[rel]
+        if current["bytes"] > ceiling_bytes:
+            delta = current["bytes"] - ceiling_bytes
+            files.append({"path": rel, "bytes": current["bytes"], "lines": current["lines"],
+                          "ceiling": ceiling_bytes, "delta": delta, "unbaselined": True,
+                          "message": (f"{rel}: {current['bytes']} bytes, not in the baseline and over the "
+                                      f"{ceiling_bytes}-byte free limit by {delta} bytes - shrink it or "
+                                      f"add a reviewed entry")})
+
+    return {
+        "count": len(files),
+        "files": files[:LIST_LIMIT],
+        "truncated": len(files) > LIST_LIMIT,
+        "advisory_count": len(advisories),
+        "advisories": advisories[:LIST_LIMIT],
+        "free_bytes": ceiling_bytes,
+        "baseline_entries": len(entries),
+    }
+
+
+def write_baseline(path: Path, kb_root: Path, free_bytes: Optional[int] = None) -> int:
+    """Rewrite the baseline from the live tree, atomically, and exit 0."""
+    live = measure_markdown(kb_root)
+    previous = load_baseline(path).get("files") or {}
+    free = DEFAULT_FREE_BYTES if free_bytes is None else int(free_bytes)
+    payload = {
+        "version": BASELINE_VERSION,
+        "note": BASELINE_NOTE,
+        "free_bytes": free,
+        "files": {rel: {"bytes": live[rel]["bytes"], "lines": live[rel]["lines"]} for rel in sorted(live)},
+    }
+    # A raised ceiling is the one thing this command can do that the ratchet
+    # exists to prevent, so it is printed before the write, not buried in a diff.
+    for rel in sorted(payload["files"]):
+        new = payload["files"][rel]["bytes"]
+        old = previous.get(rel, {}).get("bytes")
+        if isinstance(old, int) and new > old:
+            print(f"kb_audit: RAISE {rel} {old} -> {new} bytes (+{new - old})")
+        elif not isinstance(old, int):
+            print(f"kb_audit: NEW {rel} {new} bytes")
+    tmp = path.with_name(path.name + ".tmp")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+    print(f"kb_audit: wrote {path.as_posix()} ({len(payload['files'])} entries, "
+          f"{sum(v['bytes'] for v in payload['files'].values())} bytes)")
+    return 0
+
+
 def _verdict(result: dict[str, Any]) -> str:
     stale = result["stale"]
     # A count of stale docs is only printed as a measurement when the check ran.
@@ -323,6 +466,15 @@ def render_text(result: dict[str, Any], cwd: Path) -> str:
     out += [f"  {_display(i['path'], cwd)} - {i['age_days']}d old (by {i['dated_by']})" for i in scratch["files"]]
     out.append("")
 
+    ratchet = result["size_ratchet"]
+    out.append(f"== size ratchet (frozen ceilings; unbaselined .md free up to {ratchet['free_bytes']} bytes) ==")
+    out.append(f"count: {ratchet['count']}")
+    out += [f"  {_display(i['path'], cwd)} - {i['message']}" for i in ratchet["files"]]
+    if ratchet["truncated"]:
+        out.append(f"  ... first {LIST_LIMIT} shown")
+    out += [f"  (advisory) {_display(i['path'], cwd)} - {i['message']}" for i in ratchet["advisories"]]
+    out.append("")
+
     untiered = result["untiered"]
     out.append("== untiered (no front-matter; not an error, but not owned either) ==")
     out.append(f"count: {untiered['count']}")
@@ -346,6 +498,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--strict", action="store_true", help="exit 1 if there is any finding")
     p.add_argument("--max-t3-age-days", type=int, default=DEFAULT_MAX_T3_AGE_DAYS,
                    help=f"age at which tier-3 is old scratch (default {DEFAULT_MAX_T3_AGE_DAYS})")
+    p.add_argument("--baseline", default=None,
+                   help=f"size-ratchet baseline file (default {DEFAULT_BASELINE_PATH.name} beside this script)")
+    p.add_argument("--update-baseline", action="store_true",
+                   help="rewrite the baseline from the live kb root (raises are printed), then exit 0")
+    p.add_argument("--free-bytes", type=int, default=None,
+                   help=f"size a .md file may reach without a baseline entry (default {DEFAULT_FREE_BYTES})")
     return p
 
 
@@ -357,6 +515,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"kb_audit: kb-root not found: {args.kb_root}", file=sys.stderr)
         return 2
     handoff = Path(os.path.abspath(args.handoff)) if args.handoff else kb_root / "project" / DEFAULT_HANDOFF_NAME
+    baseline_path = Path(os.path.abspath(args.baseline)) if args.baseline else DEFAULT_BASELINE_PATH
+    if args.update_baseline:
+        return write_baseline(baseline_path, kb_root, args.free_bytes)
+    baseline = load_baseline(baseline_path)
 
     kb = kb_schema.discover(kb_root)
     docs = [load_doc(path) for path in kb.values()]
@@ -370,6 +532,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "orphans": report_orphans(kb),
         "old_scratch": report_old_scratch(docs, today, args.max_t3_age_days),
         "untiered": report_untiered(docs),
+        "size_ratchet": report_size_ratchet(kb_root, baseline, args.free_bytes),
     }
     result["verdict"] = _verdict(result)
 
@@ -381,7 +544,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(render_text(result, cwd))
 
     findings = (result["stale"]["count"] if result["stale"]["status"] == "ok" else 0) \
-        + result["expired"]["count"] + result["orphans"]["count"] + result["old_scratch"]["count"]
+        + result["expired"]["count"] + result["orphans"]["count"] + result["old_scratch"]["count"] \
+        + result["size_ratchet"]["count"]
     return 1 if (args.strict and findings) else 0
 
 
