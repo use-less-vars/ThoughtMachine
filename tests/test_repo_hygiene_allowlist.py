@@ -209,6 +209,18 @@ def test_collapse_never_folds_unowned_files_together():
 FOREIGN_GITDIR = "/home/somebody/OtherClone/.git/worktrees/-tmp-wt-f1"
 
 
+def _canon(posix):
+    """The one spelling of a path, via the SAME helper the script compares with.
+
+    macOS names a single directory twice: ``/home`` is a symlink to
+    ``/System/Volumes/Data/home``, and pytest's temp root sits under a similar
+    alias. The literal above is written the short way; the script reports the
+    canonical one. Comparing canonical forms keeps these tests about the verdict
+    instead of about which spelling of the same file showed up.
+    """
+    return HYGIENE._canon(posix).as_posix()
+
+
 def _linked_worktree(parent, name, gitdir_target):
     """A directory whose ``.git`` is a FILE, as a linked worktree has."""
     entry = parent / name
@@ -221,7 +233,40 @@ def test_gitdir_outside_this_repo_is_a_foreign_target(tmp_path):
     repo_git = tmp_path / "repo" / ".git"
     repo_git.mkdir(parents=True)
     entry = _linked_worktree(tmp_path, ".tmp-wt-f1", FOREIGN_GITDIR)
-    assert HYGIENE.foreign_worktree_target(entry, repo_git) == FOREIGN_GITDIR
+    assert HYGIENE.foreign_worktree_target(entry, repo_git) == _canon(FOREIGN_GITDIR)
+
+
+def test_two_spellings_of_one_path_are_the_same_path(tmp_path):
+    """The macOS layout, simulated on Linux: ``alias -> real`` is ONE directory.
+
+    macOS's root is synthetic - ``/home`` is a symlink to
+    ``/System/Volumes/Data/home`` - so one file has two legal spellings. This is
+    the case that went red on the macOS runner and stayed green on Linux: a bare
+    string compare of those spellings calls one file two different paths. The
+    comparison must canonicalise, and must still tell two DIFFERENT files apart.
+    """
+    real = tmp_path / "real"
+    real.mkdir()
+    (real / "x").write_text("", encoding="utf-8")
+    (real / "y").write_text("", encoding="utf-8")
+    alias = tmp_path / "alias"
+    alias.symlink_to(real, target_is_directory=True)
+
+    # The raw spellings differ: this is the bare-string compare that broke.
+    assert (alias / "x").as_posix() != (real / "x").as_posix()
+    # Canonicalised through the script's own helper, they are the same path.
+    assert _canon(alias / "x") == _canon(real / "x")
+    # Discrimination survives: a genuinely different file is still different.
+    assert _canon(real / "x") != _canon(real / "y")
+    assert _canon(alias / "x") != _canon(real / "y")
+
+    # And the verdict built on it: an admin dir reached through the alias is
+    # THIS repo's, so the entry is not foreign - the same trap as above, one
+    # level up.
+    admin = alias / "repo" / ".git" / "worktrees" / "foo"
+    admin.mkdir(parents=True)
+    entry = _linked_worktree(tmp_path, ".tmp-wt-aliased", admin)
+    assert HYGIENE.foreign_worktree_target(entry, real / "repo" / ".git") is None
 
 
 def test_gitdir_inside_this_repo_is_ours(tmp_path):
@@ -254,7 +299,7 @@ def test_foreign_worktree_dirs_are_collected_by_top_level_component(tmp_path):
     found = HYGIENE.find_foreign_worktrees(
         tmp_path, [".tmp-wt-f1/tests/x.py", ".tmp-wt-f1/.git", ".tmp-pytest/a.log"], repo_git
     )
-    assert found == {".tmp-wt-f1": FOREIGN_GITDIR}
+    assert found == {".tmp-wt-f1": _canon(FOREIGN_GITDIR)}
 
 
 def test_report_says_foreign_worktrees_prune_elsewhere(tmp_path):

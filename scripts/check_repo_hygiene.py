@@ -198,6 +198,19 @@ def classify_path(rel_posix, *, worktree_rels, scratch_patterns):
     )[0]
 
 
+def _canon(path):
+    """The one spelling of ``path`` that comparisons and reports use.
+
+    macOS gives a single directory two names: ``/home`` is a symlink to
+    ``/System/Volumes/Data/home``, and pytest's temp root sits under a similar
+    alias. The same file therefore has two spellings, and a bare string compare
+    calls them different paths. Everything below that compares a ``gitdir:``
+    target against this repo's admin dir - and every path the report prints -
+    goes through here first, so both sides are spelled the same way.
+    """
+    return Path(os.path.realpath(path))
+
+
 def _dot_git_target(entry_path):
     """What ``<entry>/.git`` is, and what it names: ``(kind, target)``.
 
@@ -226,7 +239,7 @@ def _dot_git_target(entry_path):
     target = Path(raw)
     if not target.is_absolute():
         target = entry / target
-    return ("file", Path(os.path.realpath(target)))
+    return ("file", _canon(target))
 
 
 #: One worktree verdict: its class, the foreign target (if any) and the reason.
@@ -251,7 +264,7 @@ def foreign_worktree_target(entry_path, repo_git_dir):
         return Path(entry_path).as_posix()
     if kind != "file":
         return None
-    if target.is_relative_to(Path(os.path.realpath(repo_git_dir))):
+    if target.is_relative_to(_canon(repo_git_dir)):
         return None
     return target.as_posix()
 
@@ -288,7 +301,7 @@ def worktree_fact(entry_path, repo_git_dir):
             None,
             f".git names a target that no longer exists: {target.as_posix()}",
         )
-    if target.is_relative_to(Path(os.path.realpath(repo_git_dir))):
+    if target.is_relative_to(_canon(repo_git_dir)):
         return WorktreeFact(LIVE_WORKTREE, None, None)
     return WorktreeFact(LIVE_WORKTREE, target.as_posix(), "admin dir lives in another clone")
 
@@ -429,8 +442,8 @@ def _repo_git_dir(root):
     common = _git(root, ("rev-parse", "--git-common-dir"))
     if common and common.strip():
         path = Path(common.strip())
-        return Path(os.path.realpath(path if path.is_absolute() else root / path))
-    return Path(os.path.realpath(root / ".git"))
+        return _canon(path if path.is_absolute() else root / path)
+    return _canon(root / ".git")
 
 
 #: A ``git worktree list`` line that does not resolve under the root: the path
