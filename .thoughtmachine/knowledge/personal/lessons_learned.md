@@ -2025,3 +2025,18 @@ REQUESTED FIX: operator-level reset of the worker slot (restart) must clear the 
 REQUESTED FIX (operator): grant `ci:read` for the session (preferred — read-only, no host shell) or accept that agents cannot observe CI, keeping CI verdicts operator-side. Do not build more workflows that assume the agent can read checks.
 - Cost model worth remembering: every push to the PR branch resets 6 workflows x ~15 min. Batch commits (code + doc correction) into ONE push rather than spending a fresh CI cycle per small fix.
 
+
+## UI legibility: transient system banners are GREY, core context injections are RED (dispatch 069)
+
+Two completely different kinds of text arrive in the same place in the chat UI today, and the UI does not distinguish them:
+
+1. **Core context injections** — the system prompt, a dispatch from the Main agent, a KB/ruling note. These are *contract*: they change what the agent is allowed to do. They must be visually distinct (red / framed), persistent, and never silently scrolled away.
+2. **Transient system events** — worker paused, container exited, `git` normalised file modes, a permission grain changed, a slot token hit its wall. These are *status*: they say what the machinery just did. They must be grey toasts — deduped, auto-expiring, cumulative-counted ("3 workers paused") — and **must never be appended to the chat stream**.
+
+Failure mode observed (engineer, dispatch 069): grey banners pile up in the chat stream, push real context out of the window, and are indistinguishable from instructions. A later reader — human or agent — cannot tell which lines are contract and which are an event log. That is the same class of defect as an "upload" watermark on a resumed transcript: the UI is asserting provenance it does not have.
+
+Rule of thumb, cheap enough to apply every time: *if deleting the line would change what the agent may do, it is red and persistent; if it only reports what just happened, it is grey, transient and dedupable.*
+
+Second rule: **one producer of user-visible status per transition.** If a pause is announced by both the REST response and the event bus, the user sees the same event twice and learns to ignore both. Pick one, and make the other silent.
+
+Third rule (same family, from dispatch 069): a long-running transition must not be represented as a dead UI. Pause/stop is a four-boundary distributed transaction (React → FastAPI → Supervisor → Worker → Docker) with no atomicity anywhere, so the button must snap to "Pausing…" immediately and poll, not block on a round trip that may never return.
