@@ -15,8 +15,11 @@ The two properties under test:
 """
 
 import json
+import os
 import sys
 from pathlib import Path
+
+import pytest
 
 _TESTS_DIR = Path(__file__).resolve().parent
 for _p in (str(_TESTS_DIR), str(_TESTS_DIR.parent)):
@@ -164,3 +167,259 @@ def test_clean_directory_still_derives_sidecar_plus_one(tmp_path):
         f"clean directory derived {thread._generation}, expected sidecar(5) + 1"
     )
     assert _sidecar(worker_dir) == 6
+
+
+def test_unwritable_sidecar_raises_a_named_refusal(tmp_path, monkeypatch):
+    """A stamp that cannot write must REFUSE the spawn and NAME ITS LAYER.
+
+    Fail-closed is only half the doctrine: an operator reading the traceback has
+    to be able to attribute the refusal to a layer.  A raw ``OSError`` about a
+    ``.generation_*.tmp`` file names plumbing, not the control that refused.
+    """
+    from tools.workspace import worker_thread as _wt
+
+    worker_dir = _worker_dir(tmp_path)
+    Path(worker_dir).mkdir(parents=True, exist_ok=True)
+    (Path(worker_dir) / "generation").write_text(f"{WILD_SIDECAR}\n", encoding="utf-8")
+
+    def _unwritable(gen_file, new_gen):
+        raise OSError(13, "Permission denied")
+
+    monkeypatch.setattr(
+        _wt.WorkerThread, "_write_generation_exact", staticmethod(_unwritable)
+    )
+
+    with pytest.raises(Exception) as excinfo:
+        _thread_with_epoch(tmp_path, WILD_SIDECAR)
+
+    exc = excinfo.value
+    refusal = getattr(_wt, "GenerationStampError", None)
+    assert refusal is not None, (
+        "the stamp refusal has no named type: the spawn fails with "
+        f"{type(exc).__name__}: {exc}"
+    )
+    assert isinstance(exc, refusal), (
+        f"the refusal is a bare {type(exc).__name__} ({exc}) -- it does not name "
+        "the layer that refused"
+    )
+    message = str(exc)
+    assert "test-worker-adoption" in message, f"message does not name the worker: {message}"
+    sidecar = str(Path(worker_dir) / "generation")
+    assert sidecar in message, f"message does not name the sidecar path: {message}"
+    assert "generation sidecar" in message, f"message does not name the layer: {message}"
+    assert "spawn" in message, f"message does not say the spawn refused: {message}"
+    assert ".generation_" not in message and "No such file" not in message, (
+        f"message describes temp-file plumbing rather than the refusal: {message}"
+    )
+    assert isinstance(exc.__cause__, OSError), (
+        f"the underlying cause was not chained (__cause__={exc.__cause__!r})"
+    )
+
+
+def test_successful_stamp_is_unchanged(tmp_path):
+    """CONTROL: naming the refusal must not touch the happy path."""
+    worker_dir = _worker_dir(tmp_path)
+    Path(worker_dir).mkdir(parents=True, exist_ok=True)
+    (Path(worker_dir) / "generation").write_text(f"{WILD_SIDECAR}\n", encoding="utf-8")
+
+    thread = _thread_with_epoch(tmp_path, WILD_SIDECAR)
+
+    assert thread._generation == WILD_SIDECAR + 1
+    assert _sidecar(worker_dir) == thread._generation
+
+
+# ── F2a-c: the named refusal is an OSError, and the allocation path names
+#    its own layer too (Engine ruling 69) ─────────────────────────────────────
+
+
+def _fail_generation_replace(monkeypatch, exc_factory):
+    """Make ``os.replace`` fail ONLY for the generation sidecar.
+
+    Copied from ``tests/test_worker_generation_allocation.py`` rather than
+    imported: that file is a published contract and must stay byte-identical,
+    so nothing here touches it. Every other atomic write (context.json /
+    status.json use the same ``os.replace`` in this module) keeps working, so
+    the failure below is the intended one.
+    """
+    from tools.workspace import worker_thread as _wt
+
+    real_replace = os.replace
+
+    def failing_replace(src, dst, *args, **kwargs):
+        if os.path.basename(str(dst)) == "generation":
+            raise exc_factory()
+        return real_replace(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(_wt.os, "replace", failing_replace)
+
+
+def test_stamp_error_is_an_oserror(tmp_path, monkeypatch):
+    """The named refusal must still SATISFY the published ``OSError`` contract.
+
+    ``tests/test_worker_generation_allocation.py`` pins ``pytest.raises(OSError)``
+    on this path, and that contract PREDATES F2a. Naming the refusal therefore
+    has to be a SUBCLASS, not a replacement: a caller written against the old
+    contract keeps catching it, and that is exactly how the contract is honoured
+    without leaving the allocation path unnamed.
+    """
+    from tools.workspace import worker_thread as _wt
+
+    assert issubclass(_wt.GenerationStampError, OSError), (
+        "GenerationStampError must subclass OSError: the allocation path's "
+        "published contract is pytest.raises(OSError), so a RuntimeError base "
+        "forces the choice between naming the refusal and keeping the contract"
+    )
+
+    worker_dir = _worker_dir(tmp_path)
+    Path(worker_dir).mkdir(parents=True, exist_ok=True)
+    (Path(worker_dir) / "generation").write_text(f"{WILD_SIDECAR}\n", encoding="utf-8")
+
+    def _unwritable(gen_file, new_gen):
+        raise OSError(13, "Permission denied")
+
+    monkeypatch.setattr(
+        _wt.WorkerThread, "_write_generation_exact", staticmethod(_unwritable)
+    )
+
+    with pytest.raises(_wt.GenerationStampError) as excinfo:
+        _thread_with_epoch(tmp_path, WILD_SIDECAR)
+
+    assert isinstance(excinfo.value, OSError), (
+        f"{type(excinfo.value).__name__} named the layer but broke the OSError "
+        "contract the allocation path publishes"
+    )
+    assert isinstance(excinfo.value.__cause__, OSError), (
+        f"the underlying cause was not chained (__cause__={excinfo.value.__cause__!r})"
+    )
+
+
+def test_allocation_path_names_its_layer(tmp_path, monkeypatch):
+    """The ``epoch is None`` derivation names ITS layer, not the stamp's.
+
+    This is the test the ruling exists for: because the refusal subclasses
+    ``OSError``, the allocation path can be wrapped too, so the asymmetry
+    F2a-b shipped -- stamp named, allocation left raw -- is no longer necessary.
+    """
+    from tools.workspace import worker_thread as _wt
+
+    _fail_generation_replace(
+        monkeypatch, lambda: OSError(28, "No space left on device")
+    )
+
+    with pytest.raises(_wt.GenerationStampError) as excinfo:
+        _thread_with_epoch(tmp_path, None)  # epoch is None -> allocation path
+
+    exc = excinfo.value
+    message = str(exc)
+    assert isinstance(exc, OSError), (
+        f"the allocation refusal is a {type(exc).__name__}, which is not the "
+        "OSError the published contract expects"
+    )
+    assert "test-worker-adoption" in message, (
+        f"message does not name the worker: {message}"
+    )
+    sidecar = str(Path(_worker_dir(tmp_path)) / "generation")
+    assert sidecar in message, f"message does not name the sidecar path: {message}"
+    assert "generation allocation" in message, (
+        f"message does not name the ALLOCATION layer (it names the stamp's): {message}"
+    )
+    assert "spawn derivation" in message, (
+        f"message does not say which derivation refused: {message}"
+    )
+    assert isinstance(exc.__cause__, OSError), (
+        f"the underlying cause was not chained (__cause__={exc.__cause__!r})"
+    )
+
+
+def test_reset_names_its_own_derivation(tmp_path, monkeypatch):
+    """CONTROL: a refused ``reset()`` says "reset", not "spawn".
+
+    ``_allocate_generation`` has two callers (``__init__`` and ``reset()``); an
+    operator triaging a refused reset must not be told the spawn refused.
+    """
+    from tools.workspace import worker_thread as _wt
+
+    thread = f3._unstarted_thread(tmp_path)
+    persisted = thread._generation
+    assert persisted >= 1
+
+    _fail_generation_replace(
+        monkeypatch, lambda: OSError(28, "No space left on device")
+    )
+
+    with pytest.raises(_wt.GenerationStampError) as excinfo:
+        thread.reset()
+
+    message = str(excinfo.value)
+    assert "generation allocation" in message, (
+        f"message does not name the allocation layer: {message}"
+    )
+    assert "reset derivation" in message, (
+        f"a refused reset reported the spawn derivation: {message}"
+    )
+    assert "spawn derivation" not in message, (
+        f"a refused reset blamed the spawn: {message}"
+    )
+    assert thread._generation == persisted, (
+        "the failed reset still moved the epoch on the thread"
+    )
+
+
+
+# ── F2a-d: ONE template, THREE layers -- a message must name its OWN layer ────
+
+
+def test_every_layer_message_is_self_consistent():
+    """A layer's message must DESCRIBE that layer, not just label it.
+
+    ``layer`` is a kwarg, but the sentence around it is one template shared by
+    all three raise sites (``_stamp_generation``, and ``_allocate_generation``
+    from ``__init__`` and from ``reset()``).  A template written from the
+    stamp's point of view therefore reads "cannot stamp the generation sidecar
+    ... (layer: generation allocation, spawn derivation)": the right layer
+    named inside the wrong sentence, which sends the operator to the wrong
+    control just as surely as a wrong layer would.
+
+    Constructed DIRECTLY, with no filesystem in play: the template is the thing
+    under test, so a case here cannot pass or fail for any other reason.
+    """
+    from tools.workspace import worker_thread as _wt
+
+    cause = OSError(28, "No space left on device")
+    sidecar = Path("/tmp/f2ad-does-not-matter") / "generation"
+
+    # (layer, the words THIS layer owns, words belonging to ANOTHER layer)
+    cases = [
+        ("generation sidecar, spawn derivation",
+         ("generation sidecar", "spawn"), ()),
+        ("generation allocation, spawn derivation",
+         ("generation allocation", "spawn"), ("sidecar",)),
+        ("generation allocation, reset derivation",
+         ("generation allocation", "reset"), ("sidecar", "spawn")),
+    ]
+
+    failures = []
+    for layer, owned, foreign in cases:
+        message = str(
+            _wt.GenerationStampError(
+                "test-worker-adoption", sidecar, cause, layer=layer
+            )
+        )
+        if "test-worker-adoption" not in message:
+            failures.append(f"{layer}: message does not name the worker: {message}")
+        if str(sidecar) not in message:
+            failures.append(f"{layer}: message does not name the path: {message}")
+        if f"(layer: {layer})" not in message:
+            failures.append(f"{layer}: message does not carry its layer: {message}")
+        for word in owned:
+            if word not in message:
+                failures.append(f"{layer}: message does not say {word!r}: {message}")
+        for word in foreign:
+            if word in message:
+                failures.append(
+                    f"{layer}: message says {word!r}, which belongs to another "
+                    f"layer -- the template is written from that layer's point "
+                    f"of view, not this one: {message}"
+                )
+    assert not failures, "\n".join(["", *failures])
+

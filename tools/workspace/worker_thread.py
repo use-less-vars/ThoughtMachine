@@ -2102,6 +2102,42 @@ def is_initial_context_message(message: Any) -> bool:
 # ---------------------------------------------------------------------------
 
 
+class GenerationStampError(OSError):
+    """F2a-b/F2a-c: a derivation that cannot PERSIST its generation refused.
+
+    Fail-closed is half the doctrine; the other half is that the refusal names
+    its layer. A raw ``OSError`` out of the temp-file plumbing tells an operator
+    nothing about which control refused, so every failed persistence is wrapped
+    in this type, which carries the worker, the sidecar path, the layer that
+    refused and the cause, and is chained (``raise ... from exc``) so the
+    traceback keeps the original.
+
+    BASE IS ``OSError``, NOT ``RuntimeError`` (Engine ruling 69). The allocation
+    path publishes ``pytest.raises(OSError)`` -- see
+    ``tests/test_worker_generation_allocation.py`` -- and that contract predates
+    F2a. Subclassing HONOURS it (a caller written against the old contract still
+    catches the refusal) instead of buying compatibility by leaving the
+    allocation path unnamed. ``FileLockTimeoutError`` is an ``Exception``, not an
+    ``OSError``, so a lock timeout is unaffected by this type.
+
+    ``layer`` says WHICH control refused: ``generation sidecar, spawn
+    derivation`` for the stamp, ``generation allocation, spawn derivation`` or
+    ``generation allocation, reset derivation`` for the allocator.
+    """
+
+    def __init__(self, worker_name: str, sidecar_path, cause: BaseException,
+                 layer: str = "generation sidecar, spawn derivation"):
+        self.worker_name = worker_name
+        self.sidecar_path = Path(sidecar_path)
+        self.cause = cause
+        self.layer = layer
+        super().__init__(
+            f"[journal] cannot persist the generation for worker "
+            f"'{worker_name}' at {self.sidecar_path} (layer: {layer}): "
+            f"{type(cause).__name__}: {cause}"
+        )
+
+
 class WorkerQueryTransportMissing(RuntimeError):
     """A worker is stamped for a non-thread runtime but has no usable handle.
 
@@ -3997,11 +4033,16 @@ class WorkerThread(threading.Thread):
         failed write propagates -- a spawn that cannot stamp must not proceed.
         """
         gen_file = self._worker_dir / "generation"
-        with _generation_thread_lock(str(gen_file)):
-            if FileLock is None:
-                return self._write_generation_exact(gen_file, new_gen)
-            with FileLock(str(gen_file)):
-                return self._write_generation_exact(gen_file, new_gen)
+        try:
+            with _generation_thread_lock(str(gen_file)):
+                if FileLock is None:
+                    return self._write_generation_exact(gen_file, new_gen)
+                with FileLock(str(gen_file)):
+                    return self._write_generation_exact(gen_file, new_gen)
+        except Exception as exc:
+            # FAIL-CLOSED, AND NAMED: the spawn refuses, and the refusal says
+            # which layer refused instead of leaking a temp-file OSError.
+            raise GenerationStampError(self.worker_name, gen_file, exc) from exc
 
     @staticmethod
     def _write_generation_exact(gen_file: Path, new_gen: int) -> int:
@@ -4085,7 +4126,7 @@ class WorkerThread(threading.Thread):
                 "status": self.status,
                 "reason": "busy",
             }
-        self._generation = self._allocate_generation()
+        self._generation = self._allocate_generation(derivation="reset")
         try:
             self._context_path().unlink(missing_ok=True)
         except OSError:
@@ -6665,7 +6706,7 @@ class WorkerThread(threading.Thread):
     def _context_path(self) -> Path:
         return self._worker_dir / "context.json"
 
-    def _allocate_generation(self, floor: int = 0) -> int:
+    def _allocate_generation(self, floor: int = 0, derivation: str = "spawn") -> int:
         """F2: allocate a monotonic per-worker generation token.
 
         Every new WorkerThread instance holds a strictly higher generation than
@@ -6691,6 +6732,13 @@ class WorkerThread(threading.Thread):
         must not be spawned, and a reset that could not raise the epoch must
         not be reported as done.
 
+        NAMED (F2a-c, Engine ruling 69): a write/rename failure out of the
+        persist step propagates as ``GenerationStampError`` naming THIS layer.
+        Only the persist step is renamed: ``FileLockTimeoutError`` is an
+        ``Exception``, not an ``OSError``, so a lock timeout keeps propagating
+        untouched, and the lock's own ``OSError`` keeps naming the lock rather
+        than claiming the allocation refused.
+
         BELT-AND-BRACES: ``FileLock.release()`` USED to unlink the lock file, so
         a third acquirer could lock a fresh inode the previous holder's waiter
         still had open.  That defect is fixed in ``session/lock.py``: release no
@@ -6712,6 +6760,10 @@ class WorkerThread(threading.Thread):
 
         gen_file = self._worker_dir / "generation"
         ctx_path = self._context_path()
+        # The layer a failure here names. ``derivation`` separates the two
+        # callers -- ``__init__`` (spawn) and ``reset()`` -- because a refused
+        # reset that reports "spawn" sends the operator to the wrong control.
+        layer = f"generation allocation, {derivation} derivation"
 
         if FileLock is None:
             if not _UNLOCKED_GENERATION_WARNED:
@@ -6723,13 +6775,31 @@ class WorkerThread(threading.Thread):
                     f"monotonicity is NOT guaranteed across concurrent spawns",
                 )
             with _generation_thread_lock(str(gen_file)):
-                new_gen, _ino = self._write_generation(gen_file, ctx_path, floor)
+                try:
+                    new_gen, _ino = self._write_generation(gen_file, ctx_path, floor)
+                except OSError as exc:
+                    raise GenerationStampError(
+                        self.worker_name, gen_file, exc, layer=layer
+                    ) from exc
             return new_gen
 
         with _generation_thread_lock(str(gen_file)):
             for _attempt in range(_GENERATION_ALLOCATE_ATTEMPTS):
                 with FileLock(str(gen_file)):
-                    new_gen, ino = self._write_generation(gen_file, ctx_path, floor)
+                    # F2a-c: this path NAMES its layer too. That is only
+                    # possible because GenerationStampError subclasses OSError:
+                    # tests/test_worker_generation_allocation.py pins
+                    # pytest.raises(OSError) here, so naming by SUBCLASSING
+                    # keeps the published contract while removing the
+                    # asymmetry F2a-b had to ship. The FileLockTimeoutError
+                    # from the lock above is an Exception, not an OSError, and
+                    # is deliberately NOT caught here.
+                    try:
+                        new_gen, ino = self._write_generation(gen_file, ctx_path, floor)
+                    except OSError as exc:
+                        raise GenerationStampError(
+                            self.worker_name, gen_file, exc, layer=layer
+                        ) from exc
                     if self._generation_persisted(gen_file, new_gen, ino):
                         return new_gen
         raise RuntimeError(
