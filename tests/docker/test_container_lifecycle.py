@@ -364,12 +364,12 @@ class TestContainerLifecycle:
         self._tracked.append(r_a["id"])
 
         r_b = manager.start(name=name_b)
-        assert r_b == {
-            "error": "Workspace container limit reached "
-                      "(1/1 consuming container(s)); "
-                      "remove an existing container with "
-                      "ContainerRemoveTool to free a slot"
-        }, f"unexpected limit result: {r_b!r}"
+        assert set(r_b) == {"error"}, f"unexpected limit result: {r_b!r}"
+        assert r_b["error"].startswith(
+            "Workspace container limit reached (1/1 consuming container(s))"
+        ), f"unexpected limit result: {r_b!r}"
+        # The refusal names the holder that occupies the slot.
+        assert name_a in r_b["error"], f"the refusal must name its holder: {r_b!r}"
 
         r_a_again = manager.start(name=name_a)
         assert r_a_again["status"] == "reused", (

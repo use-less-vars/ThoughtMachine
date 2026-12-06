@@ -212,11 +212,12 @@ def test_container_manager_start_registry_limit_error_is_mapped(monkeypatch):
 
     result = cm.start(name="my-box")
 
-    assert result == {
-        "error": "Workspace container limit reached (1/1 consuming "
-                 "container(s)); remove an existing container with "
-                 "ContainerRemoveTool to free a slot"
-    }
+    assert set(result) == {"error"}
+    # The leading phrase and its A/L numbers are pinned EXACTLY (existing
+    # matchers depend on them); everything after it is the new enumeration.
+    assert result["error"].startswith(
+        "Workspace container limit reached (1/1 consuming container(s))")
+    assert "other-box (running)" in result["error"]
     assert "Container limit reached" not in result["error"]
     assert cm._containers == {}
 
