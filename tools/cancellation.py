@@ -19,16 +19,23 @@ them) or from here directly.
 from __future__ import annotations
 
 import threading
-from typing import Optional
+from typing import Any, Dict, Optional
 
 # Per-THREAD cancellation holder.
 _tls = threading.local()
 
 
 def bind_turn_cancel(event: threading.Event) -> None:
-    """Bind *event* as the cancellation token of the CURRENT thread."""
+    """Bind *event* as the cancellation token of the CURRENT thread.
+
+    A turn boundary also DROPS this thread's leftover exec-interrupt receipt
+    (see :func:`publish_exec_interrupt`): a receipt belongs to the turn that
+    produced it, so a kill from an earlier turn can never be read as this
+    turn's evidence.
+    """
     _tls.event = event
     _tls.reason = None
+    clear_exec_interrupts(threading.get_ident())
 
 
 def unbind() -> None:
@@ -113,3 +120,82 @@ def is_interrupted() -> bool:
 def cancel_reason() -> Optional[str]:
     """Reason recorded by the last interrupt on this thread (else ``None``)."""
     return getattr(_tls, "reason", None)
+
+
+# ---------------------------------------------------------------------------
+# Exec-interrupt receipts: the ONE PROCESS-GLOBAL record in this module
+# ---------------------------------------------------------------------------
+#
+# Everything above is per-THREAD, and that is the point of the module.  This
+# section is the deliberate exception, and the reason is structural rather than
+# convenient: the WRITER is ``ContainerManager.exec``'s pause path, which runs
+# inline on the worker's tool thread (tools run inline --
+# ``agent/core/tool_executor.py``), while the READER is the paused envelope's
+# ``partial`` block, which is built on the DISPATCH thread (the caller of
+# ``send_query``).  Two different threads, so a thread-local cannot carry it;
+# a dict is the smallest thing that can.
+#
+# KEYED BY THE WRITING THREAD'S IDENT, which is what keeps the attribution
+# honest: an envelope only ever reads the receipt published by an exec that ran
+# on the very thread it is describing.  A cross-process worker publishes into
+# the CHILD's memory, so the supervisor reads NOTHING -- an absent receipt, not
+# another worker's kill reported as this one's.  A receipt is TAKEN (read and
+# removed) at most once, and ``bind_turn_cancel`` drops a thread's leftovers at
+# every turn start, so a stale kill cannot outlive its turn.
+
+_exec_interrupts: Dict[int, Dict[str, Any]] = {}
+_exec_interrupts_lock = threading.Lock()
+
+
+def publish_exec_interrupt(
+    receipt: Any,
+    *,
+    reason: Optional[str],
+    container_id: Optional[str] = None,
+    command: Any = None,
+) -> None:
+    """Record what an exec interrupt did, for the envelope of the SAME thread.
+
+    Called from the interrupt path with the kill receipt it produced and the
+    reason it was interrupted for (``"paused"`` / a cancel reason), so a reader
+    can tell a pause's kill from a cancel's.  Never raises: evidence must not
+    fail the pause.
+    """
+    try:
+        record = {
+            "receipt": receipt,
+            "reason": reason,
+            "container_id": container_id,
+            "command": command if isinstance(command, str) else str(command),
+        }
+        with _exec_interrupts_lock:
+            _exec_interrupts[threading.get_ident()] = record
+    except Exception:  # noqa: BLE001 - evidence must not fail the interrupt
+        pass
+
+
+def take_exec_interrupt(thread_ident: Optional[int]) -> Optional[Dict[str, Any]]:
+    """The exec interrupt *thread_ident* published, read ONCE and removed.
+
+    ``None`` when that thread published nothing (no kill was attempted, the
+    worker is cross-process, or another reader already took it).  Removing on
+    read is what makes "at most once" true: a receipt can be reported by one
+    envelope, never by the next one too.
+    """
+    if thread_ident is None:
+        return None
+    try:
+        with _exec_interrupts_lock:
+            return _exec_interrupts.pop(thread_ident, None)
+    except Exception:  # noqa: BLE001 - evidence must not fail the verdict
+        return None
+
+
+def clear_exec_interrupts(thread_ident: Optional[int] = None) -> None:
+    """Drop *thread_ident*'s receipt (default: this thread's).  Never raises."""
+    try:
+        ident = threading.get_ident() if thread_ident is None else thread_ident
+        with _exec_interrupts_lock:
+            _exec_interrupts.pop(ident, None)
+    except Exception:  # noqa: BLE001 - a turn boundary must not fail here
+        pass

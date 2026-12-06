@@ -109,8 +109,16 @@ def _make_cm(client, want=("none", "ro"), workspace_id="w1"):
 
 
 def _command_ran(ctr, command="echo hi"):
-    """True if ``command`` was actually exec'd (ignores the usage-log write)."""
-    return any(call.get("cmd") == ["/bin/sh", "-c", command]
+    """True if ``command`` was actually exec'd (ignores the usage-log write).
+
+    Mechanism C wraps every payload as
+    ``["/bin/sh", "-c", <pidfile script>, "tm-exec", "/bin/sh", "-c", command]``,
+    so the payload is the argv TAIL and an exact whole-argv compare would fail for
+    a command that DID run.  A bare 3-element argv (the deny path, or an unwrapped
+    exec) still matches: the tail of a 3-element list IS the list.
+    """
+    wanted = ["/bin/sh", "-c", command]
+    return any((call.get("cmd") or [])[-len(wanted):] == wanted
                for call in ctr.exec_calls)
 
 

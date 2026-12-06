@@ -871,6 +871,12 @@ def _introspection_exec_run(raise_on_usage_log=False, pip_output=None):
 
     def dispatcher(cmd, **kwargs):
         command = cmd[2] if isinstance(cmd, list) and len(cmd) >= 3 else str(cmd)
+        if isinstance(cmd, list) and len(cmd) >= 6 and cmd[3] == "tm-exec":
+            # Mechanism C: the payload is launched behind a pidfile/token
+            # wrapper (``sh -c <wrapper> tm-exec sh -c <command>``), so the
+            # command to match on is the PAYLOAD (the last element), not the
+            # wrapper script.
+            command = cmd[-1]
         if "usage.log" in command:
             if raise_on_usage_log:
                 raise RuntimeError("append failed")

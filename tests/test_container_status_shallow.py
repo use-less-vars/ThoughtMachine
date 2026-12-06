@@ -39,7 +39,10 @@ def _dispatcher(pip_output=None):
     """Fake ``exec_run`` dispatcher matching the probes ``_exec_checked`` issues."""
 
     def dispatcher(cmd, **kwargs):
-        command = cmd[2] if isinstance(cmd, list) and len(cmd) >= 3 else str(cmd)
+        # The payload is the LAST element: mechanism C prepends
+        # ``["/bin/sh", "-c", <pidfile script>, "tm-exec"]`` to every payload
+        # exec, so ``cmd[2]`` is the wrapper script, not the command.
+        command = cmd[-1] if isinstance(cmd, list) and len(cmd) >= 3 else str(cmd)
         if "usage.log" in command:
             return (0, (b"2025-01-01T00:00:00+00:00 | s1 | echo hi\n", b""))
         if "pip list --format=json" in command:

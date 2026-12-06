@@ -118,6 +118,31 @@ def _redact_permission_shape(permissions) -> str:
     return "count={} categories={}".format(len(permissions), categories)
 
 from infra.container_env import merge_container_identity_env, workspace_git_identity
+from infra.container_exec_kill import KILL_DEADLINE_SECONDS as _KILL_DEADLINE_SECONDS
+from infra.container_exec_kill import TERM_GRACE_SECONDS as _TERM_GRACE_SECONDS
+from infra.container_exec_kill import make_token as _make_exec_token
+from infra.container_exec_kill import remote_source as _exec_kill_source
+from infra.container_exec_kill import render_wrapper as _render_exec_wrapper
+
+#: HARD budget for the kill exec's own ROUND TRIP (not for the killer's internal
+#: signalling budget, which is ``_TERM_GRACE_SECONDS`` + ``_KILL_DEADLINE_SECONDS``
+#: inside the container).  The kill runs INLINE on the pause return path, so this
+#: number IS the worst-case pause latency: without it a wedged daemon made a
+#: pause unbounded, which is the exact failure F3 exists to prevent.
+#:
+#: The arithmetic is the killer's OWN worst case plus the round trip:
+#:     2.0 (TERM grace) + 5.0 (a KILL pass may spend its whole deadline) + 2.0
+#:     = 9.0 s
+#: ``_KILL_DEADLINE_SECONDS`` alone (5.0) is NOT the bound, and must not be used:
+#: a kill that needs the escalate-and-SIGKILL pass answers at up to ~7.0 s, so a
+#: 5.0 caller deadline would turn EVERY escalated kill -- precisely the obstinate
+#: child F3 exists for -- into ``deadline exceeded``.  A receipt that
+#: systematically under-reports the kills that matter is a control that cannot do
+#: its job.  ``None`` means UNBOUNDED -- the pre-fix shape, kept expressible only
+#: so a test can prove the deadline is what makes the wait finite (see
+#: ``_kill_exec``).
+_KILL_EXEC_WAIT_SECONDS = _TERM_GRACE_SECONDS + _KILL_DEADLINE_SECONDS + 2.0
+
 from infra.container_lifecycle import ContainerIntent, ContainerLifecycle
 from infra.container_create import (
     ContainerCreateSpec,
@@ -2653,6 +2678,24 @@ class ContainerManager:
             "demux": True,
             "workdir": workdir,
         }
+        # ── Mechanism C: launch the payload BEHIND A TOKEN ───────────────────
+        # ``exec_run`` hands back no handle to signal, so an interrupt used to
+        # have nothing to act on but its own ``join``.  The wrapper writes the
+        # payload's pid to ``/tmp/.tm-exec-<token>.pid`` and ``exec``s the
+        # payload itself (so the recorded pid IS the process), exporting the
+        # token in its environment -- the only place it survives ``exec``, and
+        # what the kill reads back to prove the pid is ours.  ``exec_token``
+        # lives in THIS frame and nowhere else: no module global, no registry,
+        # so the authority to kill a pid dies with the call that owns it.
+        exec_token = None
+        try:
+            exec_token = _make_exec_token()
+            exec_kwargs["cmd"] = _render_exec_wrapper(exec_token, exec_kwargs["cmd"])
+        except Exception:  # pragma: no cover - defensive
+            # An unwrappable payload is still a payload we must run: fall back to
+            # the plain argv and record that this exec has NO killable handle, so
+            # the interrupt path below cannot claim one.
+            exec_token = None
         merged_env = merge_container_identity_env(
             environment,
             session_id=self.session_id,
@@ -2682,14 +2725,13 @@ class ContainerManager:
         # (0.5 s: quick enough that a Stop feels immediate, coarse enough that we
         # are not spinning a core through a 300 s command).
         #
-        # Interrupting the WAIT is all that happens here.  The in-container
-        # process was never launched as a killable handle (``exec_run`` hands us
-        # no handle to signal), so this does NOT kill the container, does NOT
-        # drop it and does NOT claim the command was cancelled: it reports that
-        # we stopped waiting on a process that may still be running.  Real
-        # cleanup would need the exec id captured from ``exec_inspect`` (or the
-        # in-container pid) and signalled explicitly -- future work, not this
-        # layer's business.
+        # An interrupt ends the WAIT **and** kills the payload it was waiting on
+        # (mechanism C, ``infra/container_exec_kill.py``): the pid was recorded
+        # by the token wrapper at launch, so the pause path has a handle now.
+        # The kill is a SECOND exec in the same container -- its own exec id,
+        # the token as the only handle -- and it reports a receipt rather than
+        # raising.  The CONTAINER is still not killed and not dropped: one dead
+        # command is not a dead container.
         _WAIT_SLICE_SECONDS = 0.5
         try:  # per-thread turn token / pause reference; no-ops when nothing is bound
             from tools.cancellation import cancel_reason as _cancel_reason
@@ -2716,9 +2758,108 @@ class ContainerManager:
             except Exception:  # pragma: no cover - defensive
                 return "turn_cancelled"
 
-        def _interrupted_payload(reason, note):
-            """The ONE interrupted return shape: cancel and pause agree on it."""
-            return {
+        def _kill_exec():
+            """Kill the payload behind ``exec_token``: a SECOND exec, same container.
+
+            The kill has to run in the target container's PID namespace, so it
+            goes back through ``exec_run`` -- a new exec, its own exec id, and the
+            token as the only handle.  It NEVER raises: a pause must not fail
+            because the kill did, so a failure becomes a receipt with
+            ``killed: false`` and a named reason, the same shape a refusal takes.
+
+            The killer is DELIVERED as source, not imported: the target container
+            has no worktree, so ``python -m infra.container_exec_kill`` would fail
+            with ModuleNotFoundError.  ``remote_source()`` is this file's own
+            bytes, passed as ONE argv element (a list, never a shell string), so
+            the interpreter runs it as ``__main__`` with the arguments after it.
+
+            DEADLINE (``_KILL_EXEC_WAIT_SECONDS``): ``exec_run`` has NO timeout
+            parameter in the SDK, so the bound is the JOIN on a daemon worker
+            thread that issues the call.  That shape IS the bound -- we can
+            always stop WAITING, we cannot cancel the request -- so the caller
+            returns at the deadline whatever the daemon is doing.  What leaks
+            when it fires: the stranded thread (daemon, so it cannot hold the
+            interpreter open) parked inside the SDK for as long as the daemon
+            keeps the request open, and the kill exec's own exec id, which we
+            then never collect -- one abandoned exec left in the container.
+            Both are cheaper than a pause that cannot return.
+
+            A deadline is a RECEIPT, not an exception, and it carries NO
+            ``survivors`` key: an empty survivor list would be a CLAIM that
+            nothing survived, and a deadline is precisely the case where we have
+            no evidence -- the same discipline as ``kill`` being absent when
+            there is no handle at all.
+            """
+            outcome = {}
+
+            def _run_kill():
+                try:
+                    _exit_code, _output = container.exec_run(
+                        cmd=["python", "-c", _exec_kill_source(),
+                             "--token", exec_token],
+                        demux=True,
+                        workdir=workdir,
+                    )
+                    _raw = _output[0] if _output and _output[0] else b""
+                    receipt = json.loads(_raw.decode(errors="replace") or "null")
+                    if not isinstance(receipt, dict):
+                        raise ValueError(
+                            f"kill receipt is {type(receipt).__name__}, not an object"
+                        )
+                    outcome["receipt"] = receipt
+                except Exception as _kill_error:  # noqa: BLE001
+                    outcome["error"] = _kill_error
+
+            _started = time.monotonic()
+            _killer = threading.Thread(target=_run_kill, daemon=True)
+            _killer.start()
+            # ``join(None)`` waits forever -- the only value that unbounds this.
+            _killer.join(_KILL_EXEC_WAIT_SECONDS)
+            if _killer.is_alive():
+                return {
+                    "killed": False,
+                    "method": "pidfile+tree",
+                    "token": exec_token,
+                    "reason": (
+                        "deadline exceeded after "
+                        f"{time.monotonic() - _started:.1f}s"
+                    ),
+                }
+            if "error" in outcome:
+                _kill_error = outcome["error"]
+                return {
+                    "killed": False,
+                    "method": "pidfile+tree",
+                    "token": exec_token,
+                    "reason": (
+                        f"kill_failed: {type(_kill_error).__name__}: {_kill_error}"
+                    ),
+                }
+            return outcome["receipt"]
+
+        def _kill_verdict(receipt):
+            """Say what the receipt proves -- never more than it proves."""
+            if receipt.get("killed"):
+                return (
+                    "The command WAS killed inside the container "
+                    f"(method={receipt.get('method')}, pid={receipt.get('pid')}); "
+                    "the 'kill' receipt on this result carries the evidence."
+                )
+            return (
+                "The kill was ATTEMPTED and death was NOT confirmed "
+                f"({receipt.get('reason') or 'no reason given'}): the process may "
+                "still be running. The 'kill' receipt on this result says what "
+                "was tried."
+            )
+
+        def _interrupted_payload(reason, note, kill=None):
+            """The ONE interrupted return shape: cancel and pause agree on it.
+
+            ``kill`` is attached ONLY when a kill was actually attempted, so a
+            caller can tell "there was no handle" from "the handle survived" by
+            the key's ABSENCE rather than by reading a null.
+            """
+            payload = {
                 "status": "interrupted",
                 "interrupted": True,
                 "reason": reason,
@@ -2731,6 +2872,40 @@ class ContainerManager:
                 "stderr": "",
                 "note": note,
             }
+            if kill is not None:
+                payload["kill"] = kill
+            return payload
+
+        def _interrupt(reason, headline):
+            """Abandon the wait, then kill the payload if we hold a token for it."""
+            if exec_token is None:
+                return _interrupted_payload(
+                    reason,
+                    f"{headline} The process inside the container was NOT killed: "
+                    "this exec carries no killable handle, so it may still be "
+                    "running.",
+                )
+            receipt = _kill_exec()
+            # PUBLISH the receipt to the turn's own thread so the envelope built
+            # after this tool returns can say what the pause actually did
+            # (``tools.cancellation.publish_exec_interrupt`` -- keyed by ident
+            # because the reader is the dispatching thread, not this one).
+            # Best-effort: evidence must never fail the pause it annotates.
+            try:
+                from tools.cancellation import publish_exec_interrupt
+                publish_exec_interrupt(
+                    receipt,
+                    reason=reason,
+                    container_id=container_id,
+                    command=command,
+                )
+            except Exception:  # noqa: BLE001 - evidence is not the verdict
+                pass
+            return _interrupted_payload(
+                reason,
+                f"{headline} {_kill_verdict(receipt)}",
+                kill=receipt,
+            )
 
         _wait_started = time.monotonic()
         _deadline = _wait_started + timeout
@@ -2739,26 +2914,24 @@ class ContainerManager:
             if not thread.is_alive():
                 break
             if _is_interrupted():
-                return _interrupted_payload(
+                # Cancel is not "stop listening": the kill switch owns the
+                # process too.  The wait ends AND the payload is killed through
+                # the token the wrapper recorded at launch.
+                return _interrupt(
                     _interrupt_reason(),
-                    "Stopped WAITING because the turn was cancelled. The "
-                    "process inside the container was NOT killed and may "
-                    "still be running: interrupting the wait cannot kill a "
-                    "process that was never launched as a killable handle.",
+                    "Stopped WAITING because the turn was cancelled.",
                 )
             if _pause_requested():
                 # A pause is NOT a cancel: the worker's pause is cooperative and
                 # its turn is supposed to conclude.  But a tool blocked here
                 # would sit out the WHOLE timeout first, so the conclusion never
-                # starts.  Abandon the WAIT for the same payload the cancel path
-                # returns, with its own reason so callers/tests can tell the two
-                # apart.  The in-container process is still not killed.
-                return _interrupted_payload(
+                # starts.  End the WAIT for the same payload shape the cancel
+                # path returns, with its own reason so callers/tests can tell the
+                # two apart -- and KILL the process, because a pause that cannot
+                # stop the work is a control degrading into a different control.
+                return _interrupt(
                     "paused",
-                    "Stopped WAITING because the worker was paused. The "
-                    "process inside the container was NOT killed and may "
-                    "still be running: interrupting the wait cannot kill a "
-                    "process that was never launched as a killable handle.",
+                    "Stopped WAITING because the worker was paused.",
                 )
             if time.monotonic() >= _deadline:
                 break
