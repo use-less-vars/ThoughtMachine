@@ -232,6 +232,7 @@ const initialState = {
   sessionStates: {},       // { [sessionId]: { isRunning, state, contextLength, tokensIn, tokensOut } }
   sessionErrors: {},        // { [sessionId]: last error message string }
   sessionDrafts: {},        // { [sessionId]: ConfigPanel draft with unsaved edits (survives tab unmount) }
+  sessionQueryDrafts: {},   // { [sessionId]: QueryBar prompt text (survives pane remount / tab switch) }
   addendumEntries: {},      // { [sessionId]: { [entryId]: { id, ts, source, text, pinned } } }
   runtimeNotices: {},       // { [sessionId]: [{ level, code, message }] }
   permissionDefaults: {},   // safe defaults served by GET /api/permission-defaults (single owner: backend)
@@ -271,6 +272,19 @@ const useStore = create((set) => ({
       return { sessionDrafts }
     }),
 
+  // Persist QueryBar's typed-but-unsent prompt so the text survives the pane
+  // being unmounted (route change / keep-mounted deck eviction) and remounted.
+  // A SIBLING of sessionDrafts on purpose: that slice holds ConfigPanel's config
+  // OBJECT; this one holds a string, and the two must never share a key space.
+  setSessionQueryDraft: (sessionId, text) =>
+    set((state) => ({ sessionQueryDrafts: { ...state.sessionQueryDrafts, [sessionId]: text } })),
+
+  clearSessionQueryDraft: (sessionId) =>
+    set((state) => {
+      const { [sessionId]: _removedQueryDraft, ...sessionQueryDrafts } = state.sessionQueryDrafts
+      return { sessionQueryDrafts }
+    }),
+
   registerSession: (sessionId) =>
     set((state) => {
       // Create per-session entries if missing; never overwrite existing data.
@@ -296,6 +310,7 @@ const useStore = create((set) => ({
       const { [sessionId]: _removedMode, ...sessionModes } = state.sessionModes
       const { [sessionId]: _removedRunning, ...tabRunningStates } = state.tabRunningStates
       const { [sessionId]: _removedDraft, ...sessionDrafts } = state.sessionDrafts
+      const { [sessionId]: _removedQueryDraft, ...sessionQueryDrafts } = state.sessionQueryDrafts
       const { [sessionId]: _removedAddendum, ...addendumEntries } = state.addendumEntries
       const { [sessionId]: _removedNotices, ...runtimeNotices } = state.runtimeNotices
       return {
@@ -306,6 +321,7 @@ const useStore = create((set) => ({
         sessionModes,
         tabRunningStates,
         sessionDrafts,
+        sessionQueryDrafts,
         addendumEntries,
         runtimeNotices,
         sessions: state.sessions.filter((s) => s.session_id !== sessionId),
