@@ -179,6 +179,44 @@ def test_health_reports_counts(tmp_path):
     assert "invalid tier" not in result
 
 
+def test_health_reports_non_key_links_by_class(tmp_path):
+    """A link that is not a KB key is never called a defect on its own.
+
+    Three different situations, three lines: a target that exists nowhere is
+    the only `Broken:` one, a file the view excludes is named concretely, and
+    a target outside the KB root is listed last as not a defect.
+    """
+    _write(
+        tmp_path,
+        "# Notes\n\n"
+        "[gone](missing/nowhere.md)\n"
+        "[handoff](HANDOFF.md)\n"
+        "[outside](../../../docs/OUTSIDE.md)\n",
+    )
+    # Real, inside the KB root, but dropped by the view (SKIP_FILES).
+    _write(tmp_path, "# Handoff\n", rel_path="personal/HANDOFF.md")
+    # Real, but outside the KB root entirely.
+    outside = _kb_root(tmp_path).parents[1] / "docs" / "OUTSIDE.md"
+    outside.parent.mkdir(parents=True, exist_ok=True)
+    outside.write_text("# Outside\n", encoding="utf-8")
+
+    result = _run(tmp_path, mode="health")
+
+    assert "dangling" not in result
+    assert "Broken: 1" in result
+    assert "  - personal/test_notes -> missing/nowhere.md" in result
+    assert "Excluded by view: 1" in result
+    assert "(personal/HANDOFF.md)" in result
+    assert "External (not a defect): 1" in result
+    assert "  - personal/test_notes -> ../../../docs/OUTSIDE.md" in result
+    # Broken first and loud, external last and explicitly not a defect.
+    assert (
+        result.index("Broken:")
+        < result.index("Excluded by view:")
+        < result.index("External (not a defect):")
+    )
+
+
 # ---------------------------------------------------------------------------
 # list mode: the badge appears in the opt-in tree view only.
 # ---------------------------------------------------------------------------

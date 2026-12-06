@@ -32,6 +32,7 @@ __all__ = [
     "discover",
     "resolve",
     "link_graph",
+    "classify_dangling",
     "default_runner",
     "staleness",
     "badge",
@@ -381,8 +382,8 @@ def _norm_segments(segments: list[str]) -> list[str]:
     return out
 
 
-def _link_to_key(source_key: str, raw_target: str) -> str | None:
-    """Turn a raw link target into a ``discover()`` key, or ``None`` to ignore."""
+def _clean_target(raw_target: str) -> str | None:
+    """Strip a raw link target down to its path part, or ``None`` to ignore it."""
     target = raw_target.strip()
     if not target:
         return None
@@ -401,7 +402,13 @@ def _link_to_key(source_key: str, raw_target: str) -> str | None:
         return None
 
     target = target.split("#", 1)[0].strip()
-    if not target:
+    return target or None
+
+
+def _link_to_key(source_key: str, raw_target: str) -> str | None:
+    """Turn a raw link target into a ``discover()`` key, or ``None`` to ignore."""
+    target = _clean_target(raw_target)
+    if target is None:
         return None
 
     if target.startswith("/"):
@@ -428,10 +435,18 @@ def _read_body(path: Path) -> str:
 
 
 def link_graph(kb: dict, roots: list[str] | None = None) -> dict:
-    """Build the out/in link graph, the dangling edges and the unreachable keys."""
+    """Build the out/in link graph, the dangling edges and the unreachable keys.
+
+    ``dangling`` holds one ``[source_key, target as written]`` record per
+    distinct (source, target) pair -- a file that links the same target twice
+    contributes one record, not two.  These are simply the links whose target
+    is not a discovered key: use :func:`classify_dangling` to tell the real
+    defects (``broken``) from the ones that resolve fine on disk.
+    """
     out: dict[str, list[str]] = {}
     incoming: dict[str, list[str]] = {key: [] for key in kb}
     dangling: list[list[str]] = []
+    seen_dangling: set[tuple[str, str]] = set()
 
     for source_key in sorted(kb):
         targets: list[str] = []
@@ -440,7 +455,10 @@ def link_graph(kb: dict, roots: list[str] | None = None) -> dict:
             if target_key is None:
                 continue
             if target_key not in kb:
-                dangling.append([source_key, match.group(1).strip()])
+                edge = (source_key, match.group(1).strip())
+                if edge not in seen_dangling:
+                    seen_dangling.add(edge)
+                    dangling.append([source_key, match.group(1).strip()])
                 continue
             if target_key not in targets:
                 targets.append(target_key)
@@ -469,6 +487,84 @@ def link_graph(kb: dict, roots: list[str] | None = None) -> dict:
         "dangling": dangling,
         "unreachable": unreachable,
     }
+
+
+def _kb_root_of(kb: dict) -> Path | None:
+    """Recover the discovery root of a ``discover()`` mapping (``None`` if empty)."""
+    if not kb:
+        return None
+    shallowest = min(kb, key=lambda candidate: (candidate.count("/"), candidate))
+    root = Path(kb[shallowest])
+    for _ in shallowest.split("/"):
+        root = root.parent
+    return root
+
+
+def _target_path(source_path: Path, kb_root: Path, target: str) -> Path:
+    """Filesystem path *target* names, resolved from the SOURCE file's directory.
+
+    A leading ``/`` is KB-root-relative (the convention ``_link_to_key`` uses),
+    everything else is relative to the directory of the file holding the link.
+    """
+    if target.startswith("/"):
+        joined = kb_root.joinpath(*_norm_segments(target.lstrip("/").split("/")))
+    else:
+        joined = source_path.parent.joinpath(*_norm_segments(target.split("/")))
+    return Path(os.path.normpath(joined))
+
+
+def classify_dangling(kb: dict, dangling: list[list[str]]) -> dict[str, list[dict]]:
+    """Split ``link_graph``'s dangling edges into ``broken``/``excluded``/``external``.
+
+    ``link_graph`` records every link whose target is not a discovered key, which
+    conflates three very different situations:
+
+    * ``external`` -- the target resolves, from the source file's own directory,
+      to a real file OUTSIDE the knowledge base root (``docs/*`` and friends).
+      Not a defect: the KB does not own that file;
+    * ``excluded`` -- the target resolves to a real file INSIDE the root that
+      ``discover()`` deliberately drops (``SKIP_FILES``/``SKIP_DIRS``).  Not a
+      defect either: the file exists, the view just does not index it;
+    * ``broken`` -- nothing exists at that path.  The only real defect.
+
+    Each entry is ``{"source", "target", "resolved"}``: ``target`` as written in
+    the document, and ``resolved`` the concrete file path (KB-root-relative) for
+    ``excluded`` edges -- the path as written for the other two, where there is
+    nothing on disk to name.
+    """
+    classes: dict[str, list[dict]] = {"broken": [], "excluded": [], "external": []}
+    root = _kb_root_of(kb)
+    if root is None:
+        return classes
+
+    for source_key, raw_target in dangling:
+        key = _link_to_key(source_key, raw_target)
+        target = _clean_target(raw_target)
+        source_path = kb.get(source_key)
+        if key is None or target is None or source_path is None:
+            continue
+
+        resolved = _target_path(Path(source_path), root, target)
+        outside_root = key.startswith("..")
+        if not resolved.exists():
+            kind = "broken"
+        elif outside_root:
+            kind = "external"
+        else:
+            kind = "excluded"
+
+        display = target
+        if kind == "excluded":
+            try:
+                display = resolved.relative_to(root).as_posix()
+            except ValueError:
+                display = resolved.as_posix()
+
+        classes[kind].append(
+            {"source": source_key, "target": raw_target, "resolved": display}
+        )
+
+    return classes
 
 
 # ---------------------------------------------------------------------------
