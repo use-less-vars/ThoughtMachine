@@ -21,13 +21,20 @@ import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest'
 import { render, cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
 import '@testing-library/jest-dom/vitest'
 import QueryBar from '../QueryBar'
+import useStore from '../../store/useStore'
 import {
   clearPendingImagePreviews,
   pendingPreviewCount,
 } from '../../utils/pastedImagePreviews'
 
 afterEach(cleanup)
-beforeEach(() => clearPendingImagePreviews())
+// The query draft now lives in the store (keyed by session id), so it outlives
+// an unmount: reset it or the next test renders sess-1 with the previous test's
+// text still in the box.
+beforeEach(() => {
+  useStore.getState().reset()
+  clearPendingImagePreviews()
+})
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 
