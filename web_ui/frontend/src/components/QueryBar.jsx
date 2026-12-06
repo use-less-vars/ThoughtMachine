@@ -49,6 +49,7 @@
  */
 
 import React, { useState, useRef, useEffect } from 'react'
+import useStore from '../store/useStore'
 import { registerPastedImagePreviews } from '../utils/pastedImagePreviews'
 
 /* Mirror of web_ui/backend/image_ingest.py. Kept in sync deliberately: the
@@ -145,7 +146,26 @@ function probeImageDimensions(dataUrl) {
 }
 
 function QueryBar({ sendCommand, status, isRunning, config, mode, sessionId, sessionReady, workspaceId = null, queryOutcome = null, connectionState = 'open' }) {
-  const [query, setQuery] = useState('')
+  /* Draft persistence: the typed-but-unsent prompt lives in the Zustand store
+   * (sessionQueryDrafts) while sessionId is known, so it survives this pane
+   * being unmounted (route change / keep-mounted deck eviction) and remounted.
+   * localQuery is the fallback for a fresh tab that has no session id yet.
+   * SIBLING slice of sessionDrafts, which holds ConfigPanel's config OBJECT. */
+  const storeQueryDraft = useStore((s) => (sessionId ? s.sessionQueryDrafts[sessionId] : undefined))
+  const setSessionQueryDraft = useStore((s) => s.setSessionQueryDraft)
+  const clearSessionQueryDraft = useStore((s) => s.clearSessionQueryDraft)
+  const [localQuery, setLocalQuery] = useState('')
+  const query = sessionId ? (storeQueryDraft ?? '') : localQuery
+  const setQuery = (next) => {
+    if (!sessionId) {
+      setLocalQuery(next)
+      return
+    }
+    // Empty means "no draft": drop the key rather than store an empty string,
+    // so a cleared composer leaves nothing behind in the store.
+    if (next) setSessionQueryDraft(sessionId, next)
+    else clearSessionQueryDraft(sessionId)
+  }
   /* Mirror of `query` for the ack effect: that effect must fire on the FRAME,
    * never per keystroke, so it reads the live text through a ref rather than
    * taking `query` as a dependency. */

@@ -15,8 +15,9 @@
  *   3. workspace-scoped lifetime — leaving the session layer (back to the
  *      workspace route) unmounts the whole deck: panes disappear, their
  *      session WebSockets close (only the workspace hub stays OPEN), and
- *      re-entering the session layer mounts the active tab fresh again
- *      (draft is NOT resurrected — state is in-memory only).
+ *      re-entering the session layer mounts the active tab fresh again; the
+ *      unsent query draft IS restored (post-fix: it lives in the store's
+ *      sessionQueryDrafts slice, not in pane state).
  *
  * STATUS: written for the keep-mounted deck regression (Task 2).
  */
@@ -278,9 +279,10 @@ describe('keep-mounted session deck (Task 2)', () => {
     await waitFor(() => { expect(openSockets().length).toBe(1) })
     expect(openSockets()[0]).toBe(hub)
 
-    // Re-enter the session layer: the active tab mounts FRESH (new WS), the
-    // deck starts with a single pane, and the old draft is NOT resurrected
-    // (pane state is in-memory only, wiped by the unmount).
+    // Re-enter the session layer: the active tab mounts FRESH (new WS) and the
+    // deck starts with a single pane. The unsent query draft IS restored: it
+    // lives in the store's sessionQueryDrafts slice, not in pane state (pane
+    // state itself is still in-memory and wiped by the unmount).
     await navigateHash(`#/workspace/${ENTRY.id}/session/sess-1`)
     await waitFor(() => { expect(openSockets().length).toBe(2) })
     const wsC = lastWs()
@@ -288,6 +290,6 @@ describe('keep-mounted session deck (Task 2)', () => {
     await waitFor(() => { expect(allPanes().length).toBe(1) })
     await openSession(wsC, 'sess-1', 'S1')
     await waitFor(() => expect(visibleTextarea()).toBeTruthy())
-    expect(visibleTextarea().value).toBe('')
+    expect(visibleTextarea().value).toBe('draft A text')
   })
 })
