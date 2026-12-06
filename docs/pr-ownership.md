@@ -39,10 +39,17 @@ test runs are operator/UI facts and are marked as such below where they appear.
 | #580 `chore/repo-hygiene-guard` | 11b2cbd65579a24b70227a3a0e7f6a5aef5f3bff merged as 3ea26bfd57146d98d924ba61c2e874bf5f46bfd0 | `refs/remotes/origin/dev` — MERGED, and the merge commit IS the sha the row above still prints as the local `dev` tip, so that row's claim of "not an ancestor of `origin/dev`" is stale |
 | #584 `fix/query-draft-survives-remount` | 6bfa284c2d9fc4caaf03dc313807c087eb928c27 merged as 26d94bad1a310d327fac55168030d7ef3559bd2f | `refs/remotes/origin/dev` — MERGED as this merge commit |
 | #585 `docs/gen79-handoff` | 168c34f5468df60bd31189d44d0af49955e52219 merged as 2e7549b24a16f511e028efc93f46f68a814871eb | `refs/remotes/origin/dev` — MERGED only up to 168c34f5468df60bd31189d44d0af49955e52219, the branch tip as pushed when it merged |
-| `docs/gen79-handoff` ledger commits after that | 5013f928f126f09cf716167d94330e07fd8691e9 and 435d42a2b66709a2603deef130266c1bd7c40c2c | `refs/heads/docs/gen79-handoff` — NOT in `origin/dev` (`merge_base --is_ancestor` says so for both); the commit that adds this section is a third one, so these need a follow-up PR |
-| `fix/pause-killswitch` | 998cab5f608eb008a3adb70e5cd85143792877af | `refs/heads/fix/pause-killswitch` = `refs/remotes/origin/fix/pause-killswitch` — PUSHED |
-| `fix/container-refusal-names-holders` | d5264db345b2d85f76eed9fe3d4c425520c8e003 | `refs/heads/fix/container-refusal-names-holders` = `refs/remotes/origin/fix/container-refusal-names-holders` — PUSHED |
+| `docs/gen79-handoff` ledger commits after that | 5013f928f126f09cf716167d94330e07fd8691e9, 435d42a2b66709a2603deef130266c1bd7c40c2c and dd917e16564456a7a755936274983ee0c214e6ef measured NOT ancestors of `2e7549b24a16f511e028efc93f46f68a814871eb` | `merge_base --is_ancestor` against `refs/remotes/origin/dev`. Do not enumerate this list by hand: every ledger commit on this branch that postdates 168c34f5468df60bd31189d44d0af49955e52219 is outside dev until someone re-runs that check |
+| #589 (follow-up carrying those commits) | branch `docs/gen79-handoff` pushed at dd917e16564456a7a755936274983ee0c214e6ef (`refs/remotes/origin/docs/gen79-handoff`) | PR #589 open is OPERATOR-REPORTED. Note the consequence: pushing another commit onto this branch moves the open PR's head, so a ledger edit made while the PR is under review re-triggers review |
+| #586 `chore/kb-size-ratchet` (Agent 1) | 801596bfa5323e4b50dc587fae88179ffe3f9b76 | `refs/remotes/origin/chore/kb-size-ratchet` — the branch exists on `origin`, measured. That it is the branch behind PR #586 is OPERATOR-REPORTED, not a git fact |
+| `fix/pause-killswitch` | 998cab5f608eb008a3adb70e5cd85143792877af | `refs/heads/fix/pause-killswitch` = `refs/remotes/origin/fix/pause-killswitch` — PUSHED, and it is **PR #587**. The git half is measured; the PR number is OPERATOR-REPORTED from the GitHub UI, because this seat has no `gh` and no egress |
+| `fix/container-refusal-names-holders` | d5264db345b2d85f76eed9fe3d4c425520c8e003 | `refs/heads/fix/container-refusal-names-holders` = `refs/remotes/origin/fix/container-refusal-names-holders` — PUSHED, and it is **PR #588**. PR number OPERATOR-REPORTED, same caveat |
 | gate (b) baseline for the pause/stop protocol | 2e7549b24a16f511e028efc93f46f68a814871eb | `refs/remotes/origin/dev` — gate (b) above says "on dev 3ea26bfd…"; run it on THIS sha instead, because 3ea26bfd57146d98d924ba61c2e874bf5f46bfd0 is no longer `dev` |
+| state of the four open PRs as of the operator's screenshot | #586 18/22 checks, #587 16/22, #588 16/22, #589 1/22 | OPERATOR-REPORTED and transient. A check count is not a conclusion: nobody has reported a completed run, so no row here claims a green |
+
+#586 is consistent with this ledger's own ruling rather than a breach of it: the size ratchet is the
+size check that ruling allowed, while the KB file moves stay blocked until the pause/stop protocol is
+verified.
 
 Two facts this table records rather than hides:
 
