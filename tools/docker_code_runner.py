@@ -460,11 +460,13 @@ chmod +x "{script_path}"
             finally:
                 manager.stop(info["id"])
 
-            # A cancelled turn comes back from exec as an INTERRUPTED payload:
-            # the wait was abandoned, the in-container process was NOT killed.
-            # Surface it verbatim instead of reading it as a normal exit (the
-            # exit code is None on that path, so the checks below would mistake
-            # it for a clean run).
+            # A cancelled turn or a pause comes back from exec as an INTERRUPTED
+            # payload that already carries the manager's own verdict in ``note``
+            # and, when a kill was attempted, the ``kill`` receipt. Surface it
+            # verbatim instead of reading it as a normal exit (the exit code is
+            # None on that path, so the checks below would mistake it for a
+            # clean run) -- and without substituting a fixed "NOT killed"
+            # sentence that can contradict the receipt beside it.
             if isinstance(result, dict) and result.get("status") == "interrupted":
                 _interrupted_payload = {
                     "success": False,
@@ -477,13 +479,21 @@ chmod +x "{script_path}"
                     "command": actual_command,
                     "duration": time.time() - start_time,
                     "timed_out": False,
+                    # The manager's verdict verbatim; the constant below is the
+                    # fallback for a payload that carries no verdict at all.
                     "error": (
-                        "Turn was cancelled while waiting for the command. The "
+                        result.get("note")
+                        or "Turn was cancelled while waiting for the command. The "
                         "process inside the container was NOT killed and may "
                         "still be running."
                     ),
                     "note": result.get("note"),
                 }
+                # Copied UNFILTERED under the same key name: every field the
+                # manager put there (killed, method, pid, survivors, token...)
+                # travels with the verdict it supports.
+                if result.get("kill") is not None:
+                    _interrupted_payload["kill"] = result["kill"]
                 return self._truncate_output(json.dumps(_interrupted_payload, indent=2))
 
             stdout = result["stdout"]

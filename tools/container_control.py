@@ -389,12 +389,13 @@ class ContainerExecTool(_ContainerControlBase):
                 workdir=self.workdir,
                 environment=self.environment,
             )
-            # A cancelled turn comes back from exec as an INTERRUPTED payload:
-            # the wait was abandoned, the in-container process was NOT killed.
-            # Surface it instead of reading exit_code=None as a normal exit.
+            # A cancelled turn or a pause comes back from exec as an INTERRUPTED
+            # payload that already carries the manager's own verdict in ``note``
+            # and, when a kill was attempted, the ``kill`` receipt. Surface both
+            # instead of substituting a fixed sentence: a constant saying "NOT
+            # killed" would contradict the receipt printed beside it.
             if isinstance(result, dict) and result.get("status") == "interrupted":
-                return self._respond(
-                    False,
+                fields = dict(
                     status="interrupted",
                     interrupted=True,
                     exit_code=None,
@@ -404,12 +405,21 @@ class ContainerExecTool(_ContainerControlBase):
                     command=self.command,
                     duration=time.time() - start_time,
                     timed_out=False,
+                    # The manager's verdict verbatim; the constant below is the
+                    # fallback for a payload that carries no verdict at all.
                     error=(
-                        "Turn was cancelled while waiting for the command. The "
+                        result.get("note")
+                        or "Turn was cancelled while waiting for the command. The "
                         "process inside the container was NOT killed and may "
                         "still be running."
                     ),
                 )
+                # Copied UNFILTERED under the same key name: every field the
+                # manager put there (killed, method, pid, survivors, token...)
+                # travels with the verdict it supports.
+                if result.get("kill") is not None:
+                    fields["kill"] = result["kill"]
+                return self._respond(False, **fields)
             timed_out = result["exit_code"] == -2
             fields = dict(
                 exit_code=result["exit_code"],
