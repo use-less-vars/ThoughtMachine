@@ -78,6 +78,11 @@ SHORT_BUDGET = DISPATCH_PAUSE_POLL_SECONDS * 6
 
 QUERY_ID = "job-policy"
 
+#: Marker for a table row whose "answer" is the INTERMEDIATE REPORT a pause
+#: produces: it is RETURNED (never raised), but it is not the child's answer, so
+#: the row cannot compare it as one. The reporting test unpacks it instead.
+_PAUSED = object()
+
 
 def _runtime() -> ProcessWorkerRuntime:
     """A REAL runtime that is never started: no child, no socket, no spawn."""
@@ -301,16 +306,19 @@ def test_hold_policy_never_turns_a_pause_into_a_timeout() -> None:
 
 #: The verdict table: one row per frame a child can put on the wire, and the
 #: verdict this side owes its caller for it. ``expected_error`` is ``None`` on
-#: the one row that is an ANSWER, and then ``expected_answer`` is what comes
-#: back for it. Each label names its own row, so a red diagnoses itself.
+#: the rows that RETURN, and then ``expected_answer`` is what comes back for
+#: them -- the child's answer verbatim, or ``_PAUSED`` for the pause rows, whose
+#: return value is an intermediate report rather than an answer (D4). Each label
+#: names its own row, so a red diagnoses itself.
 VERDICT_TABLE = [
     pytest.param(
-        "ok=True  status='paused' -- the spelling the child emits today, "
-        "which used to be RETURNED as an answer",
+        "ok=True  status='paused' -- the spelling the child emits today; "
+        "used to be RETURNED as a plain answer, and is now returned as an "
+        "INTERMEDIATE report",
         True,
         {"status": "paused", "content": "half a turn"},
-        WorkerQueryPaused,
         None,
+        _PAUSED,
         id="paused-ok-true",
     ),
     pytest.param(
@@ -318,8 +326,8 @@ VERDICT_TABLE = [
         "_terminal_reply spells it; used to be a LOST RUNTIME",
         False,
         {"status": "pause"},
-        WorkerQueryPaused,
         None,
+        _PAUSED,
         id="pause-ok-false",
     ),
     pytest.param(
@@ -371,25 +379,29 @@ VERDICT_TABLE = [
 @pytest.mark.parametrize(
     "label, ok, envelope, expected_error, expected_answer", VERDICT_TABLE
 )
-def test_a_paused_reply_is_a_verdict_not_an_answer(
+def test_a_paused_reply_is_an_intermediate_report_not_a_final_answer(
     label, ok, envelope, expected_error, expected_answer
 ) -> None:
     """The reply ranking: one row per frame, one verdict per row.
 
-    WHY A PAUSE IS A VERDICT. The caller of ``dispatch_query`` is a supervisor,
-    and each of the three wrong rankings sends it somewhere irreversible:
+    WHY A PAUSE IS REPORTED, NOT ANSWERED. The caller of ``dispatch_query`` is a
+    supervisor, and a pause the child REPLIED to is the one frame it may neither
+    raise on nor pass off as the answer (D4):
 
-    * returned as an ANSWER, a paused frame is the quietest lie of the three --
-      the caller acts on a half-written turn as though the worker had finished
-      the query, and nothing ever says the query did not complete;
-    * ``WorkerRuntimeLost`` answers a pause by respawning or killing the
-      worker, which is the one thing a pause must never cause. The operator
-      asked the worker to stop WORKING; the process is healthy and it
+    * raised as ``WorkerRuntimeLost`` it would be answered by respawning or
+      killing the worker, which is the one thing a pause must never cause. The
+      operator asked the worker to stop WORKING; the process is healthy and it
       answered;
-    * ``WorkerQueryPaused`` is the only verdict true of both spellings, and it
-      is the exception :meth:`_await_reply_or_pause` already raises when the
-      pause is observed on this side instead of reported by the child -- so the
-      reported and observed paths agree.
+    * returned as a PLAIN answer, a paused frame is the quietest lie -- the
+      caller acts on a half-written turn as though the worker had finished the
+      query, and nothing ever says the query did not complete. So the text is
+      returned, but wrapped: ``status='paused'`` and ``intermediate=True``
+      travel WITH it, and ``instruction`` tells the caller to report it as an
+      intermediate result and stop;
+    * nothing more is coming (the child is parked until an operator resumes
+      it), so waiting for a final answer is dead air -- which is why the wait
+      ends on the delivered reply, and why the frame is delivered to the waiter
+      at all (``_route``) instead of being filed away as an observation.
 
     The pause rows come first because the child builds ``ok`` from the status
     being ``'error'`` (``worker_runtime_main.pump_query``): a paused frame
@@ -405,6 +417,26 @@ def test_a_paused_reply_is_a_verdict_not_an_answer(
     reply = Reply(
         query_id=QUERY_ID, ok=ok, envelope=envelope, elapsed_seconds=0.0
     )
+
+    if expected_answer is _PAUSED:
+        report = runtime._result_or_verdict(QUERY_ID, reply, QUERY_BUDGET)
+        assert isinstance(report, str), (
+            f"{label}: a paused reply must come back as text a caller can "
+            f"read, got {report!r}"
+        )
+        payload = json.loads(report)
+        assert payload["status"] == "paused", (
+            f"{label}: the report must SAY the worker was paused, got {payload!r}"
+        )
+        assert payload["intermediate"] is True, (
+            f"{label}: the report must be marked INTERMEDIATE -- it is not a "
+            f"final answer, got {payload!r}"
+        )
+        assert payload["query_id"] == QUERY_ID
+        assert payload["response"] == (
+            (envelope or {}).get("response") or (envelope or {}).get("content") or ""
+        ), f"{label}: the child's text must survive, got {payload!r}"
+        return
 
     if expected_error is None:
         answer = runtime._result_or_verdict(QUERY_ID, reply, QUERY_BUDGET)

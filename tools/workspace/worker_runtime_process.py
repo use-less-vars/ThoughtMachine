@@ -124,9 +124,10 @@ PAUSE_WHILE_IN_FLIGHT_QUERY = PAUSE_HOLD
 #: nor a failure (§4.3). ``worker_runtime_main.pump_query`` builds a reply's
 #: ``ok`` from its status being ``'error'``, so a paused frame arrives
 #: ``ok=True`` and, ranked on ``ok`` alone, would be handed back as the
-#: answer to a query that produced none. Either spelling is a VERDICT about
-#: the wait, not a result the caller may act on, so the ranking tests for
-#: them BEFORE it consults ``ok``.
+#: answer to a query that produced none. Either spelling is tested BEFORE
+#: ``ok`` is consulted, and what it produces is neither an answer nor a
+#: verdict: the frame is turned into the INTERMEDIATE report of a parked
+#: worker (:func:`_paused_report`).
 PAUSE_REPLY_STATUSES = ("pause", "paused")
 
 #: Default bound on :meth:`ProcessWorkerRuntime.ping` (§4.4). Deliberately the
@@ -790,11 +791,11 @@ class ProcessWorkerRuntime:
         #: access is a single GIL-atomic dict operation on a key only one side
         #: touches at a time, so no lock is needed to keep it coherent.
         self._pending: Dict[str, "futures.Future[Reply]"] = {}
-        #: ``query_id -> pause status`` for a PAUSE frame the reader OBSERVED but
-        #: deliberately did not resolve (§4.3). A pause frame is an observation
-        #: about the wait, not a verdict about the query, so the future stays
-        #: unresolved and ``_pending`` keeps its entry: only a real frame, the
-        #: deadline, or an explicit abandon may end the wait.
+        #: ``query_id -> pause status`` for a PAUSE frame the reader saw (§4.3).
+        #: Such a frame is DELIVERED now (D4: it carries the parked child's text,
+        #: which is all the caller will ever get), so this record is the wait's
+        #: own bookkeeping -- it lets a wait that raced the frame report the
+        #: pause it saw instead of a bare timeout of a perfectly healthy worker.
         self._pause_observations: Dict[str, str] = {}
         #: ``query_id`` values the runtime acknowledged (§4.4): evidence that a
         #: dispatch reached the worker before its reply did.
@@ -1068,17 +1069,21 @@ class ProcessWorkerRuntime:
         respawn or kill the worker, and the worker is in perfect health -- it
         answered.
 
+        That row RETURNS, but never as raw text (D4). A paused child has
+        replied, and its text is the only report the caller will ever get --
+        the body is parked and will write nothing more until an operator
+        resumes it -- so raising a verdict would turn a report that exists into
+        dead air. What it returns is :func:`_paused_report`: a JSON object that
+        carries the text AND names itself an INTERMEDIATE report, so the answer
+        channel cannot be read as a finished turn.
+
         Pure: no socket, no locks, no instance state, so the whole table is
         testable without a runtime, which is what makes each row's expectation
         visible.
         """
         status = (reply.envelope or {}).get("status")
         if status in PAUSE_REPLY_STATUSES:
-            raise WorkerQueryPaused(
-                f"query {query_id} was paused in the worker: the reply "
-                f"carries {status!r} (§4.3)",
-                reply=reply,
-            )
+            return _paused_report(query_id, reply.envelope or {}, str(status))
         if not reply.ok:
             # The child bounds its own wait by the SAME ``timeout_seconds`` it
             # was given (``worker_runtime_main.pump_query``) and answers its own
@@ -1128,6 +1133,12 @@ class ProcessWorkerRuntime:
         unchanged when it arrives, so the caller gets what the paused child
         produced instead of a verdict about the wait.
 
+        A pause the child ANSWERS is delivered, not observed (D4): the reader
+        resolves the future with it, and a resolved future outranks both
+        verdicts above -- otherwise the policy would be deciding what to do
+        about a wait that has already ended, and the report the parked child
+        produced would be thrown away.
+
         Either way the pause can never surface as a TIMEOUT: at the deadline, a
         pause that was observed raises :class:`WorkerQueryPaused`, and only a
         query nobody paused ends in ``futures.TimeoutError`` -- unchanged, for
@@ -1142,12 +1153,21 @@ class ProcessWorkerRuntime:
         try:
             while True:
                 remaining = deadline - time.monotonic()
+                if future.done():
+                    # An ANSWERED wait outranks every verdict about the wait:
+                    # once a frame has resolved the future, what the caller is
+                    # owed is that frame -- a verdict here would throw away a
+                    # report that already exists and cannot be re-obtained.
+                    # The one frame this can lose the race to is a pause the
+                    # reader both recorded and delivered (D4), which is why the
+                    # answer is checked before the observation below.
+                    return future.result()
                 _observed = self._pause_observations.get(query_id)
                 if _observed is not None:
                     # A pause FRAME is an observation about the wait, never a
-                    # verdict about the query: the reader recorded it instead of
-                    # resolving the future, so the wait continues and a real
-                    # answer can still win.
+                    # verdict about the query: the reader records it while it
+                    # hands the frame to the future above, so the wait continues
+                    # and the delivered answer still wins.
                     pause_observed = True
                     pause_frame_status = _observed
                     if _pause_policy == PAUSE_ABANDON:
@@ -1176,6 +1196,11 @@ class ProcessWorkerRuntime:
                         timeout=min(remaining, DISPATCH_PAUSE_POLL_SECONDS)
                     )
                 except futures.TimeoutError:
+                    if future.done():
+                        # A reply landed inside the slice that just expired: go
+                        # back to the top, where the answer is returned before
+                        # any verdict about the wait can be (D4).
+                        continue
                     if self._pause_requested.is_set():
                         pause_observed = True
                         if _pause_policy == PAUSE_ABANDON:
@@ -1745,13 +1770,22 @@ class ProcessWorkerRuntime:
             return
         if kind == Reply.KIND:
             message = Reply.from_frame(frame)
-            # A pause frame is an OBSERVATION, not a verdict: record it and
-            # leave BOTH the future and the ``_pending`` entry intact so the
-            # real answer can still win (§4.3). One frame, one query id.
+            # A pause frame ANSWERS a waiting dispatch (D4): it carries the text
+            # the worker had written when it was parked, and that is the only
+            # report the caller will ever get from this query -- the body writes
+            # nothing more until it is resumed. So it is DELIVERED below like
+            # any other reply, instead of being recorded and dropped on the
+            # floor, which left the caller waiting out a budget for an answer
+            # that could not arrive.
+            #
+            # It is still recorded as an OBSERVATION (§4.3), for the wait that
+            # raced the frame: the waiter reads that record to report a pause
+            # rather than a bare timeout of a healthy worker. The record never
+            # outranks a delivered reply -- the waiter checks the future first.
+            # One frame, one query id.
             _status = (message.envelope or {}).get("status")
             if _status in PAUSE_REPLY_STATUSES and message.query_id in self._pending:
                 self._pause_observations[message.query_id] = str(_status)
-                return
             future = self._pending.pop(message.query_id, None)
             if future is None or future.done():
                 # Nothing is waiting: a reply for a timed-out query, or for one
@@ -1885,6 +1919,45 @@ class ProcessWorkerRuntime:
             self._pings.clear()
         for slot in orphans + ping_orphans:
             slot.event.set()
+
+
+def _paused_report(
+    query_id: str, envelope: Dict[str, Any], status: str
+) -> str:
+    """Turn a paused child's REPLY into the INTERMEDIATE report it is (D4).
+
+    A pause frame is the third thing a reply can be, beside an answer and a
+    failure: the child stopped WORKING, but it is healthy, it answered, and what
+    it wrote before it parked is the whole of its output -- nothing more will
+    arrive until an operator resumes it. Neither of the other two readings is
+    honest about that, so this one is made explicit:
+
+    * returned as plain text it is the quietest lie of the three -- the caller
+      acts on a half-written turn as if the query had completed;
+    * raised as a verdict it becomes dead air for a report that already exists.
+
+    So the frame comes back as a JSON OBJECT (the same string channel every
+    reply takes to the caller) that carries the child's text under ``response``
+    and marks itself INTERMEDIATE with a boolean a caller can branch on, never
+    a word it has to interpret. The tool that dispatched the query reads the
+    marker, adds the partial evidence and the instruction to stop, and hands
+    that to the caller (``worker_thread._action_query``).
+
+    Pure, like :meth:`_result_or_verdict` whose pause row is the only caller.
+    """
+    text = envelope.get("response")
+    if not isinstance(text, str):
+        # The child's own pause envelope spells its text ``content``.
+        text = envelope.get("content")
+    return json.dumps(
+        {
+            "status": "paused",
+            "pause_status": status,
+            "intermediate": True,
+            "query_id": query_id,
+            "response": text if isinstance(text, str) else "",
+        }
+    )
 
 
 def _terminal_reply(query_id: str, status: str) -> Reply:

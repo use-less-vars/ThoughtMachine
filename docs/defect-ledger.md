@@ -149,7 +149,7 @@ call and the after-LLM checkpoint — hits `Demand.PAUSE` at the next stream eve
 
 ## D4 — A paused worker's answer is produced, then discarded, and the caller waits out its whole budget to be told the query was abandoned
 
-**Status:** open, unowned.
+**Status:** fixed in a3dfae4a on branch fix/paused-reply-delivered (pending merge); a paused reply now resolves the waiting dispatch and is handed to the caller as an INTERMEDIATE report (status paused, intermediate true, the worker's text, partial evidence beside it, and an instruction to report it and stop); the job is closed as paused, never completed; an unanswered pause still raises WorkerQueryPaused and a reply nobody waits for is still dropped.
 
 **Claim.** When an operator pause lands while a synchronous `worker` query is in flight, the child emits a paused reply whose `content` is the answer the worker produced — and the process-mode router records that frame as an *observation about the wait* and never resolves the waiting future with it. Under the shipped in-flight policy (`PAUSE_WHILE_IN_FLIGHT_QUERY = PAUSE_HOLD`), whose own docstring promises the caller "gets what the paused child produced", the wait therefore cannot end when the answer exists: it runs to the deadline of `effective + QUERY_WAIT_GRACE_SECONDS` and then raises `WorkerQueryPaused` with a *synthetic* terminal reply, whose handler explicitly refuses to report the child's reply as an answer. The measured 481.05 s is that budget consumed in full (420 + 60 = 480), not a slow worker, not a timeout verdict, and not a polling loop that drifted.
 
@@ -164,6 +164,8 @@ call and the after-LLM checkpoint — hits `Demand.PAUSE` at the next stream eve
 - That `wait` is what blocks: `tools/workspace/worker_thread.py:10429-10431` — `response = deliver_query_to_worker(thread, delivered_query, timeout=wait)` → `:2348` — `return handle.dispatch_query(str(query), timeout=timeout)` → `tools/workspace/worker_runtime.py:1387-1389` → `tools/workspace/worker_runtime_process.py:1030` — `reply = self._await_reply_or_pause(future, query_id, timeout)`.
 - The refusal, in the handler's own words: `tools/workspace/worker_thread.py:10465-10467` — "nothing may be reported as its answer: an envelope that carried a response here would tell the caller a paused worker's half-finished turn had succeeded"; `:10485-10507` — it returns `{"error": ..., "status": "paused", "partial": _partial_evidence(thread)}`, with no `response` key.
 
+*Anchor note (by design):* the anchors above describe the PRE-FIX code — the early `return` in `_route` and the pause row of `_result_or_verdict` no longer exist in that form.
+
 **Consequence (measured).** The caller of the `worker` tool is blocked for `effective + 60` seconds by a pause whose entire purpose is to stop work now, and is then handed "query … was paused in the worker: the reply carries 'paused'" (`:1078-1080`) instead of the answer the worker had already written. Both exits drop that answer — the dispatch refuses to report it (`:10465-10467`) and the router never resolved the future with it (`:1752-1754`) — although the text survives in the emitted frame's `content` and in the job registry's `envelope`. Measured blocking interval: 481.05 s against a 420 s request; 481.05 − 480 = 1.05 s of dispatch overhead around the wait.
 
 **Reachability.** Any operator pause landing while a synchronous `worker` query is in flight in process mode. Reproduced live: the 481.05 s interval is a measurement, and the 480 s budget it matches is read from the constants above.
@@ -175,6 +177,8 @@ call and the after-LLM checkpoint — hits `Demand.PAUSE` at the next stream eve
 ## D5 — The pause notice is written into a worker's context and reaches no operator
 
 **Status:** open, unowned.
+
+D5's premise has partly moved — D4 no longer refuses the paused reply (it is now delivered; see D4's `Status:` line) — but the D5 claim itself stands: nothing operator-visible carries the pause notice text.
 
 **Claim.** A paused worker is told — in its own conversation, as a system notice — that it was paused, that tool calls are refused, and that it must conclude with Respond. Nothing carries that instruction to the operator: the only pause-side event published *about a worker* is `worker_paused`, whose payload is five keys (status, worker_name, session_id, current_context_tokens, max_context_tokens) and holds no text, and the one frame that does carry the worker's own concluding text is the paused reply that D4's dispatch refuses to report. The operator therefore sees a status chip and token counts — never the instruction their worker was given, nor the answer written under it.
 
@@ -197,7 +201,7 @@ call and the after-LLM checkpoint — hits `Demand.PAUSE` at the next stream eve
 
 ## D6 — An interrupted exec reports "NOT killed" as a constant, even when a receipt proves it was
 
-**Status:** open, unowned.
+**Status:** fixed in b202751d on branch fix/exec-interrupt-receipt (PR #594, pending merge); the tool now copies the kill receipt through unfiltered and uses the manager's verdict, with the old constant only as the no-verdict fallback.
 
 **Claim.** On a pause (or cancel) during `ContainerExecTool`, the manager abandons the wait, kills the exec through the token the wrapper recorded, attaches the kill receipt to the payload, and states in `note` which of two verdicts the receipt supports — killed, or attempted-and-not-confirmed. `ContainerExecTool` then rebuilds that payload field by field and copies neither `kill` nor `note`, substituting one hardcoded sentence: "The process inside the container was NOT killed and may still be running." The sentence is not a measurement of the container; it is a constant, and in the killed case it contradicts the evidence computed one frame below it.
 
