@@ -177,8 +177,11 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
     // in the disk-pure session endpoint (/api/session/{id}/permissions) and the
     // draft / apply_config payload must never carry them again.
 
-    token_monitor_warning_threshold: cfg?.token_monitor_warning_threshold ?? 65000,
-    token_monitor_critical_threshold: cfg?.token_monitor_critical_threshold ?? 80000,
+    // Token thresholds are BACKEND truth: the agent derives them as 60% / 80%
+    // of the model's own context window and may legitimately have no explicit
+    // value. null means "absent — derived by the backend", never a constant.
+    token_monitor_warning_threshold: cfg?.token_monitor_warning_threshold ?? null,
+    token_monitor_critical_threshold: cfg?.token_monitor_critical_threshold ?? null,
     workspace_path: cfg?.workspace_path ?? '',
     tool_output_token_limit: cfg?.tool_output_token_limit ?? 10000,
   });
@@ -1337,22 +1340,32 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
           <div style={{ marginBottom: '1rem' }}>
             <label style={labelStyle}>
               <strong>Critical Threshold</strong>{' '}
-              <span style={{ color: '#6c7086', fontSize: '0.75rem' }}>(tokens, warning is 15k below)</span>
+              <span style={{ color: '#6c7086', fontSize: '0.75rem' }}>(tokens)</span>
               <ConfigTierBadge field="token_monitor_critical_threshold" tiers={configTiers} />
             </label>
             <input
               type="number" min="0"
-              value={draft.token_monitor_critical_threshold}
+              value={draft.token_monitor_critical_threshold ?? ''}
+              placeholder="derived by backend (80% of the context window)"
               onChange={(e) => {
-                const critical = parseInt(e.target.value, 10) || 0;
+                // Edit ONLY the critical value. The warning threshold is its own
+                // field (backend-derived as 60% of the context window) and must
+                // never be recomputed from this one by subtraction.
+                const raw = e.target.value;
+                const parsed = parseInt(raw, 10);
                 updateDraft({
                   ...draft,
-                  token_monitor_critical_threshold: critical,
-                  token_monitor_warning_threshold: Math.max(critical - 15000, 0),
+                  token_monitor_critical_threshold: raw === '' || Number.isNaN(parsed) ? null : parsed,
                 });
               }}
               style={inputStyle}
             />
+            <div data-testid="warning-threshold-hint" style={{ color: '#6c7086', fontSize: '0.75rem', marginTop: '0.25rem' }}>
+              Warning threshold:{' '}
+              {draft.token_monitor_warning_threshold != null
+                ? draft.token_monitor_warning_threshold
+                : 'derived by backend (60% of the context window)'}
+            </div>
           </div>
         </div>
       )}
