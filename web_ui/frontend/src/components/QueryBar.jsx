@@ -8,11 +8,18 @@
  *   ───────────────────────────────────────────────────────────────────────
  *   RUNNING     ⏸ Pause                pause_session
  *   PAUSING     ⏸ Pausing… (disabled)  —
+ *   pauseIntent ▶ ⏸ Pausing… (disabled)  —  (pause sent, no answer yet)
+ *     'pending'
+ *   is_running  ⏸ Pause                pause_session
+ *     (tabIsRunning)                     (controller busy, even if the state
+ *                                        word says IDLE — that is the only
+ *                                        interrupt the operator has)
  *   otherwise   ▶ Run                  start_session (fresh session) /
  *                                      continue_session(query) (loaded session)
- *   not IDLE /  ⏹ Stop                 stop_session
- *   not connecting
- *   PAUSED      ▶ Resume               resume_session
+ *   not connecting  ⏹ Stop             stop_session
+ *     and (not IDLE or busy)
+ *   PAUSED, no  ▶ Resume               resume_session
+ *     pending pause and not busy
  *
  * The Run button is disabled while the session is connecting and, when IDLE,
  * until the query is non-empty OR at least one image is attached. Enter
@@ -154,6 +161,13 @@ function QueryBar({ sendCommand, status, isRunning, config, mode, sessionId, ses
   const storeQueryDraft = useStore((s) => (sessionId ? s.sessionQueryDrafts[sessionId] : undefined))
   const setSessionQueryDraft = useStore((s) => s.setSessionQueryDraft)
   const clearSessionQueryDraft = useStore((s) => s.clearSessionQueryDraft)
+  /* UI truth: `pauseIntent` is 'pending' while a pause_session has been sent
+   * and no outcome has come back, `tabIsRunning` is the backend's is_running
+   * (controller busy) — the state string alone lies while a worker dispatch
+   * blocks the agent. */
+  const pauseIntent = useStore((s) => (sessionId ? s.pauseIntent[sessionId] : null))
+  const tabIsRunning = useStore((s) => (sessionId ? s.tabIsRunning[sessionId] : undefined))
+  const setPauseIntent = useStore((s) => s.setPauseIntent)
   const [localQuery, setLocalQuery] = useState('')
   const query = sessionId ? (storeQueryDraft ?? '') : localQuery
   const setQuery = (next) => {
@@ -194,6 +208,8 @@ function QueryBar({ sendCommand, status, isRunning, config, mode, sessionId, ses
   const isPausing = status === 'PAUSING'
   const isWaiting = status === 'WAITING_FOR_USER'
   const isConnecting = !sessionReady && !sessionId // fresh tab waiting for session_loaded
+  const pausePending = pauseIntent === 'pending'
+  const busy = tabIsRunning === true
 
   const setImageList = (next) => {
     imagesRef.current = next
@@ -387,6 +403,9 @@ function QueryBar({ sendCommand, status, isRunning, config, mode, sessionId, ses
   const handleToggle = () => {
     if (isBusy) {
       sendCommand('pause_session', {})
+      // The command is fire-and-forget: record that delivery is unknown until
+      // the server's pause status_message (or a settled state) answers.
+      if (sessionId) setPauseIntent(sessionId, 'pending')
     } else if (isPaused) {
       const trimmedQuery = query.trim()
       const hasImages = imagesRef.current.length > 0
@@ -412,7 +431,7 @@ function QueryBar({ sendCommand, status, isRunning, config, mode, sessionId, ses
   }
 
   const handleKeyDown = (e) => {
-    if (e.key === 'Enter' && !e.shiftKey && (isIdle || isWaiting || isPaused)) {
+    if (e.key === 'Enter' && !e.shiftKey && (isIdle || isWaiting || isPaused) && !busy && !pausePending) {
       e.preventDefault()
       handleToggle()
     }
@@ -471,15 +490,19 @@ function QueryBar({ sendCommand, status, isRunning, config, mode, sessionId, ses
           rows={1}
         />
         <div className="query-buttons">
-          {/* Toggle Run/Pause — always visible. Stop/Resume are separate controls. */}
-          {isBusy ? (
-            <button className="btn btn-pause" onClick={handleToggle}>
-              ⏸ Pause
-            </button>
-          ) : isPausing ? (
+          {/* Toggle Run/Pause — always visible. Stop/Resume are separate controls.
+              The bar must always offer some way to interrupt the machine, so
+              "controller is busy" shows Pause and never shows nothing: a busy
+              but not-yet-RUNNING session (blocked in a worker dispatch) shows
+              Pause, which is the truthful control and the only escape. */}
+          {pausePending || isPausing ? (
               <button className="btn btn-pause" disabled>
                 ⏸ Pausing…
               </button>
+          ) : isBusy || busy ? (
+            <button className="btn btn-pause" onClick={handleToggle}>
+              ⏸ Pause
+            </button>
           ) : (
             <button
               className="btn btn-run"
@@ -489,13 +512,17 @@ function QueryBar({ sendCommand, status, isRunning, config, mode, sessionId, ses
               {isConnecting ? 'Connecting…' : '▶ Run'}
             </button>
           )}
-          {/* Stop — disabled while idle/connecting. Resume — enabled only when PAUSED. */}
-          <button className="btn btn-stop" onClick={handleStop} disabled={isIdle || isConnecting}>
+          {/* Stop — disabled while idle/connecting. Resume — offered only when
+              the session is really paused, not while a pause is unanswered or
+              the controller is still busy. */}
+          <button className="btn btn-stop" onClick={handleStop} disabled={isConnecting || (isIdle && !busy)}>
             ⏹ Stop
           </button>
-          <button className="btn btn-resume" onClick={handleResume} disabled={!isPaused}>
-            ▶ Resume
-          </button>
+          {isPaused && !pausePending && !busy && (
+            <button className="btn btn-resume" onClick={handleResume}>
+              ▶ Resume
+            </button>
+          )}
         </div>
       </div>
       {CONNECTION_NOTICES[connectionState] && (

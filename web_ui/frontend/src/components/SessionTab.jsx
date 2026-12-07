@@ -955,6 +955,12 @@ function SessionTab({ sessionId, tabId, hubReady, staggerMs = 0, loadOnConnect =
             ],
             { mode: 'append' }
           )
+          // The pause ack: the pause_session the operator sent has an outcome
+          // now (delivered / refused / in process), so the bar stops saying
+          // "Pausing…" and offers the truthful control again.
+          if (msg.pause && typeof msg.pause === 'object') {
+            useStore.getState().setPauseIntent(key, null)
+          }
         }
         break
 

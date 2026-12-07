@@ -662,6 +662,23 @@ body {
   border-radius: var(--radius);
 }
 
+/* System notices flagged by the backend (metadata.system_notice === true):
+ * urgent, not chatter — same enclosure/typography as the neighbouring
+ * .message-* bubbles, red border-left and a red-tinted background. */
+.message-system-notice {
+  align-self: center;
+  text-align: center;
+  background-color: rgba(243, 139, 168, 0.12);
+  border: 1px solid rgba(243, 139, 168, 0.3);
+  border-left: 3px solid var(--danger);
+  color: var(--danger);
+  margin: 10px auto;
+  max-width: 80%;
+  font-size: 0.8rem;
+  padding: 0.5rem 1rem;
+  border-radius: var(--radius);
+}
+
 /* Ephemeral (client-only) system bubbles.
  *
  * Modifier, not a role class: it composes with whatever role class the bubble
