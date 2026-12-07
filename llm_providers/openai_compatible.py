@@ -6,6 +6,7 @@ from typing import Dict, List, Any, Optional, AsyncIterator
 import asyncio
 import base64
 import json
+import logging
 import time
 import os
 import sys
@@ -45,6 +46,12 @@ from agent.logging import log
 _RETRY_BACKOFF_BASE_SECONDS = 1.0
 _RETRY_BACKOFF_MAX_SECONDS = 8.0
 _RETRY_TOTAL_BUDGET_SECONDS = 30.0
+
+logger = logging.getLogger(__name__)
+
+# Models already reported as having no pricing entry, so cost reporting warns
+# once per model rather than once per response.
+_warned_unpriced_models = set()
 
 # Image ids already reported as unresolvable, so a transcript replayed on every
 # turn warns once per image instead of once per turn.
@@ -1083,9 +1090,23 @@ class OpenAICompatibleProvider(LLMProvider):
             return 0
 
     def _calculate_cost(self, response: LLMResponse) -> float:
-        """Calculate cost based on model pricing"""
+        """Calculate cost based on model pricing.
+
+        A model with no pricing entry gets NO price: the cost is 0.0 (which is
+        what ``LLMProvider.track_usage`` accumulates) and the fact is reported
+        once per model.  Previously an unknown model was silently billed at
+        gpt-3.5-turbo rates -- a made-up price presented as a measurement.
+        """
         model = self.config.model
-        pricing = self.PRICING.get(model, self.PRICING.get('gpt-3.5-turbo'))
+        pricing = self.PRICING.get(model)
+        if pricing is None:
+            if model not in _warned_unpriced_models:
+                _warned_unpriced_models.add(model)
+                logger.warning(
+                    'no pricing entry for model %r; cost reporting will show 0',
+                    model,
+                )
+            return 0.0
         prompt_tokens = response.usage.get('prompt_tokens', 0)
         completion_tokens = response.usage.get('completion_tokens', 0)
         cost = prompt_tokens * pricing['input'] / 1000000 + completion_tokens * pricing['output'] / 1000000

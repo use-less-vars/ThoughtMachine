@@ -149,25 +149,21 @@ class TokenCounter:
         return total_tokens
     def get_model_context_window(self) -> int:
         """
-        Get approximate context window size for the current model.
-        
+        Get the context window size for the current model.
+
+        Delegates to ``agent.config.context_windows.resolve_context_window``
+        -- the ONE table.  This method used to carry its own copy of the table
+        plus a ``128000`` fallback, which disagreed with the worker's copy for
+        real models and fabricated a number for unknown ones.
+
         Returns:
-            Context window size in tokens.
+            Context window size in tokens (an ASSUMPTION for an unknown model;
+            see ``resolve_context_window`` for the ``source`` label).
         """
-        model = self.config.model.lower()
-        context_windows = {'gpt-4': 8192, 'gpt-4-32k': 32768, 'gpt-4-turbo': 128000, 'gpt-4o': 128000, 'gpt-3.5-turbo': 16385, 'gpt-3.5-turbo-16k': 16385, 'gpt-3.5-turbo-instruct': 4096, 'deepseek-reasoner': 128000, 'deepseek-chat': 128000, 'deepseek-coder': 128000, 'step-3.5': 128000, 'claude-3-opus': 200000, 'claude-3-sonnet': 200000, 'claude-3-haiku': 200000, 'default': 128000}
-        for key, window in context_windows.items():
-            if key in model:
-                return window
-        if 'gpt-4' in model:
-            return 128000
-        elif 'gpt-3.5' in model:
-            return 16385
-        elif 'claude' in model:
-            return 200000
-        elif 'deepseek' in model:
-            return 128000
-        return 128000
+        from agent.config.context_windows import resolve_context_window
+
+        tokens, _source = resolve_context_window(self.config.model)
+        return tokens
 
     def format_tokens(self, tokens: int) -> str:
         """Format token count in thousands with 'k' suffix.

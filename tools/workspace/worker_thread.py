@@ -3162,36 +3162,41 @@ class WorkerThread(threading.Thread):
         """Return this instance's display label (``name`` or ``name#iid``)."""
         return _WorkerRegistry.instance_label(self.worker_name, self.instance_id)
 
+    def _context_window(self) -> tuple:
+        """Resolve ``(tokens, source)`` for this worker's model.
+
+        The lookup itself lives in ``agent.config.context_windows`` -- this
+        worker holds no window table of its own.
+        """
+        from agent.config.context_windows import resolve_context_window
+
+        model = (self._agent_config_dict or {}).get("model", "")
+        return resolve_context_window(model)
+
     @property
     def max_context_tokens(self) -> int:
         """
         Return the context window limit for this worker's model.
 
-        Derives the limit from the model name in the injected
-        ``_agent_config_dict``, using the same lookup as
-        ``TokenCounter.get_model_context_window()``.
+        Delegates to ``agent.config.context_windows.resolve_context_window``,
+        the ONE table.  For a model that table does not know, the returned
+        number is an explicit ASSUMPTION (see ``context_window_source``), not
+        a fabricated fact.
 
         Returns:
-            Maximum context tokens (int). Defaults to 128000.
+            Maximum context tokens (int).
         """
-        model = (self._agent_config_dict or {}).get("model", "").lower()
-        windows = {
-            "gpt-4-32k": 32768,
-            "gpt-4-turbo": 128000,
-            "gpt-4o": 128000,
-            "gpt-4": 8192,
-            "gpt-3.5-turbo": 16385,
-            "gpt-3.5": 16385,
-            "deepseek": 128000,
-            "claude-3-opus": 200000,
-            "claude-3-sonnet": 200000,
-            "claude-3-haiku": 200000,
-            "claude": 200000,
-        }
-        for key, window in windows.items():
-            if key in model:
-                return window
-        return 128000
+        return self._context_window()[0]
+
+    @property
+    def context_window_source(self) -> str:
+        """Where ``max_context_tokens`` came from: ``"table"`` or ``"assumed"``.
+
+        Read-only sibling of ``max_context_tokens`` so callers (and the UI)
+        can tell a known model's window from a guess instead of having to
+        re-implement the lookup.
+        """
+        return self._context_window()[1]
 
     def get_current_context_tokens(self) -> int:
         """

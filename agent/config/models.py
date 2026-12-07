@@ -186,8 +186,8 @@ class AgentConfig(BaseModel):
     stop_check: Optional[Callable[[], bool]] = Field(default=None, description='Runtime stop-check callback. Called periodically during agent execution to check if processing should be aborted. Return True to signal stop. Not serialised to/from JSON config.')
     mode: str = Field(default="agent", description='Session mode: "agent", "engineer", or "custom". Determines the default system prompt used when no explicit system prompt is provided.')
     system_prompt: Optional[str] = None
-    token_monitor_warning_threshold: int = Field(default=65000, description='Token count threshold for warning state')
-    token_monitor_critical_threshold: int = Field(default=80000, description='Token count threshold for critical warning state')
+    token_monitor_warning_threshold: Optional[int] = Field(default=None, description='Token count threshold for warning state. None = derived from the model context window (60%); an explicit value always wins.')
+    token_monitor_critical_threshold: Optional[int] = Field(default=None, description='Token count threshold for critical warning state. None = derived from the model context window (80%); an explicit value always wins.')
     turn_monitor_enabled: bool = Field(default=True, description='Enable automatic turn limit warnings')
 
     enable_logging: bool = Field(default=True, description='Enable agent logging')
@@ -400,6 +400,42 @@ class AgentConfig(BaseModel):
                 filtered = [tool for tool in filtered if tool != 'KnowledgeBaseTool']
             if filtered != self.enabled_tools:
                 object.__setattr__(self, 'enabled_tools', filtered)
+        return self
+
+    @model_validator(mode='after')
+    def derive_token_monitor_thresholds(self):
+        """Fill unset token thresholds from the resolved model context window.
+
+        65000/80000 were absolute numbers applied to *every* model -- an
+        assertion about window size that was simply wrong for a 200k-token
+        model and paid for with a truncated turn.  The thresholds are now
+        derived (60% / 80%) from the same single table that answers "what is
+        this model's window?" (``agent.config.context_windows``), and the
+        derivation happens HERE, once, at construction time: the token-state
+        ladder in ``agent/core/state.py`` compares ints and must never be
+        handed ``None``.
+
+        An explicit user/worker/session value always wins -- derivation only
+        fills a value nobody set.
+        """
+        if (self.token_monitor_warning_threshold is not None
+                and self.token_monitor_critical_threshold is not None):
+            return self
+        from agent.config.context_windows import (
+            resolve_context_window, thresholds_for,
+        )
+        window, _source = resolve_context_window(
+            self.model_override or self.model
+        )
+        warning, critical = thresholds_for(window)
+        if self.token_monitor_warning_threshold is None:
+            object.__setattr__(
+                self, 'token_monitor_warning_threshold', warning
+            )
+        if self.token_monitor_critical_threshold is None:
+            object.__setattr__(
+                self, 'token_monitor_critical_threshold', critical
+            )
         return self
 
     @model_serializer(mode='wrap')

@@ -535,9 +535,9 @@ class TestWorkerDefinitionSchema:
 
     def test_critical_threshold_default(self, valid_kwargs):
         wd = WorkerDefinition(**valid_kwargs)
-        assert wd.critical_threshold_tokens == 80000
+        assert wd.critical_threshold_tokens is None
         props = WorkerDefinition.model_json_schema()["properties"]["critical_threshold_tokens"]
-        assert props.get("default") == 80000
+        assert props.get("default") is None
         assert props.get("title") == "Critical Threshold Tokens"
 
     def test_temperature_defaults_none(self, valid_kwargs):

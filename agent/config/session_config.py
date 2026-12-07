@@ -174,12 +174,12 @@ class SessionConfig(BaseModel):
     token_monitor_warning_threshold: Optional[int] = Field(
         default=None,
         ge=0,
-        description='Token count threshold for warning state (None = AgentConfig default 65000).',
+        description='Token count threshold for warning state (None = derived from the model context window, 60%).',
     )
     token_monitor_critical_threshold: Optional[int] = Field(
         default=None,
         ge=0,
-        description='Token count threshold for critical state (None = AgentConfig default 80000).',
+        description='Token count threshold for critical state (None = derived from the model context window, 80%).',
     )
     provider_id: Optional[str] = Field(
         default=None,
@@ -358,9 +358,21 @@ class SessionConfig(BaseModel):
             'model': self.model or '',
             'model_override': self.model_override or '',
             'temperature': self.temperature,
-            'token_monitor_warning_threshold': self.token_monitor_warning_threshold or 65000,
-            'token_monitor_critical_threshold': self.token_monitor_critical_threshold or 80000,
         }
+
+        # Token monitor thresholds: an explicit session value always wins; when
+        # the session does not set one, the key is left ABSENT so AgentConfig
+        # derives 60%/80% from the model's own context window.  (The old
+        # ``or 65000`` here meant every session silently carried an absolute
+        # number unrelated to the model it was talking to.)
+        if self.token_monitor_warning_threshold is not None:
+            kwargs['token_monitor_warning_threshold'] = (
+                self.token_monitor_warning_threshold
+            )
+        if self.token_monitor_critical_threshold is not None:
+            kwargs['token_monitor_critical_threshold'] = (
+                self.token_monitor_critical_threshold
+            )
 
         if self.mode:
             kwargs['mode'] = self.mode
