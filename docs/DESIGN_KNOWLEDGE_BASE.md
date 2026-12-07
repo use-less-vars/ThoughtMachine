@@ -290,8 +290,10 @@ to trusting whichever wording they happened to see.
 | Layer | Runs | Shape | Job |
 |---|---|---|---|
 | `tools/knowledge_base.py` (`KnowledgeBaseTool`) | where the agent runs, in band | advisory, read-mostly | `health`, the tree view and per-document badges: tells a reader what it is looking at |
-| `scripts/kb_audit.py` | out of band, in CI | authoritative gate with exit codes | stale / expired / orphan / old-scratch reports; fails the build under `--strict` |
+| `scripts/kb_audit.py` | out of band, manual: nothing invokes it yet | authoritative when run -- exit codes, no build gate | stale / expired / orphan / old-scratch reports; exits non-zero under `--strict`, but fails no build today |
 | `tools/kb_schema.py` | imported by both | the schema itself | `parse_front_matter`, `validate`, `staleness` -- the one definition both agree on |
+
+**Not wired yet:** nothing invokes the audit in CI today -- it is a script a human runs by hand, and wiring it as-is would go red on day one (its first run on this tree reports 2 orphans), so the authoritative layer above is intent, not a deployed gate.
 
 The audit is not a mode of the tool and does not become one: it is a separate CLI with
 the audits the tool does not have (orphans, expiries, TTL, exit codes). Sharing
