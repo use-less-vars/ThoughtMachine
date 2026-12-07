@@ -3162,41 +3162,21 @@ class WorkerThread(threading.Thread):
         """Return this instance's display label (``name`` or ``name#iid``)."""
         return _WorkerRegistry.instance_label(self.worker_name, self.instance_id)
 
-    def _context_window(self) -> tuple:
-        """Resolve ``(tokens, source)`` for this worker's model.
-
-        The lookup itself lives in ``agent.config.context_windows`` -- this
-        worker holds no window table of its own.
-        """
-        from agent.config.context_windows import resolve_context_window
-
-        model = (self._agent_config_dict or {}).get("model", "")
-        return resolve_context_window(model)
-
     @property
-    def max_context_tokens(self) -> int:
-        """
-        Return the context window limit for this worker's model.
+    def max_context_tokens(self) -> Optional[int]:
+        """Return this worker's context budget in tokens, or ``None``.
 
-        Delegates to ``agent.config.context_windows.resolve_context_window``,
-        the ONE table.  For a model that table does not know, the returned
-        number is an explicit ASSUMPTION (see ``context_window_source``), not
-        a fabricated fact.
+        The budget is the ``token_limit`` the worker inherited from the
+        parent config (a worker never resolves a model window of its own).
+        ``None`` means no budget was declared, so the real limit is UNKNOWN
+        -- and unknown is reported as ``None`` rather than as a guessed
+        number that a reader would take for a fact.
 
         Returns:
-            Maximum context tokens (int).
+            Maximum context tokens (int) or None when unset.
         """
-        return self._context_window()[0]
-
-    @property
-    def context_window_source(self) -> str:
-        """Where ``max_context_tokens`` came from: ``"table"`` or ``"assumed"``.
-
-        Read-only sibling of ``max_context_tokens`` so callers (and the UI)
-        can tell a known model's window from a guess instead of having to
-        re-implement the lookup.
-        """
-        return self._context_window()[1]
+        value = (self._agent_config_dict or {}).get("token_limit")
+        return value if value else None
 
     def get_current_context_tokens(self) -> int:
         """

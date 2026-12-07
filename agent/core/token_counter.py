@@ -147,23 +147,6 @@ class TokenCounter:
             tools_json = json.dumps(tool_definitions)
             total_tokens += self.estimate_tokens(tools_json)
         return total_tokens
-    def get_model_context_window(self) -> int:
-        """
-        Get the context window size for the current model.
-
-        Delegates to ``agent.config.context_windows.resolve_context_window``
-        -- the ONE table.  This method used to carry its own copy of the table
-        plus a ``128000`` fallback, which disagreed with the worker's copy for
-        real models and fabricated a number for unknown ones.
-
-        Returns:
-            Context window size in tokens (an ASSUMPTION for an unknown model;
-            see ``resolve_context_window`` for the ``source`` label).
-        """
-        from agent.config.context_windows import resolve_context_window
-
-        tokens, _source = resolve_context_window(self.config.model)
-        return tokens
 
     def format_tokens(self, tokens: int) -> str:
         """Format token count in thousands with 'k' suffix.

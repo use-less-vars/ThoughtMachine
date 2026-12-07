@@ -659,6 +659,7 @@ class CheckSystem(ToolBase):
                 "temperature": cfg.get("temperature", 0.7),
                 "system_prompt": cfg.get("system_prompt", ""),
                 "session_permissions": cfg.get("session_permissions", {}),
+                "token_limit": cfg.get("token_limit", None),
                 "token_monitor_warning_threshold": cfg.get("token_monitor_warning_threshold", None),
                 "token_monitor_critical_threshold": cfg.get("token_monitor_critical_threshold", None),
                 "restriction_reason": cfg.get("restriction_reason", None),
@@ -1641,6 +1642,7 @@ class CheckSystem(ToolBase):
         try:
             cfg = dict(self.agent_config) if self.agent_config else {}
             token_limits = {
+                "token_limit": cfg.get("token_limit"),
                 "warning_threshold": cfg.get("token_monitor_warning_threshold"),
                 "critical_threshold": cfg.get("token_monitor_critical_threshold"),
                 "context_limit": None,

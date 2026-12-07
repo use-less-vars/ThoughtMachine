@@ -250,9 +250,22 @@ class AgentState:
         self.current_conversation_tokens = total_tokens
         log('DEBUG', 'pipeline.warning', f'ENTER update_token_state: total_tokens={total_tokens}, current_state={self.token_state.value}, warning_threshold={self.config.token_monitor_warning_threshold}, critical_threshold={self.config.token_monitor_critical_threshold}')
         log('DEBUG', 'core.token', f'total_tokens={total_tokens}, warning_threshold={self.config.token_monitor_warning_threshold}, critical_threshold={self.config.token_monitor_critical_threshold}')
-        if total_tokens < self.config.token_monitor_warning_threshold:
+        # NO BUDGET DECLARED = NO LADDER.  Both thresholds are None when the
+        # operator set neither ``token_limit`` nor an explicit threshold, and
+        # comparing an int against None would raise.  Monitoring is then
+        # DISABLED -- silently, permanently LOW -- rather than comparing the
+        # conversation against a number nobody declared.  A context-length
+        # rejection from the provider is what surfaces a missing/too-small
+        # budget (see agent/core/context_overflow.py).
+        warning_threshold = self.config.token_monitor_warning_threshold
+        critical_threshold = self.config.token_monitor_critical_threshold
+        if warning_threshold is None or critical_threshold is None:
+            self.token_state = TokenState.LOW
+            self.last_token_warning_state = TokenState.LOW
+            return []
+        if total_tokens < warning_threshold:
             new_state = TokenState.LOW
-        elif total_tokens < self.config.token_monitor_critical_threshold:
+        elif total_tokens < critical_threshold:
             new_state = TokenState.WARNING
         else:
             new_state = TokenState.CRITICAL

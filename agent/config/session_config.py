@@ -171,15 +171,22 @@ class SessionConfig(BaseModel):
         description='Agent soft budget in seconds (None = AgentConfig default 300). '
                     'Distinct from provider_config.timeout (provider request timeout).',
     )
+    token_limit: Optional[int] = Field(
+        default=None,
+        gt=0,
+        description='Token budget for this session (the model\'s context window). '
+                    'The warning/critical thresholds derive from it at 60%/80%. '
+                    'None = no budget declared, so nothing is derived.',
+    )
     token_monitor_warning_threshold: Optional[int] = Field(
         default=None,
         ge=0,
-        description='Token count threshold for warning state (None = derived from the model context window, 60%).',
+        description='Token count threshold for warning state (None = derived from token_limit, 60%).',
     )
     token_monitor_critical_threshold: Optional[int] = Field(
         default=None,
         ge=0,
-        description='Token count threshold for critical state (None = derived from the model context window, 80%).',
+        description='Token count threshold for critical state (None = derived from token_limit, 80%).',
     )
     provider_id: Optional[str] = Field(
         default=None,
@@ -360,11 +367,14 @@ class SessionConfig(BaseModel):
             'temperature': self.temperature,
         }
 
-        # Token monitor thresholds: an explicit session value always wins; when
-        # the session does not set one, the key is left ABSENT so AgentConfig
-        # derives 60%/80% from the model's own context window.  (The old
-        # ``or 65000`` here meant every session silently carried an absolute
-        # number unrelated to the model it was talking to.)
+        # Token budget + thresholds: the session's own ``token_limit`` is carried
+        # through as the budget AgentConfig derives 60%/80% from; an explicit
+        # session threshold always wins over that derivation.  When the session
+        # sets neither, both keys are left ABSENT so nothing is invented here.
+        # (The old ``or 65000`` here meant every session silently carried an
+        # absolute number unrelated to the model it was talking to.)
+        if self.token_limit is not None:
+            kwargs['token_limit'] = self.token_limit
         if self.token_monitor_warning_threshold is not None:
             kwargs['token_monitor_warning_threshold'] = (
                 self.token_monitor_warning_threshold
