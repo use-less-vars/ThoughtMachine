@@ -21,6 +21,22 @@ SYSTEM_NOTIFICATION_PREFIX: str = '[SYSTEM NOTIFICATION]'
 # ``[System Notice: <text>]`` -- note the closing bracket the helper adds.
 SYSTEM_NOTICE_PREFIX: str = '[System Notice:'
 
+# Single source for the pause notice BODY (no prefix, no closing bracket --
+# ``make_system_notice()`` owns the envelope).  Two surfaces must never
+# disagree about what a pause told the operator: the main agent's
+# ``pause_nudge`` system notice (``agent/core/agent.py``) and the ``notice``
+# field of the worker's ``worker_paused`` event
+# (``tools/workspace/worker_thread.py``), which the worker panel renders.
+PAUSE_NOTICE_TEXT: str = (
+    'You were paused by the user. Do not start new work and do not call tools — '
+    'tool calls are refused. Every tool result you already received — including one '
+    'that arrived after this pause — is evidence of work that actually happened: '
+    'report that work as done, by name and by output, and never describe completed '
+    'work as work that was not done. Summarize what you have done (with that '
+    'evidence) and what remains, then reply with Respond. The session stays paused '
+    'until it is resumed.'
+)
+
 
 class Message(dict):
     """Dict subclass that stores ``is_system_notification`` as a regular dict key.
