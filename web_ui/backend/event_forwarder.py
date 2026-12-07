@@ -122,6 +122,35 @@ class EventForwarder:
                 pass
 
     @staticmethod
+    def broadcast_providers_list(providers: list) -> None:
+        """Emit a providers_list event to every active tab bridge.
+
+        A provider write (REST POST/DELETE, or the WS ``save_provider`` /
+        ``delete_provider`` commands) changes the store every open tab renders
+        from, so each connected socket is told the new, secret-free list
+        instead of waiting for its own next ``get_providers`` round-trip.
+
+        The registry is resolved AT CALL TIME through ``sys.modules`` for the
+        same reason as ``broadcast_permissions_changed``: a module reload
+        gives the live module a NEW ``_active_tab_bridges`` set, and walking
+        this class's ``__globals__`` copy would publish to nobody.  A dead
+        socket is logged as a WARNING and swallowed -- an announcement must
+        never fail a write that already reached the disk.
+        """
+        registry = importlib.import_module(__name__)._active_tab_bridges
+        for b in list(registry):
+            try:
+                b._forwarder.broadcast("", "providers_list", {"providers": providers})
+            except Exception as exc:  # noqa: BLE001 - a dead socket must not fail the write
+                log(
+                    "WARNING",
+                    "event_forwarder",
+                    "providers_list publish failed for bridge "
+                    f"{getattr(b, '_session_id', None) or type(b).__name__} "
+                    f"(id={id(b)}): {exc}",
+                )
+
+    @staticmethod
     def broadcast_permissions_changed(
         session_id: str,
         effective: Dict[str, Any],

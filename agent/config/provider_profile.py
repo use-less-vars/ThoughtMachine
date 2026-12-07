@@ -128,7 +128,16 @@ class ProviderManager:
         temporary file created 0600, then atomically renamed over the target.
         A reader never observes a partially written (or briefly missing)
         file, and a failed write leaves the previous store intact.
+
+        A store that holds profiles but no active id would leave the agent
+        with nothing selected (``SessionManager`` falls back to
+        ``get_active_profile()``), so the first profile is activated
+        implicitly on the way to disk.  Deleting the active profile
+        (``delete_profile`` clears the id in memory) therefore lands on the
+        next remaining profile rather than on "no provider".
         """
+        if self._active_profile_id is None and self._profiles:
+            self._active_profile_id = next(iter(self._profiles))
         tmp_path = None
         try:
             self.file_path.parent.mkdir(parents=True, exist_ok=True)
@@ -175,7 +184,14 @@ class ProviderManager:
         return updated
 
     def delete_profile(self, profile_id: str) -> bool:
-        """Remove a profile. Returns True if it existed."""
+        """Remove a profile. Returns True if it existed.
+
+        When the deleted profile was the active one its id is cleared here
+        (no other profile is promoted silently, so an in-memory caller sees
+        "nothing active"); the following ``save()`` then auto-activates the
+        first remaining profile, so a non-empty store never persists with an
+        empty active id.
+        """
         if profile_id not in self._profiles:
             return False
         del self._profiles[profile_id]
@@ -202,6 +218,23 @@ class ProviderManager:
         if value is not None and value not in self._profiles:
             raise ValueError(f'Unknown profile id: {value}')
         self._active_profile_id = value
+
+    def set_active_profile(self, profile_id: Optional[str]) -> Optional[ProviderProfile]:
+        """Select the active profile and persist the choice.
+
+        Validated through the ``active_profile_id`` setter, which raises
+        ``ValueError`` for an unknown id.  The selection is written here, so
+        it survives a restart, and the now-active profile (or ``None``) is
+        returned.  Raises ``RuntimeError`` when the store cannot be written.
+
+        ``None`` clears the in-memory selection, but a store that still holds
+        profiles re-activates its first profile inside ``save()``: an empty
+        active id with profiles present is not a state this store persists.
+        """
+        self.active_profile_id = profile_id
+        if not self.save():
+            raise RuntimeError('Failed to save provider store')
+        return self.get_active_profile()
 
     def get_active_profile(self) -> Optional[ProviderProfile]:
         """Return the active profile, or None."""
