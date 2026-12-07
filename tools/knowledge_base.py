@@ -336,6 +336,9 @@ class KnowledgeBaseTool(ToolBase):
       - **create_domain**: Create a new domain file
       - **archive**: Move dated entries older than ``older_than_days`` (default 30) out of a domain file into ``_archive/``
       - **summary**: Return a lightweight section index of a domain file
+      - **report_friction**: Record a tool, permission or protocol limitation that
+        stopped you from completing the task. Appends ONE line to the workspace
+        friction ledger; append-only, never edited.
     """
 
     @classmethod
@@ -343,15 +346,15 @@ class KnowledgeBaseTool(ToolBase):
         """Return the permission categories required for each KB operation.
 
         Read-only operations (read, search, list) require ``filesystem:read``;
-        write operations (append, update, create_domain, archive) require
-        ``filesystem:write``.
+        write operations (append, update, create_domain, archive, report_friction)
+        require ``filesystem:write``.
         Other modes (status, summary) require no special permissions.
         """
         if params:
             mode = params.get("mode", "")
             if mode in ("read", "search", "list"):
                 return ["filesystem:read"]
-            if mode in ("append", "update", "create_domain", "archive"):
+            if mode in ("append", "update", "create_domain", "archive", "report_friction"):
                 return ["filesystem:write"]
         return []
 
@@ -360,8 +363,8 @@ class KnowledgeBaseTool(ToolBase):
     # Security capabilities required by this tool
     requires_capabilities: ClassVar[List[str]] = ["read_files", "write_files"]
 
-    mode: Literal["list", "read", "append", "update", "status", "search", "create_domain", "summary", "archive", "health"] = Field(
-        ..., description="Operation mode: list (with optional tree), read (with optional max_tokens and section), append (with optional append_section for section-targeted appends), update, status, search, create_domain, summary, archive (with optional older_than_days, default 30), or health"
+    mode: Literal["list", "read", "append", "update", "status", "search", "create_domain", "summary", "archive", "health", "report_friction"] = Field(
+        ..., description="Operation mode: list (with optional tree), read (with optional max_tokens and section), append (with optional append_section for section-targeted appends), update, status, search, create_domain, summary, archive (with optional older_than_days, default 30), health, or report_friction (record a tool/permission/protocol limitation)"
     )
     domain: Optional[str] = Field(
         None,
@@ -408,6 +411,18 @@ class KnowledgeBaseTool(ToolBase):
         None,
         description="One-line description for the new domain (used in create_domain mode).",
     )
+    friction: Optional[str] = Field(
+        None,
+        description="One-line description of the friction encountered (required for report_friction mode).",
+    )
+    error_type: Optional[str] = Field(
+        None,
+        description="Optional friction category for report_friction mode (e.g. tool_gap, permission, protocol). Unknown values are recorded verbatim; defaults to 'other'.",
+    )
+    seat: Optional[str] = Field(
+        None,
+        description="Optional seat/agent name reporting the friction. Defaults to 'unattributed'.",
+    )
     append_section: Optional[str] = Field(
         None,
         description=(
@@ -447,7 +462,7 @@ class KnowledgeBaseTool(ToolBase):
         """
         self._log_debug(f"KnowledgeBaseTool.execute called with mode='{self.mode}', domain='{self.domain}'")
 
-        write_modes = ("append", "update", "create_domain", "archive")
+        write_modes = ("append", "update", "create_domain", "archive", "report_friction")
 
         # Resolve the knowledge base root directory
         kb_root: Optional[Path] = None
@@ -565,8 +580,10 @@ class KnowledgeBaseTool(ToolBase):
                 return self._mode_archive(kb_root)
             elif self.mode == "health":
                 return self._mode_health(kb_root)
+            elif self.mode == "report_friction":
+                return self._mode_report_friction(kb_root)
             else:
-                return f"Unknown mode: {self.mode}. Supported modes: list, read, append, update, status, search, create_domain, summary, archive, health."
+                return f"Unknown mode: {self.mode}. Supported modes: list, read, append, update, status, search, create_domain, summary, archive, health, report_friction."
         except Exception as e:
             self._log_tool_error(f"Unexpected error in {self.mode} mode: {e}")
             return f"An unexpected error occurred: {e}. Please try again or check the knowledge base files."
@@ -836,6 +853,7 @@ class KnowledgeBaseTool(ToolBase):
         lines.append("- `mode=status` — Show current status and recent activity")
         lines.append("- `mode=create_domain domain=<name> category=<project|personal>` — Add a new domain")
         lines.append("- `mode=archive domain=<name> older_than_days=<n>` — Move dated entries older than n days (default 30) into `_archive/`")
+        lines.append("- `mode=report_friction friction=\"...\" error_type=<type>` — Record a tool/permission/protocol limitation in the friction ledger")
         return "\n".join(lines)
 
     def _mode_list_global(self, kb_root: Path) -> str:
@@ -1479,6 +1497,45 @@ class KnowledgeBaseTool(ToolBase):
 
         self._log_debug(f"Appended entry to {rel_path}: {entry_summary}")
         return result
+
+    def _mode_report_friction(self, kb_root: Path) -> str:
+        """Append one line to the workspace friction ledger.
+
+        The ledger is append-only: a single line is added per call and nothing
+        already on disk is read back, re-sorted, deduplicated or rewritten.
+        """
+        if kb_schema is None:
+            return "Error: knowledge-base schema module unavailable."
+
+        description = kb_schema.normalize_friction_description(self.friction)
+        if not description:
+            return "Error: `friction` parameter is required for report_friction mode."
+
+        # An unknown error_type is recorded verbatim: the ledger is a record of
+        # what happened, not a schema-conforming write.
+        error_type = kb_schema.normalize_friction_description(self.error_type) or "other"
+        seat = kb_schema.normalize_friction_description(self.seat) or None
+
+        record = kb_schema.make_friction_record(description, error_type, seat=seat)
+        ledger = kb_schema.friction_path(kb_root)
+        line = json.dumps(record, ensure_ascii=False, separators=(",", ":"))
+        try:
+            with open(ledger, "a", encoding="utf-8") as fh:
+                fh.write(line + "\n")
+        except OSError as exc:
+            return f"Error: could not append to the friction ledger `{ledger}`: {exc}"
+
+        try:
+            rel_ledger = ledger.relative_to(self._resolve_workspace_root())
+        except Exception:
+            rel_ledger = ledger
+
+        self._log_debug(f"Recorded friction ({error_type}) in {rel_ledger}")
+        return (
+            f"✅ Friction recorded in `{rel_ledger}` at {record['ts']}.\n\n"
+            f"**Type:** {error_type}\n\n"
+            f"**Description:** {description}"
+        )
 
     def _mode_archive(self, kb_root: Path) -> str:
         """Move dated entries older than ``older_than_days`` into ``_archive/``.
