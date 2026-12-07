@@ -615,7 +615,12 @@ const MessageBubble = React.memo(
   const effectiveRole = isFinalCard
     ? (msg.response_type === 'question' ? 'question' : 'final')
     : (msg.is_summary ? 'summary' : (msg.is_system_notification ? 'system' : msg.role))
-  const style = ROLE_STYLE[effectiveRole] || ROLE_STYLE.system
+  /* Red, urgent treatment for backend-marked notices (metadata.system_notice).
+   * Ordinary system text keeps the historic message-system-as-user bubble. */
+  const isSystemNotice = !!(msg.metadata && msg.metadata.system_notice === true)
+  const style = isSystemNotice
+    ? { className: 'message-system-notice', label: 'System notice' }
+    : (ROLE_STYLE[effectiveRole] || ROLE_STYLE.system)
   /* Client-only notices (status acks, worker state changes) are NOT part of
    * the stored conversation — they disappear on the next server-driven
    * replace. They get an extra modifier class so the transcript can tell them

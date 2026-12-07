@@ -227,6 +227,8 @@ const initialState = {
   sessions: [],            // list of { session_id, name, created_at, updated_at, preview }
   sessionModes: {},        // { [sessionId]: 'agent' | 'engineer' | 'custom' }
   tabRunningStates: {},    // { [sessionId]: status string ('RUNNING' | 'PAUSED' | ...) }
+  tabIsRunning: {},        // { [sessionId]: bool } backend's is_running (controller busy)
+  pauseIntent: {},         // { [sessionId]: 'pending' | null } pause sent, outcome unknown
   sessionConfigs: {},      // { [sessionId]: { config, permissions, providers, tools, isLoaded } }
   sessionMessages: {},     // { [sessionId]: [messages] }
   sessionStates: {},       // { [sessionId]: { isRunning, state, contextLength, tokensIn, tokensOut } }
@@ -260,6 +262,17 @@ const useStore = create((set) => ({
 
   setTabRunningState: (sessionId, status) =>
     set((state) => ({ tabRunningStates: { ...state.tabRunningStates, [sessionId]: status } })),
+
+  // The backend's is_running flag from the same `state_changed` frame the
+  // status comes from: the controller is busy even when the state string says
+  // otherwise (e.g. blocked inside a worker dispatch).
+  setTabIsRunning: (sessionId, isRunning) =>
+    set((state) => ({ tabIsRunning: { ...state.tabIsRunning, [sessionId]: isRunning } })),
+
+  // 'pending' while a pause_session has been sent and its outcome is still
+  // unknown; cleared by the pause status_message or a settled state.
+  setPauseIntent: (sessionId, intent) =>
+    set((state) => ({ pauseIntent: { ...state.pauseIntent, [sessionId]: intent } })),
 
   // Persist ConfigPanel's in-progress draft so unsaved edits survive tab
   // switches (the panel unmounts when the user leaves the Config tab).

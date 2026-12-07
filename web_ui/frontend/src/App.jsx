@@ -565,6 +565,12 @@ export default function App() {
         const st = useStore.getState()
         st.receiveStateChanged(sid, state)
         st.setTabRunningState(sid, state)
+        // The backend's only activity signal: `is_running` says the controller
+        // is busy even when `state` does not (blocked inside a worker dispatch).
+        if (typeof msg.is_running === 'boolean') st.setTabIsRunning(sid, msg.is_running)
+        // A settled state proves any in-flight pause either landed or was never
+        // needed, so the pending intent must not outlive it.
+        if (state === 'PAUSED' || state === 'IDLE') st.setPauseIntent(sid, null)
         break
       }
 
