@@ -211,6 +211,9 @@ docs/*
 !docs/KB_POLICY.md
 # UI permission-truth contract: public tier, ships with the repo.
 !docs/UI_PERMISSION_TRUTH_CONTRACT.md
+# Defect ledger: the measured-defect record ships with the repo. Load-bearing: this
+# negation must stay AFTER the `docs/*` rule above.
+!docs/defect-ledger.md
 
 # Hygiene cleanup (2026-08-28): vendored pytest site-packages + pytest cache
 pytest_install/
