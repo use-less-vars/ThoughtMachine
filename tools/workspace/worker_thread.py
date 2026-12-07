@@ -2490,6 +2490,22 @@ def _job_registry_reporter(
             envelope = getattr(reply, "envelope", None)
             if not isinstance(envelope, dict):
                 envelope = {}
+            if error is None and envelope.get("status") in PAUSED_REPLY_STATUSES:
+                # D4: the child REPLIED with a pause frame, so this query was
+                # ANSWERED -- by a parked worker, with an INTERMEDIATE report.
+                # The ``ok=True`` branch below would file it as 'completed' (the
+                # child builds ``ok`` from the status not being 'error'), which
+                # is the one reading the frame rules out: nothing was completed
+                # and nothing more is coming until the worker is resumed.
+                registry.terminalize(
+                    job_id,
+                    status="paused",
+                    envelope=envelope,
+                    worker_name=worker_name,
+                    session_id=session_id or "",
+                    instance_id=instance_id,
+                )
+                return
             if error is None and bool(getattr(reply, "ok", False)):
                 registry.complete(
                     job_id,
@@ -2585,6 +2601,91 @@ def _job_registry_reporter(
             )
 
     return _report
+
+
+#: What a paused child spells in the ``status`` of the reply it parks on (§4.3).
+#: Local rather than imported from ``worker_runtime_process``: this module is also
+#: loaded inside a worker's own process, where the supervisor-only runtime module
+#: has no business being (same reason ``worker_query_paused_type`` is a function).
+PAUSED_REPLY_STATUSES = ("pause", "paused")
+
+#: The instruction handed to the caller beside a paused worker's INTERMEDIATE
+#: report (D4). Two jobs, two sentences: say what the envelope IS and that it is
+#: all of it, then say what the caller does with it -- report it, and stop.
+PAUSED_REPLY_INSTRUCTION = (
+    "INTERMEDIATE REPORT, not a final answer: the worker was paused mid-task "
+    "and this is all of the output that exists -- nothing more will arrive "
+    "until the worker is resumed. Report this text to the user as an "
+    "intermediate result and stop; do not wait for, or ask the worker for, a "
+    "final answer."
+)
+
+
+def _paused_reply_payload(response: Any) -> Optional[Dict[str, Any]]:
+    """The pause payload inside a dispatch reply, or ``None`` (D4).
+
+    A dispatch hands the caller a JSON STRING (``send_query`` / ``dispatch_query``),
+    so the pause vocabulary rides inside the text, and it has two spellings: the
+    text is ``content`` in the frame ``WorkerThread`` emits when it parks, and
+    ``response`` in the INTERMEDIATE report ``worker_runtime_process._paused_report``
+    builds from a child's pause reply. Both name the same event, so one reader
+    recognises both -- a pause must not read two ways depending on which
+    transport the query took.
+    """
+
+    if not isinstance(response, str):
+        return None
+    try:
+        payload = json.loads(response)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    if payload.get("status") not in PAUSED_REPLY_STATUSES:
+        return None
+    return payload
+
+
+def _paused_reply_result(
+    payload: Dict[str, Any],
+    thread: Any,
+    *,
+    worker_name: str,
+    instance_id: Optional[int],
+    job_id: str,
+    elapsed: Optional[float],
+) -> Dict[str, Any]:
+    """The INTERMEDIATE report a paused worker's reply becomes (D4).
+
+    The worker was parked mid-task, so it will write nothing more until an
+    operator resumes it: what it put in this reply is the whole of its output,
+    and the caller must receive it NOW rather than wait out a budget for a final
+    answer that cannot arrive. It must also not be mistaken for that final
+    answer -- a caller acting on a half-written turn is the quietest failure of
+    the three -- so the envelope says what it is in three places: ``status``
+    (``paused``), the machine-readable ``intermediate`` flag a caller branches
+    on, and an ``instruction`` saying what to do with it.
+
+    ``partial`` is BESIDE the text, never inside anything answer-shaped, for the
+    same reason it is on the abandoned envelope: what the query got done before
+    the pause reached it (``_partial_evidence``).
+    """
+
+    text = payload.get("response")
+    if not isinstance(text, str):
+        text = payload.get("content")
+    return {
+        "worker_name": worker_name,
+        "instance_id": instance_id,
+        "instance_label": _WorkerRegistry.instance_label(worker_name, instance_id),
+        "job_id": job_id,
+        "status": "paused",
+        "intermediate": True,
+        "response": text if isinstance(text, str) else "",
+        "instruction": PAUSED_REPLY_INSTRUCTION,
+        "partial": _partial_evidence(thread),
+        "elapsed_seconds": round(elapsed, 1) if elapsed is not None else None,
+    }
 
 
 def _reply_terminal_status(reply: Any) -> Optional[str]:
@@ -10431,6 +10532,37 @@ class Worker(ToolBase):
             )
             _clear_dispatch_expiry(thread)
             elapsed = thread._last_elapsed()
+            # ── D4: a pause the worker REPLIED to is an INTERMEDIATE report ─────
+            # The worker was parked mid-task, so its body will write nothing more
+            # until an operator resumes it -- but it HAS answered, with all of
+            # the output there is. Waiting for a final answer that cannot arrive
+            # is dead air; handing this text over as the final answer is a lie.
+            # So it is delivered at once, marked INTERMEDIATE, with the evidence
+            # block beside it and an instruction to report it as such and stop.
+            paused_payload = _paused_reply_payload(response)
+            if paused_payload is not None:
+                paused_result = _paused_reply_result(
+                    paused_payload,
+                    thread,
+                    worker_name=self.worker_name,
+                    instance_id=iid,
+                    job_id=sync_job_id,
+                    elapsed=elapsed,
+                )
+                if context_note is not None:
+                    paused_result["context_note"] = context_note
+                # Terminal, and never "completed": a parked worker's report is
+                # not a finished query, and no record may say it is.
+                _close_sync_dispatch_job(
+                    registry,
+                    sync_job_id,
+                    "paused",
+                    paused_result,
+                    worker_name=self.worker_name,
+                    session_id=self.session_id or "",
+                    instance_id=iid,
+                )
+                return paused_result
             result = {
                 "worker_name": self.worker_name,
                 "instance_id": iid,
@@ -10469,6 +10601,12 @@ class Worker(ToolBase):
             #   handler below does. A pause means "stop working", not "stop
             #   existing": the body is parked with its containers and status
             #   intact, waiting for the resume that releases it.
+            #
+            # This handler is for the pause the worker did NOT answer: no reply
+            # arrived, or the wait was abandoned before one did. A pause the
+            # worker REPLIED to carries the parked child's text, and that one is
+            # handled ABOVE (D4) -- so a report that exists is never thrown away
+            # here in favour of a bare verdict.
             _close_sync_dispatch_job(
                 registry,
                 sync_job_id,
