@@ -11,9 +11,11 @@ Endpoints:
   POST   /api/providers                create/upsert a provider (``{"provider": {...}}``)
   DELETE /api/providers/{provider_id}  delete a provider (404 when unknown)
 
-Secret values (``api_key``) are echoed back to the caller on GET/POST — the
-same fields the WebSocket surface already returns — so the provider
-management UI can round-trip them.
+Secret values (``api_key``) are write-only: they are accepted inbound on POST
+and persisted server-side, but never echoed back.  Every response carries the
+``ProviderProfile.public_dict()`` view instead, where the key is represented
+only as ``key_set`` (bool) and ``key_hint`` (masked tail) — the same contract
+the WebSocket surface uses.
 """
 
 from __future__ import annotations
@@ -49,17 +51,12 @@ def _provider_manager() -> ProviderManager:
 
 
 def _safe_profile(profile: ProviderProfile) -> Dict[str, Any]:
-    """Serialize one provider profile (same fields as the WS providers_list)."""
-    return {
-        "id": profile.id,
-        "label": profile.label,
-        "provider_type": profile.provider_type,
-        "base_url": profile.base_url,
-        "api_key": profile.api_key,
-        "default_model": profile.default_model,
-        "models": list(profile.models) if profile.models else [],
-        "timeout": profile.timeout,
-    }
+    """Serialize one provider profile (same fields as the WS providers_list).
+
+    Delegates to ``ProviderProfile.public_dict()`` so the raw ``api_key``
+    can never leak through this boundary.
+    """
+    return profile.public_dict()
 
 
 class ProviderPayload(BaseModel):

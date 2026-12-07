@@ -68,7 +68,10 @@ def test_providers_post_creates_and_persists(client, tmp_path):
     body = resp.json()
     assert body["created"] is True
     assert body["provider"]["id"] == "openai"
-    assert body["provider"]["api_key"] == "sk-test-key"
+    # The raw key never comes back; only its presence and a masked tail.
+    assert "api_key" not in body["provider"]
+    assert body["provider"]["key_set"] is True
+    assert body["provider"]["key_hint"] == "...-key"
 
     store_file = tmp_path / "providers.json"
     stored = json.loads(store_file.read_text(encoding="utf-8"))
@@ -76,7 +79,8 @@ def test_providers_post_creates_and_persists(client, tmp_path):
 
     listing = client.get("/api/providers").json()
     assert [p["id"] for p in listing] == ["openai"]
-    assert listing[0]["api_key"] == "sk-test-key"
+    assert "api_key" not in listing[0]
+    assert listing[0]["key_set"] is True
 
 
 def test_providers_post_update_existing(client, tmp_path):
@@ -99,7 +103,8 @@ def test_providers_post_empty_api_key_preserves_existing(client, tmp_path):
 
     assert resp.status_code == 200
     assert resp.json()["updated"] is True
-    assert resp.json()["provider"]["api_key"] == "sk-test-key"
+    # The stored key was preserved (visible only as "a key is set").
+    assert resp.json()["provider"]["key_set"] is True
 
 
 def test_providers_delete_removes(client, tmp_path):

@@ -2945,18 +2945,9 @@ async def websocket_endpoint(ws: WebSocket, project: Optional[str] = None):
                     try:
                         manager = ProviderManager()
                         profiles = manager.list_profiles()
-                        safe_profiles = []
-                        for p in profiles:
-                            safe_profiles.append({
-                                "id": p.id,
-                                "label": p.label,
-                                "provider_type": p.provider_type,
-                                "base_url": p.base_url,
-                                "api_key": p.api_key,
-                                "default_model": p.default_model,
-                                "models": list(p.models) if p.models else [],
-                                "timeout": p.timeout,
-                            })
+                        # public_dict() only: the raw api_key is write-only and
+                        # never crosses the serialisation boundary.
+                        safe_profiles = [p.public_dict() for p in profiles]
                         await ws.send_json({
                             "type": "providers_list",
                             "session_id": provider_session_id,
@@ -2996,21 +2987,13 @@ async def websocket_endpoint(ws: WebSocket, project: Optional[str] = None):
                                 # Re-read to confirm and broadcast updated list
                                 manager2 = ProviderManager()
                                 profiles = manager2.list_profiles()
-                                safe_profiles = []
-                                for p in profiles:
-                                    safe_profiles.append({
-                                        "id": p.id,
-                                        "label": p.label,
-                                        "provider_type": p.provider_type,
-                                        "base_url": p.base_url,
-                                        "api_key": p.api_key,
-                                        "default_model": p.default_model,
-                                        "models": list(p.models) if p.models else [],
-                                        "timeout": p.timeout,
-                                    })
+                                safe_profiles = [p.public_dict() for p in profiles]
+                                stored = manager2.get_profile(profile.id) or profile
                                 await ws.send_json({
                                     "type": "provider_saved",
-                                    "provider": provider_data,
+                                    # Public view of the STORED profile — the raw
+                                    # api_key never travels back to the client.
+                                    "provider": stored.public_dict(),
                                 })
                                 await ws.send_json({
                                     "type": "providers_list",
@@ -3046,18 +3029,7 @@ async def websocket_endpoint(ws: WebSocket, project: Optional[str] = None):
                                 # Broadcast updated list
                                 manager2 = ProviderManager()
                                 profiles = manager2.list_profiles()
-                                safe_profiles = []
-                                for p in profiles:
-                                    safe_profiles.append({
-                                        "id": p.id,
-                                        "label": p.label,
-                                        "provider_type": p.provider_type,
-                                        "base_url": p.base_url,
-                                        "api_key": p.api_key,
-                                        "default_model": p.default_model,
-                                        "models": list(p.models) if p.models else [],
-                                        "timeout": p.timeout,
-                                    })
+                                safe_profiles = [p.public_dict() for p in profiles]
                                 await ws.send_json({
                                     "type": "provider_deleted",
                                     "provider_id": provider_id,

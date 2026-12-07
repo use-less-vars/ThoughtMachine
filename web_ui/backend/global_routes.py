@@ -248,19 +248,9 @@ def _build_summary() -> Dict[str, Any]:
     # ── Providers (ProviderManager profile store) ─────────────────────────
     try:
         profiles = ProviderManager().list_profiles()
-        providers_out: List[Dict[str, Any]] = [
-            {
-                "id": p.id,
-                "label": p.label,
-                "provider_type": p.provider_type,
-                "base_url": p.base_url,
-                "api_key": p.api_key,
-                "default_model": p.default_model,
-                "models": list(p.models) if p.models else [],
-                "timeout": p.timeout,
-            }
-            for p in profiles
-        ]
+        # public_dict() only: the raw api_key is write-only and never
+        # crosses the serialisation boundary into /global/summary.
+        providers_out: List[Dict[str, Any]] = [p.public_dict() for p in profiles]
     except Exception as exc:
         providers_out = []
         warnings.append(f"providers unavailable: {exc}")

@@ -298,26 +298,31 @@ def test_build_summary_includes_providers(monkeypatch, tmp_path):
 
     providers = body["providers"]
     assert isinstance(providers, list)
+    # The raw api_key is write-only: the projection carries key_set/key_hint.
     assert providers == [
         {
             "id": "p1",
             "label": "Local",
             "provider_type": "openai_compatible",
             "base_url": "http://localhost:1234/v1",
-            "api_key": "sk-test",
             "default_model": "m1",
             "models": ["m1", "m2"],
             "timeout": 42,
+            "key_set": True,
+            "key_hint": "...",
         },
         {
             "id": "p2",
             "label": "Cloud",
             "provider_type": "anthropic",
             "base_url": "https://api.example/v1",
-            "api_key": "",
             "default_model": "claude",
             "models": [],
             "timeout": 120,
+            "key_set": False,
+            "key_hint": "",
         },
     ]
+    for entry in providers:
+        assert "api_key" not in entry
 
