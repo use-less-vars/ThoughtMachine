@@ -542,8 +542,13 @@ class TestDockerCodeRunnerInterrupt:
         assert payload["status"] == "interrupted"
         assert payload["interrupted"] is True
         assert payload["exit_code"] is None
-        # The prose already says the right thing; it must keep saying it.
-        assert "not killed" in json.dumps(payload).lower()
+        # The prose is the CONTAINER LAYER's, surfaced verbatim.  The old
+        # constant ("...was NOT killed...") is now only the fallback for a
+        # payload that carries no verdict, so it must never replace the note
+        # it was handed -- that substitution is what hid the kill receipt.
+        assert payload["error"] == "wait abandoned"
+        assert payload["note"] == "wait abandoned"
+        assert "not killed" not in json.dumps(payload).lower()
 
 
 # ────────────────────────────────────────────────────────────────────────────
