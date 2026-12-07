@@ -143,6 +143,17 @@ from infra.container_exec_kill import render_wrapper as _render_exec_wrapper
 #: ``_kill_exec``).
 _KILL_EXEC_WAIT_SECONDS = _TERM_GRACE_SECONDS + _KILL_DEADLINE_SECONDS + 2.0
 
+#: How long the interrupt path waits, AFTER a kill it believes SUCCEEDED, for the
+#: exec's own ``exec_run`` to come back carrying the bytes the command had
+#: already written.  ``exec_run`` yields its output only when the command ENDS,
+#: so those bytes become readable exactly when the kill lands -- and they are the
+#: only record of what the command printed before it died.  Small on purpose: the
+#: pause path owns a latency budget and must not spend it re-reading a command
+#: that is already dead.  When the call has not come back by this deadline the
+#: payload reports no output, exactly as before: absence of evidence stays
+#: absence, never an empty string claiming the command printed nothing.
+_INTERRUPT_OUTPUT_GRACE_SECONDS = 1.0
+
 from infra.container_lifecycle import ContainerIntent, ContainerLifecycle
 from infra.container_create import (
     ContainerCreateSpec,
@@ -2852,12 +2863,62 @@ class ContainerManager:
                 "was tried."
             )
 
-        def _interrupted_payload(reason, note, kill=None):
+        def _drain_partial_output():
+            """What the command had ALREADY written when the kill landed.
+
+            Returns ``(exit_code, stdout, stderr)`` -- each string truncated the
+            same way the normal path truncates -- or ``None`` when there is no
+            evidence to report.
+
+            WHY THIS EXISTS: ``exec_run`` hands its bytes back only when the
+            command ENDS, so before a kill there is literally nothing to read;
+            the moment the kill lands, the call returns and its buffer holds
+            everything the command had printed up to that point.  Returning
+            ``stdout=""`` there is not neutral -- it is a claim that the command
+            produced nothing, which is false for exactly the command a pause is
+            most likely to catch (a build, a log-tailing process, a long test
+            run).  Those bytes are the only record of how far it got.
+
+            It is called ONLY after a receipt that PROVES death: while the
+            command may still be running there is nothing to drain, and waiting
+            on it anyway would spend the pause budget on a command that may never
+            end.  ``None`` therefore means "no evidence", and the payload keeps
+            its empty strings without claiming anything about output.
+            """
+            thread.join(_INTERRUPT_OUTPUT_GRACE_SECONDS)
+            if thread.is_alive():
+                return None
+            try:
+                exit_code, output, error = result_queue.get_nowait()
+            except queue.Empty:  # pragma: no cover - a finished thread always queues
+                return None
+            if error is not None:
+                # The exec thread RAISED (whole-container death, API error).  A
+                # failure is not output: report no evidence rather than dressing
+                # an exception up as a clean result.
+                return None
+            stdout_bytes = output[0] if output and output[0] else b""
+            stderr_bytes = output[1] if output and output[1] else b""
+            return (
+                exit_code,
+                _truncate_output(stdout_bytes.decode(errors="replace")),
+                _truncate_output(stderr_bytes.decode(errors="replace")),
+            )
+
+        def _interrupted_payload(reason, note, kill=None, output=None):
             """The ONE interrupted return shape: cancel and pause agree on it.
 
             ``kill`` is attached ONLY when a kill was actually attempted, so a
             caller can tell "there was no handle" from "the handle survived" by
             the key's ABSENCE rather than by reading a null.
+
+            ``output`` is ``(exit_code, stdout, stderr)`` recovered from the exec
+            the kill ended, or ``None``.  When it is ``None`` the three keys keep
+            their no-evidence defaults (``None``/``""``/``""``) and nothing is
+            claimed about what the command printed; when it is present the REAL
+            bytes and the real exit code replace them, because the caller asking
+            "how far did it get?" must not be told "nowhere" by a path that
+            simply was not looking.
             """
             payload = {
                 "status": "interrupted",
@@ -2872,12 +2933,20 @@ class ContainerManager:
                 "stderr": "",
                 "note": note,
             }
+            if output is not None:
+                payload["exit_code"], payload["stdout"], payload["stderr"] = output
             if kill is not None:
                 payload["kill"] = kill
             return payload
 
         def _interrupt(reason, headline):
-            """Abandon the wait, then kill the payload if we hold a token for it."""
+            """Abandon the wait, then kill the payload if we hold a token for it.
+
+            After a kill that PROVES death, the output the command had already
+            produced is recovered and returned with the payload (see
+            ``_drain_partial_output``), and the note says the command did not
+            finish -- so partial output can never be mistaken for the whole run.
+            """
             if exec_token is None:
                 return _interrupted_payload(
                     reason,
@@ -2901,11 +2970,15 @@ class ContainerManager:
                 )
             except Exception:  # noqa: BLE001 - evidence is not the verdict
                 pass
-            return _interrupted_payload(
-                reason,
-                f"{headline} {_kill_verdict(receipt)}",
-                kill=receipt,
-            )
+            output = _drain_partial_output() if receipt.get("killed") else None
+            note = f"{headline} {_kill_verdict(receipt)}"
+            if output is not None:
+                note += (
+                    " Its output up to the kill is attached "
+                    f"(exit_code={output[0]}): the command did NOT finish, so "
+                    "anything it would have written afterwards is missing."
+                )
+            return _interrupted_payload(reason, note, kill=receipt, output=output)
 
         _wait_started = time.monotonic()
         _deadline = _wait_started + timeout

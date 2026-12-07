@@ -398,7 +398,9 @@ class ContainerExecTool(_ContainerControlBase):
                 fields = dict(
                     status="interrupted",
                     interrupted=True,
-                    exit_code=None,
+                    # Whatever the manager recovered before the kill: the
+                    # partial result's exit code when it drained one, else None.
+                    exit_code=result.get("exit_code"),
                     reason=result.get("reason"),
                     stdout=result.get("stdout", "") or "",
                     stderr=result.get("stderr", "") or "",
