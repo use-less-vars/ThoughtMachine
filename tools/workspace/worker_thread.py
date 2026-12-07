@@ -9116,12 +9116,39 @@ class Worker(ToolBase):
         reuse_target = None  # (thread, instance_id, legacy_message); set when a
                              # live non-paused instance is reused (D2).
         with _registry_lock:
+            # D12/D10: two DIFFERENT questions, two different lists.
+            #
+            #   * ``live_same`` -- REUSE candidates: entries with a reachable
+            #     body that are NOT in an irreversible END state.  A killed (or
+            #     errored / completed) instance whose thread has not exited yet
+            #     is still ``worker_is_live``, but its body answers nothing:
+            #     reusing it delivered the query to a corpse and handed the
+            #     caller back ``spawned: False`` + ``status: killed`` -- a
+            #     runtime loss that only an operator stop/respawn cleared.  An
+            #     END-state instance is therefore NEVER a reuse target: the
+            #     spawn REPLACES it with a fresh generation.
+            #   * ``live_any`` -- ids a new generation must NOT be given: a live
+            #     body is still registered under that key, so the
+            #     double-checked spawn below refuses it as "already running".
+            #     Terminal-but-live entries are exactly why the fresh instance
+            #     id is allocated from THIS list, not from ``live_same``.
+            #
+            # DEAD entries are deliberately in NEITHER list for id purposes:
+            # overwriting a dead key is the documented adoption path
+            # (``_adopt_predecessor_journal``), so a crashed incarnation's id --
+            # and therefore its worker dir -- stays reusable by its successor.
             live_same = []
+            live_any = []
             for key, t in list(_worker_registry.items()):
                 if key[0] == session_key and key[1] == self.worker_name:
                     iid = key[2] if len(key) >= 3 else 1
                     if worker_is_live(t):
-                        live_same.append((iid, t))
+                        live_any.append((iid, t))
+                        if (
+                            getattr(t, "status", None)
+                            not in _TERMINAL_WORKER_STATUSES
+                        ):
+                            live_same.append((iid, t))
             if explicit_iid is not None:
                 match = [t for iid, t in live_same if iid == explicit_iid]
                 if match:
@@ -9170,7 +9197,29 @@ class Worker(ToolBase):
                             ),
                         )
                 else:
+                    # The requested id is free -- unless a LIVE entry still
+                    # occupies it (an END-state instance that has not exited:
+                    # its body answers nothing, so it is not reusable, and it
+                    # is still registered, so the id is not free either).
+                    # Spawning over it would be refused as "already running"
+                    # and leave the caller to revive it by hand.
+                    #
+                    # EXCEPT with ``force``: the caller asked to REPLACE that
+                    # very instance, so its id is NOT reallocated. A terminal
+                    # instance that survived the force-stop is live (still in
+                    # ``live_any``) but left ``live_same``; handing this spawn
+                    # a different id would answer with a fresh generation and
+                    # hide the fact that the requested instance never died.
+                    # Keeping ``explicit_iid`` routes into the double-checked
+                    # spawn below, which returns the honest "survived
+                    # force-stop" refusal.
                     spawn_iid = explicit_iid
+                    if not self.force and any(
+                        iid == explicit_iid for iid, _ in live_any
+                    ):
+                        spawn_iid = max(
+                            [iid for iid, _ in live_any], default=0
+                        ) + 1
             else:
                 only_live = live_same[0][1] if len(live_same) == 1 else None
                 if (
@@ -9196,7 +9245,7 @@ class Worker(ToolBase):
                     # the stale {"status": "stopped"} envelope). Allocate a
                     # NEW id for the replacement instead of colliding with the
                     # dying entry, which is still registered until it exits.
-                    spawn_iid = max([iid for iid, _ in live_same], default=0) + 1
+                    spawn_iid = max([iid for iid, _ in live_any], default=0) + 1
                 elif len(live_same) == 1 and not self.force:
                     # Continue-existing routing: a single live (non-paused)
                     # instance is reused instead of spawning a duplicate. Any
@@ -9210,7 +9259,11 @@ class Worker(ToolBase):
                         ),
                     )
                 else:
-                    spawn_iid = max([iid for iid, _ in live_same], default=0) + 1
+                    # A fresh generation. The id is taken from every LIVE entry
+                    # for this name (an END-state instance still holding a live
+                    # body included) so the replacement can never collide with
+                    # an instance the double-checked spawn would refuse.
+                    spawn_iid = max([iid for iid, _ in live_any], default=0) + 1
 
         # ── Reuse deliver-and-block (D2) ──
         # A spawn request colliding with a live, non-paused instance used to
@@ -9370,7 +9423,7 @@ class Worker(ToolBase):
             if explicit_iid is not None:
                 spawn_iid = explicit_iid
             else:
-                spawn_iid = max([iid for iid, _ in live_same], default=0) + 1
+                spawn_iid = max([iid for iid, _ in live_any], default=0) + 1
 
         if resume_paused_worker is not None:
             # Send the new query to the worker we just resumed.
@@ -11059,6 +11112,13 @@ class Worker(ToolBase):
         in the registry (``status == 'interrupted'``, ``interrupted == True``).
         """
         _JOB_TERMINAL = ("completed", "timeout", "error")
+        # Liveness must be MODE-AWARE: in process mode the tool thread's own
+        # ``is_alive()`` goes False while the worker's child process is still
+        # healthy and answering, so the raw predicate would end the wait as
+        # "stopped" on a live worker. Function-local like every other
+        # worker_runtime import in this module (this module is also loaded
+        # inside the child interpreter).
+        from tools.workspace.worker_runtime import worker_is_live
         job_id = (self.worker_query or "").strip()
         if not job_id:
             return {
@@ -11167,7 +11227,7 @@ class Worker(ToolBase):
                     "status": "stopped",
                     "note": "Worker was killed; job did not reach a terminal state.",
                 }
-            if not thread.is_alive():
+            if not worker_is_live(thread):
                 return {
                     "worker_name": self.worker_name,
                     "instance_id": iid,
