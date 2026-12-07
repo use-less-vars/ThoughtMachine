@@ -45,11 +45,17 @@ def _proc_root(tmp_path):
     return root
 
 
-def _add(root, pid, *, state="S", ppid=1, args=None, env=None):
-    """One process entry: ``status``, ``stat`` and (optionally) ``cmdline``/``environ``."""
+def _add(root, pid, *, state="S", ppid=1, session=None, args=None, env=None):
+    """One process entry: ``status``, ``stat`` and (optionally) ``cmdline``/``environ``.
+
+    ``session`` defaults to :func:`_inherited_session` (the parent's), because a real
+    ``fork`` inherits the session: a tree in which every child led its own session
+    would model a tree in which every child had detached.  A test that MEANS
+    detached passes ``session=pid`` explicitly.
+    """
     entry = root / str(pid)
     entry.mkdir()
-    _write_state(root, pid, state, ppid=ppid)
+    _write_state(root, pid, state, ppid=ppid, session=session)
     if args is not None:
         payload = b"\x00".join(argument.encode("utf-8") for argument in args) + b"\x00"
         (entry / "cmdline").write_bytes(payload)
@@ -64,22 +70,39 @@ def _ours_env(token=TOKEN):
     return [f"{kill_switch.TOKEN_ENV_VAR}={token}", "PATH=/usr/bin:/bin"]
 
 
-def _write_state(root, pid, state, *, ppid=1):
+def _inherited_session(root, pid, ppid):
+    """The session a real child is born into: its parent's, else its own.
+
+    ``setsid`` is the only thing that changes it, which is why the kill scope
+    (D8) reads this field: giving every fake process ``session == pid`` modelled a
+    tree of processes that had ALL detached.
+    """
+    if ppid and ppid != pid:
+        parent_session = kill_switch.proc_sid(ppid, str(root))
+        if parent_session is not None:
+            return parent_session
+    return pid
+
+
+def _write_state(root, pid, state, *, ppid=1, session=None):
     entry = root / str(pid)
     (entry / "status").write_text(
         f"Name:\tsleep\nState:\t{state} (sleeping)\nPPid:\t{ppid}\n",
         encoding="utf-8",
     )
+    if session is None:
+        session = _inherited_session(root, pid, ppid)
     # /proc/<pid>/stat: comm is parenthesised and may contain ')', so the state is
-    # field 3 and the ppid field 4 AFTER the last ')' -- the rule the module uses.
+    # field 3, the ppid field 4 and the session field 6 AFTER the last ')' -- the
+    # rule the module uses.  pgrp mirrors the session: nothing here calls setpgid.
     (entry / "stat").write_text(
-        f"{pid} (sleep) {state} {ppid} {pid} {pid} 0 -1 0 0 0\n",
+        f"{pid} (sleep) {state} {ppid} {session} {session} 0 -1 0 0 0\n",
         encoding="utf-8",
     )
 
 
-def _set_state(root, pid, state, *, ppid=1):
-    _write_state(root, pid, state, ppid=ppid)
+def _set_state(root, pid, state, *, ppid=1, session=None):
+    _write_state(root, pid, state, ppid=ppid, session=session)
 
 
 def _make_gone(root, pid):

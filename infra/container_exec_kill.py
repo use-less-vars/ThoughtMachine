@@ -77,6 +77,16 @@ cannot be expressed.  ``reaped`` stays PARENT-ONLY by design: a vanished parent
 entry means somebody reaped it, while a child's entry vanishing is the ordinary
 shape.
 
+The SET has a BOUNDARY (D8).  The walk follows PARENT links, and a child that
+called ``setsid`` keeps its parent -- it leaves the exec's SESSION only -- so the
+raw closure is wider than this exec's lifecycle: it reached a process that was
+detached on purpose and killed it.  :func:`split_by_session` narrows the set to
+the exec's own session id before the first signal, and every member left out is
+reported in ``skipped`` (:data:`REASON_SKIPPED_DETACHED`) rather than dropped:
+``survivors`` keeps meaning "still alive AND ours to stop", so a deliberately
+detached process can never make the receipt negative, and nothing is silently
+ignored.  The boundary is the SESSION, never the process name.
+
 Everything is deadline-bounded: this runs inside the pause path, so the kill must
 not become the new thing that hangs.
 
@@ -134,6 +144,11 @@ REFUSAL_PID_NOT_OURS = "pid not ours (token absent from its environment)"
 #: Named non-kills (signals were sent, death never confirmed).
 REASON_STILL_ALIVE = "still alive after deadline"
 REASON_DEADLINE = "deadline exceeded"
+
+#: Named SKIP (D8): a pid deliberately NOT signalled, because it left the exec's
+#: session.  Greppable on purpose: a skipped pid is a decision, and a decision that
+#: is not in the receipt reads as an omission.
+REASON_SKIPPED_DETACHED = "detached: session differs from the exec's"
 
 #: Bounds.  TERM is given a short grace, then survivors get KILL; the whole path
 #: (including both polls) must finish inside KILL_DEADLINE_SECONDS.
@@ -342,6 +357,65 @@ def proc_ppid(pid: int, proc_root: str = DEFAULT_PROC_ROOT):
     return None
 
 
+def proc_sid(pid: int, proc_root: str = DEFAULT_PROC_ROOT):
+    """Session id from ``/proc/<pid>/stat`` field 6, or ``None`` if unreadable.
+
+    ``/proc/<pid>/status`` carries no session field, so this reader is stat-only.
+    The tail is split on the LAST ``)`` for the same reason :func:`proc_ppid` does
+    it: ``comm`` is parenthesised and may itself contain ``)`` or spaces.
+
+    ``None`` means "no evidence", never "detached": ``/proc/<pid>/stat`` is
+    world-readable, so an unreadable entry is almost always an entry that is gone.
+    """
+    text = _read_text(_proc_entry(proc_root, pid, "stat"))
+    if text is None:
+        return None
+    end = text.rfind(")")
+    if end == -1:
+        return None
+    fields = text[end + 1:].split()
+    # [state, ppid, pgrp, session, ...] -- field 3 is state, field 6 is session.
+    if len(fields) < 4:
+        return None
+    try:
+        return int(fields[3])
+    except ValueError:
+        return None
+
+
+def split_by_session(members, session, proc_root: str = DEFAULT_PROC_ROOT):
+    """``(in_scope, skipped)``: which of *members* this exec may still signal (D8).
+
+    The defect: ``descendants`` follows PARENT links, and a child that called
+    ``setsid`` keeps its parent -- it only leaves the exec's SESSION.  So the
+    closure swept a process that was detached on purpose (a dev server the command
+    was asked to leave running, say) and killed it, and the receipt then reported a
+    tree killed that was in fact two unrelated lifecycles.
+
+    The boundary is the session, not the name: the exec's own session is the set of
+    processes it started and did not hand over.  ``setsid`` is how a process is
+    handed over, and it changes exactly this field, so a member whose ``sid``
+    differs from the exec's has announced that it is no longer the exec's to stop.
+
+    A member whose session cannot be read is KEPT: absence of evidence is not a
+    detachment, and a vanished member is a no-op to signal anyway.  When the exec's
+    own session cannot be read there is nothing to compare against, so the whole
+    set is kept -- the pre-D8 behaviour, reachable only with a root that is already
+    gone.
+    """
+    if session is None:
+        return list(members), []
+    in_scope: list = []
+    skipped: list = []
+    for member in members:
+        member_session = proc_sid(member, proc_root)
+        if member_session is None or member_session == session:
+            in_scope.append(member)
+        else:
+            skipped.append(member)
+    return in_scope, skipped
+
+
 def descendants(pid: int, proc_root: str = DEFAULT_PROC_ROOT):
     """Transitive descendants of *pid*, sorted ascending (deterministic).
 
@@ -426,6 +500,7 @@ def _receipt_refused(token: str, reason: str) -> dict:
         "pid": None,
         "final_state": None,
         "signalled": [],
+        "skipped": [],
         "survivors": [],
     }
 
@@ -443,6 +518,12 @@ def kill_exec(token: str, pid_dir: str = DEFAULT_PID_DIR,
     successfully -- only from ``/proc/<pid>/status`` reading ``Z``/``X`` or the
     entry being gone.  A kill receipt that says killed while State said ``S`` is the
     same lie as the current pause, one layer further in.
+
+    The set is bounded by the exec's own SESSION (D8): a descendant that changed
+    its session (``setsid``) was detached on purpose and is reported in
+    ``skipped`` instead of being signalled, and it never appears in ``survivors``
+    -- that key means "still alive and still ours", so a running daemon the
+    command was asked to leave behind cannot turn a completed kill negative.
 
     ``killed`` speaks for the whole SET, not for the parent: the survivors are read
     from ``/proc`` after the last signal, listed in ``survivors``, and any one of
@@ -477,9 +558,14 @@ def kill_exec(token: str, pid_dir: str = DEFAULT_PID_DIR,
     # BEFORE any signal: once the parent dies its children are reparented to PID 1
     # and no walk can find them again.
     tree = [member for member in collect(pid) if member > 1 and member != pid]
+    # D8: the walk FOLLOWS PARENT LINKS, which a detached (``setsid``) child keeps,
+    # so the raw closure is wider than this exec's lifecycle.  Narrow it to the
+    # exec's own session BEFORE signalling, and report what was left out.
+    session = proc_sid(pid, proc_root)
+    in_scope, skipped = split_by_session(tree, session, proc_root)
     # Leaves first, parent last: signalling the parent first would reparent the rest
     # mid-sequence and turn the set we hold into a set of drifting pids.
-    order = sorted(set(tree)) + [pid]
+    order = sorted(set(in_scope)) + [pid]
 
     signalled: list = []
 
@@ -530,6 +616,10 @@ def kill_exec(token: str, pid_dir: str = DEFAULT_PID_DIR,
         "token": token,
         "pid": pid,
         "signalled": signalled,
+        # Deliberately NOT signalled (D8).  A skipped pid is neither a signal nor a
+        # survivor: ``survivors`` means "still alive AND ours to stop", so a
+        # detached process left running can never make this receipt negative.
+        "skipped": sorted(skipped),
         "final_state": final_state,
         "survivors": survivors,
     }

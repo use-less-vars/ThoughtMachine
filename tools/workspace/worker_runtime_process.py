@@ -1898,12 +1898,46 @@ class ProcessWorkerRuntime:
         slot.message = message
         slot.event.set()
 
+    def _eof_reply(self, query_id: str) -> "Reply":
+        """Build the reply that ends a query whose stream just went away (D4b).
+
+        EOF used to resolve EVERY pending future with
+        :func:`_terminal_reply` with ``'runtime_lost'``.  That is the
+        truth about the STREAM and a lie about a PAUSED query: a pause stops
+        the runtime deliberately, the stream ends because the session was
+        paused, and the caller was then handed ``WorkerRuntimeLost`` -- a
+        verdict whose answer is to respawn or kill a worker that did exactly
+        what it was told.  The pause path is already able to report an
+        intermediate result (:func:`_paused_report`), so all that is needed
+        here is a reply whose ``status`` is one of the two pause spellings,
+        which ``_result_or_verdict``'s pause row ranks above ``ok`` and turns
+        into that report instead of a verdict.
+
+        A pause is the ONLY thing that changes this: with no pause requested
+        and no pause frame seen for this query, the reply is the same
+        ``runtime_lost`` terminal frame as before, byte for byte, so a runtime
+        that genuinely died still fails its query terminally.  The observation
+        is preferred over the request because it names the spelling the child
+        actually chose (``pause`` / ``paused``); a request with no observation
+        has no frame to quote and uses ``'pause'``, the status the pause path
+        itself synthesises (:meth:`_await_reply_or_pause`).
+        """
+        observed = self._pause_observations.get(query_id)
+        if observed is None and not self._pause_requested.is_set():
+            return _terminal_reply(query_id, "runtime_lost")
+        return Reply(
+            query_id=query_id,
+            ok=False,
+            envelope={"status": observed if observed is not None else "pause", "response": None},
+            elapsed_seconds=0.0,
+        )
+
     def _on_eof(self) -> None:
         """Fail every still-pending query with a terminal ``reply`` (§4.7)."""
         self._lost = True
         for query_id, future in list(self._pending.items()):
             if not future.done():
-                future.set_result(_terminal_reply(query_id, "runtime_lost"))
+                future.set_result(self._eof_reply(query_id))
         self._pending.clear()
         # A control verb waiting on an ack must fail now rather than wait out
         # its timeout: the ack can never arrive on a dead stream. The slot is
