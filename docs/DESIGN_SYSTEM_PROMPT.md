@@ -193,7 +193,22 @@ does not.
 
 ---
 
-## 7. Open questions
+## 7. Friction: a tool limitation is a finding
+
+If you hit a tool limitation, do not just give up: log it to the Friction Log.
+
+- Use the KB tool's `report_friction` mode: an `error_type` plus a one-line
+  description. An unrecognised `error_type` is still accepted — do not stall on
+  choosing the label.
+- Entries land in the append-only `friction.jsonl` ledger and are ranked by
+  frequency by `scripts/kb_audit.py --friction`. Never edit or delete an entry:
+  the ledger is evidence, not a to-do list.
+- A ban is a finding, not a workaround opportunity. A refusal from either gate
+  in §3 is itself worth logging; routing around it stays forbidden.
+
+---
+
+## 8. Open questions
 
 1. **Per-seat or per-role?** One prompt per seat keeps each one short and exact,
    but multiplies the places a correction must land. One prompt per role
