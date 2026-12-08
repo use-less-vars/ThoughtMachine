@@ -130,6 +130,33 @@ class TestSessionScopedShutdown:
         )
         assert named.stop_calls == 0
 
+    def test_empty_string_session_scope_stays_scoped(self, registry):
+        """S2: ``""`` is the empty-session bucket, not "no narrowing".
+
+        ``key_matches`` treats a ``None`` filter as "do not narrow", so the
+        whole-registry sweep would silently become the default if the guard
+        above ever let ``None`` through. ``""`` must therefore still narrow
+        to the keys whose stored session IS the empty string.
+        """
+        empty = _FakeLiveWorker("w", "")
+        named = _FakeLiveWorker("w", "sess-a")
+        with registry._registry_lock:
+            registry._worker_registry[("", "w", 1)] = empty
+            registry._worker_registry[("sess-a", "w", 1)] = named
+
+        registry.shutdown_workers(timeout=0.5, session_id="")
+
+        # CONTROL: "" names the empty bucket, and that bucket was swept.
+        assert empty.stop_calls == 1, (
+            "CONTROL FAILED: session_id='' did not sweep the empty-session "
+            "bucket, so 'sess-a was spared' proves nothing"
+        )
+        # DISCRIMINATOR: "" did not widen into a whole-registry sweep.
+        assert named.stop_calls == 0, (
+            'BREACH: session_id="" swept session "sess-a" -- an empty filter '
+            "must name the empty bucket, not ALL_SESSIONS"
+        )
+
     def test_missing_session_id_is_rejected(self, registry, pair):
         """Fail closed: no implicit whole-registry sweep any more."""
         worker_a, worker_b = pair

@@ -576,6 +576,8 @@ class WorkerRegistry:
         a session is closed with active workers.
         """
         if session_id is None:
+            # S2: load-bearing guard -- ``key_matches`` reads a ``None`` filter
+            # as "do not narrow", i.e. this sweep would become ALL_SESSIONS.
             raise ValueError(
                 "shutdown_workers requires an explicit session_id; pass "
                 "ALL_SESSIONS only for process-wide shutdown"
