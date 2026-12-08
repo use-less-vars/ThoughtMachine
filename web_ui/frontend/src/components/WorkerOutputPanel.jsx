@@ -304,7 +304,13 @@ function WorkerOutputPanel({
       const tokensUpdate = {}
             if (eventType === 'context_updated' && e.context_length != null) {
               tokensUpdate.current_context_tokens = e.context_length;
-              tokensUpdate.max_context_tokens = e.critical_threshold ?? tokensUpdate.max_context_tokens ?? 80000;
+              // The backend may legitimately have no threshold to report (the
+              // value is derived from the model's context window). Never invent
+              // a denominator: carry the threshold only when it is present, so
+              // an unknown max stays unknown.
+              if (e.critical_threshold != null) {
+                tokensUpdate.max_context_tokens = e.critical_threshold;
+              }
               console.log('[TOKEN_PIPELINE] WorkerOutputPanel: context_updated processing', {
                 eventType, context_length: e.context_length, critical_threshold: e.critical_threshold,
                 effective_max: tokensUpdate.max_context_tokens, worker_name: e.worker_name,
@@ -769,7 +775,15 @@ function WorkerOutputPanel({
             Worker: {instanceLabel || workerName}
           </span>
           <span className="worker-output-header-ctx">
-            ctx: {workerInfo && workerInfo.max_context_tokens > 0 ? `${formatTokens(workerInfo.current_context_tokens ?? 0)} / ${formatTokens(workerInfo.max_context_tokens)}` : '—'}
+            {/* Current figure alone when the max is unknown — never a
+                fabricated denominator (same rule as WorkerManagementPanel). */}
+            ctx: {(() => {
+              const current = workerInfo?.current_context_tokens
+              const max = workerInfo?.max_context_tokens
+              if (max != null && max > 0) return `${formatTokens(current ?? 0)} / ${formatTokens(max)}`
+              if (current != null) return formatTokens(current)
+              return '—'
+            })()}
             {(() => { console.log('[TOKEN_PIPELINE] WorkerOutputPanel: RENDER header ctx', { workerInfo, max_gt_0: workerInfo?.max_context_tokens > 0, current: workerInfo?.current_context_tokens, max: workerInfo?.max_context_tokens }); return null; })()}
           </span>
           <div style={{ flex: 1 }} />

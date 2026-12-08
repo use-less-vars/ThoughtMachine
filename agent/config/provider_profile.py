@@ -5,14 +5,22 @@ Stored in ~/.thoughtmachine/providers.json — never read by the agent or commit
 The GUI owns this file exclusively.
 """
 import json
+import logging
 import os
+import stat
+import tempfile
 from pathlib import Path
 from typing import Optional, List, Dict, Any
 from pydantic import BaseModel, ConfigDict, Field
 
 
+logger = logging.getLogger(__name__)
+
 THOUGHTMACHINE_DIR = Path.home() / '.thoughtmachine'
 PROVIDERS_FILE = THOUGHTMACHINE_DIR / 'providers.json'
+
+# Owner-only permissions for the store: it holds raw API keys.
+STORE_FILE_MODE = 0o600
 
 
 class ProviderProfile(BaseModel):
@@ -28,6 +36,34 @@ class ProviderProfile(BaseModel):
     max_retries: Optional[int] = None
 
     model_config = ConfigDict(extra='forbid')
+
+    def public_dict(self) -> Dict[str, Any]:
+        """Return the serialisable view of this profile.
+
+        The raw ``api_key`` is write-only: it is accepted inbound (the GUI
+        POSTs it) and persisted to disk, but it never crosses the
+        serialisation boundary back to a caller.  Callers get ``key_set``
+        (whether a key is configured) and ``key_hint`` (a masked tail) so
+        the UI can show state without ever holding the secret.
+        """
+        key = self.api_key or ''
+        if not key:
+            key_hint = ''
+        elif len(key) >= 8:
+            key_hint = '...' + key[-4:]
+        else:
+            key_hint = '...'
+        return {
+            'id': self.id,
+            'label': self.label,
+            'provider_type': self.provider_type,
+            'base_url': self.base_url,
+            'default_model': self.default_model,
+            'models': list(self.models),
+            'timeout': self.timeout,
+            'key_set': bool(key),
+            'key_hint': key_hint,
+        }
 
 
 class ProviderManager:
@@ -47,6 +83,7 @@ class ProviderManager:
             self._profiles = {}
             self._active_profile_id = None
             return
+        self._tighten_permissions()
         try:
             with open(self.file_path, 'r', encoding='utf-8') as f:
                 data = json.load(f)
@@ -60,19 +97,67 @@ class ProviderManager:
             self._profiles = {}
             self._active_profile_id = None
 
-    def save(self) -> bool:
-        """Persist profiles to disk."""
+    def _tighten_permissions(self) -> None:
+        """Tighten a legacy group/world-accessible store to owner-only 0600.
+
+        Older builds wrote providers.json with the process umask, which on a
+        typical system leaves the raw API keys readable by every local user.
+        Tighten once per load and warn so the change is visible.
+        """
         try:
-            os.makedirs(THOUGHTMACHINE_DIR, exist_ok=True)
+            mode = stat.S_IMODE(self.file_path.stat().st_mode)
+        except OSError:
+            return
+        if mode & 0o077:
+            logger.warning(
+                'providers store %s is group/world accessible (mode %o); '
+                'tightening to %o',
+                self.file_path, mode, STORE_FILE_MODE,
+            )
+            try:
+                os.chmod(self.file_path, STORE_FILE_MODE)
+            except OSError:
+                logger.warning(
+                    'could not tighten permissions on %s', self.file_path,
+                )
+
+    def save(self) -> bool:
+        """Persist profiles to disk atomically with owner-only permissions.
+
+        The store holds raw API keys, so it is written to a same-directory
+        temporary file created 0600, then atomically renamed over the target.
+        A reader never observes a partially written (or briefly missing)
+        file, and a failed write leaves the previous store intact.
+        """
+        tmp_path = None
+        try:
+            self.file_path.parent.mkdir(parents=True, exist_ok=True)
             data = {
                 'profiles': [p.model_dump() for p in self._profiles.values()],
                 'active_profile_id': self._active_profile_id,
             }
-            with open(self.file_path, 'w', encoding='utf-8') as f:
-                json.dump(data, f, indent=2)
+            payload = json.dumps(data, indent=2).encode('utf-8')
+            fd, tmp_name = tempfile.mkstemp(
+                prefix=f'.{self.file_path.name}.',
+                suffix='.tmp',
+                dir=str(self.file_path.parent),
+            )
+            tmp_path = Path(tmp_name)
+            with os.fdopen(fd, 'wb') as f:  # fdopen owns the fd and closes it
+                os.fchmod(f.fileno(), STORE_FILE_MODE)
+                f.write(payload)
+            os.replace(str(tmp_path), str(self.file_path))
+            tmp_path = None
+            os.chmod(self.file_path, STORE_FILE_MODE)
             return True
-        except OSError as e:
+        except OSError:
             return False
+        finally:
+            if tmp_path is not None:
+                try:
+                    tmp_path.unlink()
+                except OSError:
+                    pass
 
     # ── CRUD ─────────────────────────────────────────────────────
 

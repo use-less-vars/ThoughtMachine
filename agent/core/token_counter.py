@@ -147,27 +147,6 @@ class TokenCounter:
             tools_json = json.dumps(tool_definitions)
             total_tokens += self.estimate_tokens(tools_json)
         return total_tokens
-    def get_model_context_window(self) -> int:
-        """
-        Get approximate context window size for the current model.
-        
-        Returns:
-            Context window size in tokens.
-        """
-        model = self.config.model.lower()
-        context_windows = {'gpt-4': 8192, 'gpt-4-32k': 32768, 'gpt-4-turbo': 128000, 'gpt-4o': 128000, 'gpt-3.5-turbo': 16385, 'gpt-3.5-turbo-16k': 16385, 'gpt-3.5-turbo-instruct': 4096, 'deepseek-reasoner': 128000, 'deepseek-chat': 128000, 'deepseek-coder': 128000, 'step-3.5': 128000, 'claude-3-opus': 200000, 'claude-3-sonnet': 200000, 'claude-3-haiku': 200000, 'default': 128000}
-        for key, window in context_windows.items():
-            if key in model:
-                return window
-        if 'gpt-4' in model:
-            return 128000
-        elif 'gpt-3.5' in model:
-            return 16385
-        elif 'claude' in model:
-            return 200000
-        elif 'deepseek' in model:
-            return 128000
-        return 128000
 
     def format_tokens(self, tokens: int) -> str:
         """Format token count in thousands with 'k' suffix.

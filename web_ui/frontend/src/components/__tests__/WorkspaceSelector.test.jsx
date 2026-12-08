@@ -461,6 +461,109 @@ describe('WorkspaceSelector', () => {
     expect(alert.textContent).toBe('Could not delete provider.')
   })
 
+  // ── Provider credentials are WRITE-ONLY ───────────────────────────────────
+  // The backend emits { ..., key_set, key_hint } and NEVER api_key. The edit
+  // form must therefore not read a key back, must not round-trip one, and must
+  // OMIT api_key from the request entirely when the operator leaves the field
+  // blank (blank = "keep the stored key").
+  const STORED_PROVIDER = {
+    id: 'p-stored',
+    label: 'Stored Provider',
+    provider_type: 'openai',
+    base_url: 'https://api.example.test/v1',
+    default_model: 'gpt-4o',
+    models: ['gpt-4o'],
+    timeout: 120,
+    key_set: true,
+    key_hint: '...1234',
+    // Present on purpose: even if a stale backend (or cache) leaked the key,
+    // the UI must never read it — it may never reach the DOM or a request.
+    api_key: 'sk-stored-secret-9999',
+  }
+
+  function storedProviderRoutes() {
+    return [
+      ...ROUTES,
+      { match: '/api/providers', value: jsonOk([STORED_PROVIDER]) },
+      {
+        match: (url, init) =>
+          url.includes('/api/providers') && (init?.method || 'GET').toUpperCase() === 'POST',
+        value: jsonOk({ created: false, provider: { id: 'p-stored' } }),
+      },
+    ]
+  }
+
+  function providerPostBodies(fetchMock) {
+    return fetchMock.mock.calls
+      .map(([input, init]) => ({
+        url: typeof input === 'string' ? input : String(input),
+        method: (init?.method || 'GET').toUpperCase(),
+        body: init?.body,
+      }))
+      .filter((c) => c.method === 'POST' && c.url.endsWith('/api/providers'))
+  }
+
+  async function openStoredProviderForEdit() {
+    render(<WorkspaceSelector />)
+    await screen.findByRole('heading', { name: 'Alpha Workspace' })
+    fireEvent.click(screen.getByRole('button', { name: /Manage Providers/i }))
+    fireEvent.click(await screen.findByTitle('Edit provider'))
+  }
+
+  it('editing a provider shows the saved-key hint and an EMPTY key field', async () => {
+    stubFetchByUrl(storedProviderRoutes())
+    await openStoredProviderForEdit()
+
+    // The hint is the backend's own marker, rendered as text.
+    const hint = await screen.findByTestId('provider-key-hint')
+    expect(hint.textContent).toBe('Saved key: ...1234')
+
+    // The field itself is empty and says what a blank submission means.
+    const keyField = screen.getByLabelText('API Key')
+    expect(keyField).toHaveValue('')
+    expect(keyField).toHaveAttribute('placeholder', 'Leave blank to keep the saved key')
+  })
+
+  it('never renders a stored key anywhere in the DOM', async () => {
+    stubFetchByUrl(storedProviderRoutes())
+    await openStoredProviderForEdit()
+    await screen.findByTestId('provider-key-hint')
+
+    expect(screen.getByLabelText('API Key').value).not.toBe('sk-stored-secret-9999')
+    expect(document.body.innerHTML).not.toContain('sk-stored-secret')
+    expect(document.body.textContent).not.toContain('sk-stored-secret')
+  })
+
+  it('submitting a blank key sends a body with NO api_key property at all', async () => {
+    const { fetchMock } = stubFetchByUrl(storedProviderRoutes())
+    await openStoredProviderForEdit()
+
+    const save = screen.getByRole('button', { name: /^Save Changes$/ })
+    // A blank key is legitimate while editing: it must not block the save.
+    expect(save).toBeEnabled()
+    fireEvent.click(save)
+
+    await waitFor(() => expect(providerPostBodies(fetchMock).length).toBe(1))
+    const sent = JSON.parse(providerPostBodies(fetchMock)[0].body)
+    expect(sent.provider.id).toBe('p-stored')
+    expect(Object.prototype.hasOwnProperty.call(sent.provider, 'api_key')).toBe(false)
+    expect(sent.provider).not.toHaveProperty('api_key')
+  })
+
+  it('typing a key in this session includes it in the request', async () => {
+    const { fetchMock } = stubFetchByUrl(storedProviderRoutes())
+    await openStoredProviderForEdit()
+
+    fireEvent.change(screen.getByLabelText('API Key'), {
+      target: { value: 'sk-typed-in-session' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: /^Save Changes$/ }))
+
+    await waitFor(() => expect(providerPostBodies(fetchMock).length).toBe(1))
+    const sent = JSON.parse(providerPostBodies(fetchMock)[0].body)
+    expect(sent.provider.api_key).toBe('sk-typed-in-session')
+  })
+
   it('clamps a long workspace label inside the card and keeps the full text in title', async () => {
     // workspace_registry derives the label from the folder basename and never
     // truncates it, so the card must clamp it in CSS. One unbroken 64-char

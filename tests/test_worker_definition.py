@@ -76,9 +76,9 @@ class TestValidInstantiation:
         assert wd.temperature is None
 
     def test_critical_threshold_default(self, valid_kwargs):
-        """critical_threshold_tokens defaults to 80000."""
+        """critical_threshold_tokens defaults to None (derived from the model)."""
         wd = WorkerDefinition(**valid_kwargs)
-        assert wd.critical_threshold_tokens == 80000
+        assert wd.critical_threshold_tokens is None
 
     def test_critical_threshold_override(self, valid_kwargs):
         """critical_threshold_tokens accepts custom values."""
@@ -112,7 +112,7 @@ class TestJsonSchema:
         props = schema.get("properties", {})
         assert "critical_threshold_tokens" in props
         ct = props["critical_threshold_tokens"]
-        assert ct.get("default") == 80000
+        assert ct.get("default") is None
         assert ct.get("title") == "Critical Threshold Tokens"
 
     def test_schema_has_required_fields(self):
@@ -156,4 +156,4 @@ class TestSerialisation:
         restored = WorkerDefinition(**data)
         assert restored == wd
         assert restored.temperature == 0.7
-        assert restored.critical_threshold_tokens == 80000
+        assert restored.critical_threshold_tokens is None

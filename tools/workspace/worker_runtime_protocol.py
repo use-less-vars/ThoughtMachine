@@ -596,13 +596,16 @@ class Heartbeat(Message):
         ("at", str),
         ("status", str),
         ("current_context_tokens", int),
-        ("max_context_tokens", int),
+        ("max_context_tokens", (int, type(None))),
     )
 
     at: str
     status: str
     current_context_tokens: int
-    max_context_tokens: int
+    #: The worker's declared context budget, or None when no ``token_limit``
+    #: was configured.  None is reported verbatim: an unset budget is
+    #: UNKNOWN, not a number this frame may invent.
+    max_context_tokens: Optional[int]
 
 
 @dataclass(frozen=True)

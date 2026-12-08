@@ -201,6 +201,45 @@ describe('Permissions tab', () => {
 });
 
 // ==========================================================================
+// Token monitor thresholds (backend-derived truth)
+// ==========================================================================
+describe('token monitor thresholds', () => {
+  const criticalInput = () =>
+    screen.getByPlaceholderText('derived by backend (80% of the context window)');
+
+  it('renders the configured critical value and reports the warning threshold', () => {
+    renderPanel({
+      config: {
+        ...baseConfig,
+        token_monitor_warning_threshold: 96000,
+        token_monitor_critical_threshold: 128000,
+      },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'General' }));
+    expect(criticalInput()).toHaveValue(128000);
+    expect(screen.getByTestId('warning-threshold-hint').textContent).toContain('96000');
+  });
+
+  it('leaves both thresholds empty when the config carries none (backend derives them)', () => {
+    renderPanel();
+    fireEvent.click(screen.getByRole('button', { name: 'General' }));
+    expect(criticalInput().value).toBe('');
+    expect(screen.getByTestId('warning-threshold-hint').textContent).toContain('derived by backend');
+  });
+
+  it('sends only the edited critical threshold and never derives the warning one', () => {
+    const { sendCommand } = renderPanel();
+    fireEvent.click(screen.getByRole('button', { name: 'General' }));
+    fireEvent.change(criticalInput(), { target: { value: '90000' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save as Default' }));
+    const call = sendCommand.mock.calls.find(([cmd]) => cmd === 'set_default_config');
+    expect(call).toBeTruthy();
+    expect(call[1].config.token_monitor_critical_threshold).toBe(90000);
+    expect(call[1].config.token_monitor_warning_threshold).toBeNull();
+  });
+});
+
+// ==========================================================================
 // Save as Default flow
 // ==========================================================================
 describe('Save as Default', () => {

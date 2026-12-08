@@ -71,8 +71,11 @@ FALLBACK_FRONTEND_CONFIG: Dict[str, Any] = {
     "system_prompt": None,
     "system_prompt_addendum": "",
     "api_key_configured": False,
-    "token_monitor_warning_threshold": 65000,
-    "token_monitor_critical_threshold": 80000,
+    # No fabricated budget: the token monitor thresholds are derived from the
+    # user's own token_limit.  With no configured limit there is nothing to
+    # warn about, so these stay None instead of inventing 65k/80k numbers.
+    "token_monitor_warning_threshold": None,
+    "token_monitor_critical_threshold": None,
     "turn_monitor_enabled": True,
     "enable_logging": True,
     "log_dir": os.path.join(os.path.expanduser("~"), ".thoughtmachine", "logs"),

@@ -82,6 +82,11 @@ HOT_SWAPPABLE = "hot_swappable"
 SESSION_IDENTITY = "session_identity"
 GLOBAL_STATIC = "global_static"
 
+#: Where the token-monitor ladder sits inside a declared ``token_limit``:
+#: a warning at 60% of the budget and the critical (prune) point at 80%.
+TOKEN_LIMIT_WARNING_RATIO = 0.60
+TOKEN_LIMIT_CRITICAL_RATIO = 0.80
+
 
 class AgentConfig(BaseModel):
     """Main configuration model for the ThoughtMachine agent."""
@@ -98,6 +103,7 @@ class AgentConfig(BaseModel):
         'max_turns': HOT_SWAPPABLE,
         'system_prompt': RESTART_REQUIRED,
         'system_prompt_addendum': RESTART_REQUIRED,
+        'token_limit': HOT_SWAPPABLE,
         'token_monitor_warning_threshold': HOT_SWAPPABLE,
         'token_monitor_critical_threshold': HOT_SWAPPABLE,
         'turn_monitor_enabled': HOT_SWAPPABLE,
@@ -186,8 +192,9 @@ class AgentConfig(BaseModel):
     stop_check: Optional[Callable[[], bool]] = Field(default=None, description='Runtime stop-check callback. Called periodically during agent execution to check if processing should be aborted. Return True to signal stop. Not serialised to/from JSON config.')
     mode: str = Field(default="agent", description='Session mode: "agent", "engineer", or "custom". Determines the default system prompt used when no explicit system prompt is provided.')
     system_prompt: Optional[str] = None
-    token_monitor_warning_threshold: int = Field(default=65000, description='Token count threshold for warning state')
-    token_monitor_critical_threshold: int = Field(default=80000, description='Token count threshold for critical warning state')
+    token_limit: Optional[int] = Field(default=None, gt=0, description='Context budget in tokens: the context size the USER declares for this agent (must be a positive integer). Warning fires at 60% and critical at 80% of it unless token_monitor_warning_threshold / token_monitor_critical_threshold are set explicitly. None (the default) = no budget declared: nothing is derived, token monitoring is disabled, and the effective context limit is reported as unknown (None) rather than a guessed number.')
+    token_monitor_warning_threshold: Optional[int] = Field(default=None, description='Token count threshold for warning state. None = derived from token_limit (60%) when a token_limit is set, and None (monitoring disabled) when no token_limit is set; an explicit value always wins.')
+    token_monitor_critical_threshold: Optional[int] = Field(default=None, description='Token count threshold for critical warning state. None = derived from token_limit (80%) when a token_limit is set, and None (monitoring disabled) when no token_limit is set; an explicit value always wins.')
     turn_monitor_enabled: bool = Field(default=True, description='Enable automatic turn limit warnings')
 
     enable_logging: bool = Field(default=True, description='Enable agent logging')
@@ -400,6 +407,46 @@ class AgentConfig(BaseModel):
                 filtered = [tool for tool in filtered if tool != 'KnowledgeBaseTool']
             if filtered != self.enabled_tools:
                 object.__setattr__(self, 'enabled_tools', filtered)
+        return self
+
+    @model_validator(mode='after')
+    def derive_token_monitor_thresholds(self):
+        """Fill unset token thresholds from the declared ``token_limit``.
+
+        ``token_limit`` is the budget the USER declares for this agent: what
+        the model can actually hold.  The thresholds are 60% / 80% of it, so
+        the warning and the critical/prune points scale with the declared
+        budget instead of carrying an absolute number that was right for one
+        model and wrong for every other (65000/80000 were applied to models
+        with 32k windows and to models with 200k windows alike, and the
+        wrong guess cost a truncated turn).
+
+        With NO ``token_limit`` the thresholds stay ``None``: there is no
+        budget to derive from and this config will not invent one -- the
+        table of guessed model windows this used to read is gone.  ``None``
+        thresholds mean token monitoring is disabled (``agent/core/state.py``
+        treats them as "no ladder" instead of comparing against a number
+        nobody declared), and the agent logs how to enable it.
+
+        An explicit user/worker/session value always wins -- derivation only
+        fills a value nobody set.
+        """
+        if (self.token_monitor_warning_threshold is not None
+                and self.token_monitor_critical_threshold is not None):
+            return self
+        limit = self.token_limit
+        if limit is None:
+            return self
+        if self.token_monitor_warning_threshold is None:
+            object.__setattr__(
+                self, 'token_monitor_warning_threshold',
+                max(1, int(limit * TOKEN_LIMIT_WARNING_RATIO)),
+            )
+        if self.token_monitor_critical_threshold is None:
+            object.__setattr__(
+                self, 'token_monitor_critical_threshold',
+                max(1, int(limit * TOKEN_LIMIT_CRITICAL_RATIO)),
+            )
         return self
 
     @model_serializer(mode='wrap')

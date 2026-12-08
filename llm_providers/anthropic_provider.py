@@ -3,6 +3,7 @@ Anthropic Claude provider implementation.
 Supports Claude models with tool use .
 """
 from typing import Dict, List, Any, Optional
+import logging
 import time
 import json
 import os
@@ -24,6 +25,12 @@ from agent.core.image_store import (
 )
 from agent.core.ir import UnsupportedContentError
 from agent.logging import log
+
+logger = logging.getLogger(__name__)
+
+# Models already reported as having no pricing entry, so cost reporting warns
+# once per model rather than once per response.
+_warned_unpriced_models = set()
 
 # Images already reported as unsendable through this adapter, keyed by
 # ``(model, image_id)``.  A transcript is rebuilt on every turn, so without this
@@ -398,8 +405,23 @@ class AnthropicProvider(LLMProvider):
             return len(text) // 4
 
     def _calculate_cost(self, response: LLMResponse) -> float:
-        """Calculate cost based on Claude pricing"""
-        pricing = self.PRICING.get(self.config.model, self.PRICING['claude-3-haiku-20240307'])
+        """Calculate cost based on Claude pricing.
+
+        A model with no pricing entry gets NO price: the cost is 0.0 (which is
+        what ``LLMProvider.track_usage`` accumulates) and the fact is reported
+        once per model.  Previously an unknown Claude model was silently billed
+        at claude-3-haiku rates -- a made-up price presented as a measurement.
+        """
+        model = self.config.model
+        pricing = self.PRICING.get(model)
+        if pricing is None:
+            if model not in _warned_unpriced_models:
+                _warned_unpriced_models.add(model)
+                logger.warning(
+                    'no pricing entry for model %r; cost reporting will show 0',
+                    model,
+                )
+            return 0.0
         prompt_tokens = response.usage.get('prompt_tokens', 0)
         completion_tokens = response.usage.get('completion_tokens', 0)
         cost = prompt_tokens * pricing['input'] / 1000000 + completion_tokens * pricing['output'] / 1000000

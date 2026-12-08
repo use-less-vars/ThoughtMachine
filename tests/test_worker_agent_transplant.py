@@ -1543,14 +1543,22 @@ class TestTokenEstimation:
         )
 
     def test_worker_thread_token_properties(self, tmp_path):
-        """WorkerThread should expose current_context_tokens and max_context_tokens."""
+        """WorkerThread should expose current_context_tokens and max_context_tokens.
+
+        ``max_context_tokens`` is the DECLARED ``token_limit`` budget, verbatim
+        -- it is never inferred from the model name.
+        """
         from tools.workspace.worker import WorkerThread
 
         # Build a WorkerThread with an injected _agent_config_dict
         worker_thread = WorkerThread(
             name="token-props-test",
             definition={"system_prompt": "test"},
-            agent_config={"model": "gpt-4o", "provider": "openai"},
+            agent_config={
+                "model": "gpt-4o",
+                "provider": "openai",
+                "token_limit": 200000,
+            },
             workspace_dir=tmp_path,
         )
         tokens = worker_thread.get_current_context_tokens()
@@ -1558,33 +1566,53 @@ class TestTokenEstimation:
 
         assert isinstance(tokens, int)
         assert tokens == 0  # no conversation started yet
-        assert isinstance(max_tokens, int) and max_tokens > 0
-        assert max_tokens == 128000  # gpt-4o context window
+        assert max_tokens == 200000  # the declared budget, verbatim
 
-    def test_max_context_tokens_from_model(self):
-        """max_context_tokens should derive from the model name in _agent_config_dict."""
+    def test_max_context_tokens_is_the_configured_token_limit(self):
+        """max_context_tokens reads ``token_limit``; the model name is NOT consulted.
+
+        Two workers on DIFFERENT models with the SAME declared budget report
+        that same budget, and a worker with no budget reports None.
+        """
         from pathlib import Path
         from tools.workspace.worker import WorkerThread
 
         thread = WorkerThread(
             name="token-model-test",
             definition={"system_prompt": "test"},
-            agent_config={"model": "gpt-4o", "provider": "openai"},
+            agent_config={
+                "model": "gpt-4o",
+                "provider": "openai",
+                "token_limit": 200000,
+            },
             workspace_dir=Path("/tmp"),
         )
-        assert thread.max_context_tokens == 128000, (
-            f"Expected 128000 for gpt-4o, got {thread.max_context_tokens}"
+        assert thread.max_context_tokens == 200000, (
+            f"Expected 200000, got {thread.max_context_tokens}"
         )
 
         thread2 = WorkerThread(
             name="token-model-test-2",
             definition={"system_prompt": "test"},
-            agent_config={"model": "gpt-4-32k", "provider": "openai"},
+            agent_config={
+                "model": "gpt-4-32k",
+                "provider": "openai",
+                "token_limit": 200000,
+            },
             workspace_dir=Path("/tmp"),
         )
-        assert thread2.max_context_tokens == 32768
-        assert thread2.max_context_tokens != 128000, (
-            "Different models should return different context windows"
+        assert thread2.max_context_tokens == 200000, (
+            "max_context_tokens must follow the declared budget, not the model name"
+        )
+
+        thread3 = WorkerThread(
+            name="token-model-test-3",
+            definition={"system_prompt": "test"},
+            agent_config={"model": "gpt-4o", "provider": "openai"},
+            workspace_dir=Path("/tmp"),
+        )
+        assert thread3.max_context_tokens is None, (
+            "No declared budget must report None, never a guessed window"
         )
 
 

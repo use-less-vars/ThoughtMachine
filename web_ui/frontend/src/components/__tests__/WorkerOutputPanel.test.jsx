@@ -324,3 +324,33 @@ describe('WorkerOutputPanel — header status dot follows the worker runtime_sta
   })
 })
 
+
+describe('WorkerOutputPanel — ctx header without a backend threshold', () => {
+  it('shows only the current figure when context_updated carries no critical_threshold', async () => {
+    const { rerender } = renderPanel()
+    await act(async () => {
+      rerender(
+        <WorkerOutputPanel
+          {...panelProps({
+            incomingEvents: [
+              {
+                type: 'context_updated',
+                worker_name: 'w1',
+                context_length: 12300,
+                timestamp: '2026-08-15T00:00:00.000Z',
+              },
+            ],
+          })}
+        />
+      )
+    })
+    await waitFor(() => {
+      expect(ctxText()).toBe('ctx: 12.3K')
+    })
+    // No fabricated denominator: neither a separator nor an invented max.
+    expect(ctxText()).not.toContain('/')
+    expect(ctxText()).not.toContain('80.0K')
+    expect(ctxText()).not.toContain('80000')
+  })
+})
+

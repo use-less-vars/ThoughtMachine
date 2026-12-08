@@ -51,6 +51,7 @@ from .turn_transaction import TurnTransaction
 from .turn_demand import Demand, Disposition, compose_demand
 from .debug_context import DebugContext
 from .message_utils import group_messages_into_turns, group_messages_into_turns_with_indices
+from .context_overflow import is_context_length_error, prune_oldest
 if TYPE_CHECKING:
     from agent.config import AgentConfig
     from session.models import Session
@@ -683,6 +684,9 @@ class Agent:
         self.tool_executor.state = self.state
         self._initialize_session_state()
         self._update_conversation_token_estimate()
+        # No token_limit and no explicit thresholds means monitoring is off for
+        # this agent; say so ONCE rather than silently never warning.
+        self._warn_if_token_monitoring_disabled()
         # Mailbox pattern: pending config update to be applied at next process_query()
         self._pending_config: Optional[AgentConfig] = None
         self._last_config_error: Optional[str] = None
@@ -1657,6 +1661,10 @@ class Agent:
             worker_mode=bool(getattr(self.config, 'worker_mode', False)),
         )
         self._emergency_retries = 0
+        # Per-query guard: at most ONE context-overflow prune + retry per turn,
+        # so a provider that keeps rejecting the (already pruned) prompt cannot
+        # spin the turn loop; the second context error is terminal.
+        self._context_overflow_pruned = False
         final_pending = False
         # TURN CANCELLATION: this thread is about to run a turn, so it needs a
         # token of its own.  Bind a FRESH event for the whole turn (binding also
@@ -2150,25 +2158,40 @@ class Agent:
                     self.total_input_tokens += input_tokens
                     self.total_output_tokens += output_tokens
                 except LLMError as e:
-                    if e.error_type == 'token_limit_exceeded':
-                        if self._emergency_retries >= 2:
-                            # All retries exhausted – clear emergency mode and stop
-                            self.context_builder.emergency_mode = False
-                            self._emergency_retries = 0
-                            log('ERROR', 'core.agent', 'Emergency recovery failed after retries',
-                                {'error': str(e)})
-                            yield {
-                                'type': 'error',
-                                'error': f'Context too large. Please summarise manually and retry. ({str(e)})',
-                                'stop_reason': 'context_full'
-                            }
-                            return
-                        # Activate emergency mode and retry the whole turn
-                        self._emergency_retries += 1
-                        self.context_builder.emergency_mode = True
-                        log('WARNING', 'core.agent', 'Token limit exceeded – emergency retry',
-                            {'attempt': self._emergency_retries})
-                        continue  # jumps back to the top of the turn loop, which rebuilds messages
+                    # A provider context-length rejection is the one error we can
+                    # repair locally: prune the oldest history and retry ONCE
+                    # (guarded per query by _context_overflow_pruned).  Both the
+                    # provider-agnostic marker scan and the classifier's own
+                    # error_type are honoured -- providers word this differently.
+                    if e.error_type == 'token_limit_exceeded' or is_context_length_error(e):
+                        if not self._context_overflow_pruned:
+                            self._context_overflow_pruned = True
+                            dropped = self._prune_context_after_overflow()
+                            if dropped:
+                                # One retry: the loop top rebuilds the prompt
+                                # from the (now shorter, durable) history.
+                                self._emergency_retries = 1
+                                self.context_builder.emergency_mode = True
+                                log('WARNING', 'core.agent', 'Context length exceeded – retrying after pruning oldest messages',
+                                    {'dropped': dropped, 'remaining': len(self.conversation)})
+                                continue
+                        # Already pruned once this turn (or nothing left to drop):
+                        # a further retry would just burn the provider again.
+                        self.context_builder.emergency_mode = False
+                        self._emergency_retries = 0
+                        log('ERROR', 'core.agent', 'Context length exceeded and no further pruning possible',
+                            {'error': str(e), 'pruned_this_turn': self._context_overflow_pruned})
+                        yield {
+                            'type': 'error',
+                            'error_type': 'CONTEXT_OVERFLOW',
+                            'error': (
+                                'Context limit exceeded and the oldest messages of this conversation '
+                                'were already pruned for this turn. Increase `token_limit` in the '
+                                f'config (or run SummarizeTool) and retry. ({str(e)})'
+                            ),
+                            'stop_reason': 'context_full'
+                        }
+                        return
                     # For any other LLMError, yield a detailed error event (same pattern as line 1002)
                     error_type = e.error_type.upper()
                     if self.logger:
@@ -2681,6 +2704,55 @@ class Agent:
         log('DEBUG', 'core.pause', f'[PAUSE] kept partial answer as paused_draft (chars={len(content)})')
         yield paused_event
         return
+    def _warn_if_token_monitoring_disabled(self):
+        """Emit ONE startup notice when token monitoring is not configured.
+
+        The 60%/80% warning/critical thresholds are DERIVED from ``token_limit``.
+        With no ``token_limit`` and no explicit ``token_monitor_*`` threshold,
+        nothing is derived and ``update_token_state`` never leaves LOW -- the
+        agent would silently never warn about context pressure.  Say it once,
+        at startup, instead of failing silently.
+        """
+        config = getattr(self, 'config', None)
+        if config is None:
+            return
+        if getattr(config, 'token_limit', None) is not None:
+            return
+        if getattr(config, 'token_monitor_warning_threshold', None) is not None:
+            return
+        if getattr(config, 'token_monitor_critical_threshold', None) is not None:
+            return
+        log('WARNING', 'core.token',
+            'Token monitoring disabled: neither `token_limit` nor explicit token_monitor_* thresholds are configured',
+            {'model': getattr(config, 'model', None)})
+
+    def _prune_context_after_overflow(self) -> int:
+        """Drop the oldest ~10% of the conversation after a provider context rejection.
+
+        Returns the number of messages dropped (0 when nothing droppable is
+        left).  The prune is DURABLE: the shortened history is written back
+        through the ``conversation`` property setter, so it survives the retry,
+        the rest of the turn, and session persistence -- retrying against the
+        same oversized prompt would only fail again.
+        """
+        history = self.conversation
+        kept, dropped = prune_oldest(history)
+        if not dropped:
+            log('WARNING', 'core.token', 'Context length exceeded but no droppable messages remain',
+                {'remaining': len(kept)})
+            return 0
+        previous_estimated_tokens = self.state.current_conversation_tokens
+        self.conversation = kept
+        self._update_conversation_token_estimate()
+        self.state.update_token_state(self.state.current_conversation_tokens)
+        log('WARNING', 'core.token', 'Context length exceeded by provider - pruned oldest messages', {
+            'dropped': dropped,
+            'remaining': len(kept),
+            'estimated_tokens': self.state.current_conversation_tokens,
+            'previous_estimated_tokens': previous_estimated_tokens,
+        })
+        return dropped
+
     def _apply_summary_pruning(self, summary: str, keep_recent_turns: int):
         """Add summary message to append-only history with metadata.
         
@@ -2855,7 +2927,7 @@ class Agent:
         for tool_cls in SIMPLIFIED_TOOL_CLASSES:
             if tool_cls.__name__ in preset_tool_names:
                 tool_classes.append(tool_cls)
-        config_data = {'api_key': api_key or '', 'base_url': base_url, 'model': preset.model, 'temperature': preset.temperature, 'enabled_tools': list(preset_tool_names), 'system_prompt': preset.system_prompt, 'provider_type': 'openai_compatible', 'max_turns': overrides.get('max_turns', 100), 'detail': overrides.get('detail', 'normal'), 'workspace_path': overrides.get('workspace_path'), 'tool_output_token_limit': overrides.get('tool_output_token_limit', 10000), 'token_monitor_warning_threshold': overrides.get('token_monitor_warning_threshold', 65000), 'token_monitor_critical_threshold': overrides.get('token_monitor_critical_threshold', 80000), 'turn_monitor_enabled': overrides.get('turn_monitor_enabled', True), 'enable_logging': overrides.get('enable_logging', True), 'log_dir': overrides.get('log_dir'), 'log_level': overrides.get('log_level', 'INFO'), 'enable_file_logging': overrides.get('enable_file_logging', True), 'jsonl_format': overrides.get('jsonl_format', True), 'log_categories': overrides.get('log_categories', ['SESSION', 'LLM', 'TOOLS']), 'max_file_size_mb': overrides.get('max_file_size_mb', 10)}
+        config_data = {'api_key': api_key or '', 'base_url': base_url, 'model': preset.model, 'temperature': preset.temperature, 'enabled_tools': list(preset_tool_names), 'system_prompt': preset.system_prompt, 'provider_type': 'openai_compatible', 'max_turns': overrides.get('max_turns', 100), 'detail': overrides.get('detail', 'normal'), 'workspace_path': overrides.get('workspace_path'), 'tool_output_token_limit': overrides.get('tool_output_token_limit', 10000), 'token_monitor_warning_threshold': overrides.get('token_monitor_warning_threshold'), 'token_monitor_critical_threshold': overrides.get('token_monitor_critical_threshold'), 'turn_monitor_enabled': overrides.get('turn_monitor_enabled', True), 'enable_logging': overrides.get('enable_logging', True), 'log_dir': overrides.get('log_dir'), 'log_level': overrides.get('log_level', 'INFO'), 'enable_file_logging': overrides.get('enable_file_logging', True), 'jsonl_format': overrides.get('jsonl_format', True), 'log_categories': overrides.get('log_categories', ['SESSION', 'LLM', 'TOOLS']), 'max_file_size_mb': overrides.get('max_file_size_mb', 10)}
         config_data.update(overrides)
         from agent.config import AgentConfig
         config = AgentConfig(**config_data)

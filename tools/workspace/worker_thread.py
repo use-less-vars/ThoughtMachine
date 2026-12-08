@@ -3169,35 +3169,20 @@ class WorkerThread(threading.Thread):
         return _WorkerRegistry.instance_label(self.worker_name, self.instance_id)
 
     @property
-    def max_context_tokens(self) -> int:
-        """
-        Return the context window limit for this worker's model.
+    def max_context_tokens(self) -> Optional[int]:
+        """Return this worker's context budget in tokens, or ``None``.
 
-        Derives the limit from the model name in the injected
-        ``_agent_config_dict``, using the same lookup as
-        ``TokenCounter.get_model_context_window()``.
+        The budget is the ``token_limit`` the worker inherited from the
+        parent config (a worker never resolves a model window of its own).
+        ``None`` means no budget was declared, so the real limit is UNKNOWN
+        -- and unknown is reported as ``None`` rather than as a guessed
+        number that a reader would take for a fact.
 
         Returns:
-            Maximum context tokens (int). Defaults to 128000.
+            Maximum context tokens (int) or None when unset.
         """
-        model = (self._agent_config_dict or {}).get("model", "").lower()
-        windows = {
-            "gpt-4-32k": 32768,
-            "gpt-4-turbo": 128000,
-            "gpt-4o": 128000,
-            "gpt-4": 8192,
-            "gpt-3.5-turbo": 16385,
-            "gpt-3.5": 16385,
-            "deepseek": 128000,
-            "claude-3-opus": 200000,
-            "claude-3-sonnet": 200000,
-            "claude-3-haiku": 200000,
-            "claude": 200000,
-        }
-        for key, window in windows.items():
-            if key in model:
-                return window
-        return 128000
+        value = (self._agent_config_dict or {}).get("token_limit")
+        return value if value else None
 
     def get_current_context_tokens(self) -> int:
         """

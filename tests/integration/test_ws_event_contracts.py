@@ -21,8 +21,10 @@ DELTAS vs the session-loaded template (all verified against current code):
     ``config_changed``, ``providers_list``).
 
   * ``providers_list`` (server.py:1057-1097) — real payload keys per provider:
-    id/label/provider_type/base_url/api_key/default_model/models/timeout (NOT
-    the table's id/name/models).  The ``session_id`` field IS present (F2
+    id/label/provider_type/base_url/default_model/models/timeout/key_set/
+    key_hint (NOT the table's id/name/models, and NOT the raw ``api_key``:
+    the key is write-only and is served only as ``key_set``/``key_hint``).
+    The ``session_id`` field IS present (F2
     guard: non-null after a load).  The test seeds
     ``$HOME/.thoughtmachine/providers.json`` BEFORE the TestClient starts
     (ProviderManager is instantiated per command, server.py:1071).
@@ -392,8 +394,8 @@ def test_providers_list_payload_contract(contract_server):
     assert isinstance(providers, list), (
         f"providers_list.providers must be a list (got {type(providers).__name__})"
     )
-    real_keys = {"id", "label", "provider_type", "base_url", "api_key",
-                 "default_model", "models", "timeout"}
+    real_keys = {"id", "label", "provider_type", "base_url", "key_set",
+                 "key_hint", "default_model", "models", "timeout"}
     if providers:
         for p in providers:
             assert isinstance(p, dict), f"each provider must be a dict (got {p!r})"

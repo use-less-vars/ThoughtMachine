@@ -80,18 +80,24 @@ class WorkerDefinition(BaseModel):
         )
     )
     warning_threshold_tokens: Optional[int] = Field(
-        default=65000,
+        default=None,
         description=(
             'Token count threshold for warning state. '
             'Used as ``token_monitor_warning_threshold`` in this '
-            'worker\'s AgentConfig. Defaults to 65000.'
+            'worker\'s AgentConfig. None (the default) means the value is '
+            'DERIVED from the worker\'s ``token_limit`` budget (60%); when '
+            'no token_limit is configured nothing is derived and token '
+            'monitoring is disabled. An explicit value here always wins.'
         )
     )
     critical_threshold_tokens: Optional[int] = Field(
-        default=80000,
+        default=None,
         description=(
             'Token count threshold for critical warning. '
             'Used as ``token_monitor_critical_threshold`` in this '
-            'worker\'s AgentConfig. Defaults to 80000.'
+            'worker\'s AgentConfig. None (the default) means the value is '
+            'DERIVED from the worker\'s ``token_limit`` budget (80%); when '
+            'no token_limit is configured nothing is derived and token '
+            'monitoring is disabled. An explicit value here always wins.'
         )
     )

@@ -358,6 +358,12 @@
           "min": 0,
           "description": "Cap on tool output tokens. Consumed by tool_executor.py and agent.py."
         },
+        "token_limit": {
+          "type": "int",
+          "required": false,
+          "min": 1,
+          "description": "Token budget for the conversation (agent/core/state.py, agent/config/models.py). The warning/critical thresholds derive from it at 60%/80% unless set explicitly. Absent means no budget is declared, so nothing is derived and token monitoring is disabled."
+        },
         "token_monitor_warning_threshold": {
           "type": "int",
           "required": false,
@@ -894,6 +900,12 @@
           "required": false,
           "min": 1,
           "description": "Agent soft budget in seconds."
+        },
+        "token_limit": {
+          "type": "int",
+          "required": false,
+          "min": 1,
+          "description": "Token budget for the conversation. The warning/critical thresholds derive from it at 60%/80% unless set explicitly. Absent means no budget is declared, so nothing is derived and token monitoring is disabled."
         },
         "token_monitor_warning_threshold": {
           "type": "int",

@@ -60,6 +60,10 @@ function ProviderEditModal({ provider, onSave, onCancel }) {
   const [providerType, setProviderType] = useState('openai_compatible');
   const [baseUrl, setBaseUrl] = useState('');
   const [apiKey, setApiKey] = useState('');
+  // Credentials are WRITE-ONLY: the backend never returns the stored key (it
+  // only reports key_set / key_hint), so nothing here can ever hold one.
+  const [hasStoredKey, setHasStoredKey] = useState(false);
+  const [savedKeyHint, setSavedKeyHint] = useState('');
   const [defaultModel, setDefaultModel] = useState('');
   const [modelsText, setModelsText] = useState('');
   const [timeout, setTimeout_] = useState(120);
@@ -72,7 +76,12 @@ function ProviderEditModal({ provider, onSave, onCancel }) {
       setLabel(provider.label || '');
       setProviderType(provider.provider_type || 'openai_compatible');
       setBaseUrl(provider.base_url || '');
-      setApiKey(provider.api_key || '');
+      // Never read a key back out of the profile: the field starts empty and
+      // only the operator's typing in THIS session can populate it. The hint
+      // is the backend's own last-four-chars marker, shown as text.
+      setApiKey('');
+      setHasStoredKey(Boolean(provider.key_set));
+      setSavedKeyHint(provider.key_hint || '');
       setDefaultModel(provider.default_model || '');
       setModelsText((provider.models || []).join('\n'));
       setTimeout_(provider.timeout ?? 120);
@@ -82,6 +91,8 @@ function ProviderEditModal({ provider, onSave, onCancel }) {
       setProviderType('openai_compatible');
       setBaseUrl('');
       setApiKey('');
+      setHasStoredKey(false);
+      setSavedKeyHint('');
       setDefaultModel('');
       setModelsText('');
       setTimeout_(120);
@@ -109,16 +120,21 @@ function ProviderEditModal({ provider, onSave, onCancel }) {
       .map((m) => m.trim())
       .filter((m) => m.length > 0);
 
-    onSave({
+    const payload = {
       id: id.trim(),
       label: label.trim(),
       provider_type: providerType,
       base_url: baseUrl.trim(),
-      api_key: apiKey,
       default_model: defaultModel.trim(),
       models,
       timeout: parseInt(timeout, 10) || 120,
-    });
+    };
+    // Send the key ONLY when the operator typed one in this session. A blank
+    // field means "keep the stored key", and the honest way to say that is to
+    // leave api_key out of the request entirely.
+    if (apiKey.trim() !== '') payload.api_key = apiKey;
+
+    onSave(payload);
   };
 
   return (
@@ -188,18 +204,30 @@ function ProviderEditModal({ provider, onSave, onCancel }) {
           />
         </div>
 
-        {/* API Key */}
+        {/* API Key — write-only. A stored key is never rendered and never
+            round-tripped: only the operator's typing reaches the request. */}
         <div style={FIELD_GAP}>
           <label style={LABEL_STYLE}>API Key</label>
+          {hasStoredKey && (
+            <div
+              data-testid="provider-key-hint"
+              style={{ fontSize: '0.75rem', color: '#a6e3a1', marginBottom: '0.25rem' }}
+            >
+              {savedKeyHint ? `Saved key: ${savedKeyHint}` : 'Saved key: stored'}
+            </div>
+          )}
           <div style={{ display: 'flex', gap: '0.25rem' }}>
             <input
               type={showApiKey ? 'text' : 'password'}
               style={{ ...INPUT_STYLE, flex: 1 }}
               value={apiKey}
               onChange={(e) => setApiKey(e.target.value)}
-              placeholder="sk-..."
+              placeholder={hasStoredKey ? 'Leave blank to keep the saved key' : 'sk-...'}
+              aria-label="API Key"
             />
-            <button
+            {/* The reveal toggle only ever applies to text typed in this
+                session — there is no stored key to pretend to reveal. */}
+            {apiKey !== '' && (<button
               type="button"
               onClick={() => setShowApiKey((s) => !s)}
               title={showApiKey ? 'Hide API key' : 'Show API key'}
@@ -226,7 +254,7 @@ function ProviderEditModal({ provider, onSave, onCancel }) {
                   <circle cx="12" cy="12" r="3"/>
                 </svg>
               )}
-            </button>
+            </button>)}
           </div>
         </div>
 
