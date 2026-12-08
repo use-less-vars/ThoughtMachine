@@ -554,6 +554,18 @@ class OpenAICompatibleProvider(LLMProvider):
             log('DEBUG', 'llm.openai', f"[MESSAGES] system_prompt={'present' if any(m['role']=='system' for m in messages) else 'MISSING'}, message_count={len(messages)}")
             if tools:
                 log('DEBUG', 'llm.openai', f"[TOOLS SAMPLE] first_tool={tools[0]['function']['name']}, format={type(tools)}")
+            # Last point where this repo still owns the request body: every
+            # provider-side massage (build_wire_messages image/tool degradation at
+            # :498, deepseek/stepfun tool-call normalisation above, tools /
+            # tool_choice assembly) is already folded in, and the next statement
+            # hands the dict to the SDK, which serializes it internally.  Opt-in
+            # dump; a no-op (first line: ``if not self.enabled: return``) when off.
+            self.config.payload_dump.dump(
+                provider='openai_compatible',
+                model=self.config.model,
+                base_url=self.config.base_url,
+                body=completion_kwargs,
+            )
             response = self.client.chat.completions.create(**completion_kwargs)
             # ── [REQUEST LOG] Diagnostic: log response ────────────────────────
             _response_lines = ['[REQUEST LOG] RAW RESPONSE (first choice):']
@@ -867,6 +879,15 @@ class OpenAICompatibleProvider(LLMProvider):
                 # different streams into one malformed tool call.
                 pending.clear()
                 try:
+                    # Same body as the sync path, dumped per attempt: a retry is
+                    # a real second HTTP call, so it gets its own file.  Opt-in;
+                    # a no-op when the dump is off.
+                    self.config.payload_dump.dump(
+                        provider='openai_compatible',
+                        model=self.config.model,
+                        base_url=self.config.base_url,
+                        body=completion_kwargs,
+                    )
                     stream = await self._ensure_async_client().chat.completions.create(**completion_kwargs)
                     async for chunk in stream:
                         usage = getattr(chunk, 'usage', None)
