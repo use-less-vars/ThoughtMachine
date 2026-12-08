@@ -137,7 +137,7 @@ export function fenceLanguage(className) {
   return match ? match[1] : ''
 }
 
-function CopyIcon() {
+export function CopyIcon() {
   return (
     <svg
       className="code-block-icon"
@@ -158,7 +158,7 @@ function CopyIcon() {
   )
 }
 
-function CheckIcon() {
+export function CheckIcon() {
   return (
     <svg
       className="code-block-icon"
