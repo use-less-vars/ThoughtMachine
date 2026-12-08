@@ -172,6 +172,27 @@ def normalise_protocol_fields(data: Dict[str, Any]) -> Dict[str, Any]:
     return result
 
 
+def protocol_default_auth(profile: "ProviderProfile") -> Dict[str, str]:
+    """Return the auth a *profile*'s protocol supplies on its own.
+
+    Used to decide whether a profile's ``auth`` is an OVERRIDE worth carrying
+    into the resolved config: a value identical to the protocol's default
+    changes nothing on the wire (the factory applies that same default when
+    no ``auth`` is passed), so copying it would alter the resolved shape of
+    every existing profile for no behavioural gain.
+
+    Never raises: a profile whose protocol cannot be resolved reports ``{}``,
+    so any declared auth counts as an override.
+    """
+    name = profile.protocol or profile.provider_type or DEFAULT_PROTOCOL
+    try:
+        protocol, _endpoint = resolve_protocol(name)
+    except UnknownProtocolError:
+        return {}
+    spec = PROTOCOLS[protocol].default_auth
+    return {'mode': spec.mode, 'header_name': spec.header_name, 'env_var': spec.env_var}
+
+
 class ProviderProfile(BaseModel):
     """A single provider profile with connection details."""
     id: str
@@ -570,5 +591,24 @@ class ProviderManager:
             pass
         else:
             result['model'] = profile.default_model if profile.default_model else result.get('model', '')
+
+        # Auth: how this profile presents its key on the wire.  Only an
+        # OVERRIDE travels -- see :func:`protocol_default_auth` -- and when
+        # there is none the key is REMOVED, so switching away from a profile
+        # that pinned ``auth.env_var``/``auth.header_name`` cannot leave that
+        # override behind on the next provider.
+        wire_auth = (
+            {
+                'mode': profile.auth.mode,
+                'header_name': profile.auth.header_name,
+                'env_var': profile.auth.env_var,
+            }
+            if profile.auth is not None
+            else {}
+        )
+        if wire_auth and wire_auth != protocol_default_auth(profile):
+            result['auth'] = wire_auth
+        else:
+            result.pop('auth', None)
 
         return result

@@ -1043,7 +1043,15 @@ class Agent:
         # pre-flight check and provider construction cannot disagree about
         # where a key comes from.
         from llm_providers.key_resolution import has_api_key
-        return has_api_key(getattr(config, 'provider_type', '') or '')
+        # A profile that pins ``auth.env_var`` makes that the ONLY variable
+        # consulted, so the pre-flight check must be told about it too --
+        # otherwise a config would pass here and then fail to build.
+        auth = getattr(config, 'auth', None) or {}
+        return has_api_key(
+            getattr(config, 'provider_type', '') or '',
+            api_key=config.api_key,
+            env_var=auth.get('env_var', '') if isinstance(auth, dict) else '',
+        )
 
     def _resolve_credential_placeholder(self, config: 'AgentConfig') -> None:
         """Resolve {{credential:key}} placeholders in config.api_key in-place.

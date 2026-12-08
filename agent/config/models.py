@@ -100,6 +100,7 @@ class AgentConfig(BaseModel):
         'temperature': HOT_SWAPPABLE,
         'stop_check': RESTART_REQUIRED,
         'provider_config': RESTART_REQUIRED,
+        'auth': RESTART_REQUIRED,
         'max_turns': HOT_SWAPPABLE,
         'system_prompt': RESTART_REQUIRED,
         'system_prompt_addendum': RESTART_REQUIRED,
@@ -170,6 +171,11 @@ class AgentConfig(BaseModel):
     # inside ProviderFactory.create_provider().
     provider_type: str = 'openai_compatible'
     provider_config: Dict[str, Any] = Field(default_factory=dict)
+    #: How the provider presents its key on the wire (``mode``/``header_name``/
+    #: ``env_var``), carried from the active provider profile.  Vocabulary
+    #: only -- it never holds the key itself.  Empty means "whatever the
+    #: protocol's default is", which is exactly what the factory falls back to.
+    auth: Dict[str, str] = Field(default_factory=dict)
     provider_id: Optional[str] = Field(default=None, description='Active provider profile id from providers.json')
     model_override: Optional[str] = Field(default=None, description='Override model from the profile (leaves provider_id intact)')
     temperature: float = 0.2

@@ -144,7 +144,7 @@ def test_an_agreeing_protocol_and_provider_type_do_not_warn(caplog):
     assert caplog.text == ""
 
 
-# ── the public shape is unchanged this round ────────────────────────────────
+# ── the public shape: protocol and auth travel, the key does not ────────
 
 
 def test_public_dict_reports_provider_type_protocol_and_auth():
