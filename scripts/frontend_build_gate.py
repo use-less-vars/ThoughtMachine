@@ -43,10 +43,12 @@ Inputs hashed
 Stamp file
 ----------
 ``<frontend>/.dist-build-stamp`` -- next to ``dist/``, git-ignored, never
-tracked.  A fresh clone has no stamp and therefore builds.  The stamp is not
-trusted on its own: ``dist/`` must also exist, be non-empty, and contain
-``index.html``.  A stamp without output is exactly the stale-bundle bug this
-gate exists to prevent.
+tracked.  A fresh clone has no stamp and therefore builds.  It holds TWO
+digests on one line, ``<input_digest> <output_digest>``: the ``dist/`` bundle
+is certified by content too, so a bundle produced outside this gate cannot
+inherit a matching stamp.  The stamp is not trusted on its own: ``dist/`` must
+also exist, be non-empty, and contain ``index.html``.  A stamp without output
+is exactly the stale-bundle bug this gate exists to prevent.
 
 Force
 -----
@@ -65,7 +67,7 @@ from pathlib import Path
 # Bump this BY HAND whenever the build invocation itself changes: the build
 # command is deliberately NOT part of the hash (see compute_hash), so this tag is
 # the only thing that can invalidate stamps across a change of build tooling.
-SCHEMA = "tm-frontend-build-gate-v2"
+SCHEMA = "tm-frontend-build-gate-v3"
 STAMP_NAME = ".dist-build-stamp"
 DIST_NAME = "dist"
 HASH_LEN = 12
@@ -123,6 +125,43 @@ def compute_hash(frontend: Path, build_cmd: str) -> tuple[str, int]:
     return digest.hexdigest()[:HASH_LEN], len(inputs)
 
 
+def compute_dist_hash(frontend: Path) -> str:
+    """Return the digest of the built bundle under ``dist/``.
+
+    Every file under ``dist`` feeds its POSIX relative path and its bytes into
+    the digest, sorted by that path -- the same deterministic-ordering doctrine
+    as :func:`_inputs`, and no mtimes anywhere: a restored ``dist/`` carrying
+    old timestamps still hashes to whatever its bytes actually are.  The digest
+    is tagged as an OUTPUT digest, so it can never be mistaken for, or
+    accidentally compare equal to, an input digest.
+    """
+    dist = frontend / DIST_NAME
+    digest = hashlib.sha256()
+    digest.update(SCHEMA.encode())
+    digest.update(b":dist\0")
+    files = sorted(
+        (p for p in dist.rglob("*") if p.is_file()),
+        key=lambda p: p.relative_to(frontend).as_posix(),
+    )
+    for path in files:
+        digest.update(path.relative_to(frontend).as_posix().encode())
+        digest.update(b"\0")
+        digest.update(path.read_bytes())
+        digest.update(b"\0")
+    return digest.hexdigest()[:HASH_LEN]
+
+
+def _parse_stamp(text: str) -> tuple[str, str] | None:
+    """Return ``(input_digest, output_digest)``, or None if not a v3 stamp."""
+    tokens = text.split()
+    if len(tokens) != 2:
+        return None
+    for token in tokens:
+        if len(token) != HASH_LEN or any(ch not in "0123456789abcdef" for ch in token):
+            return None
+    return tokens[0], tokens[1]
+
+
 def _reason_and_decision(
     frontend: Path, build_cmd: str, force: bool
 ) -> tuple[str, str, str]:
@@ -165,7 +204,12 @@ def _reason_and_decision(
         )
         return "build", digest, "hash-failed"
 
-    if previous != digest:
+    parsed = _parse_stamp(previous)
+    if parsed is None:
+        # An old (one-digest) or garbled stamp certifies nothing: never guess.
+        return "build", digest, "stamp-schema-old"
+    previous_input, previous_output = parsed
+    if previous_input != digest:
         return "build", digest, "source-changed"
 
     dist = frontend / DIST_NAME
@@ -179,6 +223,27 @@ def _reason_and_decision(
         return "build", digest, "output-empty"
     if not (dist / "index.html").is_file():
         return "build", digest, "output-incomplete"
+
+    # The stamp certifies the OUTPUT as well as the inputs: a ``dist/`` that
+    # this gate did not stamp -- rebuilt by hand, built in another worktree,
+    # restored or edited -- must not inherit a matching input hash.
+    try:
+        output_digest = compute_dist_hash(frontend)
+    except OSError as exc:
+        print(
+            "frontend build gate: cannot hash the built bundle "
+            f"({exc.__class__.__name__}: {exc}); building instead of skipping.",
+            file=sys.stderr,
+        )
+        return "build", digest, "hash-failed"
+    if output_digest != previous_output:
+        print(
+            "frontend build gate: the bundle in dist/ was produced outside this "
+            "gate (a manual build, a build from another worktree, or a "
+            "restored/edited dist/); rebuilding instead of serving it.",
+            file=sys.stderr,
+        )
+        return "build", digest, "output-not-from-gate"
     return "skip", digest, "stamp-matches"
 
 
@@ -224,10 +289,21 @@ def _cmd_stamp(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 1
+    # The output digest is computed HERE, after the build: stamping means
+    # certifying the bundle that is on disk right now.
+    try:
+        output_digest = compute_dist_hash(frontend)
+    except OSError as exc:
+        print(
+            "frontend build gate: cannot hash the built bundle "
+            f"({exc.__class__.__name__}: {exc}); build stamp NOT written.",
+            file=sys.stderr,
+        )
+        return 1
     stamp = frontend / STAMP_NAME
     tmp = stamp.with_name(stamp.name + ".tmp")
     try:
-        tmp.write_text(digest + "\n", encoding="utf-8")
+        tmp.write_text(f"{digest} {output_digest}\n", encoding="utf-8")
         os.replace(tmp, stamp)
     except OSError as exc:
         print(
