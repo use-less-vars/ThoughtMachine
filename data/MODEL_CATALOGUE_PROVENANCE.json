@@ -1,0 +1,102 @@
+{
+  "counts": {
+    "dropped_both_reasons": 192,
+    "dropped_by_type": {
+      "embedding": 79,
+      "image": 165,
+      "reranking": 14,
+      "speech": 33,
+      "transcription": 44,
+      "video": 67
+    },
+    "dropped_non_chat_type": 210,
+    "dropped_non_text_output": 3,
+    "models_dropped": 405,
+    "models_kept": 9628,
+    "models_upstream": 10033,
+    "vendors": 329,
+    "vendors_without_endpoint": 25
+  },
+  "field_map": {
+    "models": {
+      "ccr": "cost.cache_read",
+      "cin": "cost.input",
+      "context": "limit.context",
+      "cout": "cost.output",
+      "deprecated": "status",
+      "input_limit": "limit.input",
+      "max_output": "limit.output",
+      "open_weights": "open_weights",
+      "reasoning": "reasoning",
+      "tools": "tool_call",
+      "vision": "attachment"
+    },
+    "vendors": {
+      "doc": "doc",
+      "endpoint": "api",
+      "id": "id",
+      "key_env_vars": "env",
+      "name": "name",
+      "protocol_hint": "npm"
+    }
+  },
+  "generated_by": "scripts/update_model_catalogue.py",
+  "notes": [
+    "Cost fields are USD per million tokens exactly as models.dev publishes them; no unit conversion is applied.",
+    "limit.context / limit.output / limit.input values of 0 mean 'not declared' upstream and are omitted here, never stored as 0.",
+    "absent field in the snapshot means 'upstream does not say' -- readers must treat it as unknown and must not invent a default.",
+    "'deprecated' is tri-state: true, false (upstream status is beta/alpha) or absent (upstream has no status field).",
+    "Non-chat models are dropped when type is one of ['embedding', 'image', 'reranking', 'speech', 'transcription', 'video'] or when modalities.output exists and does not contain 'text'.",
+    "Vendors with no upstream 'api' URL (cloud platforms and SDK-only vendors such as anthropic, openai, google, amazon-bedrock) carry no endpoint.",
+    "Display-only upstream fields (name, description, family, release_date, ...) are omitted: the snapshot answers capability and price questions, not display questions.",
+    "Per-model snapshot keys are abbreviated because they repeat once per model; see field_map.models."
+  ],
+  "omitted_upstream_fields": [
+    "name",
+    "description",
+    "family",
+    "release_date",
+    "last_updated",
+    "knowledge",
+    "temperature",
+    "structured_output",
+    "reasoning_options",
+    "interleaved",
+    "canonical_model_id",
+    "experimental",
+    "provider",
+    "type",
+    "modalities.input",
+    "cost.cache_write",
+    "cost.tiers",
+    "cost.context_over_200k",
+    "cost.input_audio",
+    "cost.output_audio",
+    "cost.reasoning"
+  ],
+  "retrieval": {
+    "content_type": "application/json",
+    "retrieved_at": "2026-12-08T19:20:00Z"
+  },
+  "schema_version": 1,
+  "snapshot": {
+    "bytes": 1639529,
+    "encoding": "utf-8, JSON, sorted keys, compact separators, nulls omitted",
+    "path": "data/model_catalogue.json",
+    "schema_version": 1,
+    "sha256": "ffd1ec3cfd41dbed48cf6edc1e95bda6d0073fe96f79083e6d48c462f6d57279"
+  },
+  "source": {
+    "commit": "84e51149820e52f5c17f9e4d19a9a5370a9664dc",
+    "commit_committed_at": null,
+    "copyright": "Copyright (c) 2025 models.dev",
+    "license": "MIT",
+    "name": "models.dev",
+    "repository": "https://github.com/anomalyco/models.dev",
+    "url": "https://models.dev/api.json"
+  },
+  "upstream_payload": {
+    "bytes": 6887118,
+    "sha256": "3544ccc381b3cca7db0c13badd1ebe0ddd69dec9903111f8c98a2731013106e8"
+  }
+}
