@@ -12,6 +12,7 @@ my claims* -- a code path or a document path are equally valid.
 from __future__ import annotations
 
 import datetime
+import hashlib
 import json
 import os
 import re
@@ -40,12 +41,17 @@ __all__ = [
     "FRICTION_FILENAME",
     "FRICTION_ERROR_TYPES",
     "FRICTION_TOP_N",
+    "FRICTION_RETRACTION_TYPE",
     "normalize_friction_description",
     "parse_friction_line",
     "make_friction_record",
+    "make_friction_retraction",
+    "is_friction_retraction",
+    "friction_group_id",
     "friction_path",
     "read_friction",
     "aggregate_friction",
+    "friction_retractions",
     "friction_report",
 ]
 
@@ -727,6 +733,42 @@ def badge(meta: dict, status: str, reason: str = "") -> str:
 #: One JSON object per line: a crash mid-write loses one entry, not the file.
 FRICTION_FILENAME = "friction.jsonl"
 
+#: The record type that WITHDRAWS a group of events.  A line with no ``type`` is
+#: an EVENT record (that is what every line written before retraction existed
+#: looks like), so no ledger ever has to be migrated or rewritten.
+FRICTION_RETRACTION_TYPE = "retraction"
+
+# --- the two record shapes ------------------------------------------------
+#
+# 1. a friction EVENT (one thing that got in the way), five keys:
+#
+#        {"ts": "2026-01-01T00:00:00Z", "seat": "w1", "error_type": "tool_gap",
+#         "description": "no ripgrep in the sandbox", "count": 1}
+#
+#    ``count`` defaults to 1 and never drops below it.  A line may also carry an
+#    ``id``; it is honoured when present, but never written by this module.
+#
+# 2. a RETRACTION of one event group ("that entry was wrong"), five keys:
+#
+#        {"type": "retraction", "target": "<group id>",
+#         "reason": "why the entry was wrong", "seat": "w1",
+#         "ts": "2026-01-01T00:10:00Z"}
+#
+#    It is APPENDED, never substituted: the refuted lines stay on disk byte for
+#    byte, so a reader can still see what was claimed and what withdrew it.
+#    ``target`` is the id the report prints beside each group - twelve hex chars
+#    derived on READ from ``error_type`` + ``description`` (``friction_group_id``),
+#    so records written before retraction existed are addressable without any
+#    migration.  ``target`` and ``reason`` are required and non-empty on WRITE
+#    (``make_friction_retraction`` refuses a blank one); on READ both are
+#    tolerated, and a retraction naming no known group is a warning in the
+#    report (``unknown_retractions``), never an error - the same tolerance an
+#    unknown ``error_type`` gets.  ``seat``/``ts`` are the attribution every
+#    event record carries.
+#
+# Neither shape can move an exit code: the ledger records observations, not
+# defects.
+
 #: The error types the report knows how to group by.  A record carrying anything
 #: else is still stored and still reported - it is named in the report's
 #: ``unknown_error_types`` instead of being silently rewritten to ``other``.
@@ -774,15 +816,24 @@ def _friction_count(value: Any) -> int:
 
 
 def _friction_record(payload: dict[str, Any]) -> dict[str, Any]:
-    """Coerce one mapping into the five-key record shape; never raises."""
+    """Coerce one mapping into the five-key record shape; never raises.
+
+    An explicit ``id`` on the line is kept as a sixth key (the writer never sets
+    one, so an id-less line stays exactly five keys): it is one more way to
+    address the record's group, and is never invented and never rewritten.
+    """
     ts = payload.get("ts")
-    return {
+    row = {
         "ts": "" if ts is None else str(ts).strip(),
         "seat": _text_or(payload.get("seat"), _FRICTION_DEFAULT_SEAT),
         "error_type": _text_or(payload.get("error_type"), _FRICTION_DEFAULT_ERROR_TYPE),
         "description": normalize_friction_description(payload.get("description")),
         "count": _friction_count(payload.get("count")),
     }
+    explicit = payload.get("id")
+    if explicit is not None and str(explicit).strip():
+        row["id"] = str(explicit).strip()
+    return row
 
 
 def normalize_friction_description(text: Any) -> str:
@@ -811,6 +862,8 @@ def parse_friction_line(line: str) -> dict[str, Any] | None:
         return None
     if not isinstance(payload, dict):
         return None
+    if payload.get("type") == FRICTION_RETRACTION_TYPE:
+        return _friction_retraction_record(payload)
     return _friction_record(payload)
 
 
@@ -826,13 +879,73 @@ def make_friction_record(description: str, error_type: str, seat: str | None = N
     })
 
 
+def friction_group_id(error_type: Any, description: Any) -> str:
+    """The deterministic id of one ``(error_type, description)`` group.
+
+    Twelve hex chars, computed on READ from the canonical fields and never
+    stored, so every record written before retraction existed is addressable by
+    the id the report prints - no migration, no edit, no rewrite.
+    """
+    canonical = "\x1f".join((_text_or(error_type, _FRICTION_DEFAULT_ERROR_TYPE),
+                             normalize_friction_description(description)))
+    return hashlib.sha256(("friction-group:v1\x1f" + canonical).encode("utf-8")).hexdigest()[:12]
+
+
+def is_friction_retraction(record: Any) -> bool:
+    """True for a retraction record, False for an event record or anything unusable."""
+    return isinstance(record, dict) and record.get("type") == FRICTION_RETRACTION_TYPE
+
+
+def _friction_retraction_record(payload: dict[str, Any]) -> dict[str, Any]:
+    """Coerce one mapping into the retraction shape; never raises.
+
+    Read-time tolerance, deliberately: a blank ``target`` or ``reason`` parses
+    into a record that says nothing and the report says so, instead of turning
+    one hand-written line into a failed run for every other reader.
+    """
+    return {
+        "type": FRICTION_RETRACTION_TYPE,
+        "target": _text_or(payload.get("target"), ""),
+        "reason": normalize_friction_description(payload.get("reason")),
+        "seat": _text_or(payload.get("seat"), _FRICTION_DEFAULT_SEAT),
+        "ts": "" if payload.get("ts") is None else str(payload.get("ts")).strip(),
+    }
+
+
+def make_friction_retraction(target: str, reason: str, seat: str | None = None,
+                             ts: str | None = None) -> dict[str, Any]:
+    """Build one retraction of the group ``target`` (see ``friction_group_id``).
+
+    ``target`` and ``reason`` are required and must not be blank: a retraction
+    that names nothing, or states no reason, is evidence of nothing, so it is
+    refused here rather than appended.  This is the write-time half of the
+    tolerance above - strict where a record is created, forgiving where one is
+    read.
+    """
+    record = _friction_retraction_record({
+        "target": target,
+        "reason": reason,
+        "seat": seat,
+        "ts": _utc_now_iso() if ts is None else ts,
+    })
+    if not record["target"] or not record["reason"]:
+        raise ValueError("a retraction needs a non-empty `target` id and `reason`")
+    return record
+
+
 def friction_path(root: Path) -> Path:
     """Where the ledger lives under one kb-root."""
     return Path(root) / FRICTION_FILENAME
 
 
 def read_friction(root: Path) -> tuple[list[dict[str, Any]], int]:
-    """``(records, malformed_line_count)``; a missing or unreadable ledger is empty."""
+    """``(records, malformed_line_count)``; a missing or unreadable ledger is empty.
+
+    Both record shapes come back in one list, in file order: event records as
+    five (or six, with an explicit ``id``) keys and retractions as the
+    ``type``/``target``/``reason``/``seat``/``ts`` shape.  Callers that want the
+    aggregates should use ``friction_report`` instead of sorting this out.
+    """
     try:
         text = friction_path(root).read_text(encoding="utf-8")
     except (OSError, ValueError):
@@ -850,56 +963,135 @@ def read_friction(root: Path) -> tuple[list[dict[str, Any]], int]:
     return records, malformed
 
 
-def aggregate_friction(records: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Group by ``(error_type, normalized description)``, most painful first.
-
-    Order is count DESC, then most recently seen DESC, then error type and
-    description ASC - a total order, so two runs never disagree.
-    """
-    groups: dict[tuple[str, str], dict[str, Any]] = {}
+def _friction_groups(records: Sequence[dict[str, Any]]) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]]]:
+    """``(groups by id, retractions)``; retractions are only collected, not applied."""
+    groups: dict[str, dict[str, Any]] = {}
+    retractions: list[dict[str, Any]] = []
     for record in records or ():
         if not isinstance(record, dict):
             continue
+        if is_friction_retraction(record):
+            retractions.append(_friction_retraction_record(record))
+            continue
         row = _friction_record(record)
-        key = (row["error_type"], row["description"])
-        group = groups.get(key)
+        group_id = friction_group_id(row["error_type"], row["description"])
+        group = groups.get(group_id)
         if group is None:
-            group = groups[key] = {
+            group = groups[group_id] = {
+                "id": group_id,
                 "error_type": row["error_type"],
                 "description": row["description"],
                 "count": 0,
                 "last_seen": "",
                 "seats": set(),
+                "aliases": set(),
             }
         group["count"] += row["count"]
         group["last_seen"] = max(group["last_seen"], row["ts"])
         if row["seat"]:
             group["seats"].add(row["seat"])
+        if row.get("id"):
+            group["aliases"].add(row["id"])
+    return groups, retractions
 
-    entries = [
-        {
-            "error_type": group["error_type"],
-            "description": group["description"],
-            "count": group["count"],
-            "last_seen": group["last_seen"],
-            "seats": sorted(group["seats"]),
-        }
-        for group in groups.values()
-    ]
+
+def _friction_entry(group: dict[str, Any]) -> dict[str, Any]:
+    """One group as the report has always shown it: exactly these five keys."""
+    return {
+        "error_type": group["error_type"],
+        "description": group["description"],
+        "count": group["count"],
+        "last_seen": group["last_seen"],
+        "seats": sorted(group["seats"]),
+    }
+
+
+def _friction_sorted(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Most painful first; a total order, so two runs never disagree."""
     # Two stable passes, tie-breakers first: the second sort is the dominant one.
     entries.sort(key=lambda entry: (entry["error_type"], entry["description"]))
     entries.sort(key=lambda entry: (entry["count"], entry["last_seen"]), reverse=True)
     return entries
 
 
+def _refuted_from_groups(groups: dict[str, dict[str, Any]],
+                         retractions: Sequence[dict[str, Any]],
+                         ) -> tuple[dict[str, dict[str, Any]], list[str]]:
+    """``(refuted entries by group id, sorted unknown targets)``.
+
+    A retraction names a group id (or, when the line carries one, a record's own
+    explicit ``id`` - one more alias for whatever group that record is in).
+    Retracting the same group twice is harmless: the first retraction wins and
+    the repeat is not counted again, so the report never shows a group twice.
+    A target naming no known group is not an error - it lands in the returned
+    unknown list and the report states it; nothing raises, nothing is dropped
+    from disk.
+    """
+    refuted: dict[str, dict[str, Any]] = {}
+    unknown: set[str] = set()
+    for retraction in retractions:
+        target = retraction["target"]
+        group = groups.get(target)
+        if group is None and target:
+            group = next((g for g in groups.values() if target in g["aliases"]), None)
+        if group is None:
+            unknown.add(target)
+            continue
+        if group["id"] in refuted:
+            continue
+        entry = _friction_entry(group)
+        entry["reason"] = retraction["reason"]
+        entry["retracted_by"] = retraction["seat"]
+        entry["retracted_at"] = retraction["ts"]
+        refuted[group["id"]] = entry
+    return refuted, sorted(unknown)
+
+
+def _aggregate_friction(records: Sequence[dict[str, Any]]
+                        ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str]]:
+    """``(active entries, refuted entries, unknown retraction targets)``."""
+    groups, retractions = _friction_groups(records)
+    refuted, unknown = _refuted_from_groups(groups, retractions)
+    active = [_friction_entry(group) for group_id, group in groups.items()
+              if group_id not in refuted]
+    return _friction_sorted(active), _friction_sorted(list(refuted.values())), unknown
+
+
+def aggregate_friction(records: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Group by ``(error_type, normalized description)``, most painful first.
+
+    Order is count DESC, then most recently seen DESC, then error type and
+    description ASC - a total order, so two runs never disagree.
+
+    Groups that a later retraction refutes are NOT part of this ranking: an
+    entry that was withdrawn is not evidence of friction.  They are not hidden
+    either - ``friction_retractions`` returns them, and ``friction_report``
+    carries them under ``refuted`` so the withdrawal itself stays visible.
+    """
+    return _aggregate_friction(records)[0]
+
+
+def friction_retractions(records: Sequence[dict[str, Any]]
+                         ) -> tuple[list[dict[str, Any]], list[str]]:
+    """``(refuted entries, unknown retraction targets)`` for one set of records.
+
+    Each refuted entry is the five report keys plus ``reason`` (why it was
+    withdrawn), ``retracted_by`` (the seat that withdrew it) and ``retracted_at``
+    (when).  The unknown list names retractions that match no group; a ledger
+    holding one is still perfectly readable, it just says so.
+    """
+    _active, refuted, unknown = _aggregate_friction(records)
+    return refuted, unknown
+
+
 def friction_report(root: Path, top_n: int | None = None) -> dict[str, Any]:
     """The aggregated friction report for one kb-root: read-only, never raises."""
     records, malformed = read_friction(root)
-    entries = aggregate_friction(records)
+    entries, refuted, unknown_retractions = _aggregate_friction(records)
     limit = FRICTION_TOP_N if top_n is None else max(int(top_n), 0)
     unknown = sorted({entry["error_type"] for entry in entries
                       if entry["error_type"] not in FRICTION_ERROR_TYPES})
-    return {
+    report = {
         "entries": entries[:limit],
         "count": len(entries),
         "total_events": sum(entry["count"] for entry in entries),
@@ -907,3 +1099,11 @@ def friction_report(root: Path, top_n: int | None = None) -> dict[str, Any]:
         "unknown_error_types": unknown,
         "truncated": len(entries) > limit,
     }
+    # Both extras appear only when the ledger actually holds a retraction, so a
+    # ledger written before retraction existed still reports exactly the same
+    # six keys it always did.
+    if refuted:
+        report["refuted"] = refuted
+    if unknown_retractions:
+        report["unknown_retractions"] = unknown_retractions
+    return report

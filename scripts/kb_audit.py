@@ -501,8 +501,12 @@ def render_text(result: dict[str, Any], cwd: Path) -> str:
     if friction is not None:
         out.append("== friction (top agent-reported friction points; opt-in, never a finding) ==")
         out.append(f"count: {friction['count']}")
+        # The id is printed beside every group because it is the ONLY handle a
+        # retraction can name: it is derived on read (``friction_group_id``), so
+        # nothing has to be migrated for a line written before retraction.
         out += [f"  {e['count']}x {e['error_type']} - {e['description']}"
-                f" (last seen {e['last_seen'] or 'never'}; seats: {', '.join(e['seats']) or 'none'})"
+                f" (last seen {e['last_seen'] or 'never'}; seats: {', '.join(e['seats']) or 'none'};"
+                f" id: {kb_schema.friction_group_id(e['error_type'], e['description'])})"
                 for e in friction["entries"]]
         if friction["truncated"]:
             out.append(f"  ... first {len(friction['entries'])} shown")
@@ -510,7 +514,26 @@ def render_text(result: dict[str, Any], cwd: Path) -> str:
             out.append(f"  warning: unknown error_type(s): {', '.join(friction['unknown_error_types'])}")
         if friction["malformed_lines"]:
             out.append(f"  warning: {friction['malformed_lines']} malformed line(s) skipped")
+        if friction.get("unknown_retractions"):
+            # A retraction naming no known id is a NOTICE, not a failure: the
+            # ledger is still readable, so this can never reach the exit code.
+            out.append(f"  warning: {len(friction['unknown_retractions'])} retraction(s) name no known"
+                       f" id: {', '.join(friction['unknown_retractions'])}")
         out.append("")
+
+        refuted = friction.get("refuted")
+        if refuted:
+            # Refuted groups are withdrawn from the ranking above, never hidden:
+            # the claim, its count and the reason it was withdrawn all stay on
+            # the page, so a reader can still disagree with the withdrawal.
+            out.append("== friction refuted (withdrawn by a later retraction; kept as evidence, never counted) ==")
+            out.append(f"count: {len(refuted)}")
+            out += [f"  {e['count']}x {e['error_type']} - {e['description']}"
+                    f" (last seen {e['last_seen'] or 'never'}; seats: {', '.join(e['seats']) or 'none'};"
+                    f" id: {kb_schema.friction_group_id(e['error_type'], e['description'])})"
+                    f" - retracted by {e['retracted_by']} at {e['retracted_at'] or 'unknown'}: {e['reason']}"
+                    for e in refuted]
+            out.append("")
 
     out.append(_verdict(result))
     return "\n".join(out)
