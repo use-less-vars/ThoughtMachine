@@ -607,3 +607,4 @@ web_ui/frontend/.dist-build-stamp
 .tm-kb*/
 .thoughtmachine/pr-*.md
 
+!.thoughtmachine/working_docs/AUDIT_*.md
