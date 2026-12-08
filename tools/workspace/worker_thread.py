@@ -355,7 +355,7 @@ def _on_worker_stale(worker_name: str, info: dict) -> None:
             # Name-only fallback: first matching entry across sessions.
             with _registry_lock:
                 for key, cand in _worker_registry.items():
-                    if key[1] == worker_name:
+                    if key_matches(key, worker_name=worker_name):
                         thread = cand
                         break
         if thread is None:
@@ -1259,7 +1259,11 @@ def _worker_granted_tool_names(registry: Any) -> List[str]:
 # settings are never inherited.
 WORKER_DEFAULT_MAX_TOKENS: Optional[int] = None
 WORKER_DEFAULT_TRUNCATION: Optional[int] = None
-from tools.workspace.worker_registry import WorkerRegistry as _WorkerRegistry
+from tools.workspace.worker_registry import (
+    WorkerRegistry as _WorkerRegistry,
+    key_matches,
+    key_parts,
+)
 
 _registry_instance = _WorkerRegistry.get_instance()
 _worker_registry = _registry_instance._worker_registry
@@ -1369,25 +1373,26 @@ def _resolve_worker_thread(
                 if thread is not None:
                     return (thread, session_id, instance_id)
             for key, thread in list(_worker_registry.items()):
-                wname = key[1]
-                iid = key[2] if len(key) >= 3 else 1
-                if wname == worker_name and iid == instance_id:
-                    if session_id is None or key[0] == session_id:
-                        return (thread, key[0], iid)
+                if not key_matches(
+                    key,
+                    session_id=session_id,
+                    worker_name=worker_name,
+                    instance_id=instance_id,
+                ):
+                    continue
+                _key_session, _key_name, iid, _key_workspace = key_parts(key)
+                return (thread, _key_session, iid)
             raise _WorkerAmbiguityError(
                 f"Worker '{worker_name}' instance {instance_id} is not running"
             )
         candidates = []
         for key, thread in list(_worker_registry.items()):
-            wname = key[1]
-            iid = key[2] if len(key) >= 3 else 1
-            if wname != worker_name:
+            if not key_matches(key, session_id=session_id, worker_name=worker_name):
                 continue
-            if session_id is not None and key[0] != session_id:
-                continue
+            _key_session, _key_name, iid, _key_workspace = key_parts(key)
             if not worker_is_live(thread):
                 continue
-            candidates.append((key[0], iid, thread))
+            candidates.append((_key_session, iid, thread))
     if not candidates:
         raise _WorkerAmbiguityError(f"Worker '{worker_name}' is not running")
     if len(candidates) == 1:
@@ -8657,10 +8662,15 @@ class Worker(ToolBase):
         from tools.workspace.worker import _registry_lock, _worker_registry
         from tools.workspace.worker_runtime import worker_is_live
         count = 0
+        # A None scope matches NOTHING: the pre-conversion bare
+        # ``sid == session_key`` matched no key, while ``key_matches`` reads a
+        # None filter as "do not narrow" -- i.e. every session. Fail closed
+        # rather than relying on a caller never passing None.
+        if session_key is None:
+            return 0
         with _registry_lock:
             for key, thread in _worker_registry.items():
-                sid = key[0]
-                if sid == session_key and worker_is_live(thread):
+                if key_matches(key, session_id=session_key) and worker_is_live(thread):
                     count += 1
         return count
 
@@ -8681,10 +8691,13 @@ class Worker(ToolBase):
             base = dict(w)
             # Merge runtime status from registry — one entry per live instance.
             with _registry_lock:
-                instances = [
-                    (key[2] if len(key) >= 3 else 1, thread)
+                # A None scope matches NOTHING (the bare ``key[0] ==
+                # session_key`` matched no key either); ``key_matches`` would
+                # read None as "do not narrow" and merge every session.
+                instances = [] if session_key is None else [
+                    (key_parts(key)[2], thread)
                     for key, thread in _worker_registry.items()
-                    if key[0] == session_key and key[1] == name
+                    if key_matches(key, session_id=session_key, worker_name=name)
                 ]
             if instances:
                 from tools.workspace.worker_runtime import runtime_handle_for
@@ -8725,10 +8738,12 @@ class Worker(ToolBase):
         for w in workers:
             name = w.get("name", "")
             with _registry_lock:
-                instances = sorted(
-                    (key[2] if len(key) >= 3 else 1, thread)
+                # A None scope matches NOTHING (see ``_action_list``): fail
+                # closed instead of letting ``key_matches`` widen to all.
+                instances = [] if session_key is None else sorted(
+                    (key_parts(key)[2], thread)
                     for key, thread in _worker_registry.items()
-                    if key[0] == session_key and key[1] == name
+                    if key_matches(key, session_id=session_key, worker_name=name)
                 )
             if not instances:
                 entries.append({
@@ -9078,9 +9093,16 @@ class Worker(ToolBase):
                         _replaced_handle_keys = []
                         with _registry_lock:
                             for key, t in list(_worker_registry.items()):
+                                # ``sid is not None`` reproduces the bare
+                                # ``key[0] == sid`` comparison, which matched
+                                # NOTHING for a None scope.
                                 if (
-                                    key[0] == sid
-                                    and key[1] == self.worker_name
+                                    sid is not None
+                                    and key_matches(
+                                        key,
+                                        session_id=sid,
+                                        worker_name=self.worker_name,
+                                    )
                                     and t is thread
                                 ):
                                     _worker_registry.pop(key, None)
@@ -9112,8 +9134,13 @@ class Worker(ToolBase):
         with _registry_lock:
             live_same = []
             for key, t in list(_worker_registry.items()):
-                if key[0] == session_key and key[1] == self.worker_name:
-                    iid = key[2] if len(key) >= 3 else 1
+                # ``session_key is not None`` reproduces the bare
+                # ``key[0] == session_key`` filter, which matched NOTHING for a
+                # None scope; ``key_matches`` alone would widen to every session.
+                if session_key is not None and key_matches(
+                    key, session_id=session_key, worker_name=self.worker_name
+                ):
+                    iid = key_parts(key)[2]
                     if worker_is_live(t):
                         live_same.append((iid, t))
             if explicit_iid is not None:
@@ -9847,7 +9874,12 @@ class Worker(ToolBase):
             live_now = sum(
                 1
                 for key, t in _worker_registry.items()
-                if key[0] == session_key and worker_is_live(t)
+                # ``session_key is not None`` keeps the old bare-comparison
+                # meaning: a None scope counts NOTHING (key_matches would count
+                # every session's workers).
+                if session_key is not None
+                and key_matches(key, session_id=session_key)
+                and worker_is_live(t)
             )
             if live_now >= max_workers:
                 return {
@@ -11283,10 +11315,17 @@ class Worker(ToolBase):
         paused_workers = []
         with _registry_lock:
             for key, thread in list(_worker_registry.items()):
-                if key[0] != session_key:
+                # A None scope pauses NOTHING: the pre-conversion bare
+                # ``key[0] != session_key`` skipped every key, whereas
+                # ``key_matches`` reads None as "do not narrow" and would pause
+                # every session's workers (the F4 breach). Fail closed.
+                if session_key is None:
                     continue
-                if self.worker_name is not None and key[1] != self.worker_name:
+                if not key_matches(
+                    key, session_id=session_key, worker_name=self.worker_name
+                ):
                     continue
+                _key_session, key_worker_name, key_iid, _key_workspace = key_parts(key)
                 if not want_all:
                     continue
                 alive = bool(getattr(thread, "is_alive", lambda: True)())
@@ -11303,7 +11342,7 @@ class Worker(ToolBase):
                         except Exception:
                             pass
                     log("WARNING", "tools.worker",
-                        f"pause requested for worker '{key[1]}' but its loop is not "
+                        f"pause requested for worker '{key_worker_name}' but its loop is not "
                         f"alive \u2014 operator intent recorded, loop not running")
                     continue
                 try:
@@ -11311,8 +11350,8 @@ class Worker(ToolBase):
                 except Exception:
                     pass
                 paused_workers.append({
-                    "worker_name": key[1],
-                    "instance_id": key[2] if len(key) >= 3 else 1,
+                    "worker_name": key_worker_name,
+                    "instance_id": key_iid,
                 })
         if want_main and not want_all:
             note = "Main agent paused; async workers continue."
@@ -11505,9 +11544,16 @@ class Worker(ToolBase):
                 _reset_handle_keys = []
                 with _registry_lock:
                     for key, existing_t in list(_worker_registry.items()):
+                        # ``sid is not None`` reproduces the bare
+                        # ``key[0] == sid`` comparison: a None scope matches
+                        # NOTHING, while key_matches would widen to every session.
                         if (
-                            key[0] == sid
-                            and key[1] == self.worker_name
+                            sid is not None
+                            and key_matches(
+                                key,
+                                session_id=sid,
+                                worker_name=self.worker_name,
+                            )
                             and existing_t is t
                         ):
                             _worker_registry.pop(key, None)
