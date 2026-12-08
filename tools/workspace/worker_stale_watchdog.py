@@ -116,6 +116,9 @@ import threading
 import time
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
+# S2: the one arity normaliser for worker-registry keys.
+from tools.workspace.worker_registry import key_parts as _registry_key_parts
+
 from agent.config.defaults import (
     WORKER_STALE_ANNOUNCE_AFTER_S,
     WORKER_STALE_CANCEL_TIMEOUT_S,
@@ -697,10 +700,13 @@ class WorkerStaleWatchdog(threading.Thread):
         worker_name: Any = None
         instance_id: Any = None
         if isinstance(key, tuple):
-            if len(key) >= 3:
-                session_id, worker_name, instance_id = key[0], key[1], key[2]
-            elif len(key) == 2:
-                session_id, worker_name = key[0], key[1]
+            # S2: the shared helper owns the 2-/3-tuple arity normalisation.
+            session_id, worker_name, instance_id, _workspace_id = _registry_key_parts(key)
+            if len(key) < 3:
+                # key_parts() defaults a MISSING instance to 1 (the registry's
+                # normalisation); the watchdog instead falls back to the live
+                # thread's instance below, so keep that distinction.
+                instance_id = None
         else:
             worker_name = key
         if worker_name is None:

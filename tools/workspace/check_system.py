@@ -102,7 +102,9 @@ except ImportError:
 
 # Worker registry access (for running_workers query)
 try:
-    from tools.workspace.worker_registry import WorkerRegistry as _WorkerRegistry
+    from tools.workspace.worker_registry import (
+        WorkerRegistry as _WorkerRegistry, key_parts,
+    )
     _registry_instance = _WorkerRegistry.get_instance()
     _worker_registry = _registry_instance._worker_registry
     _registry_lock = _registry_instance._registry_lock
@@ -841,11 +843,20 @@ class CheckSystem(ToolBase):
         if WORKER_REGISTRY_AVAILABLE and _worker_registry is not None and _registry_lock is not None:
             with _registry_lock:
                 for key, thread in list(_worker_registry.items()):
-                    if not isinstance(key, tuple) or key[0] != session_id:
+                    # S2: key_parts() replaces the ad-hoc tuple probing; a
+                    # non-tuple key answers all-None, so it is skipped by the
+                    # compare below exactly as the old isinstance test did.
+                    key_session_id, key_name, _key_iid, _key_wsid = key_parts(key)
+                    # RAW compare on purpose: ``session_id`` is
+                    # ``self.session_id or ""`` and key_matches() normalises
+                    # the key side (``session or ""``), which would let a
+                    # legacy None-session key into an unaddressed call.  The
+                    # bare compare is the fail-closed meaning this field needs.
+                    if key_session_id != session_id:
                         continue
                     entry = {
-                        "name": key[1] if isinstance(key, tuple) else str(key),
-                        "session_id": key[0] if isinstance(key, tuple) else None,
+                        "name": key_name,
+                        "session_id": key_session_id,
                         "status": thread.status,
                         "alive": worker_is_live(thread),
                         "current_task": thread.current_task,
@@ -1066,11 +1077,10 @@ class CheckSystem(ToolBase):
         names: List[str] = []
         with _registry_lock:
             for key, thread in list(_worker_registry.items()):
-                # 3-tuples (session_id, worker, instance_id) today; 2-tuple keys
-                # are the legacy shape and are still readable.
-                if not isinstance(key, tuple) or len(key) < 2:
-                    continue
-                name = key[1]
+                # S2: key_parts() normalises the 2-/3-tuple arity; a malformed
+                # or non-tuple key answers all-None, which the name guard below
+                # rejects exactly as the old isinstance/``len(key) < 2`` did.
+                _key_sid, name, _key_iid, _key_wsid = key_parts(key)
                 if not isinstance(name, str) or not name:
                     continue
                 try:
