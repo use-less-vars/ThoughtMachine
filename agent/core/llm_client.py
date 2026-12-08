@@ -10,6 +10,7 @@ from typing import Optional, List, Dict, Any
 from agent.logging import log
 from llm_providers.factory import ProviderFactory
 from llm_providers.exceptions import ProviderError, RateLimitExceeded, AuthenticationError, ModelNotFoundError, TokenLimitExceededError, ProviderTimeoutError, InvalidConfigError, ProviderNotFoundError, ToolFormatError
+from thoughtmachine.payload_dump import PayloadDump
 from .ir import CanonicalToolCall
 from .stream_events import Done, ReasoningDelta, TextDelta, ToolCallComplete, UsageUpdate
 
@@ -277,7 +278,11 @@ class LLMClient:
         pc = dict(getattr(config, 'provider_config', None) or {})
         timeout = _resolve_timeout_setting(pc, 'timeout', 'LLM_TIMEOUT', 120)
         max_retries = _resolve_timeout_setting(pc, 'max_retries', 'LLM_MAX_RETRIES', 3)
-        self.provider = ProviderFactory.create_provider(provider_type=config.provider_type, api_key=config.api_key, base_url=config.base_url, model=config.model, temperature=config.temperature, timeout=timeout, max_retries=max_retries)
+        # Opt-in request-payload dump: a single read of
+        # provider_config['dump_payload']; falsy => the shared disabled sink,
+        # which does no work at all (see payload_dump.PayloadDump.dump).
+        payload_dump = PayloadDump.for_agent(config, session)
+        self.provider = ProviderFactory.create_provider(provider_type=config.provider_type, api_key=config.api_key, base_url=config.base_url, model=config.model, temperature=config.temperature, timeout=timeout, max_retries=max_retries, payload_dump=payload_dump)
         self.context_builder = None
 
     def create_context_builder(self):

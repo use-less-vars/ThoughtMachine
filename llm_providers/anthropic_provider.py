@@ -247,6 +247,16 @@ class AnthropicProvider(LLMProvider):
             if tools:
                 api_kwargs['tools'] = self.converter.to_anthropic(tools)
             log('DEBUG', 'llm.anthropic', f"[DEBUG_ANTHROPIC] API call: model={api_kwargs.get('model')}, temperature={api_kwargs.get('temperature')}, max_tokens={api_kwargs.get('max_tokens')}, tools_count={(len(tools) if tools else 0)}, api_key={self.config.api_key}")
+            # Last point where this repo still owns the request body: the
+            # ``system`` fold (:239) and the ``tools`` conversion (:241) are done,
+            # the next statement hands the dict to the SDK.  Opt-in dump; a no-op
+            # (first line: ``if not self.enabled: return``) when off.
+            self.config.payload_dump.dump(
+                provider='anthropic',
+                model=self.config.model,
+                base_url=self.config.base_url,
+                body=api_kwargs,
+            )
             response = self.client.messages.create(**api_kwargs)
             if os.environ.get('DEBUG_ANTHROPIC'):
                 raw_str = str(response)
