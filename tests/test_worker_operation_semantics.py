@@ -253,6 +253,115 @@ class TestWorkerOperationSemantics(unittest.TestCase):
 
     # ── 4. single live instance → reuse (continue-existing) / explicit iid ──────
 
+    # -- 3b. a foreign session's worker is COUNTED, never DESCRIBED --------
+
+    FOREIGN_SESSION = "sess-op-semantics-other"
+    FOREIGN_TASK = "FOREIGN SECRET QUERY TEXT"
+    FOREIGN_HEARTBEAT = "FOREIGN HEARTBEAT STAMP"
+    FOREIGN_ERROR = "FOREIGN ERROR DETAIL"
+    OWN_TASK = "MY OWN QUERY TEXT"
+
+    def _seed_foreign(self, name: str, iid: int) -> MagicMock:
+        """A live worker of ANOTHER session, carrying recognizable values in
+        every field that used to be reported verbatim."""
+        t = self._seed_fake(self.FOREIGN_SESSION, name, iid, status="busy")
+        t.current_task = self.FOREIGN_TASK
+        t.last_heartbeat = self.FOREIGN_HEARTBEAT
+        t.error = self.FOREIGN_ERROR
+        return t
+
+    def test_check_foreign_session_is_counted_never_described(self):
+        """A name-only ``check`` may learn that the name exists in ANOTHER
+        session; it may never describe that worker.
+
+        ``current_task`` is the foreign worker's in-flight query text, i.e.
+        another workspace's prompt content, so the fallback answer must
+        expose none of ``status`` / ``current_task`` / ``last_heartbeat`` /
+        ``error`` / ``alive`` for a foreign instance -- while still answering
+        truthfully (the name exists elsewhere, and how many instances are
+        there) instead of faking a not-found.
+
+        Table: sessions {only foreign, foreign + an unrelated own worker,
+        foreign + an own instance of the SAME name}, instance counts
+        {one, several}, names {matching, non-matching}.
+        """
+        # A non-matching own-session worker is always present: it must neither
+        # add foreign detail nor hide it.
+        self._seed_fake(SESSION, "w8", 1)
+
+        cases = [
+            # (label, foreign instance ids, own instance ids of the name)
+            ("foreign-only-single", [1], []),
+            ("foreign-only-multi", [1, 2], []),
+            ("foreign-and-own-of-the-same-name", [1], [1]),
+        ]
+        for label, foreign_iids, own_iids in cases:
+            with self.subTest(case=label):
+                for iid in foreign_iids:
+                    self._seed_foreign("w7", iid)
+                own = [self._seed_fake(SESSION, "w7", iid) for iid in own_iids]
+                for thread in own:
+                    thread.current_task = self.OWN_TASK
+
+                result = self._check("w7")
+                blob = json.dumps(result)
+
+                # 1. No foreign VALUE ever reaches the caller.
+                for sentinel in (
+                    self.FOREIGN_TASK,
+                    self.FOREIGN_HEARTBEAT,
+                    self.FOREIGN_ERROR,
+                ):
+                    self.assertNotIn(sentinel, blob, f"{label}: leaked {result!r}")
+                # 2. No foreign DESCRIPTIVE key either -- not even one whose
+                #    value happens to be unremarkable.  Only the FALLBACK
+                #    payloads are key-checked: when the own session owns the
+                #    name, describing the OWN worker is the correct answer
+                #    (step 4 below pins that), so keys are expected there.
+                if not own_iids:
+                    described = [result] + list(result.get("instances") or [])
+                    for entry in described:
+                        for key in (
+                            "status",
+                            "current_task",
+                            "last_heartbeat",
+                            "error",
+                            "alive",
+                        ):
+                            self.assertNotIn(
+                                key, entry, f"{label}: {key} in {entry!r}"
+                            )
+
+                if own_iids:
+                    # Own session wins the lookup: own description unchanged,
+                    # and the foreign instance still described nowhere.
+                    self.assertEqual(result.get("session_id"), SESSION)
+                    self.assertEqual(result.get("current_task"), self.OWN_TASK)
+                    self.assertNotIn(self.FOREIGN_SESSION, blob, label)
+                else:
+                    # 3. Still TRUTHFUL: the caller is told the name exists
+                    #    elsewhere (never a fabricated not-found).
+                    self.assertNotIn("error", result, f"{label}: {result!r}")
+                    if len(foreign_iids) == 1:
+                        self.assertEqual(
+                            result.get("note"),
+                            "Worker is from a different session",
+                            f"{label}: {result!r}",
+                        )
+                        self.assertEqual(result.get("session_id"), self.FOREIGN_SESSION)
+                    else:
+                        self.assertEqual(
+                            result.get("note"),
+                            "Worker instances found across multiple sessions",
+                            f"{label}: {result!r}",
+                        )
+                        self.assertEqual(result.get("count"), len(foreign_iids), label)
+                        self.assertEqual(
+                            sorted(i["session_id"] for i in result["instances"]),
+                            [self.FOREIGN_SESSION] * len(foreign_iids),
+                            label,
+                        )
+
     def test_spawn_name_only_single_instance_works(self):
         """One live instance present: a name-only spawn reuses it instead of
         duplicating; an explicit instance_id then allocates the next free id."""

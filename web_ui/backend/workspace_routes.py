@@ -1997,8 +1997,16 @@ async def pause_worker(
     # response's own shape: ``{"worker_name", "instance_id"[, "reason"]}``.
     # The route passes this module's own registry globals (the seam's default
     # is the thread module's): a rebound global must be what the pause sees.
+    # The pause is addressed to the SINGLE worker this route resolved: the
+    # session whose directory it found (``None`` only for the legacy layout,
+    # which carries no session and must stay pausable from anywhere) and the
+    # instance that directory belongs to.  ``signal_pause`` matches EVERY
+    # session when its first argument is ``None``, so ``None`` here would
+    # signal -- and report in ``workers_paused`` -- same-named workers owned
+    # by OTHER sessions, i.e. by other workspaces.
     accepted, refused = signal_pause(
-        None, name=name, instance_id=instance_id, manual_only=True,
+        resolved_session_id, name=name, instance_id=resolved_instance_id,
+        manual_only=True,
         registry=_worker_registry, lock=_registry_lock,
     )
     paused_threads: List[Dict[str, Any]] = [r.as_dict() for r in accepted]
