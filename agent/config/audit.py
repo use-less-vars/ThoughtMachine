@@ -151,11 +151,31 @@ def log_config_audit(
             pass
 
 
-# Fields that force a restart when changed (mirrors agent.core.agent._can_hot_swap).
-RESTART_BLOCKING_FIELDS = frozenset({
-    'provider_type', 'model', 'api_key', 'base_url', 'system_prompt',
-    'workspace_path', 'provider_config',
-})
+# Fields that force a restart when changed.  The list is NOT declared here:
+# the one declaration is ``agent.config.models.RESPAWN_BLOCKING_FIELDS``, and
+# this module only reaches it.  (The copy that used to live here had already
+# drifted -- it was missing ``system_prompt_addendum`` and ``worktree_root``,
+# so the audit record could say "no restart" for a change that really
+# respawned.)  The lookup is lazy because this module is stdlib-only by
+# contract (see the module docstring) while ``agent.config.models`` imports
+# pydantic: an eager import here would break that contract and invite a cycle.
+def _restart_blocking_fields():
+    """The canonical respawn-blocking field names (see ``agent.config.models``)."""
+    from agent.config.models import RESPAWN_BLOCKING_FIELDS
+
+    return RESPAWN_BLOCKING_FIELDS
+
+
+def __getattr__(name: str):
+    """Expose ``RESTART_BLOCKING_FIELDS`` lazily (PEP 562).
+
+    Kept as an attribute rather than a module-level copy precisely so it is
+    the *same object* as the canonical declaration: a caller (or a test) can
+    check identity, and a second hardcoded list here is impossible.
+    """
+    if name == 'RESTART_BLOCKING_FIELDS':
+        return _restart_blocking_fields()
+    raise AttributeError(f'module {__name__!r} has no attribute {name!r}')
 
 
 def restart_required_for(old_cfg: Any, new_cfg: Any) -> Optional[bool]:
@@ -189,7 +209,7 @@ def restart_required_for(old_cfg: Any, new_cfg: Any) -> Optional[bool]:
         if old_d is None or new_d is None:
             return None
         # api_key may be excluded from model_dump; treat absence as unchanged.
-        for field in RESTART_BLOCKING_FIELDS:
+        for field in _restart_blocking_fields():
             old_v = old_d.get(field)
             new_v = new_d.get(field)
             if old_v != new_v:

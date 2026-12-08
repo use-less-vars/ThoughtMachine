@@ -1,7 +1,7 @@
 """
 Configuration models for the ThoughtMachine agent.
 """
-from typing import ClassVar, Optional, Callable, List, Any, Dict, FrozenSet, Literal
+from typing import ClassVar, Optional, Callable, List, Any, Dict, FrozenSet, Literal, Tuple
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 from pydantic import BaseModel, Field, field_validator, model_validator, model_serializer, ConfigDict
@@ -86,6 +86,76 @@ GLOBAL_STATIC = "global_static"
 #: a warning at 60% of the budget and the critical (prune) point at 80%.
 TOKEN_LIMIT_WARNING_RATIO = 0.60
 TOKEN_LIMIT_CRITICAL_RATIO = 0.80
+
+
+#: The ONE declaration of which ``AgentConfig`` fields force a process respawn
+#: when their value changes.
+#:
+#: Every consumer derives from this tuple -- ``agent.core.agent
+#: .config_requires_respawn`` (the authority ``Agent._can_hot_swap`` delegates
+#: to) through :func:`respawn_fields_differ`, and ``agent.config.audit
+#: .restart_required_for`` through ``RESTART_BLOCKING_FIELDS`` -- so the three
+#: copies that used to live here, in ``agent/core/agent.py`` and in ``audit.py``
+#: cannot drift apart.
+#:
+#: Membership is a BEHAVIOURAL fact (does ``Agent._hot_swap`` /
+#: ``Agent.restart`` rebuild the component that owns the field?), and it is
+#: deliberately NOT derived from :attr:`AgentConfig.FIELD_CATEGORIES`:
+#: ``RESTART_REQUIRED`` there is UI metadata answering a different question
+#: (``mode``, the ``rag_*``/``kb_*`` groups, ``provider_id`` ... are marked
+#: there for their settings screens while no hot-swap decision reads them).
+#: ``auth`` is declared ``RESTART_REQUIRED`` in the categories because it is
+#: new on this branch, but it is NOT part of the compared set below: adding it
+#: here would change the hot-swap verdict, and this declaration must reproduce
+#: the existing behaviour exactly.
+RESPAWN_BLOCKING_FIELDS: Tuple[str, ...] = (
+    'provider_type',
+    'model',
+    'api_key',
+    'base_url',
+    'system_prompt',
+    'system_prompt_addendum',
+    'workspace_path',
+    'worktree_root',
+    'provider_config',
+)
+
+
+def respawn_compare_value(field_name: str, value: Any) -> Any:
+    """Normalise *value* of *field_name* for the respawn comparison.
+
+    Two fields are compared under a rule rather than with a plain ``!=``:
+    ``base_url`` through :func:`normalize_base_url` (a trailing slash or a
+    case-folded host is not a configuration change), and
+    ``system_prompt_addendum`` treating ``None`` and ``''`` as the same
+    "no addendum".  Everything else compares as-is.
+    """
+    if field_name == 'base_url':
+        return normalize_base_url(value)
+    if field_name == 'system_prompt_addendum':
+        return value or ''
+    return value
+
+
+def respawn_fields_differ(old_config: Any, new_config: Any) -> bool:
+    """True when any :data:`RESPAWN_BLOCKING_FIELDS` value differs.
+
+    The comparison body behind
+    :func:`agent.core.agent.config_requires_respawn`, kept next to the field
+    list so the list and the rule that compares each member live together.
+    """
+    for field_name in RESPAWN_BLOCKING_FIELDS:
+        if field_name == 'system_prompt_addendum':
+            old_value = getattr(old_config, field_name, '')
+            new_value = getattr(new_config, field_name, '')
+        else:
+            old_value = getattr(old_config, field_name)
+            new_value = getattr(new_config, field_name)
+        if respawn_compare_value(field_name, old_value) != respawn_compare_value(
+            field_name, new_value
+        ):
+            return True
+    return False
 
 
 class AgentConfig(BaseModel):

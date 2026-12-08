@@ -89,43 +89,15 @@ def config_requires_respawn(old_config, new_config) -> bool:
     instance -- the worker runtime, which has to answer a ``config_ack`` with a
     tier -- reaches exactly the verdict this process will act on.
 
-    The field list is spelled out here rather than read off
-    ``AgentConfig.FIELD_CATEGORIES``: those categories are metadata for the
-    settings UI, while what actually decides a hot-swap is whether
-    ``Agent._hot_swap`` / ``Agent.restart`` rebuild the component that owns the
-    field, and this list mirrors those two methods.
+    The field list is NOT spelled out here (it used to be, and drifted): it is
+    ``agent.config.models.RESPAWN_BLOCKING_FIELDS``, the one declaration of
+    that fact, compared by ``agent.config.models.respawn_fields_differ``.  It
+    is a different question from ``AgentConfig.FIELD_CATEGORIES``, which is
+    UI metadata and answers a wider one.
     """
-    if new_config.provider_type != old_config.provider_type:
-        return True
-    if new_config.model != old_config.model:
-        return True
-    if new_config.api_key != old_config.api_key:
-        return True
-    if normalize_base_url(new_config.base_url) != normalize_base_url(old_config.base_url):
-        return True
-    if new_config.system_prompt != old_config.system_prompt:
-        return True
-    # The configured addendum is baked into the system prompt by
-    # LLMClient.ensure_system_prompt, which only runs on a (re)build: a
-    # hot-swap would leave the old text in the live prompt until the next
-    # restart, so a change here is respawn-required for the same reason a
-    # ``system_prompt`` change is.
-    if (
-        getattr(new_config, 'system_prompt_addendum', '')
-        != getattr(old_config, 'system_prompt_addendum', '')
-    ):
-        return True
-    # Workspace path changes require a full restart
-    if new_config.workspace_path != old_config.workspace_path:
-        return True
-    # A worktree_root change re-anchors every path-anchored tool, so it needs
-    # a restart too: hot-swapping it would leave the live ToolExecutor pointed
-    # at the old root (see ToolExecutor.config assignment in Agent._hot_swap).
-    if new_config.worktree_root != old_config.worktree_root:
-        return True
-    # Provider config changes (e.g. timeout/max_retries) require a full
-    # restart so the LLM provider is re-initialised with the new settings.
-    return new_config.provider_config != old_config.provider_config
+    from agent.config.models import respawn_fields_differ
+
+    return respawn_fields_differ(old_config, new_config)
 
 
 def _tier_probe_value(value: Any) -> Any:
