@@ -125,6 +125,7 @@ try:
         unregister_worker_event_bus,
     )
     from tools.workspace.worker_registry import WorkerRegistry as _WorkerRegistry
+    from tools.workspace.worker_registry import key_matches, key_parts
     _worker_registry = _WorkerRegistry.get_instance()._worker_registry
     _registry_lock = _WorkerRegistry.get_instance()._registry_lock
     WORKER_BUS_AVAILABLE = True
@@ -2271,11 +2272,17 @@ class WebAgentBridge:
             if WORKER_BUS_AVAILABLE and _worker_registry is not None:
                 with _registry_lock:
                     for key, thread in list(_worker_registry.items()):
-                        if len(key) >= 3:
-                            sid, wname, _iid = key
-                        else:
-                            sid, wname = key
-                        if sid == self._session_id:
+                        # S2: key_parts() normalises the 2-/3-tuple arity and
+                        # key_matches() does the narrowing.
+                        _sid, wname, _iid, _wsid = key_parts(key)
+                        # The upstream BARE ``sid == self._session_id`` matched
+                        # NO entry when the key's session was None, while
+                        # key_matches(session_id=None) matches everything: the
+                        # explicit conjunct reproduces the old meaning.
+                        if (
+                            self._session_id is not None
+                            and key_matches(key, session_id=self._session_id)
+                        ):
                             try:
                                 # resume() returns False when a stop is already in
                                 # flight; the thread will die without ever
@@ -2317,11 +2324,14 @@ class WebAgentBridge:
         targets: List[Tuple[str, Any]] = []
         with _registry_lock:
             for key, thread in list(_worker_registry.items()):
-                if len(key) >= 3:
-                    sid, wname, _iid = key
-                else:
-                    sid, wname = key
-                if sid == session_id:
+                # S2: key_parts() for the arity, key_matches() for the narrow.
+                _sid, wname, _iid, _wsid = key_parts(key)
+                # ``session_id`` is already proven truthy above; the explicit
+                # conjunct keeps the old BARE compare's "no None scope" meaning.
+                if (
+                    session_id is not None
+                    and key_matches(key, session_id=session_id)
+                ):
                     targets.append((wname, thread))
 
         # Counted OUTSIDE the lock: is_alive()/status may read status files and
