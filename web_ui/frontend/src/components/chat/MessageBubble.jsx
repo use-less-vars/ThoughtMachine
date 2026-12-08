@@ -15,6 +15,12 @@
 import React, { useState, memo } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+/* The markdown component map: it replaces react-markdown's default `pre` with
+ * the copy/download code-block card. Every ReactMarkdown below passes it, so a
+ * fenced block reads the same in an assistant answer, a final card, a summary
+ * and a Respond report. See components/chat/CodeBlock.jsx. */
+import { markdownComponents } from './CodeBlock'
+import { copyText } from '../../utils/clipboard'
 
 /* ── Copy-to-clipboard button ──
  *
@@ -24,13 +30,14 @@ import remarkGfm from 'remark-gfm'
 function CopyButton({ text, label }) {
   const [copied, setCopied] = useState(false)
   const handleCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(text)
-      setCopied(true)
-      setTimeout(() => setCopied(false), 1500)
-    } catch (e) {
-      console.warn('Copy failed:', e)
-    }
+    /* copyText owns the secure-context problem: `navigator.clipboard` does not
+     * exist on a plain-http origin, and a bare call there threw into a catch
+     * that showed the user nothing. It returns whether the text actually
+     * reached the clipboard, and only THAT earns the tick. */
+    const ok = await copyText(text)
+    if (!ok) return
+    setCopied(true)
+    setTimeout(() => setCopied(false), 1500)
   }
   return (
     <button className="copy-btn" onMouseDown={(e) => e.preventDefault()} onClick={handleCopy} title="Copy to clipboard">
@@ -75,7 +82,7 @@ function TruncatableContent({ text }) {
 function SummaryContent({ content }) {
   return (
     <div className="summary-markdown">
-      <ReactMarkdown remarkPlugins={[remarkGfm]}>
+      <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
         {content}
       </ReactMarkdown>
     </div>
@@ -256,7 +263,7 @@ function RespondToolCallContent({ content }) {
     <div className="respond-tool-call">
       {body ? (
         <div className="assistant-markdown">
-          <ReactMarkdown remarkPlugins={[remarkGfm]}>{body}</ReactMarkdown>
+          <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>{body}</ReactMarkdown>
         </div>
       ) : null}
 
@@ -274,7 +281,7 @@ function RespondToolCallContent({ content }) {
           </summary>
           {reportOpen ? (
             <div className="assistant-markdown respond-attachment-body">
-              <ReactMarkdown remarkPlugins={[remarkGfm]}>{reportBody}</ReactMarkdown>
+              <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>{reportBody}</ReactMarkdown>
             </div>
           ) : null}
         </details>
@@ -333,7 +340,7 @@ function AssistantContent({ msg }) {
             {isStreaming ? (
               <div style={{ whiteSpace: 'pre-wrap' }}>{msg.reasoning_content}</div>
             ) : (
-              <ReactMarkdown remarkPlugins={[remarkGfm]}>
+              <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
                 {msg.reasoning_content}
               </ReactMarkdown>
             )}
@@ -344,7 +351,7 @@ function AssistantContent({ msg }) {
         {isStreaming ? (
           <div style={{ whiteSpace: 'pre-wrap' }}>{msg.content}</div>
         ) : (
-          <ReactMarkdown remarkPlugins={[remarkGfm]}>
+          <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
             {msg.content}
           </ReactMarkdown>
         )}
@@ -551,7 +558,7 @@ function MessageContent({ msg, sessionId }) {
     if (finalText !== null) {
       return (
         <div className="final-markdown">
-          <ReactMarkdown remarkPlugins={[remarkGfm]}>
+          <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
             {finalText}
           </ReactMarkdown>
         </div>
