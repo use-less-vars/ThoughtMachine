@@ -32,7 +32,12 @@ from tools import SIMPLIFIED_TOOL_CLASSES
 from tools.utils import model_to_openai_tool
 from tools.summarize_tool import SummarizeTool
 from tools.cancellation import _active_pause_event
-from agent.core.message import Message, is_system_notice_text, make_system_notice
+from agent.core.message import (
+    PAUSE_NOTICE_TEXT,
+    Message,
+    is_system_notice_text,
+    make_system_notice,
+)
 from session.context_builder import ContextBuilder
 from agent.core.state import AgentState, ExecutionState, SessionState, TimeState
 from agent import events as ev
@@ -1573,13 +1578,7 @@ class Agent:
             return
         if not self._pause_nudge_sent and tool_calls:
             nudge = make_system_notice(
-                'You were paused by the user. Do not start new work and do not call tools — '
-                'tool calls are refused. Every tool result you already received — including one '
-                'that arrived after this pause — is evidence of work that actually happened: '
-                'report that work as done, by name and by output, and never describe completed '
-                'work as work that was not done. Summarize what you have done (with that '
-                'evidence) and what remains, then reply with Respond. The session stays paused '
-                'until it is resumed.',
+                PAUSE_NOTICE_TEXT,
                 kind='pause_nudge',
                 pause_nudge=True,
             )

@@ -156,6 +156,21 @@ function notificationContent(message, detail) {
 }
 
 /**
+ * Body of a pause event.
+ *
+ * The worker publishes the single-sourced pause notice in the `notice` field of
+ * its `worker_paused` payload; WorkerOutputPanel copies that payload into
+ * `response`, so the notice is the body to show (that copy is pinned by
+ * __tests__/workerPauseNoticeTransport.test.jsx). Events published before the
+ * notice was carried render the neutral lifecycle label instead.
+ */
+function pauseNoticeContent(evt) {
+  const resp = evt.response || {}
+  const notice = typeof resp.notice === 'string' ? resp.notice.trim() : ''
+  return notice || WORKER_PAUSED_TEXT
+}
+
+/**
  * Adapt a token-warning system_notification into a msg object.
  */
 function tokenWarningMsg(evt) {
@@ -429,7 +444,7 @@ export default function adaptWorkerEvent(evt) {
       return {
         _id: eventId(evt),
         role: 'system',
-        content: WORKER_PAUSED_TEXT,
+        content: pauseNoticeContent(evt),
         is_system_notification: true,
         client_only: true,
       }

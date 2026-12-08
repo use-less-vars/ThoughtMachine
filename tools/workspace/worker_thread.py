@@ -235,6 +235,12 @@ except ImportError as _exec_state_exc:
     TimeState = None
     _EXECUTION_STATE_IMPORT_ERROR = f"{type(_exec_state_exc).__name__}: {_exec_state_exc}"
 
+# The pause notice body has ONE source (agent/core/message.py) so the notice the
+# worker's agent received and the notice the worker panel renders cannot
+# diverge.  message.py has no imports beyond logging/uuid, so this is safe to
+# import eagerly.
+from agent.core.message import PAUSE_NOTICE_TEXT
+
 from tools.workspace.worker_container import (
     _WORKER_CONTAINER_LABEL,
     _RESOURCE_CONTAINER_LABEL,
@@ -5538,6 +5544,7 @@ class WorkerThread(threading.Thread):
                             'session_id': self.session_id or "",
                             'current_context_tokens': self.get_current_context_tokens(),
                             'max_context_tokens': self.max_context_tokens,
+                            'notice': PAUSE_NOTICE_TEXT,
                         })
                     if self._detach_requested:
                         final_content = json.dumps({
@@ -6162,6 +6169,7 @@ class WorkerThread(threading.Thread):
                             'session_id': self.session_id or "",
                             'current_context_tokens': self.get_current_context_tokens(),
                             'max_context_tokens': self.max_context_tokens,
+                            'notice': PAUSE_NOTICE_TEXT,
                         })
                         if global_event_bus is not None and EventType is not None and create_event is not None:
                             try:
@@ -6460,6 +6468,7 @@ class WorkerThread(threading.Thread):
                         'session_id': self.session_id or "",
                         'current_context_tokens': self.get_current_context_tokens(),
                         'max_context_tokens': self.max_context_tokens,
+                        'notice': PAUSE_NOTICE_TEXT,
                     })
                     # Also publish to global_event_bus so the bridge receives it
                     if global_event_bus is not None and EventType is not None and create_event is not None:
