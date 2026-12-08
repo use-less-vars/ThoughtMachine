@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import importlib
 import traceback
-from typing import Any, Callable, Dict
+from typing import Any, Callable, Dict, Optional
 
 from agent.logging import log
 
@@ -122,13 +122,21 @@ class EventForwarder:
                 pass
 
     @staticmethod
-    def broadcast_providers_list(providers: list) -> None:
+    def broadcast_providers_list(
+        providers: list, active_profile_id: Optional[str] = None
+    ) -> None:
         """Emit a providers_list event to every active tab bridge.
 
         A provider write (REST POST/DELETE, or the WS ``save_provider`` /
         ``delete_provider`` commands) changes the store every open tab renders
         from, so each connected socket is told the new, secret-free list
         instead of waiting for its own next ``get_providers`` round-trip.
+
+        ``active_profile_id`` rides along as a sibling of the list: the list
+        entries are ``public_dict()`` and carry no active flag, so a tab
+        cannot otherwise tell which profile is the default after a write it
+        did not make itself (notably a delete of the then-active profile,
+        where ``save()`` promotes another one).
 
         The registry is resolved AT CALL TIME through ``sys.modules`` for the
         same reason as ``broadcast_permissions_changed``: a module reload
@@ -140,7 +148,11 @@ class EventForwarder:
         registry = importlib.import_module(__name__)._active_tab_bridges
         for b in list(registry):
             try:
-                b._forwarder.broadcast("", "providers_list", {"providers": providers})
+                b._forwarder.broadcast(
+                    "",
+                    "providers_list",
+                    {"providers": providers, "active_profile_id": active_profile_id},
+                )
             except Exception as exc:  # noqa: BLE001 - a dead socket must not fail the write
                 log(
                     "WARNING",

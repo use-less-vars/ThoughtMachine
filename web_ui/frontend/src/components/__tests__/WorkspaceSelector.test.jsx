@@ -447,6 +447,50 @@ describe('WorkspaceSelector', () => {
     expect(screen.queryByTestId('set-default-p2')).toBeNull()
   })
 
+  it('seeds the default marker from the summary without an activate round-trip', async () => {
+    const providerRoutes = [
+      ...ROUTES.map((r) =>
+        r.match === '/api/global/summary'
+          ? {
+              match: r.match,
+              value: jsonOk({
+                ...SUMMARY,
+                active_profile_id: 'p2',
+                providers: [
+                  { id: 'p1', label: 'OpenAI', provider_type: 'openai', base_url: 'https://api.openai.com/v1' },
+                  { id: 'p2', label: 'Local vLLM', provider_type: 'openai_compatible', base_url: 'http://localhost:8000/v1' },
+                ],
+              }),
+            }
+          : r
+      ),
+      {
+        match: '/api/providers',
+        value: jsonOk([
+          { id: 'p1', label: 'OpenAI', provider_type: 'openai', base_url: 'https://api.openai.com/v1' },
+          { id: 'p2', label: 'Local vLLM', provider_type: 'openai_compatible', base_url: 'http://localhost:8000/v1' },
+        ]),
+      },
+    ]
+    const { fetchMock } = stubFetchByUrl(providerRoutes)
+    render(<WorkspaceSelector />)
+
+    await screen.findByRole('heading', { name: 'Alpha Workspace' })
+
+    fireEvent.click(screen.getByRole('button', { name: /Manage Providers/i }))
+
+    // Correct on the FIRST open: the summary's active_profile_id is authoritative.
+    expect(
+      within(await screen.findByTestId('provider-row-p2')).getByTestId('provider-default-badge')
+    ).toHaveTextContent('Default')
+    expect(screen.queryByTestId('set-default-p2')).toBeNull()
+    expect(screen.getByTestId('set-default-p1')).toBeInTheDocument()
+
+    // Reading the marker never mutates the store-wide default.
+    const activateCalls = fetchMock.mock.calls.filter(([input]) => String(input).includes('/activate'))
+    expect(activateCalls).toHaveLength(0)
+  })
+
   it('alerts when the REST provider API rejects a save', async () => {
     const providerRoutes = [
       ...ROUTES,

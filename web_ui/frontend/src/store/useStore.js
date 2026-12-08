@@ -467,11 +467,20 @@ const useStore = create((set) => ({
       },
     })),
 
-  receiveProvidersList: (sessionId, providers) =>
+  // `activeProfileId` is the server's default marker (the sibling
+  // `active_profile_id` of the providers_list frame).  `public_dict()` carries
+  // no active flag, so this id is the ONLY source of truth for which provider
+  // is the default; it is kept beside `providers` so a component can render
+  // the 'default' badge without inventing local state.
+  receiveProvidersList: (sessionId, providers, activeProfileId = null) =>
     set((state) => ({
       sessionConfigs: {
         ...state.sessionConfigs,
-        [sessionId]: { ...(state.sessionConfigs[sessionId] || DEFAULT_SESSION_CONFIG), providers },
+        [sessionId]: {
+          ...(state.sessionConfigs[sessionId] || DEFAULT_SESSION_CONFIG),
+          providers,
+          defaultProviderId: activeProfileId || '',
+        },
       },
     })),
 

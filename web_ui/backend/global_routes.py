@@ -246,13 +246,19 @@ def _build_summary() -> Dict[str, Any]:
         warnings.append("workers unavailable")
 
     # ── Providers (ProviderManager profile store) ─────────────────────────
+    active_profile_id: Optional[str] = None
     try:
-        profiles = ProviderManager().list_profiles()
+        provider_manager = ProviderManager()
+        profiles = provider_manager.list_profiles()
         # public_dict() only: the raw api_key is write-only and never
         # crosses the serialisation boundary into /global/summary.
         providers_out: List[Dict[str, Any]] = [p.public_dict() for p in profiles]
+        # The list entries carry no active flag, so the default marker is
+        # served as a sibling key of the summary.
+        active_profile_id = provider_manager.active_profile_id
     except Exception as exc:
         providers_out = []
+        active_profile_id = None
         warnings.append(f"providers unavailable: {exc}")
 
     # ── Assemble ──────────────────────────────────────────────────────────
@@ -314,6 +320,7 @@ def _build_summary() -> Dict[str, Any]:
         "containers_in_use": containers_in_use,
         "containers_listed": containers_listed,
         "providers": providers_out,
+        "active_profile_id": active_profile_id,
     }
     if warnings:
         result["warning"] = ", ".join(warnings)

@@ -25,8 +25,9 @@ DELTAS vs the session-loaded template (all verified against current code):
     key_hint (NOT the table's id/name/models, and NOT the raw ``api_key``:
     the key is write-only and is served only as ``key_set``/``key_hint``).
     The ``session_id`` field IS present (F2
-    guard: non-null after a load).  The test seeds
-    ``$HOME/.thoughtmachine/providers.json`` BEFORE the TestClient starts
+    guard: non-null after a load), as is the sibling ``active_profile_id``
+    (the default marker: ``public_dict()`` carries no active flag).  The test
+    seeds ``$HOME/.thoughtmachine/providers.json`` BEFORE the TestClient starts
     (ProviderManager is instantiated per command, server.py:1071).
 
   * ``tools_list`` (server.py:1207-1234) — entries are {name, description}
@@ -406,6 +407,13 @@ def test_providers_list_payload_contract(contract_server):
     assert seeded[0]["label"] == "F3 Provider"
     assert seeded[0]["default_model"] == "f3-model"
     assert seeded[0]["models"] == ["f3-model"]
+    # The default marker rides BESIDE the list, not inside an entry: no
+    # public_dict() field says which profile is active, so the id is a
+    # sibling key of the frame (seeded above as "f3-provider").
+    assert evt.get("active_profile_id") == "f3-provider", (
+        "providers_list.active_profile_id must name the store's active profile "
+        f"(got {evt.get('active_profile_id')!r})"
+    )
 
 
 @pytest.mark.trust_harness

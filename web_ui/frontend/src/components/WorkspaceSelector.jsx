@@ -55,9 +55,9 @@ export default function WorkspaceSelector() {
   const [showProviders, setShowProviders] = useState(false)
   const [providersState, setProvidersState] = useState(null)
   const [providersError, setProvidersError] = useState('')
-  // The store-wide default provider. public_dict() carries no active flag, so
-  // the ONLY source of truth the frontend can see is the /activate echo — it is
-  // tracked here for the lifetime of the view (never persisted).
+  // The store-wide default provider. public_dict() carries no active flag; the
+  // authoritative id arrives as top-level `active_profile_id` on /api/global/summary
+  // (seeded below) and is updated optimistically from the /activate echo.
   const [defaultProviderId, setDefaultProviderId] = useState('')
 
   // '+ New Session' flow: sessionTarget opens NewSessionModal directly (one
@@ -77,6 +77,13 @@ export default function WorkspaceSelector() {
   useEffect(() => {
     loadSummary()
   }, [loadSummary])
+
+  // Seed the default-provider marker from the summary. Deliberately NOT called
+  // after an activate: the local `setDefaultProviderId` already reflects it and a
+  // summary refresh must not clobber it before the backend persists the switch.
+  useEffect(() => {
+    setDefaultProviderId(summary?.active_profile_id || '')
+  }, [summary])
 
   const handleSelectPrompt = useCallback((name) => {
     setSelectedPrompt(name)
@@ -99,6 +106,7 @@ export default function WorkspaceSelector() {
         }
         setProvidersError('')
         await loadProviders()
+        await loadSummary()
         return
       }
       if (command === 'delete_provider') {
@@ -109,13 +117,14 @@ export default function WorkspaceSelector() {
         }
         setProvidersError('')
         await loadProviders()
+        await loadSummary()
         return
       }
       if (command === 'get_providers') {
         await loadProviders()
       }
     },
-    [loadProviders]
+    [loadProviders, loadSummary]
   )
 
   // Make `providerId` the store-wide default. Returns true on success (the modal

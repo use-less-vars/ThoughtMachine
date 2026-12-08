@@ -14,7 +14,7 @@
 
 import React from 'react'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react'
+import { render, screen, fireEvent, cleanup, waitFor, within } from '@testing-library/react'
 import '@testing-library/jest-dom/vitest'
 import ConfigPanel from '../ConfigPanel'
 import useStore from '../../store/useStore'
@@ -155,5 +155,49 @@ describe('session provider picker', () => {
     // Still no profile mutation over the WS.
     expect(commandsSent(sendCommand)).not.toContain('save_provider')
     expect(commandsSent(sendCommand)).not.toContain('delete_provider')
+  })
+})
+
+describe('session provider picker — store-wide default marker', () => {
+  // The default marker comes from the store slice SessionTab fills from the
+  // `active_profile_id` sibling of providers_list — never from an /activate
+  // round-trip, so the badge is already correct when the modal first opens.
+  beforeEach(() => {
+    useStore.setState({
+      sessionConfigs: { s1: { providers: PROVIDERS, defaultProviderId: 'p2' } },
+    })
+  })
+
+  afterEach(() => {
+    useStore.setState({ sessionConfigs: {} })
+  })
+
+  it('marks the store default without calling /activate', () => {
+    const { sendCommand } = renderPanel({ sessionId: 's1' })
+
+    openPicker(sendCommand)
+
+    expect(
+      within(screen.getByTestId('provider-row-p2')).getByTestId('provider-default-badge')
+    ).toHaveTextContent('Default')
+    // Two DIFFERENT concepts, deliberately on different rows: p1 is the provider
+    // THIS session uses (config.provider_id -> the Active badge), p2 is the
+    // store-wide default seeded from the server. The modal hides "Set as default"
+    // on the default row (nothing to set) — so the absent action is asserted, and
+    // the positive signal is the badge, not a button.
+    expect(screen.queryByTestId('set-default-p2')).toBeNull()
+    expect(
+      within(screen.getByTestId('provider-row-p1')).getByTestId('provider-active-badge')
+    ).toHaveTextContent('Active')
+    // The session's active provider is NOT the store default: no badge collision.
+    expect(
+      within(screen.getByTestId('provider-row-p1')).queryByTestId('provider-default-badge')
+    ).toBeNull()
+    // With p1 active and p2 the default there is nothing left to set, so neither
+    // row offers the action (the suppression rule, not a missing feature).
+    expect(screen.queryAllByTestId(/^set-default-/)).toHaveLength(0)
+    // Opening the picker must never mutate the store-wide default.
+    const activateCalls = fetchMock.mock.calls.filter(([input]) => String(input).includes('/activate'))
+    expect(activateCalls).toHaveLength(0)
   })
 })

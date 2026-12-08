@@ -1102,7 +1102,13 @@ function SessionTab({ sessionId, tabId, hubReady, staggerMs = 0, loadOnConnect =
           console.warn('[SessionTab] providers_list for different session, ignoring:', msg.session_id)
           break
         }
-        useStore.getState().receiveProvidersList(msg.session_id || currentSessionIdRef.current, msg.providers || [])
+        // active_profile_id is the sibling default marker of the frame: the
+        // provider entries carry no active flag, so it must be forwarded too.
+        useStore.getState().receiveProvidersList(
+          msg.session_id || currentSessionIdRef.current,
+          msg.providers || [],
+          msg.active_profile_id ?? null,
+        )
         break
 
       case 'provider_saved':

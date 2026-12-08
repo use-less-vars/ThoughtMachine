@@ -9,7 +9,8 @@ profiles to ``~/.thoughtmachine/providers.json``.
 Endpoints:
   GET    /api/providers                bare array of provider profiles
   POST   /api/providers                create/upsert a provider (``{"provider": {...}}``)
-  POST   /api/providers/{id}/activate  select the active provider (404 when unknown)
+  POST   /api/providers/{id}/activate  select the active provider (404 when unknown);
+                                       the echo carries ``active_profile_id``
   DELETE /api/providers/{provider_id}  delete a provider (404 when unknown)
 
 Every write goes through ``web_ui.backend.provider_ops``, the same helper the
@@ -125,4 +126,8 @@ def activate_provider(provider_id: str):
         profile = provider_ops.activate_provider(provider_id, store_path=PROVIDERS_STORE)
     except provider_ops.ProviderOpError as exc:
         return _json_error(exc.message, status_code=exc.status_code)
-    return {"activated": True, "provider": _safe_profile(profile)}
+    return {
+        "activated": True,
+        "provider": _safe_profile(profile),
+        "active_profile_id": profile.id,
+    }

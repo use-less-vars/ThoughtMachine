@@ -54,6 +54,7 @@ class ProviderSaveResult(NamedTuple):
     profile: ProviderProfile
     providers: List[Dict[str, Any]]
     created: bool
+    active_profile_id: Optional[str]
 
 
 def _store_path(store_path: Optional[Path] = None) -> Path:
@@ -66,10 +67,20 @@ def _store_path(store_path: Optional[Path] = None) -> Path:
     return store_path or provider_profile.PROVIDERS_FILE
 
 
-def providers_payload(store_path: Optional[Path] = None) -> List[Dict[str, Any]]:
-    """Return the secret-free list of provider profiles (``public_dict()`` only)."""
+def providers_payload(store_path: Optional[Path] = None) -> Dict[str, Any]:
+    """Return the secret-free provider list AND the id of the active profile.
+
+    The envelope is ``{"providers": [public_dict(), ...],
+    "active_profile_id": <id or None>}``: the list alone cannot say which
+    profile is the default, and ``public_dict()`` carries no active flag, so
+    the id travels beside it.  Every entry is ``public_dict()`` -- the raw
+    ``api_key`` never crosses this boundary.
+    """
     manager = ProviderManager(file_path=_store_path(store_path))
-    return [p.public_dict() for p in manager.list_profiles()]
+    return {
+        "providers": [p.public_dict() for p in manager.list_profiles()],
+        "active_profile_id": manager.active_profile_id,
+    }
 
 
 def save_provider(
@@ -102,21 +113,30 @@ def save_provider(
         raise ProviderOpError("Failed to save provider", status_code=500)
 
     # Re-read: the stored profile is the truth (save() auto-activates too).
+    # save() promotes the first profile when none is active, so the active id
+    # must be read back from the store rather than assumed.
     stored = ProviderManager(file_path=store_path)
     providers = [p.public_dict() for p in stored.list_profiles()]
-    EventForwarder.broadcast_providers_list(providers)
+    active_profile_id = stored.active_profile_id
+    EventForwarder.broadcast_providers_list(providers, active_profile_id)
     return ProviderSaveResult(
         profile=stored.get_profile(profile.id) or profile,
         providers=providers,
         created=existing is None,
+        active_profile_id=active_profile_id,
     )
 
 
 def delete_provider(
     provider_id: str,
     store_path: Optional[Path] = None,
-) -> List[Dict[str, Any]]:
-    """Delete *provider_id* and announce the new list; 404 when it is unknown."""
+) -> Dict[str, Any]:
+    """Delete *provider_id* and announce the new list; 404 when it is unknown.
+
+    Returns the same envelope as :func:`providers_payload`, so a client that
+    deleted the active profile learns the promoted id instead of keeping a
+    dangling default marker.
+    """
     provider_id = (provider_id or "").strip()
     if not provider_id:
         raise ProviderOpError("Provider id is required")
@@ -126,9 +146,11 @@ def delete_provider(
         raise ProviderOpError(f"Provider '{provider_id}' not found", status_code=404)
     if not manager.save():
         raise ProviderOpError("Failed to save provider", status_code=500)
-    providers = providers_payload(store_path)
-    EventForwarder.broadcast_providers_list(providers)
-    return providers
+    payload = providers_payload(store_path)
+    EventForwarder.broadcast_providers_list(
+        payload["providers"], payload["active_profile_id"]
+    )
+    return payload
 
 
 def activate_provider(

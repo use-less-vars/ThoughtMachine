@@ -457,6 +457,15 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
   // normalized seed from config.session_permissions (DISPLAY ONLY).
   const permsRaw = sessionPerms?.raw ?? normalizeSessionPermissions(config?.session_permissions);
 
+  // ── Store-wide DEFAULT provider marker ─────────────────────────────
+  // providers_list carries `active_profile_id` BESIDE the list (a provider's
+  // public_dict() has no active flag); SessionTab forwards it and the store
+  // keeps it as sessionConfigs[id].defaultProviderId. It is the only source
+  // for the modal's "default" badge — nothing is inferred from the draft.
+  const storeDefaultProviderId = useStore((s) => (
+    sessionId ? (s.sessionConfigs[sessionId]?.defaultProviderId || '') : ''
+  ))
+
   // ── Derived: selected provider object ──────────────────────────────
   // Backend sends 'provider' in config_changed; fall back if 'provider_id' not set.
   // Try matching by UUID id first, then by legacy provider_type string.
@@ -534,7 +543,12 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
   // of silently swallowing it.
   const handleSetProviderDefault = async (providerId) => {
     const result = await activateProvider(providerId)
-    return Boolean(result)
+    if (!result) return false
+    // Activation changes no provider data, so the backend announces nothing;
+    // re-request the list, whose reply carries the sibling `active_profile_id`
+    // that seeds the store's default marker (and thus this modal's badge).
+    sendCommand('get_providers')
+    return true
   }
 
   // ── Permissions tab: raw-map edits (tab-local state only) ──────────
@@ -1473,6 +1487,7 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
               sendCommand={sendCommand}
               readOnly
               activeProviderId={activeProviderId}
+              defaultProviderId={storeDefaultProviderId}
               onSelectProvider={handleSelectProvider}
               onSetDefault={handleSetProviderDefault}
               onClose={() => setShowManageProviders(false)}

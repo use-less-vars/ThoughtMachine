@@ -40,13 +40,26 @@ def client(store):
         yield test_client
 
 
+class _Announced(list):
+    """Recorded ``broadcast_providers_list`` calls.
+
+    Each entry is the announced provider list; the ``active_profile_id`` that
+    rode beside each list is kept on ``active_profile_ids``.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.active_profile_ids = []
+
+
 @pytest.fixture
 def announced(monkeypatch):
     """Record the payload of every ``broadcast_providers_list`` call."""
-    calls = []
+    calls = _Announced()
 
-    def _record(providers):
+    def _record(providers, active_profile_id=None):
         calls.append(providers)
+        calls.active_profile_ids.append(active_profile_id)
 
     monkeypatch.setattr(
         event_forwarder.EventForwarder,
@@ -119,6 +132,8 @@ def test_post_announces_the_new_list_to_every_tab(client, tabs):
         assert [e["type"] for e in frames] == ["providers_list"], frames
         assert [p["id"] for p in frames[0]["providers"]] == ["openai"]
         assert "api_key" not in frames[0]["providers"][0]
+        # The first save auto-activates, so the default marker ships too.
+        assert frames[0]["active_profile_id"] == "openai"
 
 
 def test_delete_announces_the_emptied_list_to_every_tab(client, tabs):
@@ -133,6 +148,7 @@ def test_delete_announces_the_emptied_list_to_every_tab(client, tabs):
     for frames in (first, second):
         assert [e["type"] for e in frames] == ["providers_list"], frames
         assert frames[0]["providers"] == []
+        assert frames[0]["active_profile_id"] is None
 
 
 def test_dead_tab_does_not_fail_the_write(client, tabs, store):
@@ -151,6 +167,24 @@ def test_post_announces_exactly_once_per_write(client, announced):
 
     assert len(announced) == 1
     assert [p["id"] for p in announced[0]] == ["openai"]
+    assert announced.active_profile_ids == ["openai"]
+
+
+def test_delete_of_the_active_profile_announces_the_promoted_id(client, tabs, store):
+    first, second = tabs
+    assert _post(client, _provider()).status_code == 200
+    assert _post(client, _provider(id="second", label="Second")).status_code == 200
+    first.clear()
+    second.clear()
+
+    resp = client.delete("/api/providers/openai")
+
+    assert resp.status_code == 200
+    assert json.loads(store.read_text(encoding="utf-8"))["active_profile_id"] == "second"
+    for frames in (first, second):
+        assert [p["id"] for p in frames[0]["providers"]] == ["second"]
+        # Never a stale default marker: the promoted id rides with the list.
+        assert frames[0]["active_profile_id"] == "second"
 
 
 def test_failed_post_announces_nothing(client, announced):
@@ -204,6 +238,8 @@ def test_activate_switches_and_persists(client, store):
     assert body["activated"] is True
     assert body["provider"]["id"] == "second"
     assert "api_key" not in body["provider"]
+    # The echo names the new default so a tab needs no extra round-trip.
+    assert body["active_profile_id"] == "second"
     stored = json.loads(store.read_text(encoding="utf-8"))
     assert stored["active_profile_id"] == "second"
 

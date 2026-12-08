@@ -21,13 +21,32 @@ def store(tmp_path):
     return tmp_path / "providers.json"
 
 
+class _Announced(list):
+    """Recorded ``broadcast_providers_list`` calls.
+
+    Each entry is the announced provider list (so ``announced[0][0]`` is one
+    provider dict); the ``active_profile_id`` that rode beside each list is
+    kept on ``active_profile_ids`` so both halves of the frame are assertable.
+    """
+
+    def __init__(self):
+        super().__init__()
+        self.active_profile_ids = []
+
+    def clear(self):
+        """Drop both halves of the recording together."""
+        super().clear()
+        self.active_profile_ids.clear()
+
+
 @pytest.fixture
 def announced(monkeypatch):
     """Record the payload of every ``broadcast_providers_list`` call."""
-    calls = []
+    calls = _Announced()
 
-    def _record(providers):
+    def _record(providers, active_profile_id=None):
         calls.append(providers)
+        calls.active_profile_ids.append(active_profile_id)
 
     monkeypatch.setattr(
         provider_ops.EventForwarder,
@@ -121,11 +140,72 @@ def test_delete_removes_and_announces(store, announced):
     provider_ops.save_provider(_provider(), store_path=store)
     announced.clear()
 
-    providers = provider_ops.delete_provider("p1", store_path=store)
+    payload = provider_ops.delete_provider("p1", store_path=store)
 
-    assert providers == []
+    assert payload == {"providers": [], "active_profile_id": None}
     assert _stored(store)["profiles"] == []
     assert announced == [[]]
+    assert announced.active_profile_ids == [None]
+
+
+# ── providers_payload / the active_profile_id envelope ──────────────────────
+
+
+def test_providers_payload_of_an_empty_store(store):
+    assert provider_ops.providers_payload(store) == {
+        "providers": [],
+        "active_profile_id": None,
+    }
+
+
+def test_providers_payload_never_carries_the_key(store, announced):
+    provider_ops.save_provider(_provider(), store_path=store)
+
+    payload = provider_ops.providers_payload(store)
+
+    assert "api_key" not in payload["providers"][0]
+    assert payload["providers"][0]["key_set"] is True
+    assert "sk-unit-test-key" not in json.dumps(payload)
+
+
+def test_save_announces_the_auto_activated_id(store, announced):
+    result = provider_ops.save_provider(_provider(), store_path=store)
+
+    # save() promotes the first profile, so the announcement must carry it.
+    assert result.active_profile_id == "p1"
+    assert announced.active_profile_ids == ["p1"]
+
+
+def test_save_announces_the_existing_selection(store, announced):
+    provider_ops.save_provider(_provider(), store_path=store)
+    provider_ops.save_provider(_provider(id="p2", label="P2"), store_path=store)
+    provider_ops.activate_provider("p2", store_path=store)
+    announced.clear()
+    announced.active_profile_ids.clear()
+
+    result = provider_ops.save_provider(
+        _provider(id="p2", label="P2 renamed"), store_path=store
+    )
+
+    assert result.active_profile_id == "p2"
+    assert announced.active_profile_ids == ["p2"]
+
+
+def test_delete_of_the_active_profile_announces_the_promoted_id(store, announced):
+    provider_ops.save_provider(_provider(), store_path=store)
+    provider_ops.save_provider(_provider(id="p2", label="P2"), store_path=store)
+    assert ProviderManager(file_path=store).active_profile_id == "p1"
+    announced.clear()
+    announced.active_profile_ids.clear()
+
+    payload = provider_ops.delete_provider("p1", store_path=store)
+
+    # Never a stale id: the store promotes p2 and the announcement says so.
+    assert payload["active_profile_id"] == "p2"
+    assert [p["id"] for p in payload["providers"]] == ["p2"]
+    assert announced.active_profile_ids == ["p2"], (
+        "a delete of the active profile must announce the promoted id"
+    )
 
 
 def test_delete_unknown_id_is_404(store):

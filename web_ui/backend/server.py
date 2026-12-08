@@ -88,7 +88,7 @@ Server → Client (JSON):
     open_sessions       { "type": "open_sessions",       "session_ids": ["..."] }
     session_closed      { "type": "session_closed",      "session_id": "..." }
     session_cleared     { "type": "session_cleared" }
-    providers_list      { "type": "providers_list",      "providers": [...] }
+    providers_list      { "type": "providers_list",      "providers": [...], "active_profile_id": "..."|null }
     provider_saved      { "type": "provider_saved",      "provider": {...} }
     provider_deleted    { "type": "provider_deleted",    "provider_id": "..." }
     tools_list          { "type": "tools_list",          "tools": [...] }
@@ -2952,6 +2952,9 @@ async def websocket_endpoint(ws: WebSocket, project: Optional[str] = None):
                             "type": "providers_list",
                             "session_id": provider_session_id,
                             "providers": safe_profiles,
+                            # Sibling of the list: public_dict() carries no
+                            # active flag, so the default marker comes from here.
+                            "active_profile_id": manager.active_profile_id,
                         })
                         log('INFO', 'server.config', f"Returned {len(safe_profiles)} provider profiles")
                     except Exception as exc:
@@ -2960,6 +2963,7 @@ async def websocket_endpoint(ws: WebSocket, project: Optional[str] = None):
                             "type": "providers_list",
                             "session_id": provider_session_id,
                             "providers": [],
+                            "active_profile_id": None,
                         })
 
                 elif command == "save_provider":
@@ -2980,6 +2984,7 @@ async def websocket_endpoint(ws: WebSocket, project: Optional[str] = None):
                         await ws.send_json({
                             "type": "providers_list",
                             "providers": saved.providers,
+                            "active_profile_id": saved.active_profile_id,
                         })
                         log('INFO', 'server.config', f"Saved provider: {stored.id}")
                     except provider_ops.ProviderOpError as exc:
@@ -3000,14 +3005,18 @@ async def websocket_endpoint(ws: WebSocket, project: Optional[str] = None):
                     from web_ui.backend import provider_ops
                     try:
                         provider_id = msg.get('provider_id', '')
-                        safe_profiles = provider_ops.delete_provider(provider_id)
+                        payload = provider_ops.delete_provider(provider_id)
                         await ws.send_json({
                             "type": "provider_deleted",
                             "provider_id": provider_id,
                         })
                         await ws.send_json({
                             "type": "providers_list",
-                            "providers": safe_profiles,
+                            "providers": payload["providers"],
+                            # Deleting the active profile promotes another one;
+                            # keep the id beside the list so no tab keeps a
+                            # dangling default marker.
+                            "active_profile_id": payload["active_profile_id"],
                         })
                         log('INFO', 'server.config', f"Deleted provider: {provider_id}")
                     except provider_ops.ProviderOpError as exc:
