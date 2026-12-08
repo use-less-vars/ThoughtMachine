@@ -151,6 +151,24 @@ def normalise_protocol_fields(data: Dict[str, Any]) -> Dict[str, Any]:
              if value not in (None, '')}
         )
         result['auth'] = merged
+
+    # ``auth.mode`` is protocol-native and therefore IMMUTABLE: the mode names
+    # the mechanism the adapter's SDK applies, which is chosen by the protocol
+    # (``bearer`` = OpenAI SDK, ``api_key_header`` = Anthropic SDK) and is not
+    # something a profile can change.  A contradiction (an
+    # ``openai_compatible`` profile declared ``api_key_header``, say) is
+    # refused outright rather than silently overridden, so the saved profile
+    # always describes what the wire will actually carry.  A ValueError here
+    # reaches the API as a 400 before anything is written.
+    merged_auth = result.get('auth')
+    declared_mode = merged_auth.get('mode') if isinstance(merged_auth, dict) else None
+    if declared_mode and declared_mode != spec.default_auth.mode:
+        raise ValueError(
+            f"provider profile {result.get('id')!r}: auth.mode "
+            f"{declared_mode!r} contradicts protocol {protocol!r}, which "
+            f"authenticates with {spec.default_auth.mode!r}; auth.mode is "
+            f"fixed by the protocol"
+        )
     return result
 
 
@@ -203,10 +221,24 @@ class ProviderProfile(BaseModel):
             key_hint = '...' + key[-4:]
         else:
             key_hint = '...'
+        auth = self.auth
         return {
             'id': self.id,
             'label': self.label,
             'provider_type': self.provider_type,
+            # Which wire API the profile speaks, and how it presents its key.
+            # Vocabulary only -- ``auth`` never carries the key itself, just
+            # the mode/header/env-var names (all non-secret).
+            'protocol': self.protocol,
+            'auth': (
+                {
+                    'mode': auth.mode,
+                    'header_name': auth.header_name,
+                    'env_var': auth.env_var,
+                }
+                if auth is not None
+                else None
+            ),
             'base_url': self.base_url,
             'default_model': self.default_model,
             'models': list(self.models),

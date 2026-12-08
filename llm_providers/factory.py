@@ -1,11 +1,18 @@
 """
 Factory pattern for creating provider instances.
 Centralizes provider creation logic and handles configuration.
+
+Protocol resolution lives in :mod:`llm_providers.protocol_specs` and key
+lookup in :mod:`llm_providers.key_resolution`, so this module only wires them
+together: which class speaks a protocol (``ProtocolSpec.sdk_class_name``),
+which endpoint an alias implies (``ALIASES``), and which environment variable
+the key comes from (``ProtocolSpec.key_env_var``).
 """
 from typing import Dict, Any, Optional
-import os
 from .base import ProviderConfig, LLMProvider
 from .exceptions import ProviderNotFoundError, InvalidConfigError
+from .key_resolution import resolve_api_key
+from .protocol_specs import PROTOCOLS, UnknownProtocolError, resolve_protocol
 
 
 class ProviderFactory:
@@ -15,6 +22,12 @@ class ProviderFactory:
 
     Provider classes are imported lazily to avoid circular imports
     (agent -> llm_providers -> agent.logging).
+
+    The registry is keyed by PROTOCOL name for every protocol in
+    :data:`llm_providers.protocol_specs.PROTOCOLS`.  It may also hold entries
+    that are not protocols at all -- tests register ``mock``/``scripted``
+    providers with :meth:`register_provider` -- so a name missing from
+    ``PROTOCOLS`` is still dispatchable when it is registered, and only then.
     """
 
     _providers = None  # Lazily initialized
@@ -26,17 +39,25 @@ class ProviderFactory:
             return cls._providers
 
         from .openai_compatible import OpenAICompatibleProvider
-        providers = {
-            "openai_compatible": OpenAICompatibleProvider,
-        }
+
+        # ``ProtocolSpec.sdk_class_name`` -> the adapter class implementing
+        # it.  A protocol whose adapter cannot be imported (no anthropic SDK
+        # installed) is skipped, exactly as before.
+        adapters: Dict[str, type] = {'OpenAICompatibleProvider': OpenAICompatibleProvider}
 
         try:
             from .anthropic_provider import AnthropicProvider
-            providers["anthropic"] = AnthropicProvider
+            adapters['AnthropicProvider'] = AnthropicProvider
         except ImportError as e:
             # Lazy import to avoid circular dependency
             from agent.logging import log
             log('WARNING', 'llm.factory', f'Anthropic provider not available: {e}')
+
+        providers = {
+            protocol: adapters[spec.sdk_class_name]
+            for protocol, spec in PROTOCOLS.items()
+            if spec.sdk_class_name in adapters
+        }
 
         cls._providers = providers
         return cls._providers
@@ -52,53 +73,91 @@ class ProviderFactory:
         cls,
         provider_type: str,
         api_key: Optional[str] = None,
+        auth: Optional[Dict[str, Any]] = None,
         **config
     ) -> LLMProvider:
         """
         Create a provider instance from configuration.
 
         Args:
-            provider_type: Type of provider (e.g., "openai_compatible", "anthropic")
+            provider_type: Protocol name or legacy alias (e.g.
+                ``"openai_compatible"``, ``"anthropic"``, ``"openai"``)
             api_key: API key (can also be in config or env var)
+            auth: Optional ``auth`` block from a provider profile
+                (``{"mode", "header_name", "env_var"}``).  ``env_var``
+                overrides which environment variable the key is read from;
+                a ``header_name`` that differs from the protocol's native one
+                is sent as an ADDITIONAL header (see below).
             **config: Additional configuration parameters
 
         Returns:
             LLMProvider instance
 
         Raises:
-            ProviderNotFoundError: If provider_type not registered
+            ProviderNotFoundError: If provider_type is unknown/not implemented
+                and not registered
             InvalidConfigError: If required configuration missing
         """
         providers = cls._get_providers()
-        provider_type = provider_type.lower()
+        name = provider_type.strip().lower() if isinstance(provider_type, str) else ''
 
-        # Handle aliases
-        if provider_type == "openai":
-            provider_type = "openai_compatible"
-            # Set default OpenAI base URL if not specified
-            if "base_url" not in config:
-                config["base_url"] = "https://api.openai.com/v1"
+        protocol: Optional[str] = None
+        default_endpoint: Optional[str] = None
+        try:
+            protocol, default_endpoint = resolve_protocol(name)
+        except UnknownProtocolError as exc:
+            if name not in providers:
+                # Distinguishes "recognised but not implemented yet"
+                # (google/custom) from "never heard of it" via exc's message.
+                raise ProviderNotFoundError(
+                    f"Provider '{name}' not found: {exc}. "
+                    f"Available: {list(providers.keys())}"
+                ) from None
+            # A registered non-protocol provider (tests register ``mock``):
+            # dispatchable, with no endpoint implied for it.
 
-        if provider_type not in providers:
-            raise ProviderNotFoundError(
-                f"Provider '{provider_type}' not found. "
-                f"Available: {list(providers.keys())}"
-            )
+        adapter_key = protocol if protocol is not None else name
+
+        # An alias implies an endpoint (``openai`` -> api.openai.com); the
+        # caller's own base_url always wins, and an absent key is the only
+        # case that gets filled in.
+        if default_endpoint and "base_url" not in config:
+            config["base_url"] = default_endpoint
+
+        auth = dict(auth or {})
+        env_var = auth.get("env_var") or ""
 
         # Handle API key from multiple sources
-        # Try provider-specific environment variable first
-        env_var = f"{provider_type.upper()}_API_KEY"
-        api_key = api_key or config.get("api_key") or os.getenv(env_var)
-
-        # Try OPENAI_API_KEY for openai/openai_compatible
-        if not api_key and provider_type in ["openai", "openai_compatible"]:
-            api_key = os.getenv("OPENAI_API_KEY")
+        api_key = resolve_api_key(
+            adapter_key,
+            api_key=api_key or config.get("api_key"),
+            env_var=env_var,
+        )
 
         if not api_key:
+            # The legacy spelling of the adapter's env var name is kept in the
+            # message: it is pinned by tests and it is what an operator who
+            # exported OPENAI_COMPATIBLE_API_KEY would look for.
+            named_env_var = env_var or f'{adapter_key.upper()}_API_KEY'
             raise InvalidConfigError(
-                f"No API key found for provider '{provider_type}'. "
-                f"Provide api_key parameter or set {provider_type.upper()}_API_KEY environment variable."
+                f"No API key found for provider '{name}'. "
+                f"Provide api_key parameter or set {named_env_var} environment variable."
             )
+
+        # ``auth.header_name`` is ADDITIVE, never a replacement: the SDK keeps
+        # presenting the key in its own native header (``Authorization:
+        # Bearer`` / ``x-api-key``), and the override is sent as one extra
+        # header carrying the same key.  That is enough for a proxy that wants
+        # the key under a custom name without losing the native one; it
+        # deliberately cannot make an SDK stop sending its own header, so an
+        # override does not change how the protocol authenticates.
+        extra_headers = dict(config.get("extra_headers") or {})
+        override_header = auth.get("header_name") or ""
+        native_header = (
+            PROTOCOLS[protocol].default_auth.header_name if protocol is not None else ""
+        )
+        if override_header and override_header != native_header:
+            extra_headers[override_header] = api_key
 
         # Create provider config
         provider_config = ProviderConfig(
@@ -108,13 +167,13 @@ class ProviderFactory:
             temperature=config.get("temperature", 0.7),
             timeout=config.get("timeout", 120),
             max_retries=config.get("max_retries", 3),
-            extra_headers=config.get("extra_headers", {}),
+            extra_headers=extra_headers,
             # None => decide from the model name (base.model_supports_images).
             supports_images=config.get("supports_images")
         )
 
         # Instantiate provider
-        provider_class = providers[provider_type]
+        provider_class = providers[adapter_key]
         return provider_class(provider_config)
 
     @classmethod

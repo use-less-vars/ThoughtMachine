@@ -1038,15 +1038,12 @@ class Agent:
         """
         if config.api_key:
             return True
-        # Check provider-specific environment variable
-        env_var = f"{config.provider_type.upper()}_API_KEY"
-        if os.getenv(env_var):
-            return True
-        # For openai/openai_compatible, also check OPENAI_API_KEY
-        if config.provider_type in ("openai", "openai_compatible"):
-            if os.getenv("OPENAI_API_KEY"):
-                return True
-        return False
+        # The environment-variable convention lives in ONE place
+        # (llm_providers.key_resolution), shared with ProviderFactory, so the
+        # pre-flight check and provider construction cannot disagree about
+        # where a key comes from.
+        from llm_providers.key_resolution import has_api_key
+        return has_api_key(getattr(config, 'provider_type', '') or '')
 
     def _resolve_credential_placeholder(self, config: 'AgentConfig') -> None:
         """Resolve {{credential:key}} placeholders in config.api_key in-place.

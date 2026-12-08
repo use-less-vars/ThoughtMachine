@@ -147,15 +147,20 @@ def test_an_agreeing_protocol_and_provider_type_do_not_warn(caplog):
 # ── the public shape is unchanged this round ────────────────────────────────
 
 
-def test_public_dict_still_reports_provider_type_and_no_protocol():
+def test_public_dict_reports_provider_type_protocol_and_auth():
     public = ProviderProfile(**_provider()).public_dict()
 
     assert public["provider_type"] == "openai_compatible"
     assert "api_key" not in public
-    # Protocol/auth are internal vocabulary for now: exposing them is a
-    # dispatch-round (GUI) decision, not a silent addition to the payload.
-    assert "protocol" not in public
-    assert "auth" not in public
+    # Protocol/auth are part of the public payload now, as safe vocabulary:
+    # the protocol name and HOW the key is presented -- never the key itself.
+    assert public["protocol"] == "openai_compatible"
+    assert public["auth"] == {
+        "mode": "bearer",
+        "header_name": "Authorization",
+        "env_var": "OPENAI_API_KEY",
+    }
+    assert "api_key" not in public["auth"]
 
 
 # ── google / custom: quarantined, never raised ─────────────────────────────

@@ -81,11 +81,10 @@ PROTOCOLS: Dict[str, ProtocolSpec] = {
     'anthropic': ProtocolSpec(
         sdk_class_name='AnthropicProvider',
         default_auth=AUTH_X_API_KEY,
-        # AnthropicProvider builds ``anthropic.Anthropic(api_key=..., ...)``
-        # with no base_url kwarg, so a profile's endpoint is not forwarded
-        # today.  This flips to True in the dispatch round, when the adapter
-        # starts honouring ``base_url``.
-        supports_base_url=False,
+        # AnthropicProvider forwards the profile's endpoint into
+        # ``anthropic.Anthropic(base_url=...)``, so a Claude-compatible proxy
+        # is configurable exactly like an OpenAI-compatible one.
+        supports_base_url=True,
         key_env_var='ANTHROPIC_API_KEY',
         default_endpoint=None,
     ),

@@ -142,9 +142,9 @@ def test_the_two_implemented_protocols_differ_where_the_adapters_differ():
     assert openai.supports_base_url is True
 
     assert anthropic.default_auth.header_name == "x-api-key"
-    # AnthropicProvider builds anthropic.Anthropic(api_key=...) with no
-    # base_url kwarg, so a profile endpoint is not forwarded today.
-    assert anthropic.supports_base_url is False
+    # AnthropicProvider forwards the profile endpoint into
+    # anthropic.Anthropic(base_url=...), so both protocols accept one.
+    assert anthropic.supports_base_url is True
     assert anthropic.key_env_var == "ANTHROPIC_API_KEY"
 
 
