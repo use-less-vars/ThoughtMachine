@@ -115,6 +115,9 @@ worker_live_test.txt
 
 # Workspace auto-generated files
 .thoughtmachine/workers.json
+# Opt-in LLM request payload dumps (see payload_dump.py): conversation
+# content, never committed.
+.thoughtmachine/payload_dump/
 .thoughtmachine/working_docs/
 !.thoughtmachine/working_docs/
 .thoughtmachine/working_docs/*
