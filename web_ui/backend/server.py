@@ -805,7 +805,7 @@ def _live_worker_identities():
     postpones it.  NEVER raises.
     """
     try:
-        from tools.workspace.worker_registry import WorkerRegistry
+        from tools.workspace.worker_registry import WorkerRegistry, key_parts
 
         workers = WorkerRegistry.get_instance().get_all_workers()
     except Exception as exc:
@@ -815,7 +815,10 @@ def _live_worker_identities():
     live = set()
     try:
         for key in list(workers):
-            session_id, worker_name = key[0], key[1]
+            # S2: the key is split by worker_registry.key_parts, so this reader
+            # stays correct when the registry key grows a workspace component
+            # instead of hard-coding two positional slots.
+            session_id, worker_name, _instance_id, _workspace_id = key_parts(key)
             live.add(f"{session_id or 'unknown'}:{worker_name}")
     except Exception as exc:
         log('WARNING', 'server',

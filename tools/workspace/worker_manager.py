@@ -67,6 +67,8 @@ from tools.workspace.worker_query import (
 )
 from tools.workspace.worker_registry import (
     WorkerRegistry,
+    key_matches,
+    key_parts,
     worker_body_is_alive as _body_is_alive,
 )
 from tools.workspace.worker_timeout import wait_for_worker_exit
@@ -327,10 +329,16 @@ class PeriodicStaleCheck(threading.Thread):
 
     @staticmethod
     def _key_parts(key: Any, thread: Any) -> Tuple[str, str, Any]:
-        """Best-effort ``(session_id, worker_name, instance_id)`` for *key*."""
-        try:
-            session_id, worker_name, instance_id = key
-        except (TypeError, ValueError):
+        """Best-effort ``(session_id, worker_name, instance_id)`` for *key*.
+
+        S2: the split itself is :func:`tools.workspace.worker_registry.key_parts`
+        -- ONE definition of the key shape, so a 4-tuple
+        ``(session, name, instance, workspace)`` splits here exactly as the
+        registry writes it. Only the thread-attribute FALLBACK for a key the
+        helper cannot read (non-tuple, hence all-``None``) stays local.
+        """
+        session_id, worker_name, instance_id, _workspace_id = key_parts(key)
+        if worker_name is None:
             session_id = getattr(thread, "session_id", "") or ""
             worker_name = getattr(thread, "worker_name", None) or "worker"
             instance_id = getattr(thread, "instance_id", 1)
@@ -340,9 +348,8 @@ class PeriodicStaleCheck(threading.Thread):
         self, key: Any, session_id: str, worker_name: str, thread: Any = None
     ) -> None:
         """Drop a killed worker's registry entry (never raises)."""
-        try:
-            instance_id = key[2]
-        except (TypeError, IndexError, KeyError):
+        instance_id = key_parts(key)[2]
+        if instance_id is None:  # non-tuple key: key_parts cannot answer
             instance_id = 1
         unregister = getattr(self._registry, "unregister_worker", None)
         if not callable(unregister):
@@ -527,7 +534,7 @@ class WorkerManager:
         return [
             thread
             for key, thread in self._registry.get_all_workers().items()
-            if key[0] == session_key
+            if key_matches(key, session_id=session_key)
         ]
 
     def alive_workers(self, session_id: str) -> List[Any]:
@@ -536,7 +543,7 @@ class WorkerManager:
         return [
             thread
             for key, thread in self._registry.get_all_workers().items()
-            if key[0] == session_key and self._is_alive(thread)
+            if key_matches(key, session_id=session_key) and self._is_alive(thread)
         ]
 
     def live_count(self, session_id: str) -> int:
@@ -613,16 +620,18 @@ class WorkerManager:
         """
         results: List[Dict[str, Any]] = []
         for key, thread in list(self._registry.get_all_workers().items()):
-            if session_id is not None and key[0] != (session_id or ""):
+            # S2: session narrowing goes through key_matches, never ``key[0]``.
+            if not key_matches(key, session_id=session_id):
                 continue
             if not self._is_alive(thread) and not _body_is_alive(thread):
                 continue
-            exited = self._stop_thread(thread, key[1])
+            key_session, key_name, key_instance, _key_workspace = key_parts(key)
+            exited = self._stop_thread(thread, key_name)
             results.append(
                 {
-                    "session_id": key[0],
-                    "worker_name": key[1],
-                    "instance_id": key[2] if len(key) >= 3 else 1,
+                    "session_id": key_session,
+                    "worker_name": key_name,
+                    "instance_id": key_instance,
                     "stopped": exited,
                     "status": getattr(thread, "status", None),
                 }
@@ -636,14 +645,16 @@ class WorkerManager:
         """
         removed = 0
         for key, thread in list(self._registry.get_all_workers().items()):
-            if session_id is not None and key[0] != (session_id or ""):
+            # S2: session narrowing goes through key_matches, never ``key[0]``.
+            if not key_matches(key, session_id=session_id):
                 continue
             if self._is_alive(thread):
                 continue
+            key_session, key_name, key_instance, _key_workspace = key_parts(key)
             self._registry.unregister_worker(
-                key[0],
-                key[1],
-                key[2] if len(key) >= 3 else 1,
+                key_session,
+                key_name,
+                key_instance,
                 default=None,
                 epoch=getattr(thread, "_generation", None),
             )
@@ -662,21 +673,21 @@ class WorkerManager:
         """
         results: List[Dict[str, Any]] = []
         for key, thread in list(self._registry.get_all_workers().items()):
-            if key[1] != worker_name:
+            # S2: both narrowings go through key_matches, never ``key[0]``/``key[1]``.
+            if not key_matches(key, worker_name=worker_name, session_id=session_id):
                 continue
-            if session_id is not None and key[0] != (session_id or ""):
-                continue
+            key_session, key_name, key_instance, _key_workspace = key_parts(key)
             self._stop_thread(thread, worker_name)
             self._registry.unregister_worker(
-                key[0],
-                key[1],
-                key[2] if len(key) >= 3 else 1,
+                key_session,
+                key_name,
+                key_instance,
                 default=None,
                 epoch=getattr(thread, "_generation", None),
             )
             results.append(
                 {
-                    "session_id": key[0],
+                    "session_id": key_session,
                     "status": getattr(thread, "status", None),
                 }
             )
