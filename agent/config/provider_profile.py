@@ -11,7 +11,15 @@ import stat
 import tempfile
 from pathlib import Path
 from typing import Optional, List, Dict, Any
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+
+from llm_providers.protocol_specs import (
+    DEFAULT_PROTOCOL,
+    PROTOCOLS,
+    UnknownProtocolError,
+    derive_provider_type,
+    resolve_protocol,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -51,19 +59,133 @@ def _quarantine_reason(exc: Exception) -> str:
     return _one_line(exc) or type(exc).__name__
 
 
+class ProfileAuth(BaseModel):
+    """How one profile presents its key on the wire.
+
+    Filled from the protocol's
+    :class:`~llm_providers.protocol_specs.AuthSpec` unless the profile states
+    its own, which is how an unusual endpoint (a proxy in front of an
+    OpenAI-compatible API, say) is described without inventing a protocol.
+    """
+    mode: str
+    header_name: str
+    env_var: str = ''
+
+    model_config = ConfigDict(extra='forbid')
+
+
+def normalise_protocol_fields(data: Dict[str, Any]) -> Dict[str, Any]:
+    """Return *data* with ``protocol``/``provider_type``/``auth`` reconciled.
+
+    ONE rule, applied by every ``ProviderProfile`` construction, so loading,
+    saving and the GUI's API all agree on what a profile speaks:
+
+    * ``protocol`` present -> it is authoritative.  A legacy ``provider_type``
+      is resolved too and, when the two disagree, the PROTOCOL WINS: a
+      WARNING names both values and ``provider_type`` is rewritten to the
+      protocol's adapter.  A disagreement never raises -- a profile that
+      names a real protocol stays usable.  When they agree (an alias
+      included) the declared spelling stands, so a save/reload round trip
+      does not rewrite ``openai`` into ``openai_compatible``.
+    * ``protocol`` absent -> inferred from ``provider_type`` (an alias or a
+      protocol name), defaulting to ``DEFAULT_PROTOCOL`` when neither is set.
+      That declared ``provider_type`` is kept VERBATIM (so an existing
+      ``openai``/``local`` profile resolves exactly as it did before this
+      field existed); only ``protocol`` is filled in.
+    * ``auth`` absent -> the protocol's ``default_auth``; partially present ->
+      the missing fields are filled from it, the stated ones are kept.
+    * ``base_url`` is NOT touched.  The endpoint is data, not vocabulary, and
+      an alias' ``default_endpoint`` is deliberately not written into a
+      profile: doing so would change the config an existing
+      ``provider_type: openai`` profile resolves to.
+
+    Raises :class:`UnknownProtocolError` for a not-implemented or unknown
+    name; the caller turns that into a quarantine entry (load) or a 400
+    (API).
+    """
+    result = dict(data)
+    declared_protocol = result.get('protocol')
+    declared_type = result.get('provider_type')
+
+    if declared_protocol:
+        protocol, _endpoint = resolve_protocol(declared_protocol)
+        adapter_type = derive_provider_type(protocol)
+        if declared_type:
+            try:
+                legacy_type = derive_provider_type(declared_type)
+            except UnknownProtocolError:
+                legacy_type = None
+            if legacy_type != adapter_type:
+                logger.warning(
+                    'provider profile %r: provider_type %r disagrees with '
+                    'protocol %r; the protocol wins (provider_type -> %r)',
+                    result.get('id'), declared_type, protocol, adapter_type,
+                )
+                result['provider_type'] = adapter_type
+            # Agreement (an alias included): the declared spelling stands, so
+            # a save/reload round trip cannot rewrite ``openai`` into
+            # ``openai_compatible`` and change what the factory does with it.
+        else:
+            result['provider_type'] = adapter_type
+    else:
+        protocol, _endpoint = resolve_protocol(declared_type or DEFAULT_PROTOCOL)
+        # A legacy provider_type is left VERBATIM, alias included: it is the
+        # key today's dispatch uses, and rewriting ``openai`` to
+        # ``openai_compatible`` would drop the endpoint the factory applies
+        # for that alias.
+    result['protocol'] = protocol
+
+    spec = PROTOCOLS[protocol]
+    default_auth = {
+        'mode': spec.default_auth.mode,
+        'header_name': spec.default_auth.header_name,
+        'env_var': spec.default_auth.env_var,
+    }
+    declared_auth = result.get('auth')
+    if declared_auth is None or declared_auth == '':
+        result['auth'] = default_auth
+    elif isinstance(declared_auth, dict):
+        merged = dict(default_auth)
+        merged.update(
+            {key: value for key, value in declared_auth.items()
+             if value not in (None, '')}
+        )
+        result['auth'] = merged
+    return result
+
+
 class ProviderProfile(BaseModel):
     """A single provider profile with connection details."""
     id: str
     label: str
     provider_type: str = 'openai_compatible'
+    protocol: Optional[str] = None
     base_url: str = ''
     api_key: str = ''
+    auth: Optional[ProfileAuth] = None
     default_model: str = ''
     models: List[str] = Field(default_factory=list)
     timeout: int = 120
     max_retries: Optional[int] = None
 
     model_config = ConfigDict(extra='forbid')
+
+    @model_validator(mode='before')
+    @classmethod
+    def _reconcile_protocol_fields(cls, data: Any) -> Any:
+        """Run :func:`normalise_protocol_fields` on inbound profile data.
+
+        A ``before`` validator is what makes the rule unavoidable: it runs for
+        a profile read from disk, posted by the GUI, or built by a test, so
+        ``protocol``/``provider_type``/``auth`` cannot disagree once a
+        :class:`ProviderProfile` exists.  An unusable protocol raises
+        ``UnknownProtocolError`` (a ``ValueError``), which pydantic reports as
+        a ``ValidationError`` -- the shape the loader quarantines and the API
+        rejects.
+        """
+        if isinstance(data, dict):
+            return normalise_protocol_fields(data)
+        return data
 
     def public_dict(self) -> Dict[str, Any]:
         """Return the serialisable view of this profile.
