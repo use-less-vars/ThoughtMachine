@@ -440,6 +440,93 @@ def test_pause_name_only_narrows_to_the_resolved_instance(tmp_path, monkeypatch)
     i2.pause.assert_not_called()
 
 
+def test_stop_scoped_to_resolved_session_never_signals_foreign_session(tmp_path, monkeypatch):
+    """The route resolved ONE worker directory (``workers/sess-x/default``), so
+    the stop is addressed to that session only: a same-named live worker owned
+    by ANOTHER session (i.e. another workspace) is never signalled."""
+    _use_tmp_workspace(monkeypatch, tmp_path)
+    _seed_worker_dir(tmp_path / "workers" / "sess-x" / "default")
+    with workspace_routes._registry_lock:
+        workspace_routes._worker_registry[("sess-x", "default", 1)] = mine = MagicMock()
+        workspace_routes._worker_registry[("sess-other", "default", 1)] = foreign = MagicMock()
+
+    resp = asyncio.run(
+        workspace_routes.stop_worker(
+            ws_id="ws-1", name="default", request=_no_origin_request()
+        )
+    )
+
+    assert resp["status"] == "ok"
+    assert resp["name"] == "default"
+    # The resolved directory carries the fence: the command is session-scoped.
+    _assert_fenced_command(
+        tmp_path / "workers" / "sess-x" / "default",
+        "stop",
+        session_id="sess-x",
+        worker_name="default",
+        instance_id=1,
+    )
+    mine.stop.assert_called_once()
+    # The invariant: the foreign session's thread was never signalled.
+    foreign.stop.assert_not_called()
+
+
+def test_kill_scoped_to_resolved_session_never_signals_foreign_session(tmp_path, monkeypatch):
+    """``kill`` is the terminating verb; the same rule applies: the resolved
+    directory's session is the only one that may be signalled, so a same-named
+    worker owned by ANOTHER session is never killed."""
+    _use_tmp_workspace(monkeypatch, tmp_path)
+    _seed_worker_dir(tmp_path / "workers" / "sess-x" / "default")
+    with workspace_routes._registry_lock:
+        workspace_routes._worker_registry[("sess-x", "default", 1)] = mine = MagicMock()
+        workspace_routes._worker_registry[("sess-other", "default", 1)] = foreign = MagicMock()
+
+    resp = asyncio.run(
+        workspace_routes.kill_worker(
+            ws_id="ws-1", name="default", request=_no_origin_request()
+        )
+    )
+
+    assert resp["status"] == "ok"
+    assert resp["name"] == "default"
+    _assert_fenced_command(
+        tmp_path / "workers" / "sess-x" / "default",
+        "kill",
+        session_id="sess-x",
+        worker_name="default",
+        instance_id=1,
+    )
+    mine.kill.assert_called_once()
+    foreign.kill.assert_not_called()
+
+
+def test_stop_legacy_layout_still_reaches_every_session(tmp_path, monkeypatch):
+    """The legacy ``workers/<name>`` layout carries NO session, so a stop on it
+    stays what it was: it matches the name in every session (a sessionless
+    worker must stay stoppable from the operator surface)."""
+    _use_tmp_workspace(monkeypatch, tmp_path)
+    _seed_worker_dir(tmp_path / "workers" / "default")
+    with workspace_routes._registry_lock:
+        workspace_routes._worker_registry[("sess-other", "default", 1)] = other = MagicMock()
+
+    resp = asyncio.run(
+        workspace_routes.stop_worker(
+            ws_id="ws-1", name="default", request=_no_origin_request()
+        )
+    )
+
+    assert resp["status"] == "ok"
+    assert resp["name"] == "default"
+    _assert_fenced_command(
+        tmp_path / "workers" / "default",
+        "stop",
+        session_id="",
+        worker_name="default",
+        instance_id=1,
+    )
+    other.stop.assert_called_once()
+
+
 def test_real_thread_pause_resume_and_query_envelope(tmp_path, monkeypatch):
     """A live instance: pause via the route drives the thread to 'paused',
     a query against the paused instance returns the manual-pause envelope,
