@@ -1390,8 +1390,12 @@ def _stop_worker_instance(
 
     # ── Find the worker directory (session-scoped first, then legacy) ──
     worker_dir: Optional[Path] = None
-    # The session the command is addressed to; the ``session_id`` parameter
-    # above stays untouched because the registry fast-path narrows on it.
+    # The session the command is addressed to: ``session_id`` as passed, or the
+    # session directory the worker directory was resolved under. The registry
+    # fast-path narrows on THIS, not on the raw parameter — a signal addressed
+    # to a resolved directory must not be delivered to another session's worker
+    # of the same name. None (legacy ``workers/<name>``) matches every session
+    # on purpose, mirroring the pause path.
     resolved_session_id: Optional[str] = session_id
 
     if workers_dir.is_dir():
@@ -1401,6 +1405,11 @@ def _stop_worker_instance(
             # Check if this is a session directory (contains sub-worker dirs)
             first_child = next(subdir.iterdir(), None) if subdir.is_dir() else None
             if first_child is not None and first_child.is_dir():
+                # An explicit session is a directory constraint, not a hint:
+                # a session-scoped scan must never resolve another session's
+                # same-named worker directory.
+                if session_id is not None and subdir.name != session_id:
+                    continue
                 # Session-scoped: workers/<session_id>/<name>/ or <name#N>/
                 candidate = subdir / (target_label if target_label is not None else name)
                 if candidate.is_dir():
@@ -1450,7 +1459,7 @@ def _stop_worker_instance(
             wname = key[1]
             if wname != name:
                 continue
-            if session_id is not None and (key[0] if len(key) > 0 else None) != session_id:
+            if resolved_session_id is not None and (key[0] if len(key) > 0 else None) != resolved_session_id:
                 continue
             if instance_id is not None and (key[2] if len(key) > 2 else 1) != instance_id:
                 continue
