@@ -145,6 +145,8 @@ docs/*
 !docs/GUARANTEES.md
 !docs/DESIGN_AUTHORITY_RECONCILER.md
 !docs/DISPATCH_022_MEASURED.md
+# Gen 80 engineer report: dated artifact pinned to `dev` 72e2f6c3 — cited and superseded, not scratch.
+!docs/gen80-engineer-report.md
 # Resource evidence base for docs/DESIGN_RESOURCES.md: `docs/*` excludes the
 # `docs/evidence/` DIRECTORY itself, so git cannot descend into it without this.
 !docs/evidence/
