@@ -28,7 +28,10 @@
  * `dismissed` is that missing decision, per workspace and persisted:
  *   * `closeTab` records the id — the × is a DECISION;
  *   * `openTab` clears it — re-opening from the sidebar retracts the decision;
- *   * the `open_sessions` merge skips dismissed ids instead of resurrecting;
+ *   * `restoreTab` does NOT clear it — background restores (the `open_sessions`
+ *     merge, the boot route effect) must never retract a decision, or one F5
+ *     silently undoes a close;
+ *   * both restore paths skip dismissed ids instead of resurrecting;
  *   * `dropTab` removes WITHOUT recording (bookkeeping only: the stray-tab
  *     repair pass, which has no opinion about the operator's intent).
  *
@@ -91,21 +94,39 @@ const initialState = {
 const useSessionTabsStore = create((set, get) => ({
   ...initialState,
 
-  // Add a tab for a session. No-ops on duplicates. A workspace's FIRST tab
-  // becomes active automatically; later tabs are added lazily (strip only).
-  openTab: (ws, { sessionId, title }) => {
+  /* Two verbs, one difference that matters: whether a dismissal is retracted.
+   *
+   *   openTab    — an EXPLICIT request from the operator (sidebar click, tab
+   *                strip action). It retracts the dismissal: they asked for
+   *                this tab back, so a later boot must not close it again.
+   *   restoreTab — BACKGROUND restoration (the open_sessions merge, the boot
+   *                route effect). It must NOT retract. A restore that cleared
+   *                the dismissal let one F5 erase the operator's decision —
+   *                which is exactly how the route effect bypassed the guard
+   *                added in #613.
+   *
+   * Neither verb opens a tab for a dismissed session; callers check
+   * isDismissed() first (App.jsx does, in both restore paths).
+   */
+  _addTab: (ws, { sessionId, title }, { retract }) => {
     if (!ws || !sessionId) return
     const entry = get().byWorkspace[ws] || { tabs: [], activeSessionId: null, dismissed: [] }
     if (entry.tabs.some((t) => t.sessionId === sessionId)) return
     const tabs = [...entry.tabs, { sessionId, title: title || '' }]
     const activeSessionId = entry.activeSessionId || sessionId
-    /* Opening retracts a dismissal: the operator asked for this tab back, so a
-     * later boot must not treat it as closed. */
-    const dismissed = (entry.dismissed || []).filter((id) => id !== sessionId)
+    const dismissed = retract
+      ? (entry.dismissed || []).filter((id) => id !== sessionId)
+      : (entry.dismissed || [])
     const next = { ...get().byWorkspace, [ws]: { tabs, activeSessionId, dismissed } }
     set({ byWorkspace: next })
     saveEntry(ws, next[ws])
   },
+
+  // Explicit open (the operator asked for this tab): retracts a dismissal.
+  openTab: (ws, tab) => get()._addTab(ws, tab, { retract: true }),
+
+  // Background restore (boot merge, route effect): leaves the dismissal alone.
+  restoreTab: (ws, tab) => get()._addTab(ws, tab, { retract: false }),
 
   /* Remove a tab from the strip. The ONE difference between the two public
    * verbs is `dismiss`, and it is the whole point of this store's negative
