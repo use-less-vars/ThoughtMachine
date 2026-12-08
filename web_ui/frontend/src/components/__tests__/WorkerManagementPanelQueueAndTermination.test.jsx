@@ -216,7 +216,9 @@ describe('WorkerManagementPanel — resuming a detached worker', () => {
 
     // The click must actually reach the route, even with nothing queued.
     await waitFor(() =>
-      expect(fetchMock).toHaveBeenCalledWith(`${resumeRoute}?instance_id=3`, { method: 'POST' })
+      expect(fetchMock).toHaveBeenCalledWith(`${resumeRoute}?instance_id=3&session_id=${SESSION_ID}`, {
+        method: 'POST',
+      })
     )
     expect(callsTo(fetchMock, '/workers/coder/resume')).toHaveLength(1)
     // And the row leaves the parked state: the worker is live again.
@@ -255,7 +257,9 @@ describe('WorkerManagementPanel — resuming a detached worker', () => {
     // Regression guard for the removed `if (queuedCount > 0)` click guard: the
     // click must reach the network whether or not anything is queued.
     await waitFor(() =>
-      expect(fetchMock).toHaveBeenCalledWith(`${resumeRoute}?instance_id=3`, { method: 'POST' })
+      expect(fetchMock).toHaveBeenCalledWith(`${resumeRoute}?instance_id=3&session_id=${SESSION_ID}`, {
+        method: 'POST',
+      })
     )
     expect(callsTo(fetchMock, '/workers/coder/resume')).toHaveLength(1)
   })
@@ -274,7 +278,9 @@ describe('WorkerManagementPanel — resuming a detached worker', () => {
     fireEvent.click(resume)
 
     await waitFor(() =>
-      expect(fetchMock).toHaveBeenCalledWith(`${resumeRoute}?instance_id=3`, { method: 'POST' })
+      expect(fetchMock).toHaveBeenCalledWith(`${resumeRoute}?instance_id=3&session_id=${SESSION_ID}`, {
+        method: 'POST',
+      })
     )
     expect(await screen.findByText('ready')).toBeInTheDocument()
   })

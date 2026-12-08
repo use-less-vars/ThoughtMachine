@@ -650,8 +650,14 @@ function WorkerOutputPanel({
     if (runtimeStatus === 'paused') return;
     setStopError('');
     try {
-      const instanceQuery = instanceId != null ? `?instance_id=${instanceId}` : '';
-      const res = await fetch(`/api/workspace/${workspaceId}/workers/${encodeURIComponent(workerName)}/pause${instanceQuery}`, {
+      // `session_id` addresses THIS session's worker: without it the backend
+      // refuses a worker name held by several sessions (409) instead of
+      // pausing whichever same-named worker it happens to find first.
+      const params = new URLSearchParams();
+      if (instanceId != null) params.set('instance_id', instanceId);
+      if (sessionId) params.set('session_id', sessionId);
+      const queryString = params.toString() ? `?${params.toString()}` : '';
+      const res = await fetch(`/api/workspace/${workspaceId}/workers/${encodeURIComponent(workerName)}/pause${queryString}`, {
         method: 'POST',
       });
       if (!res.ok) {
@@ -677,8 +683,13 @@ function WorkerOutputPanel({
     }
     setStopError('');
     try {
-      const instanceQuery = instanceId != null ? `?instance_id=${instanceId}` : '';
-      const res = await fetch(`/api/workspace/${workspaceId}/workers/${encodeURIComponent(workerName)}/resume${instanceQuery}`, {
+      // Same session addressing as pause: never revive another session's
+      // same-named worker.
+      const params = new URLSearchParams();
+      if (instanceId != null) params.set('instance_id', instanceId);
+      if (sessionId) params.set('session_id', sessionId);
+      const queryString = params.toString() ? `?${params.toString()}` : '';
+      const res = await fetch(`/api/workspace/${workspaceId}/workers/${encodeURIComponent(workerName)}/resume${queryString}`, {
         method: 'POST',
       });
       if (!res.ok) {
