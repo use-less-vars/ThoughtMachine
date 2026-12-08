@@ -113,6 +113,22 @@ def _entry_bytes(value: Any) -> Optional[int]:
     return None
 
 
+_KNOWN_KEYS = ("version", "recorded_at", "files", "free_bytes")
+
+
+def _extras(payload: Optional[Mapping[str, Any]]) -> dict[str, Any]:
+    """The top-level keys this module never interprets, copied through verbatim.
+
+    A baseline may carry keys the ratchet does not read - the committed one carries a
+    ``note`` explaining what the numbers are. Shedding them anywhere in the
+    load/record/dump cycle would rewrite the operator's record while every check still
+    passed, so they are carried instead. ``free_bytes`` is excluded on purpose: it has
+    its own conditional rule, emitted only when the baseline already pinned a limit.
+    """
+    return {str(key): payload[key] for key in sorted(payload or {}, key=str)
+            if str(key) not in _KNOWN_KEYS}
+
+
 def load_baseline(path: Path) -> tuple[Optional[dict[str, Any]], list[dict[str, str]]]:
     """Read the baseline: ``(payload, warnings)``, ``payload is None`` when absent.
 
@@ -123,7 +139,8 @@ def load_baseline(path: Path) -> tuple[Optional[dict[str, Any]], list[dict[str, 
     Tolerant by design: the pre-ratchet-format baseline stored
     ``{"bytes": N, "lines": N}`` per path and a ``free_bytes`` limit, so both entry
     shapes and a missing ``files`` map are accepted. A malformed file is a warning
-    plus uninitialised, never a traceback.
+    plus uninitialised, never a traceback. Keys this module never reads - a ``note``,
+    say - are carried through unread, so a later write can put them back.
     """
     warnings: list[dict[str, str]] = []
     path = Path(path)
@@ -177,6 +194,8 @@ def load_baseline(path: Path) -> tuple[Optional[dict[str, Any]], list[dict[str, 
         # Legacy baselines pinned their own free limit; honoured so re-recording is a
         # deliberate act, not an implicit loosening of the admission size.
         normalised["free_bytes"] = free
+    # Unread keys ride along: they are not ours to delete, and ``dump`` re-emits them.
+    normalised.update(_extras(payload))
     return normalised, warnings
 
 
@@ -190,6 +209,12 @@ def dump(payload: Mapping[str, Any]) -> str:
     ``free_bytes`` is emitted ONLY when the payload carries one: a legacy baseline
     pinned its own admission limit and re-recording must not shed that pin, while a
     payload without one must not acquire a limit this module never decided.
+
+    Any OTHER top-level key the payload carries is copied through as it stands,
+    never dropped: the baseline file is the operator's record, and a writer that
+    silently discards a key it was handed corrupts that record while looking green.
+    The copy is sorted by key, and ``sort_keys=True`` orders the emitted text anyway,
+    so a payload with no such keys dumps byte-for-byte as it did before.
     """
     ordered = {
         "version": int(payload.get("version", BASELINE_VERSION)),
@@ -199,6 +224,9 @@ def dump(payload: Mapping[str, Any]) -> str:
     free = payload.get("free_bytes")
     if isinstance(free, int) and not isinstance(free, bool):
         ordered["free_bytes"] = free
+    # ``free_bytes`` is a known key, so the rule above stays the only way it is emitted;
+    # every OTHER unread key rides through here rather than being quietly dropped.
+    ordered.update(_extras(payload))
     return json.dumps(ordered, indent=2, sort_keys=True) + "\n"
 
 
@@ -391,6 +419,9 @@ def record(root: Path, baseline: Optional[Mapping[str, Any]],
         # Carried into the new payload so ``dump`` can keep the pin: dropping it here
         # would silently widen the admission limit this baseline already tightened.
         payload["free_bytes"] = inherited
+    # Re-record rebuilds the ceilings, not the file: keys this module never reads (the
+    # committed baseline's ``note``) survive, so recording the tree cannot erase them.
+    payload.update(_extras(baseline))
     return {"payload": payload, "added": added, "lowered": lowered, "raised": raised,
             "refused": refused, "absent": absent, "warnings": warnings}
 
@@ -409,7 +440,11 @@ def ratchet_down(root: Path, baseline: Optional[Mapping[str, Any]], paths: Seque
     stops being readable as evidence of what the split actually changed. This
     function rewrites exactly the entries it was handed and copies every other key
     and value through untouched, so a baseline diff is the list of files that
-    shrank.
+    shrank - where "the baseline" is the payload this function holds. The FILE is
+    ``dump``'s spec shape, so a legacy baseline whose entries are
+    ``{"bytes": N, "lines": N}`` is written back with integer ceilings, and one with
+    no ``recorded_at`` gains ``"recorded_at": null``: those two normalisations, not
+    this function, are the rest of what such a diff shows.
 
     The direction is not negotiable: a ceiling may only come DOWN, and only to a
     size measured on disk in this run. Each path is judged on its own and refused
