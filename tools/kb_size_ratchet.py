@@ -43,6 +43,11 @@ MARKDOWN_SUFFIX = ".md"
 KB_MAX_NEW_FILE_BYTES = 65536
 
 
+def _is_archived(rel: str) -> bool:
+    """True when ``rel`` sits in the KB's top-level ``_archive/`` directory."""
+    return str(rel).startswith("_archive/")
+
+
 # --- scanning --------------------------------------------------------------
 
 
@@ -51,7 +56,11 @@ def scan(root: Path) -> tuple[dict[str, dict[str, int]], list[dict[str, str]]]:
 
     Only ``.md`` is measured: context cost is text, and a 5 MB screenshot is not a
     KB size problem. Archives and PRIVATE are NOT skipped - an archive that grows is
-    still growth, and a hidden file is still paid for at read time.
+    still growth, and a hidden file is still paid for at read time. The single
+    carve-out is admission: an ``_archive/`` file with NO baseline entry is not judged
+    against the unbaselined admission limit, because a dated archive is laid down once
+    and never edited, so its bytes measure what was retired rather than new live
+    content. An archived file that carries a ceiling is still held to it.
 
     Returns ``(sizes, warnings)``: a file that cannot be read, or that is not valid
     UTF-8, produces a named warning instead of a traceback, and is still measured by
@@ -246,6 +255,12 @@ def evaluate(root: Path, baseline: Optional[Mapping[str, Any]],
             continue
         current = sizes[rel]["bytes"]
         if current > limit:
+            if _is_archived(rel):
+                # A dated archive is cold and never edited, so it is not new live
+                # content and the admission limit does not judge it. It gains no
+                # ceiling here either - the growth loop above still holds any archive
+                # that does carry one.
+                continue
             delta = current - limit
             findings.append({"kind": "oversized-new", "path": rel, "bytes": current,
                              "lines": sizes[rel]["lines"], "ceiling": limit, "delta": delta,
@@ -348,6 +363,11 @@ def record(root: Path, baseline: Optional[Mapping[str, Any]],
             continue
         current = sizes[rel]["bytes"]
         if current > limit and not force and rel not in blessed:
+            if _is_archived(rel):
+                # Exempt for the reason evaluate() gives: not new live content. It gets
+                # NO ceiling, so a recording run cannot adopt it silently - an archive
+                # acquires a ceiling only when it is blessed by name.
+                continue
             # Refused, so the file gets NO ceiling: the next evaluate() keeps reporting
             # it as oversized-new until a human records it deliberately.
             refused.append({"path": rel, "ceiling": limit, "bytes": current,
