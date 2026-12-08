@@ -208,7 +208,9 @@ describe('WorkerManagementPanel — active instances', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: '⏸ Pause' }))
     await waitFor(() =>
-      expect(fetchMock).toHaveBeenCalledWith(`${pauseRoute}?instance_id=1`, { method: 'POST' })
+      expect(fetchMock).toHaveBeenCalledWith(`${pauseRoute}?instance_id=1&session_id=${SESSION_ID}`, {
+        method: 'POST',
+      })
     )
     expect((await screen.findAllByText('Pausing…')).length).toBeGreaterThan(0)
   })
@@ -237,7 +239,9 @@ describe('WorkerManagementPanel — active instances', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '▶ Resume' }))
     await waitFor(() =>
-      expect(fetchMock).toHaveBeenCalledWith(`${resumeRoute}?instance_id=1`, { method: 'POST' })
+      expect(fetchMock).toHaveBeenCalledWith(`${resumeRoute}?instance_id=1&session_id=${SESSION_ID}`, {
+        method: 'POST',
+      })
     )
     expect(await screen.findByText('ready')).toBeInTheDocument()
   })
