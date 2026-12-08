@@ -73,6 +73,7 @@ _KB_ARCHIVE_DEFAULT_DAYS = 30
 # --- kb_schema: health/tree reporting knobs ---
 _KB_REPORT_CAP = 20            # detail lines listed per report section
 _KB_LIFETIME_WINDOW_DAYS = 30  # `Lifetime:` horizon applied to `expires_when`
+_KB_STALENESS_CAUSE_CAP = 5    # distinct causes listed per `Problems:` aggregate
 
 
 def _kb_split_blocks(content: str) -> Tuple[str, List[Tuple[str, str]]]:
@@ -103,6 +104,19 @@ def _kb_front_matter(path: Path) -> dict:
     except OSError:
         return {}
     return kb_schema.parse_front_matter(text)[0]
+
+
+def _kb_staleness_cause(reason: str) -> str:
+    """Collapse one per-file ``unknown`` reason into one reportable CAUSE.
+
+    ``kb_schema.staleness`` explains an ``unknown`` verdict per file, and one of
+    those reasons embeds the offending value, so aggregating on the raw text
+    would emit one line per file. The cause is what a reader can act on.
+    """
+    reason = (reason or "").strip()
+    if reason.startswith("unparseable last_verified"):
+        return "unparseable last_verified"
+    return reason or "unspecified"
 
 
 def _kb_atomic_write(path: Path, text: str) -> None:
@@ -1932,6 +1946,7 @@ class KnowledgeBaseTool(ToolBase):
         problems: List[str] = []
         stale_lines: List[str] = []
         staleness_counts = {"fresh": 0, "stale": 0, "expired": 0, "unknown": 0}
+        unknown_causes: dict = {}
         lifetime: List[str] = []
 
         for key in sorted(kb):
@@ -1957,6 +1972,9 @@ class KnowledgeBaseTool(ToolBase):
             staleness_counts[status] = staleness_counts.get(status, 0) + 1
             if status in ("stale", "expired"):
                 stale_lines.append(f"  - {key}: {status} ({reason})")
+            elif status == "unknown":
+                cause = _kb_staleness_cause(reason)
+                unknown_causes[cause] = unknown_causes.get(cause, 0) + 1
 
             expires = kb_schema.parse_date(meta.get("expires_when"))
             if expires is not None:
@@ -1968,6 +1986,20 @@ class KnowledgeBaseTool(ToolBase):
                     lifetime.append(
                         f"  - {key}: expires {expires.isoformat()} (in {days} {unit})"
                     )
+
+        # An 'unknown' verdict is NOT a clean bill of health: the reason names
+        # what could not be measured. Dropping it would report a KB nobody
+        # verified as problem-free, so each cause becomes one problem line -
+        # aggregated by cause (never one line per file) and capped with an
+        # explicit remainder so no cause disappears silently.
+        ranked_causes = sorted(unknown_causes.items(), key=lambda item: (-item[1], item[0]))
+        for cause, count in ranked_causes[:_KB_STALENESS_CAUSE_CAP]:
+            unit = "file" if count == 1 else "files"
+            problems.append(f"  - staleness unknown ({cause}): {count} {unit}")
+        if len(ranked_causes) > _KB_STALENESS_CAUSE_CAP:
+            problems.append(
+                f"  - ... and {len(ranked_causes) - _KB_STALENESS_CAUSE_CAP} more staleness causes"
+            )
 
         graph = kb_schema.link_graph(kb)
         link_total = sum(len(targets) for targets in graph["out"].values())

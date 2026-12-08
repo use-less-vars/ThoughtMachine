@@ -583,7 +583,14 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     # Friction is deliberately absent from this sum: recorded friction events are
     # observations, not defects, so they never move the exit code.
-    findings = (result["stale"]["count"] if result["stale"]["status"] == "ok" else 0) \
+    # A freshness count that was never taken is not a zero: when candidates exist
+    # but the check could not run, the check is UNCOUNTABLE and --strict must go
+    # red rather than read as clean. With no candidate at all there is nothing to
+    # count, so nothing is hiding.
+    stale = result["stale"]
+    stale_findings = (stale["count"] if stale["status"] == "ok"
+                      else (1 if stale["unverified"] else 0))
+    findings = stale_findings \
         + result["expired"]["count"] + result["orphans"]["count"] + result["old_scratch"]["count"] \
         + result["size_ratchet"]["count"]
     return 1 if (args.strict and findings) else 0

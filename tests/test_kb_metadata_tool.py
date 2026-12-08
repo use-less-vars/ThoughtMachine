@@ -179,6 +179,28 @@ def test_health_reports_counts(tmp_path):
     assert "invalid tier" not in result
 
 
+def test_health_never_calls_an_unmeasured_staleness_verdict_healthy(tmp_path):
+    """An 'unknown' staleness verdict is a problem, not a clean bill of health.
+
+    Both fixtures are claim-free, so ``kb_schema.staleness`` answers ``unknown``
+    without shelling out to git: the assertion holds whether or not this machine
+    has git, and it says nothing about the live KB's contents.
+    """
+    _write(tmp_path, VALID_FM)
+    _write(tmp_path, LEGACY, rel_path="personal/other_notes.md")
+
+    lines = _run(tmp_path, mode="health").splitlines()
+    staleness_at = next((i for i, line in enumerate(lines) if line.startswith("Staleness:")), None)
+    problems_at = next((i for i, line in enumerate(lines) if line.startswith("Problems:")), None)
+
+    assert staleness_at is not None and problems_at is not None, lines
+    # The one thing that is measured here is that NOTHING was measured ...
+    assert "unknown=2" in lines[staleness_at], lines[staleness_at]
+    # ... so Problems: may not answer "none" to it.
+    problems = [line.strip() for line in lines[problems_at + 1:staleness_at]]
+    assert problems and problems != ["none"], lines[problems_at:staleness_at + 1]
+
+
 def test_health_reports_non_key_links_by_class(tmp_path):
     """A link that is not a KB key is never called a defect on its own.
 
