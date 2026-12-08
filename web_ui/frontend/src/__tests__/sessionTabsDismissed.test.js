@@ -200,6 +200,65 @@ describe('isDismissed is answerable for a workspace never hydrated', () => {
   })
 })
 
+describe('restoreTab never retracts a decision', () => {
+  it('opens a tab but leaves the dismissal in place', () => {
+    const s = useSessionTabsStore.getState()
+    s.openTab(WS, { sessionId: 'a' })
+    s.closeTab(WS, 'a')
+
+    // Background restoration (merge / route effect) reaches for restoreTab.
+    useSessionTabsStore.getState().restoreTab(WS, { sessionId: 'a', title: 'A' })
+
+    const entry = useSessionTabsStore.getState().byWorkspace[WS]
+    expect(entry.tabs.map((t) => t.sessionId)).toEqual(['a'])
+    // The decision survives, so the next boot does not treat this as explicit.
+    expect(entry.dismissed).toEqual(['a'])
+  })
+
+  it('openTab still retracts, so sidebar re-open is honoured', () => {
+    const s = useSessionTabsStore.getState()
+    s.openTab(WS, { sessionId: 'a' })
+    s.closeTab(WS, 'a')
+
+    useSessionTabsStore.getState().openTab(WS, { sessionId: 'a', title: 'A' })
+
+    expect(useSessionTabsStore.getState().byWorkspace[WS].dismissed).toEqual([])
+  })
+})
+
+describe('the route effect must not reopen a dismissed tab (#613 bypass)', () => {
+  it('a restored URL for a closed session opens nothing, and does not erase the decision', () => {
+    const s = useSessionTabsStore.getState()
+    s.openTab(WS, { sessionId: 'kept' })
+    s.openTab(WS, { sessionId: 'closed' })
+    s.closeTab(WS, 'closed')
+
+    /* Exactly the shape of App.jsx's route effect: F5 on
+     * #/workspace/<ws>/session/closed. Before the fix this called openTab()
+     * and the dismissal vanished; now it is a redirect, not an open. */
+    const applyRoute = (ws, id) => {
+      const store = useSessionTabsStore.getState()
+      if (store.isDismissed(ws, id)) return 'redirect-to-workspace'
+      if (!store.byWorkspace[ws].tabs.some((t) => t.sessionId === id)) {
+        store.restoreTab(ws, { sessionId: id, title: '' })
+      }
+      store.setActiveTab(ws, id)
+      return 'opened'
+    }
+
+    expect(applyRoute(WS, 'closed')).toBe('redirect-to-workspace')
+
+    const entry = useSessionTabsStore.getState().byWorkspace[WS]
+    expect(entry.tabs.map((t) => t.sessionId)).toEqual(['kept'])
+    expect(entry.dismissed).toEqual(['closed'])   // decision intact after the reload
+
+    // And a NON-dismissed session still restores normally (no over-correction).
+    expect(applyRoute(WS, 'brand-new')).toBe('opened')
+    expect(useSessionTabsStore.getState().byWorkspace[WS].tabs.map((t) => t.sessionId))
+      .toEqual(['kept', 'brand-new'])
+  })
+})
+
 describe('the merge contract, stated as a simulation', () => {
   it('a dismissed session is skipped; an unknown open session is restored', () => {
     const s = useSessionTabsStore.getState()
