@@ -368,6 +368,78 @@ def test_pause_with_instance_id_resolves_instance_dir(tmp_path, monkeypatch):
 # ── Worker tool: instance-aware pause/query semantics ───────────────────────
 
 
+def test_pause_scoped_to_resolved_session_never_signals_foreign_session(tmp_path, monkeypatch):
+    """The route resolved ONE worker directory, so the pause is addressed to
+    that session only: a same-named live worker owned by ANOTHER session
+    (i.e. another workspace) is never signalled and can never be reported in
+    ``workers_paused``.
+
+    ``signal_pause(None, ...)`` matches EVERY session, so the session the
+    route already resolved has to be handed to it.
+    """
+    _use_tmp_workspace(monkeypatch, tmp_path)
+    _seed_worker_dir(tmp_path / "workers" / "sess-x" / "default")
+    with workspace_routes._registry_lock:
+        workspace_routes._worker_registry[("sess-x", "default", 1)] = mine = MagicMock()
+        workspace_routes._worker_registry[("sess-other", "default", 1)] = foreign = MagicMock()
+
+    resp = asyncio.run(
+        workspace_routes.pause_worker(
+            ws_id="ws-1", name="default", request=_no_origin_request()
+        )
+    )
+
+    assert resp["status"] == "acknowledged"
+    assert resp["workers_paused"] == [{"worker_name": "default", "instance_id": 1}]
+    assert "sess-other" not in json.dumps(resp)
+    mine.pause.assert_called_once_with(manual_only=True)
+    # The invariant: the foreign session's thread was never even asked.
+    foreign.pause.assert_not_called()
+
+
+def test_pause_legacy_layout_still_reaches_every_session(tmp_path, monkeypatch):
+    """The legacy ``workers/<name>`` layout carries NO session, so that pause
+    stays what it was: it matches the name in every session (a sessionless
+    worker must stay pausable from the operator surface)."""
+    _use_tmp_workspace(monkeypatch, tmp_path)
+    _seed_worker_dir(tmp_path / "workers" / "default")
+    with workspace_routes._registry_lock:
+        workspace_routes._worker_registry[("sess-other", "default", 1)] = other = MagicMock()
+
+    resp = asyncio.run(
+        workspace_routes.pause_worker(
+            ws_id="ws-1", name="default", request=_no_origin_request()
+        )
+    )
+
+    assert resp["status"] == "acknowledged"
+    assert resp["workers_paused"] == [{"worker_name": "default", "instance_id": 1}]
+    other.pause.assert_called_once_with(manual_only=True)
+
+
+def test_pause_name_only_narrows_to_the_resolved_instance(tmp_path, monkeypatch):
+    """A name-only pause resolves ``workers/<session>/<name>`` -- instance 1's
+    directory -- so it may only address THAT instance: the cold path writes
+    instance 1's command channel, and a hot path that signalled instances the
+    route never resolved would report a delivery that never happened."""
+    _use_tmp_workspace(monkeypatch, tmp_path)
+    _seed_worker_dir(tmp_path / "workers" / "sess-x" / "default")
+    with workspace_routes._registry_lock:
+        workspace_routes._worker_registry[("sess-x", "default", 1)] = i1 = MagicMock()
+        workspace_routes._worker_registry[("sess-x", "default", 2)] = i2 = MagicMock()
+
+    resp = asyncio.run(
+        workspace_routes.pause_worker(
+            ws_id="ws-1", name="default", request=_no_origin_request()
+        )
+    )
+
+    assert resp["status"] == "acknowledged"
+    assert resp["workers_paused"] == [{"worker_name": "default", "instance_id": 1}]
+    i1.pause.assert_called_once_with(manual_only=True)
+    i2.pause.assert_not_called()
+
+
 def test_real_thread_pause_resume_and_query_envelope(tmp_path, monkeypatch):
     """A live instance: pause via the route drives the thread to 'paused',
     a query against the paused instance returns the manual-pause envelope,
