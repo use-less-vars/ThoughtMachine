@@ -53,11 +53,9 @@ THE CUT
 
     ``--target-bytes`` defaults to 65536 because that is the value of
     ``KB_MAX_NEW_FILE_BYTES`` (``tools/kb_size_ratchet.py``), the admission limit
-    for a NEW file in the size ratchet, so a split lands inside it. Note the
-    provenance: ``tools/kb_size_ratchet.py`` is not on this branch at the time of
-    writing (it exists on the ``kb-size-ratchet`` and ``fix-git-read``
-    worktrees, where it is 65536). The number is what matters; the import is not
-    made, so this CLI does not depend on a module that may be absent.
+    for a NEW file in the size ratchet, so a split lands inside it. The import
+    is deliberately not made: the number is what matters, and this CLI must not
+    depend on a module that may be absent.
 
 OUTPUTS
     * Archive: ``<kb_root>/_archive/<rel_dir>/<stem>_<YYYY-MM-DD>.md`` containing

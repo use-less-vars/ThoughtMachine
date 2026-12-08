@@ -421,6 +421,35 @@ def write_baseline(path: Path, kb_root: Path, free_bytes: Optional[int] = None,
     return 0
 
 
+def lower_baseline(path: Path, kb_root: Path, paths: Sequence[str]) -> int:
+    """Lower the ceilings of exactly the named paths, atomically, and report refusals.
+
+    ``--ratchet-record`` rebuilds every ceiling from the live tree, so after an
+    operation that touched ONE file it re-stamps entries nobody measured. This
+    writes only the entries named on the command line and copies every other key
+    and value through untouched, so the baseline diff is the list of files that
+    shrank. The payload handed to ``ratchet_down`` is ``load_baseline``'s
+    normalised one - integer ceilings, not ``{"bytes": N}`` wrappers.
+
+    The exit code is 0 only when every named ceiling actually came down: a refusal
+    leaves that ceiling where it was, so the baseline is not what was asked for and
+    a green exit would read as "the split was recorded" when it was not.
+    """
+    previous, _warnings = kb_size_ratchet.load_baseline(path)
+    outcome = kb_size_ratchet.ratchet_down(kb_root, previous, paths, path)
+    for item in outcome["lowered"]:
+        print(f"LOWERED {item['path']}: {item['ceiling']} -> {item['bytes']}")
+    for item in outcome["refused"]:
+        # A refused entry does not always carry both numbers: an unbaselined path has
+        # no ceiling to show and an absent one has no measurement. Printed as '-' rather
+        # than omitted, so the column keeps its shape and no number is invented.
+        print(f"REFUSED {item['path']}: {item['reason']} "
+              f"(ceiling={item.get('ceiling', '-')} bytes={item.get('bytes', '-')})")
+    if outcome["refused"]:
+        return 1
+    return 0
+
+
 def _verdict(result: dict[str, Any]) -> str:
     stale = result["stale"]
     # A count of stale docs is only printed as a measurement when the check ran.
@@ -530,6 +559,10 @@ def build_parser() -> argparse.ArgumentParser:
                         "(repeatable; every raise is printed)")
     p.add_argument("--ratchet-force", action="store_true",
                    help="with --ratchet-record: permit every ceiling to rise (every raise is printed)")
+    p.add_argument("--ratchet-down", action="append", default=None, metavar="PATH",
+                   help="lower the ceiling of exactly this baselined path to its measured size; every "
+                        "other entry is left untouched (repeatable). A grown, absent or unbaselined "
+                        "path is refused, and any refusal exits 1")
     p.add_argument("--free-bytes", type=int, default=None,
                    help=f"size a .md file may reach without a baseline entry (default {DEFAULT_FREE_BYTES})")
     p.add_argument("--friction", action="store_true",
@@ -552,6 +585,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.update_baseline:
         return write_baseline(baseline_path, kb_root, args.free_bytes,
                               args.ratchet_bless or (), args.ratchet_force)
+    if args.ratchet_down:
+        return lower_baseline(baseline_path, kb_root, args.ratchet_down)
     baseline = load_baseline(baseline_path)
 
     kb = kb_schema.discover(kb_root)
