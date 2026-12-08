@@ -653,3 +653,148 @@ def test_retractions_never_move_the_exit_code(tmp_path, capsys):
     assert AUDIT.main(["--kb-root", str(refuted), "--friction", "--strict"]) == 0
     capsys.readouterr()
 
+
+
+# ===========================================================================
+# (k) TOOL MODE: ``KnowledgeBaseTool(mode="retract_friction")``
+# ===========================================================================
+# The writer half of retraction. ``report_friction`` writes the claim; this mode
+# writes the withdrawal, into the same append-only ledger, so the claim and the
+# reason it was withdrawn are both still on disk afterwards. The tool refuses a
+# blank target or a blank reason before it opens the file: a withdrawal that
+# names nothing, or explains nothing, is evidence of nothing.
+
+
+def test_retract_friction_appends_one_parseable_retraction(tmp_path):
+    kb_root = _ws_kb_root(tmp_path)
+    ledger = kb.friction_path(kb_root)
+    _report(tmp_path, mode="report_friction", friction="no ripgrep", error_type="tool_gap")
+    target = kb.friction_group_id("tool_gap", "no ripgrep")
+
+    result = _report(tmp_path, mode="retract_friction", target=f"  {target} ",
+                     reason="  it was the  wrong  binary ", seat="worker-7")
+
+    assert "\u2705" in result
+    assert target in result
+    assert "it was the wrong binary" in result  # normalized, as the ledger stores it
+
+    lines = ledger.read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 2
+    record = kb.parse_friction_line(lines[1])
+    assert kb.is_friction_retraction(record)
+    assert set(record) == {"type", "target", "reason", "seat", "ts"}
+    assert record["type"] == kb.FRICTION_RETRACTION_TYPE
+    assert record["target"] == target
+    assert record["reason"] == "it was the wrong binary"
+    assert record["seat"] == "worker-7"
+    assert record["ts"] and record["ts"] in result
+
+
+def test_retract_friction_without_a_seat_is_unattributed(tmp_path):
+    kb_root = _ws_kb_root(tmp_path)
+    ledger = kb.friction_path(kb_root)
+    _report(tmp_path, mode="report_friction", friction="slow read", error_type="timeout")
+
+    _report(tmp_path, mode="retract_friction",
+            target=kb.friction_group_id("timeout", "slow read"), reason="my own rerun")
+
+    record = kb.parse_friction_line(ledger.read_text(encoding="utf-8").splitlines()[-1])
+    assert record["seat"] == "unattributed"  # same default report_friction uses
+
+
+def test_retract_friction_drops_the_group_but_keeps_it_visible(tmp_path):
+    kb_root = _ws_kb_root(tmp_path)
+    for _ in range(2):
+        _report(tmp_path, mode="report_friction", friction="cannot pin a date",
+                error_type="tool_gap", seat="w1")
+    _report(tmp_path, mode="report_friction", friction="stale doc", error_type="doc_rot")
+    target = kb.friction_group_id("tool_gap", "cannot pin a date")
+
+    result = _report(tmp_path, mode="retract_friction", target=target,
+                     reason="it was my own bug", seat="w2")
+
+    report = kb.friction_report(kb_root)
+    assert [e["description"] for e in report["entries"]] == ["stale doc"]
+    assert report["count"] == 1
+    assert report["total_events"] == 1
+    assert [e["description"] for e in report["refuted"]] == ["cannot pin a date"]
+    refuted = report["refuted"][0]
+    assert refuted["count"] == 2  # both events, summed
+    assert refuted["reason"] == "it was my own bug"
+    assert refuted["retracted_by"] == "w2"
+    # The tool says what it did, counted from disk after the append.
+    assert "**Active:** 1 group(s), 1 event(s)" in result
+    assert "refuted: 1 group(s)" in result
+
+
+def test_retract_friction_without_target_or_reason_writes_nothing(tmp_path):
+    kb_root = _ws_kb_root(tmp_path)
+    ledger = kb.friction_path(kb_root)
+    _report(tmp_path, mode="report_friction", friction="no ripgrep", error_type="tool_gap")
+    before = ledger.read_bytes()
+    target = kb.friction_group_id("tool_gap", "no ripgrep")
+
+    refusals = [
+        (_report(tmp_path, mode="retract_friction", reason="because"), "target"),
+        (_report(tmp_path, mode="retract_friction", target="   \n ", reason="because"), "target"),
+        (_report(tmp_path, mode="retract_friction", target=target), "reason"),
+        (_report(tmp_path, mode="retract_friction", target=target, reason="  \t "), "reason"),
+    ]
+
+    for result, param in refusals:
+        assert result.startswith("Error:"), result
+        assert f"`{param}`" in result, result
+        assert not result.startswith("\u2705")
+    assert ledger.read_bytes() == before, "a refused retraction must not touch the ledger"
+
+
+def test_a_refused_retraction_does_not_create_the_ledger(tmp_path):
+    ledger = kb.friction_path(_ws_kb_root(tmp_path))
+
+    assert _report(tmp_path, mode="retract_friction").startswith("Error:")
+    assert not ledger.exists()
+
+
+def test_retract_friction_with_an_unknown_target_still_appends(tmp_path):
+    kb_root = _ws_kb_root(tmp_path)
+    ledger = kb.friction_path(kb_root)
+    _report(tmp_path, mode="report_friction", friction="no ripgrep", error_type="tool_gap")
+
+    result = _report(tmp_path, mode="retract_friction", target="ffffffffffff",
+                     reason="wrong id, nothing to withdraw")
+
+    assert "\u2705" in result  # recorded, not rejected: the ledger records what happened
+    assert len(ledger.read_text(encoding="utf-8").splitlines()) == 2
+    report = kb.friction_report(kb_root)
+    assert report["count"] == 1  # the event is untouched
+    assert "refuted" not in report
+    assert report["unknown_retractions"] == ["ffffffffffff"]
+
+
+def test_retract_friction_is_append_only(tmp_path):
+    kb_root = _ws_kb_root(tmp_path)
+    ledger = kb.friction_path(kb_root)
+    _report(tmp_path, mode="report_friction", friction="slow read", error_type="timeout")
+    events = ledger.read_bytes()
+    target = kb.friction_group_id("timeout", "slow read")
+
+    _report(tmp_path, mode="retract_friction", target=target, reason="not friction")
+    after_first = ledger.read_bytes()
+    assert after_first.startswith(events), "no event byte may be rewritten"
+
+    _report(tmp_path, mode="retract_friction", target="000000000000", reason="a stray one")
+    after_second = ledger.read_bytes()
+    assert after_second.startswith(after_first)
+    assert len(after_second.decode("utf-8").splitlines()) == 3
+
+    report = kb.friction_report(kb_root)
+    assert report["count"] == 0
+    assert report["refuted"][0]["reason"] == "not friction"  # the first withdrawal stands
+    assert report["unknown_retractions"] == ["000000000000"]
+
+
+def test_retract_friction_requires_filesystem_write():
+    assert KnowledgeBaseTool.get_required_categories({"mode": "retract_friction"}) == [
+        "filesystem:write"
+    ]
+

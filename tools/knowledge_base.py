@@ -339,6 +339,10 @@ class KnowledgeBaseTool(ToolBase):
       - **report_friction**: Record a tool, permission or protocol limitation that
         stopped you from completing the task. Appends ONE line to the workspace
         friction ledger; append-only, never edited.
+      - **retract_friction**: Withdraw one recorded friction group, naming the
+        ``id`` the friction report prints beside it. Appends ONE retraction line
+        to the same ledger; append-only, so the claim stays on disk while it
+        stops counting.
     """
 
     @classmethod
@@ -346,7 +350,8 @@ class KnowledgeBaseTool(ToolBase):
         """Return the permission categories required for each KB operation.
 
         Read-only operations (read, search, list) require ``filesystem:read``;
-        write operations (append, update, create_domain, archive, report_friction)
+        write operations (append, update, create_domain, archive, report_friction,
+        retract_friction)
         require ``filesystem:write``.
         Other modes (status, summary) require no special permissions.
         """
@@ -354,7 +359,8 @@ class KnowledgeBaseTool(ToolBase):
             mode = params.get("mode", "")
             if mode in ("read", "search", "list"):
                 return ["filesystem:read"]
-            if mode in ("append", "update", "create_domain", "archive", "report_friction"):
+            if mode in ("append", "update", "create_domain", "archive",
+                         "report_friction", "retract_friction"):
                 return ["filesystem:write"]
         return []
 
@@ -363,8 +369,8 @@ class KnowledgeBaseTool(ToolBase):
     # Security capabilities required by this tool
     requires_capabilities: ClassVar[List[str]] = ["read_files", "write_files"]
 
-    mode: Literal["list", "read", "append", "update", "status", "search", "create_domain", "summary", "archive", "health", "report_friction"] = Field(
-        ..., description="Operation mode: list (with optional tree), read (with optional max_tokens and section), append (with optional append_section for section-targeted appends), update, status, search, create_domain, summary, archive (with optional older_than_days, default 30), health, or report_friction (record a tool/permission/protocol limitation)"
+    mode: Literal["list", "read", "append", "update", "status", "search", "create_domain", "summary", "archive", "health", "report_friction", "retract_friction"] = Field(
+        ..., description="Operation mode: list (with optional tree), read (with optional max_tokens and section), append (with optional append_section for section-targeted appends), update, status, search, create_domain, summary, archive (with optional older_than_days, default 30), health, report_friction (record a tool/permission/protocol limitation), or retract_friction (withdraw recorded friction, naming the id the report prints)"
     )
     domain: Optional[str] = Field(
         None,
@@ -423,6 +429,17 @@ class KnowledgeBaseTool(ToolBase):
         None,
         description="Optional seat/agent name reporting the friction. Defaults to 'unattributed'.",
     )
+    target: Optional[str] = Field(
+        None,
+        description=(
+            "Friction group to withdraw (required for retract_friction mode): the "
+            "`id: <12 hex>` the friction report prints beside each group."
+        ),
+    )
+    reason: Optional[str] = Field(
+        None,
+        description="Why that group is withdrawn (required for retract_friction mode).",
+    )
     append_section: Optional[str] = Field(
         None,
         description=(
@@ -462,7 +479,8 @@ class KnowledgeBaseTool(ToolBase):
         """
         self._log_debug(f"KnowledgeBaseTool.execute called with mode='{self.mode}', domain='{self.domain}'")
 
-        write_modes = ("append", "update", "create_domain", "archive", "report_friction")
+        write_modes = ("append", "update", "create_domain", "archive", "report_friction",
+                       "retract_friction")
 
         # Resolve the knowledge base root directory
         kb_root: Optional[Path] = None
@@ -582,8 +600,10 @@ class KnowledgeBaseTool(ToolBase):
                 return self._mode_health(kb_root)
             elif self.mode == "report_friction":
                 return self._mode_report_friction(kb_root)
+            elif self.mode == "retract_friction":
+                return self._mode_retract_friction(kb_root)
             else:
-                return f"Unknown mode: {self.mode}. Supported modes: list, read, append, update, status, search, create_domain, summary, archive, health, report_friction."
+                return f"Unknown mode: {self.mode}. Supported modes: list, read, append, update, status, search, create_domain, summary, archive, health, report_friction, retract_friction."
         except Exception as e:
             self._log_tool_error(f"Unexpected error in {self.mode} mode: {e}")
             return f"An unexpected error occurred: {e}. Please try again or check the knowledge base files."
@@ -854,6 +874,7 @@ class KnowledgeBaseTool(ToolBase):
         lines.append("- `mode=create_domain domain=<name> category=<project|personal>` — Add a new domain")
         lines.append("- `mode=archive domain=<name> older_than_days=<n>` — Move dated entries older than n days (default 30) into `_archive/`")
         lines.append("- `mode=report_friction friction=\"...\" error_type=<type>` — Record a tool/permission/protocol limitation in the friction ledger")
+        lines.append("- `mode=retract_friction target=<id> reason=\"...\"` — Withdraw a recorded friction group by the id the friction report prints")
         return "\n".join(lines)
 
     def _mode_list_global(self, kb_root: Path) -> str:
@@ -1535,6 +1556,57 @@ class KnowledgeBaseTool(ToolBase):
             f"✅ Friction recorded in `{rel_ledger}` at {record['ts']}.\n\n"
             f"**Type:** {error_type}\n\n"
             f"**Description:** {description}"
+        )
+
+    def _mode_retract_friction(self, kb_root: Path) -> str:
+        """Append one retraction line to the workspace friction ledger.
+
+        Same ledger, same append-only rule as ``report_friction``: one line is
+        added per call and nothing already on disk is rewritten, so the claim
+        being withdrawn and the reason it was withdrawn are both still there to
+        read.  ``target`` is the group id the report prints; a target no group
+        answers to is appended anyway (the ledger records what happened) and the
+        report names it under ``unknown_retractions``.
+        """
+        if kb_schema is None:
+            return "Error: knowledge-base schema module unavailable."
+
+        target = kb_schema.normalize_friction_description(self.target)
+        if not target:
+            return "Error: `target` parameter is required for retract_friction mode."
+
+        reason = kb_schema.normalize_friction_description(self.reason)
+        if not reason:
+            return "Error: `reason` parameter is required for retract_friction mode."
+
+        seat = kb_schema.normalize_friction_description(self.seat) or None
+
+        record = kb_schema.make_friction_retraction(target, reason, seat=seat)
+        ledger = kb_schema.friction_path(kb_root)
+        line = json.dumps(record, ensure_ascii=False, separators=(",", ":"))
+        try:
+            with open(ledger, "a", encoding="utf-8") as fh:
+                fh.write(line + "\n")
+        except OSError as exc:
+            return f"Error: could not append to the friction ledger `{ledger}`: {exc}"
+
+        try:
+            rel_ledger = ledger.relative_to(self._resolve_workspace_root())
+        except Exception:
+            rel_ledger = ledger
+
+        # Counted from disk after the append, so the numbers reported here are
+        # the ones the next reader sees.
+        report = kb_schema.friction_report(kb_root)
+
+        self._log_debug(f"Retracted friction group {record['target']} in {rel_ledger}")
+        return (
+            f"✅ Friction group `{record['target']}` retracted in `{rel_ledger}` "
+            f"at {record['ts']}.\n\n"
+            f"**Reason:** {record['reason']}\n\n"
+            f"**Seat:** {record['seat']}\n\n"
+            f"**Active:** {report['count']} group(s), {report['total_events']} event(s); "
+            f"refuted: {len(report.get('refuted', []))} group(s)"
         )
 
     def _mode_archive(self, kb_root: Path) -> str:
