@@ -82,10 +82,20 @@ Exit codes
        witness that could be read agreed (proof).
 ``1``  measured, and the worker body shares this process / no fork happened.
 ``2``  the child could not be measured, or two witnesses disagree.
+``3``  refused: a required input was not supplied.  Nothing was spawned,
+       probed or killed.
 
 Usage
 -----
-    python scripts/prove_worker_pid.py [--layer thread|default|process ...]
+    python scripts/prove_worker_pid.py --workspace-id <workspace-id> \
+        [--layer thread|default|process ...]
+
+``--workspace-id`` is REQUIRED and has no default.  Every registry key this run
+writes is ``(session_id, worker_name, instance_id, workspace_id)``, and a key is
+an address: an entry that cannot name its workspace can neither be found nor
+filtered by the axis it was stored under.  So the script refuses to run rather
+than mint a key nobody can look up -- and it will not guess one from the
+temporary workspace path either, because a path is not a workspace id.
 """
 
 from __future__ import annotations
@@ -127,6 +137,8 @@ NOT_MEASURED = "NOT MEASURED"
 EXIT_PROVEN = 0
 EXIT_SAME_PROCESS = 1
 EXIT_UNMEASURED = 2
+#: Refused: a required input was not supplied.  Nothing was spawned.
+EXIT_REFUSED = 3
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -134,13 +146,22 @@ EXIT_UNMEASURED = 2
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-def build_real_worker(workspace_dir: Path) -> Any:
+def build_real_worker(
+    workspace_dir: Path, *, workspace_id: Optional[str] = None
+) -> Any:
     """Construct the real ``WorkerThread`` this script measures.
 
     ``__init__`` starts nothing: it computes ``_worker_dir`` (mkdir), allocates
     an incarnation epoch and initialises the queues.  No agent, no LLM, no
     thread -- so constructing one in a throwaway directory is safe and leaves
     ``run()`` free to be something this script never calls.
+
+    ``workspace_id`` is the id the caller supplied (``--workspace-id``); it is
+    passed straight into the constructor, both so the object names its
+    workspace and so it crosses to the process-mode child in
+    ``spec_from_worker``'s ``worker_kwargs``.  It is NOT defaulted to anything
+    here: ``None`` means "this run supplied none", and the one path that would
+    turn it into a registry key (``inspect_reading``) refuses it by name.
     """
     from tools.workspace.worker_thread import WorkerThread
 
@@ -150,6 +171,7 @@ def build_real_worker(workspace_dir: Path) -> Any:
         {"provider": "openai", "model": "gpt-4"},
         workspace_dir,
         session_id=SESSION_ID,
+        workspace_id=workspace_id,
         instance_id=INSTANCE_ID,
         max_container_count=1,
         max_token_usage=1000,
@@ -198,7 +220,9 @@ def assert_no_factory(worker: Any) -> List[str]:
     return lines
 
 
-def assert_str_workspace_dir_coercion(workspace_dir: Path) -> List[str]:
+def assert_str_workspace_dir_coercion(
+    workspace_dir: Path, *, workspace_id: Optional[str] = None
+) -> List[str]:
     """Same constructor, given ``workspace_dir`` as a ``str`` as the spec does.
 
     The stub factory a previous revision injected meant the real
@@ -214,6 +238,7 @@ def assert_str_workspace_dir_coercion(workspace_dir: Path) -> List[str]:
         {"provider": "openai", "model": "gpt-4"},
         str(workspace_dir / "coercion"),
         session_id=SESSION_ID,
+        workspace_id=workspace_id,
         instance_id=99,
         max_container_count=1,
         max_token_usage=1000,
@@ -324,6 +349,21 @@ def inspect_reading(worker: Any, handle: Any) -> Tuple[Optional[Dict[str, Any]],
         from tools.workspace.worker import Worker, _WorkerRegistry
         from tools.workspace.worker_runtime import register_runtime_handle
 
+        # The workspace comes from the worker IN HAND -- the object this run
+        # built, whose ``workspace_id`` was threaded in from ``--workspace-id``.
+        # That is a real source.  An absent one is REFUSED here, never
+        # defaulted: a key is an address, so an entry that cannot name its
+        # workspace can neither be found nor filtered by the axis it was stored
+        # under, and minting one would be exactly the bug the 4-tuple flip
+        # removed.  ``None`` reaches this line only when no CLI flag was given.
+        workspace_id = worker.workspace_id
+        if not workspace_id:
+            return None, (
+                f"{NOT_MEASURED} (this run supplied no workspace id, so the "
+                "registration was refused: a registry key is an address, and "
+                "an entry that cannot name its workspace can neither be found "
+                "nor filtered -- pass --workspace-id)"
+            )
         registry = _WorkerRegistry.get_instance()
         registry.register_worker(
             SESSION_ID,
@@ -331,6 +371,7 @@ def inspect_reading(worker: Any, handle: Any) -> Tuple[Optional[Dict[str, Any]],
             worker,
             INSTANCE_ID,
             epoch=getattr(worker, "_generation", None),
+            workspace_id=workspace_id,
         )
         register_runtime_handle(
             handle,
@@ -379,12 +420,15 @@ def _emit(ws: Path) -> List[Path]:
     return sorted(p for p in root.rglob("*") if p.is_file())
 
 
-def run_layer(name: str, mode: Optional[str], workspace_dir: Path) -> LayerResult:
+def run_layer(
+    name: str, mode: Optional[str], workspace_dir: Path, *,
+    workspace_id: Optional[str] = None,
+) -> LayerResult:
     """Measure one runtime layer, honestly, whatever it turns out to be."""
     out = LayerResult(name=name, exit_code=EXIT_UNMEASURED)
     lines = out.lines
 
-    worker = build_real_worker(workspace_dir)
+    worker = build_real_worker(workspace_dir, workspace_id=workspace_id)
     out.worker = worker
     lines.append(f"layer: {name} (requested mode: {mode or 'environment default'})")
     lines.extend("  " + l for l in assert_no_factory(worker))
@@ -646,7 +690,36 @@ def main(argv: Optional[List[str]] = None) -> int:
         help="run only the named layer (repeatable); default: all three",
     )
     parser.add_argument("--keep", action="store_true", help="keep the temp workspace")
+    parser.add_argument(
+        "--workspace-id",
+        default=None,
+        metavar="WORKSPACE_ID",
+        help=(
+            "the workspace this proof runs under (REQUIRED, no default): the "
+            "fourth component of every registry key the run writes"
+        ),
+    )
     args = parser.parse_args(argv)
+
+    # Refuse, do not default.  A registry key is an address; an entry that
+    # cannot name its workspace can neither be found nor filtered, and a path
+    # guess (the temp workspace dir) is not a workspace id.  This check runs
+    # BEFORE the layer loop, so the refusal path spawns, probes and kills
+    # nothing at all.
+    if not args.workspace_id:
+        print(
+            "REFUSED: --workspace-id is required and has no default.\n"
+            "  A registry key is an address: (session_id, worker_name,\n"
+            "  instance_id, workspace_id).  An entry that cannot name its\n"
+            "  workspace can neither be found nor filtered by the axis it was\n"
+            "  stored under, so this script will not mint one and will not\n"
+            "  guess one from the temporary workspace path.\n"
+            "  Nothing was spawned, probed or killed: the run stops before the\n"
+            "  first layer.  Pass the workspace this proof runs under, e.g.\n"
+            "      python scripts/prove_worker_pid.py --workspace-id <workspace-id>",
+            file=sys.stderr,
+        )
+        return EXIT_REFUSED
 
     layers = args.layer or ["thread", "default", "process"]
     mode_for = {"thread": MODE_THREAD, "default": None, "process": MODE_PROCESS}
@@ -657,6 +730,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     print(f"python           : {sys.version.split()[0]}")
     print(f"resolve_runtime_mode() with the ambient environment = {resolve_runtime_mode()!r}")
     print(f"{WORKER_RUNTIME_MODE_ENV} in env = {os.environ.get(WORKER_RUNTIME_MODE_ENV)!r}")
+    print(f"workspace_id     : {args.workspace_id}  (from --workspace-id; no default)")
     print()
 
     results: List[LayerResult] = []
@@ -667,7 +741,9 @@ def main(argv: Optional[List[str]] = None) -> int:
             print(f"[layer {layer}] workspace_dir = {ws}")
             if layer == "default":
                 print("  (environment untouched: this is the SHIPPED default)")
-            result = run_layer(layer, mode_for[layer], ws)
+            result = run_layer(
+                layer, mode_for[layer], ws, workspace_id=args.workspace_id
+            )
         finally:
             if not args.keep:
                 shutil.rmtree(ws, ignore_errors=True)
@@ -705,6 +781,7 @@ def _exit_label(code: int) -> str:
         EXIT_PROVEN: "different live OS pid -- proven",
         EXIT_SAME_PROCESS: "same process / no fork",
         EXIT_UNMEASURED: "not measured, or witnesses disagree",
+        EXIT_REFUSED: "refused: a required input was not supplied",
     }.get(code, "unknown")
 
 

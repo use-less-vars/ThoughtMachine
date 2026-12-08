@@ -301,7 +301,8 @@ class TestTheProofIsDrivenAndCannotPassVacuously(unittest.TestCase):
         """The top-level aggregation cannot turn "no child" into a proof."""
         with mock.patch.multiple(prove, **_isolated_identity(self)):
             self.assertEqual(
-                prove.main(["--layer", "thread"]), prove.EXIT_SAME_PROCESS
+                prove.main(["--layer", "thread", "--workspace-id", "ws-proof-test"]),
+                prove.EXIT_SAME_PROCESS,
             )
 
     def test_a_proof_that_cannot_read_a_pid_never_reports_proven(self):
