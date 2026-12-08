@@ -104,6 +104,41 @@ def test_save_blank_key_keeps_the_stored_one(store, announced):
     assert len(announced) == 2
 
 
+def test_save_partial_payload_keeps_the_stored_base_url_and_key(store, announced):
+    provider_ops.save_provider(_provider(), store_path=store)
+
+    # Partial payload: neither api_key nor base_url is sent, only a rename.
+    result = provider_ops.save_provider(
+        {"id": "p1", "label": "P1 renamed"}, store_path=store
+    )
+
+    stored = _stored(store)["profiles"][0]
+    assert stored["base_url"] == "https://example.invalid/v1"
+    assert stored["api_key"] == "sk-unit-test-key"
+    assert stored["label"] == "P1 renamed"
+    assert result.profile.base_url == "https://example.invalid/v1"
+
+
+def test_save_explicitly_empty_base_url_is_kept_like_an_absent_one(store, announced):
+    provider_ops.save_provider(_provider(), store_path=store)
+
+    # Same rule as api_key: present-but-empty means "unchanged", so the
+    # GUI's blank base_url field cannot blank the stored URL.
+    provider_ops.save_provider(_provider(base_url="", label="renamed"), store_path=store)
+
+    assert _stored(store)["profiles"][0]["base_url"] == "https://example.invalid/v1"
+
+
+def test_save_a_non_empty_base_url_replaces_the_stored_one(store, announced):
+    provider_ops.save_provider(_provider(), store_path=store)
+
+    provider_ops.save_provider(
+        _provider(base_url="https://other.invalid/v1"), store_path=store
+    )
+
+    assert _stored(store)["profiles"][0]["base_url"] == "https://other.invalid/v1"
+
+
 def test_save_without_id_is_refused_and_writes_nothing(store, announced):
     with pytest.raises(provider_ops.ProviderOpError) as excinfo:
         provider_ops.save_provider({"label": "no id"}, store_path=store)
@@ -142,7 +177,11 @@ def test_delete_removes_and_announces(store, announced):
 
     payload = provider_ops.delete_provider("p1", store_path=store)
 
-    assert payload == {"providers": [], "active_profile_id": None}
+    assert payload == {
+        "providers": [],
+        "active_profile_id": None,
+        "invalid_profiles": [],
+    }
     assert _stored(store)["profiles"] == []
     assert announced == [[]]
     assert announced.active_profile_ids == [None]
@@ -155,6 +194,7 @@ def test_providers_payload_of_an_empty_store(store):
     assert provider_ops.providers_payload(store) == {
         "providers": [],
         "active_profile_id": None,
+        "invalid_profiles": [],
     }
 
 

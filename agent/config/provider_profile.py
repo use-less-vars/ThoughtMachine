@@ -11,7 +11,7 @@ import stat
 import tempfile
 from pathlib import Path
 from typing import Optional, List, Dict, Any
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 
 logger = logging.getLogger(__name__)
@@ -21,6 +21,34 @@ PROVIDERS_FILE = THOUGHTMACHINE_DIR / 'providers.json'
 
 # Owner-only permissions for the store: it holds raw API keys.
 STORE_FILE_MODE = 0o600
+
+# Longest quarantine reason kept.  The store is hand-editable, and a pydantic
+# error dump for one broken entry can be long; the tail is dropped so a bad
+# profile cannot flood the log or an API response.
+QUARANTINE_REASON_LIMIT = 200
+
+
+def _one_line(text: object, limit: int = QUARANTINE_REASON_LIMIT) -> str:
+    """Collapse whitespace and truncate *text* to *limit* characters."""
+    collapsed = ' '.join(str(text).split())
+    if len(collapsed) <= limit:
+        return collapsed
+    return collapsed[:limit - 3] + '...'
+
+
+def _quarantine_reason(exc: Exception) -> str:
+    """Short, human-readable reason for a profile that could not be used.
+
+    A pydantic ``ValidationError`` is rendered as ``field: message`` pairs
+    (the same shape a user sees in the GUI), anything else by its own text.
+    """
+    if isinstance(exc, ValidationError):
+        parts = []
+        for err in exc.errors():
+            loc = '.'.join(str(part) for part in err.get('loc', ())) or '<profile>'
+            parts.append(f'{loc}: {err.get("msg", "")}')
+        return _one_line('; '.join(parts) or 'invalid profile')
+    return _one_line(exc) or type(exc).__name__
 
 
 class ProviderProfile(BaseModel):
@@ -73,29 +101,109 @@ class ProviderManager:
         self.file_path = file_path or PROVIDERS_FILE
         self._profiles: Dict[str, ProviderProfile] = {}
         self._active_profile_id: Optional[str] = None
+        self._invalid_profiles: List[Dict[str, str]] = []
         self._load()
 
     # ── Persistence ──────────────────────────────────────────────
 
     def _load(self) -> None:
-        """Load profiles from disk. Creates empty store if file is missing."""
+        """Load profiles from disk. Creates empty store if file is missing.
+
+        Loading is fail-soft.  The store is hand-editable JSON, so one broken
+        entry must not cost the agent every other provider: each entry is
+        validated on its own and a failure is QUARANTINED -- excluded from
+        ``_profiles``, recorded in ``_invalid_profiles`` with an id and a short
+        reason, and logged at WARNING -- while the rest of the store loads
+        normally.  A store that cannot be parsed at all is quarantined the same
+        way, so ``load`` never raises and never leaves the manager with an
+        unknown state.
+
+        An entry with no readable ``id`` is recorded under a placeholder that
+        names its position in the store (``<profile #0>`` is the first entry)
+        and the reason says so; the file-level placeholder is the file name.
+        """
+        self._profiles = {}
+        self._active_profile_id = None
+        self._invalid_profiles = []
         if not self.file_path.exists():
-            self._profiles = {}
-            self._active_profile_id = None
             return
         self._tighten_permissions()
         try:
             with open(self.file_path, 'r', encoding='utf-8') as f:
                 data = json.load(f)
-            profiles_list = data.get('profiles', [])
-            self._profiles = {p['id']: ProviderProfile(**p) for p in profiles_list}
-            self._active_profile_id = data.get('active_profile_id')
-            # Validate active profile still exists
-            if self._active_profile_id and self._active_profile_id not in self._profiles:
-                self._active_profile_id = None
-        except (json.JSONDecodeError, KeyError, TypeError) as e:
-            self._profiles = {}
+        except (OSError, ValueError) as exc:  # ValueError: json.JSONDecodeError
+            self._quarantine(
+                self._store_placeholder(),
+                _one_line(f'id unknown (whole store): not readable JSON: {exc}'),
+            )
+            return
+        if not isinstance(data, dict):
+            self._quarantine(
+                self._store_placeholder(),
+                'id unknown (whole store): root is not a JSON object '
+                f'(got {type(data).__name__})',
+            )
+            return
+
+        profiles_list = data.get('profiles', [])
+        if not isinstance(profiles_list, list):
+            self._quarantine(
+                self._store_placeholder(),
+                'id unknown (whole store): \'profiles\' is not a list '
+                f'(got {type(profiles_list).__name__})',
+            )
+            profiles_list = []
+
+        for index, raw in enumerate(profiles_list):
+            try:
+                if not isinstance(raw, dict):
+                    raise TypeError(
+                        f'entry is not a JSON object (got {type(raw).__name__})'
+                    )
+                profile = ProviderProfile(**raw)
+            except (ValidationError, TypeError, KeyError) as exc:
+                self._quarantine_entry(raw, index, exc)
+                continue
+            self._profiles[profile.id] = profile
+
+        self._active_profile_id = data.get('active_profile_id')
+        # Validate active profile still exists (a quarantined profile does not)
+        if self._active_profile_id and self._active_profile_id not in self._profiles:
             self._active_profile_id = None
+
+    def _quarantine(self, profile_id: str, reason: str) -> None:
+        """Record one unusable profile and warn about it.  Never raises."""
+        self._invalid_profiles.append({'id': profile_id, 'reason': reason})
+        logger.warning('provider profile %r quarantined: %s', profile_id, reason)
+
+    def _quarantine_entry(self, raw: Any, index: int, exc: Exception) -> None:
+        """Quarantine one store entry, naming it by id or by store position."""
+        entry_id = None
+        if isinstance(raw, dict):
+            value = raw.get('id')
+            if isinstance(value, str) and value.strip():
+                entry_id = value.strip()
+        reason = _quarantine_reason(exc)
+        if entry_id is None:
+            entry_id = f'<profile #{index}>'
+            # No id to name: say WHERE in the store the bad entry sits.
+            reason = _one_line(
+                f'id unknown; using store position #{index}: {reason}'
+            )
+        self._quarantine(entry_id, reason)
+
+    def _store_placeholder(self) -> str:
+        """Placeholder id for a store-level quarantine (no entry id exists)."""
+        return f'<{self.file_path.name}>'
+
+    def invalid_profiles(self) -> List[Dict[str, str]]:
+        """Return the profiles the last load quarantined, as ``{id, reason}``.
+
+        Empty when the whole store loaded.  These profiles are NOT usable:
+        they are absent from :meth:`list_profiles` and from the active-profile
+        lookup, and a subsequent :meth:`save` drops them from the store.
+        """
+        return [dict(entry) for entry in self._invalid_profiles]
 
     def _tighten_permissions(self) -> None:
         """Tighten a legacy group/world-accessible store to owner-only 0600.
