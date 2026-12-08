@@ -1048,26 +1048,22 @@ class TestSessionPermissionsChangedBroadcast:
     def test_publish_survives_a_module_reload_that_rebinds_the_registry(
         self, vault, stub_store, live_bridges
     ):
-        """The publisher must resolve the tab registry through ``sys.modules``.
+        """A module reload must NOT rebind the tab registry: it is a singleton.
 
         Reproduces, deterministically and in-process, the shape a full-repo CI
         run creates via ``tests/integration/harness.py`` (``SysModulesSnapshot``
         / ``_purge_modules``): every ``web_ui.backend*`` module is dropped from
         ``sys.modules`` and the next import builds FRESH module objects.
 
-        A class defined against the OLD module keeps ``__globals__`` = the OLD
-        dict, so a publisher that iterates its own module-level
-        ``_active_tab_bridges`` walks an EMPTY set -- while
-        ``from web_ui.backend.event_forwarder import _active_tab_bridges``
-        (which is how every fixture, and how this test, reaches the registry)
-        resolves the NEW module's set that actually holds the tab.  The PUT
-        still returns 200, so the only symptom is a pill that never refreshes.
-
-        Order matters: the purge happens FIRST and the bridge is registered in
-        the reloaded module's registry afterwards, because that is the order the
-        harness creates (purge at session start, fixtures resolve the registry
-        later).  Registering before a purge would put the bridge in the OLD set
-        and reproduce nothing.
+        The registry used to be a module-level set owned by
+        ``web_ui.backend.event_forwarder``, so a purge minted a second, empty
+        set: a class defined against the OLD module kept ``__globals__`` = the
+        OLD dict and published to nobody (a 200 with no frame -- precisely the
+        silent staleness this broadcast exists to prevent).  The set now lives
+        in ``web_ui.tab_registry``, which is outside every purge prefix, and
+        this module merely aliases it.  The invariant is therefore an IDENTITY
+        that survives the reload, asserted positively: a regression breaks the
+        identity, it does not merely change a frame count.
         """
         stub_store.register(self.SID, self.WS)
         _session, bridge = _live_session(self.SID, self.WS)
@@ -1080,40 +1076,31 @@ class TestSessionPermissionsChangedBroadcast:
         saved_registry = set(saved_module._active_tab_bridges)
         reloaded = None
         try:
-            # ── the harness purge: drop the module, import it again ──────────
+            # ── the harness purge: drop the module, import it again ────────
             del sys.modules[name]
             reloaded = importlib.import_module(name)
             assert reloaded is not saved_module
-            assert reloaded._active_tab_bridges is not saved_module._active_tab_bridges
 
-            # The CURRENT module's registry is what the ``live_bridges``
-            # fixture's own import resolves to after the purge.
+            # THE INVARIANT: a FRESH module object, but ONE registry object.
+            assert reloaded._active_tab_bridges is saved_module._active_tab_bridges, (
+                "the reload rebound the tab registry: a publisher bound to the "
+                "previous module object would publish into a set no tab "
+                f"registers in (old id={id(saved_module._active_tab_bridges)}, "
+                f"new id={id(reloaded._active_tab_bridges)})"
+            )
+
+            # Registering through EITHER module object must land in the one set
+            # the publisher walks, so the order the harness creates (purge
+            # first, fixtures resolving the registry later) is no longer
+            # load-bearing.
             reloaded._active_tab_bridges.add(bridge)
 
-            # Precondition: the split is real.  ``session_routes`` bound
-            # ``EventForwarder`` when IT was imported, so the static method
-            # walks whatever registry belonged to THAT module object.
-            #
-            # Which object that is depends on collection order: on a bare run
-            # of this file it is ``saved_module``; under the full-repo CI run
-            # ``tests/integration/harness.py`` has already purged and rebuilt
-            # ``web_ui.backend*`` once before this file is imported, so
-            # ``session_routes`` holds the class of a THIRD ``event_forwarder``
-            # object that ``sys.modules`` no longer names.  Asserting an
-            # identity against ``saved_module`` therefore asserted a property
-            # of the runner, not of the bug (it failed on CI: two distinct
-            # empty sets).  Assert the property that matters instead: the
-            # publisher does not see the registry the tab was registered in.
             bound = session_routes.EventForwarder.broadcast_permissions_changed
             publisher_registry = bound.__globals__["_active_tab_bridges"]
-            assert publisher_registry is not reloaded._active_tab_bridges, (
-                "precondition: the publisher and the reloaded module share one "
-                f"registry object (id={id(publisher_registry)}); the split this "
-                "test exercises cannot be created in this process"
-            )
-            assert bridge not in publisher_registry, (
-                "precondition: the stale registry already holds the tab, so a "
-                "publish through it would succeed for the wrong reason"
+            assert publisher_registry is reloaded._active_tab_bridges, (
+                "the publisher does not walk the shared registry object "
+                f"(publisher id={id(publisher_registry)}, current id="
+                f"{id(reloaded._active_tab_bridges)})"
             )
 
             put = client.put(
@@ -1123,8 +1110,8 @@ class TestSessionPermissionsChangedBroadcast:
 
             frames = self._frames(bridge)
             assert len(frames) == 1, (
-                "the PUT returned 200 but published to no bridge: the publisher "
-                "walked a registry the reloaded module no longer owns "
+                "the PUT returned 200 but published to no bridge: the tab was "
+                "registered in a registry the publisher does not walk "
                 f"(publisher registry id={id(publisher_registry)} "
                 f"size={len(publisher_registry)}, current registry id="
                 f"{id(reloaded._active_tab_bridges)} "
@@ -1132,15 +1119,14 @@ class TestSessionPermissionsChangedBroadcast:
             )
             assert frames[0][2]["permissions"] == put.json()["effective"]
         finally:
-            # MANDATORY: put ``sys.modules``, the package attribute and both
-            # registries back exactly as found, so no later test in this
-            # process is poisoned by this one.
+            # MANDATORY: put ``sys.modules`` and the package attribute back
+            # exactly as found, and restore the shared registry's contents.
+            # (There is only ONE set now, so clearing it here would be the
+            # restore -- and must happen before the update, not instead.)
             sys.modules[name] = saved_module
             backend_pkg.event_forwarder = saved_attr
             saved_module._active_tab_bridges.clear()
             saved_module._active_tab_bridges.update(saved_registry)
-            if reloaded is not None:
-                reloaded._active_tab_bridges.clear()
 
 
 class TestWorkspacePermissionsNotice:
