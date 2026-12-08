@@ -2040,3 +2040,86 @@ Rule of thumb, cheap enough to apply every time: *if deleting the line would cha
 Second rule: **one producer of user-visible status per transition.** If a pause is announced by both the REST response and the event bus, the user sees the same event twice and learns to ignore both. Pick one, and make the other silent.
 
 Third rule (same family, from dispatch 069): a long-running transition must not be represented as a dead UI. Pause/stop is a four-boundary distributed transaction (React → FastAPI → Supervisor → Worker → Docker) with no atomicity anywhere, so the button must snap to "Pausing…" immediately and poll, not block on a round trip that may never return.
+
+## 2026-12-07 — Pause/stop control plane ("nervous system") — gen80 session,...
+
+Pause/stop control plane ("nervous system") — gen80 session, measured on dev c128e57c..5941b04f. Full record: docs/gen80-nervous-system-report.md; defects D1-D6: docs/defect-ledger.md.
+Six defects: D1 a paused turn persists `content` but drops `reasoning` (agent.py:2664-2668 vs :2048 vs :2679-2680) so a resumed turn cannot recall what it was producing; D2 the resume notice is gated on a one-shot flag (:1617-1619, armed :1540) and never re-reads restriction_reason, unlike the pause nudge (:1572) - so pause->resume->pause injects "Tool calls are allowed." while paused; D3 a mid-stream pause delivers NO notice (the nudge needs pending tool_calls, :1574, and the mid-stream break returns at :2104 before any checkpoint); D4 a paused worker's reply never resolved the caller's future, so the caller waited 420+60 grace+1.05 = 481.05 s and then lost the report (FIXED a3dfae4a); D5 the pause notice reaches the model's context (byte-identical in both main agent and worker) but no operator-visible surface - all three worker_paused sites carry five keys, no text; D6 an interrupted exec reported "NOT killed" as a constant even when the manager's receipt proved the kill ran (FIXED b202751d).
+Method lessons, the transferable ones: (1) the operator's screen is an instrument and outranks a code read of one variable - I twice declared "nothing was lost" after checking `content` while the user watched reasoning stream. (2) A missing thing in a transcript is a hypothesis, not a measurement (I claimed no pause notice existed; the code had one, and its GUARD was the defect). (3) Absence is not []: a receipt without a `survivors` key is UNCONFIRMED, never zero survivors. (4) Convert "mystery latency" into arithmetic before theorising: 481.05 s = 420 requested + 60 QUERY_WAIT_GRACE_SECONDS + 1.05 overhead. (5) A constant prose sentence in a tool result is a lie waiting to happen - find its twin (the same sentence existed in docker_code_runner.py, which proved it was copied prose, not an observation). (6) When a probe measures something, it keeps measuring after the dispatcher goes dark: an in-container watcher writing timestamped /proc state to a file beats any read that depends on the caller being alive.
+Tooling wrinkle observed: a Worker spawn with timeout_seconds=540 was cut at ~180 s (telemetry cut.effective_seconds 180, cut_by unknown, requested_timeout_seconds null in the envelope) and still delivered its work; treat "status: timeout" envelopes as advice, never as failure, and verify the artifact on disk.
+
+## Provider-layer audit (docs/DESIGN_PROVIDER_LAYER.md, branch docs/provider-layer)
+
+**Web-research techniques that paid off** (all via the sandbox container's curl; host_bash and MCP banned):
+- **Capture vendor error envelopes with an unauthenticated POST.** POST to the chat endpoint with a bogus key and you get the real 401/400 body — no credentials needed. Cheapest possible way to pin a schema. Caveat: auth is validated *before* model id, so you cannot observe the unknown-model shape with a bad key.
+- **Mintlify docs**: append `.md` to the pretty URL (docs.litellm.ai, docs.anthropic.com, docs.cline.bot). Without it you get 404.
+- **Microsoft Learn**: no `.md`/`?download=1`. Fetch `<section>/toc.json` to enumerate exact slugs in one call, and fetch the published **JSON schemas** directly (`developer.microsoft.com/json-schemas/...`) rather than reading schema-generated doc tables. Version-probe by requesting adjacent versions — the 404s are informative (that is how declarative-agent v1.9 / plugin v2.4 were established as newest).
+- **JS-rendered docs look like 404s**: openrouter.ai marketing pages, and docs.continue.dev's `/customize/*` returns a 10 KB shell (no `<main>`, no anchors). `/reference` still renders server-side.
+
+**Worker shape that worked for a 4-round research + 3-round writing job**: `purpose=researching|coding`, `style=precise`, `force=true`, ~300 s for research (budget ~28-32 tool calls; expect a token cut near 85k), ~480-540 s for writing. Always state "mark UNVERIFIED rather than guess" explicitly — it produced honest gap lists instead of invention. Give the writer the **evidence file path** (`.thoughtmachine/working_docs/<doc>.json`) instead of pasting evidence into the prompt; the worker can read it and it saves ~20k tokens of prompt.
+
+**Failure mode to design against in writing rounds**: a worker asked for "phases P0-P4 with a specified mapping" silently re-mapped the phases to its own (defensible) ordering and dropped two required phases. Read the output before committing. Fix with a follow-up round scoped to "close these named gaps, touch nothing else" — that recovered cleanly.
+
+**Landing rule that keeps biting**: `.gitignore` has `docs/*`, so every design doc needs its own `!docs/DESIGN_*.md` negation in the same commit. Verify with `git status` (the file must appear as `??`, not be absent) *before* staging. Never `git add -f`.
+
+## 2026-12-05 — live defect: `Worker` refused twice by a token restriction, and the envelope has two shapes
+
+Housekeeping/UI-truth seat. Two dispatch tasks (a doc revision and a new doc) were blocked on two consecutive turns by the same `Worker` error: a token-restriction reason, not a grant and not a timeout. The work was well-specified and a single 94 s spawn executed it once the restriction cleared. Cost: two turns of the orchestrator's context spent re-deriving the same brief, plus one `SummarizeTool` round. Recorded because the failure mode is *not* self-diagnosing — the refusal reads like a permissions problem, so the tempting next move is to re-scope the task or route around it, when the correct move is to wait or to prune context.
+
+### What worked (reuse this)
+- `force: true` on a payload-heavy spawn. Worker context accumulates across spawns in a session; without force the previous task's text competes with the new brief.
+- One spawn per deliverable, `timeout_seconds: 560` under the documented 600 s ceiling, `style: "precise"`, with the full delta list *and* the explicit "do not touch these files" fence in the same `query`. 94 s / 20 tool calls / 54 k tokens to produce 203 revised lines + a 207-line new doc + a `.gitignore` negation.
+- Asking the worker to report **measured** artefacts (`wc -l`, exact heading text, verbatim inserted lines) made the orchestrator's review a diff-read rather than a re-derivation, and it surfaced five places where the existing file contradicted the brief (it named and resolved each instead of silently choosing).
+- `meta.struggles` earned its keep: the worker flagged that `FileSearchTool`'s *rendering* doubles `**`, which it had to disprove with `cat -A`. That is a tooling lie that would otherwise be reported as corrupted files.
+
+### DEFECT — the `Worker` result envelope has two incompatible shapes
+Same session, same worker, same tool: the first `spawn` returned the worker's JSON at the top level (`content`, `status`, `confidence`, `meta`, `telemetry` all sibling keys). The second `spawn` returned `{"spawned": false, "status": "ready", "response": "<the worker's envelope, JSON-encoded as a STRING>"}` — so `content` had to be parsed out of a string, and `spawned: false` was false (the worker had fully run, 29 s, 24 calls). The third call (`action="query"`) used the same second shape with a `job_id` added. An orchestrator that reads `result["content"]` uniformly gets `None` on half its calls and would then believe the worker returned nothing.
+Fix direction: one envelope, always parsed, with a discriminator field; never return the payload as a JSON string; and `spawned` should mean "a new thread was created", which is an orthogonal fact from "a task ran", so it should not sit where readers look for "did work happen".
+
+### Related, same session
+`git_read show_file` rejects `file_path` and requires `path` — the error message names the rule ("does not honour file_path"), which is the right error style; worth keeping that phrasing as the template for other argument mismatches.
+
+## P0/S0 provider-layer implementation (branch fix/provider-p0, 2026-12)
+
+**Recon-before-code paid for itself three times.** The audit (written weeks earlier) was wrong on three points that each would have produced a no-op or a wrong fix: (1) the leak surface is **8** sites, not 5 — the three extras are WS-side in `web_ui/backend/server.py`, including `save_provider` echoing the client's payload *verbatim* (`'provider': provider_data`), which leaks the key without touching the registry at all; (2) `TokenCounter.get_model_context_window()` was **dead code** — the live resolver was a duplicate in `tools/workspace/worker_thread.py:3166`; (3) `config_manager.py` does not exist, the 65000/80000 literals live in `agent/config/models.py`, `session_config.py`, `agent/models/worker_definition.py`. Lesson: re-verify path:line claims against current `dev` before briefing a coding worker — a stale line number sends it hunting.
+
+**Also check for an existing precedent before inventing a mechanism.** `agent/config/secret.py` (Secret str subclass + `reveal()`) and `AgentConfig(api_key=Field(exclude=True))` already existed from an earlier wave, with `tests/security/test_api_key_not_logged.py`. The gap was only that the *registry* model (`ProviderProfile`) used neither, and six call sites hand-built dict literals that bypassed the model — so `exclude=True`/Secret alone would NOT have fixed it. The fix that worked: one `public_dict()` view model, every site projects through it, plus a **source-scan test** that fails if a raw `"api_key":` literal reappears in the response modules. Hand-built dicts defeat model-level redaction; grep-style tests are the only durable guard.
+
+**AST-based source scans, not text scans.** A test asserting "the fabricated literal is gone" must scan *code* literals; a raw-text scan fails on the docstring that explains the removal. Cheap, reusable trick.
+
+**Worker round budgeting (measured).** Fresh instance, `style=precise`, `purpose=coding`: S0 slice (8 sites + atomic 0600 write + 10 new tests) = 270 s / 66 tool calls / hit the 85k token wall and still finished. P0 slice = 610 s / 98 tool calls / hard timeout mid-extra-run but all mandated work + suites green. Frontend slice = 577 s / 83 calls, full 903-test suite. Verification sweep = 505 s / 30 calls / 2579 tests. Conclusion: **3 code rounds + 1 verify round** is the right decomposition for a multi-file fix; one round could not have held P0+S0+UI. Tell the worker the priority order explicitly for token-wall partial completion, and always demand exact pass/fail counts *plus* an honest "what I did not run".
+
+**Sandbox facts.** vitest 3.2.7 in the worker container fails to collect anything unless `TMPDIR` points somewhere writable. A worktree has no `node_modules`; symlink it from the main tree (and note a `node_modules` symlink is NOT matched by a `node_modules/` .gitignore rule, so it shows as untracked — never `git add -A` in such a tree).
+
+## Delivery shape, corrected by the operator (Gen 80, 2026-12-07)
+Operator's preference, stated directly: **do not write helper scripts for him. Give the few lines inline, write long text to disk.** Reasons he gave: he wants to see what he is doing, and a script hides the commands from him.
+Calibration that follows:
+- **Short command sequences (<=10 lines)** — inline in chat, he pastes them himself. No wrapper script.
+- **Long or repetitive text** (PR bodies, reports, runbooks) — a file on disk, referenced by path. Never a heredoc, never a 90-line chat payload.
+- A script is only justified when the thing is genuinely re-runnable and long; even then treat it as a file to hand over, not a convenience wrapper around five commands.
+Evidence: the one script I produced for him needed three corrections in 40 minutes (`git rev-parse --short` is single-revision mode and dies on multiple refs; `gh pr view --jq` takes the program as its own value so `-r .state` is invalid; `[ -d "$REPO/.git" ]` is false inside a linked worktree). Three self-inflicted round trips, zero of them about the actual code — the expensive mistakes are the ones that spend his time.
+
+## Authoring a command for the operator is a TOOL SURFACE claim (Gen 82, 2026-12-08)
+I handed the operator `gh pr create --branch fix/w4-worker-authority-scope …`. There is no `--branch` flag; it is `-H/--head`. He hit `unknown flag` and had to babysit a failed command — the exact D2/D4 failure mode ("probe the shell, never assume it") applied to the one place I did not apply it: the command *I* author for *him*.
+
+Two errors in one command, only one of them visible:
+1. **Invented a flag from memory.** I never probed `gh pr create --help`. D4 says probe capability first; I applied it to my own tool calls all session and not to his.
+2. **Assumed the branch existed on the remote.** It did not — I cannot push (credential/egress policy), so a *local* commit is invisible to `gh pr create`. A PR command has three preconditions: the branch is local AND pushed AND the head name matches the remote. I checked none.
+
+**Rule that would have caught both, cheaply:** before putting a command in a message, list its preconditions and measure each with a read-only tool — here: `git_read remote` (origin exists), `git_read rev_parse <branch>` (head = 2ed5b04b), `git_read show_ref refs/remotes/origin/<branch>` (ABSENT ⇒ must push first). Those three reads cost seconds; the failed command cost the operator a turn and his trust in the next command I write.
+
+**Second rule:** if I cannot perform an action myself (push, merge, CI), the handover must state that constraint *in the same message as the command*, not assume he knows. He should not be discovering my permission boundary by hitting it.
+
+**Checklist for any operator-facing command:** (a) does the flag exist — probed, not remembered; (b) do its preconditions hold — each measured; (c) is there a step only he can do (push/merge/CI) — named explicitly; (d) ≤5 lines of why, long text on disk.
+
+## Provider P0/S0 completion — worker-harness lessons (Agent 2)
+
+- **Time is the binding constraint, not tokens.** Rounds that "hang" are almost always long test runs: the full `tests/` tree OOM-kills the ~4 GB worker container at ~5–45 % (`stderr: Killed`, and a piped `| tail` masks it as exit 0). Scope pytest to subdirs/`-k`; always wrap in `timeout N` and pipe to `tail`.
+- Full frontend vitest run costs ~400–420 s on this host. Give it its own round with a ≥520 s cap and redirect to a log file, or you lose the summary line to the timeout.
+- `vitest` rejects `-q` (CACError); use `--reporter=dot`. Needs `TMPDIR=/workspace/tmp_vt`.
+- **Split rounds by surface** (backend commit → frontend commit → payload/plumbing commit) instead of one giant brief. Every split committed cleanly; the two monolithic briefs both blew the wall and returned nothing.
+- Demand "report after batch 1" in the brief: a worker that calls Respond early survives a soft timeout; one that saves everything for the end returns silence.
+- Docker runner `/tmp` is ephemeral per call — stage intermediate files under `/workspace`.
+- Import-time `from x import PROVIDERS_FILE` silently defeats every test that rebinds the store path; read the module attribute at call time.
+- Recon before code paid off twice: the operator's "two different provider stores" premise was wrong (one store, a stale WS-pushed frontend slice), and the fix became three small commits instead of a schema migration.
+- Committing: stage explicit path lists, then commit with **directory** pathspecs (a deleted file cannot be staged by path in this tool). Never stage `web_ui/frontend/node_modules` (untracked symlink).
