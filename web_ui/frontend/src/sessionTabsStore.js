@@ -3,15 +3,37 @@
  *
  * Per-workspace session tab strip state.
  *
- * byWorkspace[workspaceId] = { tabs: [{ sessionId, title }], activeSessionId }
+ * byWorkspace[workspaceId] = {
+ *   tabs: [{ sessionId, title }],
+ *   activeSessionId,
+ *   dismissed: [sessionId],
+ * }
  *
  * Persisted to localStorage under `tm.sessionTabs.<workspaceId>` as
- * { v: 1, tabs: [{ sessionId, title }], activeSessionId } on every mutation.
+ * { v: 1, tabs, activeSessionId, dismissed } on every mutation.
  * hydrate(ws) loads the persisted entry back into memory (validated).
  *
  * The strip is frontend-only state: closing a tab here does NOT close the
  * server-side session (no removeSession call). Server deletions arrive via
  * the hub `session_deleted` event and are handled in App.jsx.
+ *
+ * ── `dismissed`: why closing a tab needed NEGATIVE state ──
+ *
+ * `tabs` alone cannot express "the operator closed this one on purpose", so a
+ * closed tab used to come back on every F5: the session was still open on the
+ * server, `open_sessions` still listed it, and the boot merge read "open
+ * server-side, no tab" as "restore it". The merge had no way to tell an
+ * unvisited session from a deliberately closed one.
+ *
+ * `dismissed` is that missing decision, per workspace and persisted:
+ *   * `closeTab` records the id — the × is a DECISION;
+ *   * `openTab` clears it — re-opening from the sidebar retracts the decision;
+ *   * the `open_sessions` merge skips dismissed ids instead of resurrecting;
+ *   * `dropTab` removes WITHOUT recording (bookkeeping only: the stray-tab
+ *     repair pass, which has no opinion about the operator's intent).
+ *
+ * A session id may never be both a tab and dismissed; `sanitize` enforces that
+ * on load (the tab wins — otherwise a visible tab could not be closed again).
  */
 import { create } from 'zustand'
 
@@ -48,7 +70,18 @@ function sanitize(entry) {
   if (activeSessionId && !tabs.some((t) => t.sessionId === activeSessionId)) {
     activeSessionId = tabs.length > 0 ? tabs[0].sessionId : null
   }
-  return { tabs, activeSessionId }
+  /* Dismissals: sessions the operator closed out of the strip on purpose. An
+   * entry persisted by an older build simply has none. An id that is ALSO a
+   * live tab is contradictory — the tab wins, or a visible tab would be
+   * un-closable and un-restorable on the next refresh. */
+  const rawDismissed = Array.isArray(entry?.dismissed) ? entry.dismissed : []
+  const dismissed = [...new Set(
+    rawDismissed
+      .filter((id) => id !== null && id !== undefined && String(id) !== '')
+      .map((id) => String(id))
+      .filter((id) => !tabs.some((t) => t.sessionId === id)),
+  )]
+  return { tabs, activeSessionId, dismissed }
 }
 
 const initialState = {
@@ -62,33 +95,65 @@ const useSessionTabsStore = create((set, get) => ({
   // becomes active automatically; later tabs are added lazily (strip only).
   openTab: (ws, { sessionId, title }) => {
     if (!ws || !sessionId) return
-    const entry = get().byWorkspace[ws] || { tabs: [], activeSessionId: null }
+    const entry = get().byWorkspace[ws] || { tabs: [], activeSessionId: null, dismissed: [] }
     if (entry.tabs.some((t) => t.sessionId === sessionId)) return
     const tabs = [...entry.tabs, { sessionId, title: title || '' }]
     const activeSessionId = entry.activeSessionId || sessionId
-    const next = { ...get().byWorkspace, [ws]: { tabs, activeSessionId } }
+    /* Opening retracts a dismissal: the operator asked for this tab back, so a
+     * later boot must not treat it as closed. */
+    const dismissed = (entry.dismissed || []).filter((id) => id !== sessionId)
+    const next = { ...get().byWorkspace, [ws]: { tabs, activeSessionId, dismissed } }
     set({ byWorkspace: next })
     saveEntry(ws, next[ws])
   },
 
-  // Close a tab (frontend-only; the session stays open server-side).
-  // If the active tab is closed, the neighbor is activated: prefer the tab
-  // that took its place (next), else the previous one, else null.
-  closeTab: (ws, sessionId) => {
+  /* Remove a tab from the strip. The ONE difference between the two public
+   * verbs is `dismiss`, and it is the whole point of this store's negative
+   * state:
+   *
+   *   closeTab — the operator closed it. Record the decision, so the boot
+   *              merge stops resurrecting the tab while the session stays
+   *              open server-side and visible in the sidebar.
+   *   dropTab  — bookkeeping. Remove the tab, express NO opinion about the
+   *              future: the stray-repair pass moves a misplaced tab and must
+   *              not thereby forbid that workspace from ever showing it again.
+   *
+   * Closing the active tab activates its neighbour: the tab that took its
+   * place (next), else the previous one, else nothing.
+   */
+  _removeTab: (ws, sessionId, { dismiss }) => {
     if (!ws || !sessionId) return
     const entry = get().byWorkspace[ws]
     if (!entry) return
     const idx = entry.tabs.findIndex((t) => t.sessionId === sessionId)
-    if (idx === -1) return
+    /* A dismissal is recorded even when no tab is present: the merge may not
+     * have run yet, and "closed before it ever appeared" is still a decision. */
+    if (idx === -1 && !dismiss) return
     const tabs = entry.tabs.filter((t) => t.sessionId !== sessionId)
     let activeSessionId = entry.activeSessionId
     if (activeSessionId === sessionId) {
       const neighbor = tabs[idx] || tabs[idx - 1] || null
       activeSessionId = neighbor ? neighbor.sessionId : null
     }
-    const next = { ...get().byWorkspace, [ws]: { tabs, activeSessionId } }
+    const dismissed = dismiss
+      ? [...new Set([...(entry.dismissed || []), sessionId])]
+      : (entry.dismissed || [])
+    const next = { ...get().byWorkspace, [ws]: { tabs, activeSessionId, dismissed } }
     set({ byWorkspace: next })
     saveEntry(ws, next[ws])
+  },
+
+  // Close a tab (frontend-only; the session stays open server-side).
+  closeTab: (ws, sessionId) => get()._removeTab(ws, sessionId, { dismiss: true }),
+
+  // Remove a tab without recording a decision (repair/bookkeeping only).
+  dropTab: (ws, sessionId) => get()._removeTab(ws, sessionId, { dismiss: false }),
+
+  // Has the operator closed this session out of this workspace's strip?
+  isDismissed: (ws, sessionId) => {
+    if (!ws || !sessionId) return false
+    const entry = get().byWorkspace[ws]
+    return !!entry && (entry.dismissed || []).includes(sessionId)
   },
 
   setActiveTab: (ws, sessionId) => {

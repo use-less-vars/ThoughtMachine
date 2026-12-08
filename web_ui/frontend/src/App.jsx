@@ -494,11 +494,19 @@ export default function App() {
               if (other === ws) return
               const stray = useSessionTabsStore.getState().byWorkspace[other]
               if (stray?.tabs.some(t => t.sessionId === s.session_id)) {
-                useSessionTabsStore.getState().closeTab(other, s.session_id)
+                // dropTab, NOT closeTab: this is bookkeeping, and recording a
+                // dismissal here would forbid the workspace that DOES own the
+                // session from ever showing it as a tab again.
+                useSessionTabsStore.getState().dropTab(other, s.session_id)
                 removedStrayTabs = true
               }
             })
             const st = useSessionTabsStore.getState()
+            /* A tab the operator closed is a DECISION, not a gap in the strip.
+             * Without this, closing a tab was undone by the next F5: the
+             * session is still open server-side, open_sessions still lists it,
+             * and the merge below would open a fresh tab for it. */
+            if (st.isDismissed(ws, s.session_id)) return
             const entry = st.byWorkspace[ws]
             if (!entry?.tabs.some(t => t.sessionId === s.session_id)) {
               st.openTab(ws, { sessionId: s.session_id, title: s.name || '' })
