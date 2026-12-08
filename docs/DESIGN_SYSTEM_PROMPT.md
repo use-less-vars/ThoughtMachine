@@ -76,6 +76,14 @@ the audit trail — and never re-read to answer a question it has already answer
 The prompt states this as the mechanism. It does not describe an inbox, because
 there is no inbox: the report is a document whose lifetime is one read.
 
+The brief runs the other way and carries the same obligation: **every fact in a
+brief to a worker is tagged `MEASURED` or `INFERRED`**, and a worker is never
+asked to act on an `INFERRED` fact without being told to verify it first. A
+worker inherits a brief's claims silently, so a fact stated confidently becomes
+that worker's premise and then its finding: a brief asserting "100+ untiered
+files" was inherited as fact, was wrong, and would have become a new false claim
+inside the very commit that removed a false claim.
+
 ---
 
 ## 3. Permissions are two gates, not one
