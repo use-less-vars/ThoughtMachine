@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""kb_audit - four reports the four-tier knowledge base needs, and nothing else.
+"""kb_audit - the four reports the four-tier knowledge base needs, plus one opt-in
+agent-friction report, and nothing else.
 
 The KB has one pre-existing check, ``scripts/check_kb_staleness.sh``: sha256
 digest drift over a hand-listed set of files. Good idea, narrowly applied - it
@@ -286,6 +287,19 @@ def report_untiered(docs: Sequence[Doc]) -> dict[str, Any]:
     return {"count": len(files), "files": files[:LIST_LIMIT], "truncated": len(files) > LIST_LIMIT}
 
 
+def report_friction(kb_root: Path, top_n: Optional[int] = None) -> dict[str, Any]:
+    """The agent friction ledger, in exactly the shape ``kb_schema`` returns.
+
+    Deliberately NOT counted as a finding: a friction entry records that
+    something got in an agent's way (a missing tool, a silent failure, a
+    timeout), and those are EXPECTED OBSERVATIONS, not defects in the KB.  If a
+    recorded friction event failed the build, the ledger would be the first
+    thing switched off - and an unknown ``error_type`` is only a warning, for
+    the same reason: the taxonomy has to be able to grow without a red build.
+    """
+    return kb_schema.friction_report(kb_root, top_n)
+
+
 # --- output ---------------------------------------------------------------
 
 
@@ -481,7 +495,24 @@ def render_text(result: dict[str, Any], cwd: Path) -> str:
     out += [f"  {_display(p, cwd)}" for p in untiered["files"]]
     if untiered["truncated"]:
         out.append(f"  ... first {LIST_LIMIT} shown")
-    out += ["", _verdict(result)]
+    out.append("")
+
+    friction = result.get("friction")
+    if friction is not None:
+        out.append("== friction (top agent-reported friction points; opt-in, never a finding) ==")
+        out.append(f"count: {friction['count']}")
+        out += [f"  {e['count']}x {e['error_type']} - {e['description']}"
+                f" (last seen {e['last_seen'] or 'never'}; seats: {', '.join(e['seats']) or 'none'})"
+                for e in friction["entries"]]
+        if friction["truncated"]:
+            out.append(f"  ... first {len(friction['entries'])} shown")
+        if friction["unknown_error_types"]:
+            out.append(f"  warning: unknown error_type(s): {', '.join(friction['unknown_error_types'])}")
+        if friction["malformed_lines"]:
+            out.append(f"  warning: {friction['malformed_lines']} malformed line(s) skipped")
+        out.append("")
+
+    out.append(_verdict(result))
     return "\n".join(out)
 
 
@@ -504,6 +535,11 @@ def build_parser() -> argparse.ArgumentParser:
                    help="rewrite the baseline from the live kb root (raises are printed), then exit 0")
     p.add_argument("--free-bytes", type=int, default=None,
                    help=f"size a .md file may reach without a baseline entry (default {DEFAULT_FREE_BYTES})")
+    p.add_argument("--friction", action="store_true",
+                   help="report the top friction points recorded by agents in <kb-root>/friction.jsonl "
+                        "(opt-in; never affects --strict)")
+    p.add_argument("--friction-top", type=int, default=kb_schema.FRICTION_TOP_N,
+                   help=f"friction entries to show with --friction (default {kb_schema.FRICTION_TOP_N})")
     return p
 
 
@@ -534,6 +570,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         "untiered": report_untiered(docs),
         "size_ratchet": report_size_ratchet(kb_root, baseline, args.free_bytes),
     }
+    if args.friction:
+        # Opt-in and read-only: absent unless asked for, so the default report is
+        # byte-identical to what it was before the ledger existed.
+        result["friction"] = report_friction(kb_root, args.friction_top)
     result["verdict"] = _verdict(result)
 
     if args.json:
@@ -543,6 +583,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"kb_audit: handoff not found at {_display(handoff.as_posix(), cwd)} - skipping that check")
         print(render_text(result, cwd))
 
+    # Friction is deliberately absent from this sum: recorded friction events are
+    # observations, not defects, so they never move the exit code.
     findings = (result["stale"]["count"] if result["stale"]["status"] == "ok" else 0) \
         + result["expired"]["count"] + result["orphans"]["count"] + result["old_scratch"]["count"] \
         + result["size_ratchet"]["count"]
