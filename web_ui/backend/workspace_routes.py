@@ -15,7 +15,7 @@ import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 logger = logging.getLogger(__name__)
 
@@ -1863,6 +1863,99 @@ async def get_config_tiers(request: Request, ws_id: str):
         "tier_values": list(CONFIG_TIERS),
     }
 
+# ── Worker directory resolution for the pause / resume verbs ───────────────
+
+
+def _resolve_worker_dir_for_verb(
+    workers_dir: Path,
+    *,
+    name: str,
+    target_label: Optional[str],
+    session_id: Optional[str],
+) -> Tuple[Path, Optional[str]]:
+    """Resolve the ONE worker directory a pause or resume verb is addressed to.
+
+    Both layouts are supported -- ``workers/<session_id>/<label>/`` and the
+    legacy ``workers/<label>/`` -- but the SESSION is never guessed:
+
+    * ``session_id`` given: only ``workers/<session_id>/<label>`` may be
+      considered.  If that directory does not exist this raises 404 naming the
+      session and the label, and it NEVER falls back to another session -- the
+      bug this helper exists to close, where a Pause pressed in one session
+      signalled a same-named worker owned by a different session.
+    * ``session_id`` omitted: the legacy layouts resolve as they always have,
+      EXCEPT that a label found in two or more session directories is refused
+      with 409 listing those sessions.  Silently taking whichever
+      ``iterdir()`` yielded first is the same bug wearing a different hat.
+
+    Returns ``(worker_dir, resolved_session_id)``.  ``resolved_session_id`` is
+    ``None`` only for the legacy layout, which carries no session at all; when a
+    ``session_id`` was requested it is always echoed back unchanged.
+    """
+    label = target_label if target_label is not None else name
+
+    if session_id is not None:
+        addressed = workers_dir / session_id / label
+        if addressed.is_dir():
+            return addressed, session_id
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={
+                "status": "not_found",
+                "name": name,
+                "instance_label": label,
+                "session_id": session_id,
+                "error": (
+                    f"No worker '{label}' in session '{session_id}'; the verb "
+                    "is never applied to another session's worker"
+                ),
+            },
+        )
+
+    session_hits: List[Tuple[Path, str]] = []
+    legacy_hits: List[Path] = []
+    if workers_dir.is_dir():
+        for subdir in workers_dir.iterdir():
+            if not subdir.is_dir():
+                continue
+            # A session directory holds worker directories; a worker directory
+            # holds its own files (status.json, command.json, ...).
+            first_child = next(subdir.iterdir(), None)
+            if first_child is not None and first_child.is_dir():
+                # Session-scoped: workers/<session_id>/<label>/
+                candidate = subdir / label
+                if candidate.is_dir():
+                    session_hits.append((candidate, subdir.name))
+            elif subdir.name == label:
+                # Legacy: workers/<label>/
+                legacy_hits.append(subdir)
+
+    if len(session_hits) > 1:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "status": "ambiguous_session",
+                "name": name,
+                "instance_label": label,
+                "candidate_sessions": sorted(sid for _, sid in session_hits),
+                "error": (
+                    f"Worker '{label}' exists in more than one session; pass "
+                    "session_id to say which one this verb is for"
+                ),
+            },
+        )
+    if session_hits:
+        # Session-scoped wins over legacy -- the precedence the old first-match
+        # loop documented, minus its dependence on iterdir() order.
+        return session_hits[0]
+    if legacy_hits:
+        return legacy_hits[0], None
+    raise HTTPException(
+        status_code=status.HTTP_404_NOT_FOUND,
+        detail={"status": "not_found", "name": name},
+    )
+
+
 # ── POST /api/workspace/{ws_id}/workers/{name}/pause ───────────────────────
 
 @router.post("/{ws_id}/workers/{name}/pause")
@@ -1874,6 +1967,13 @@ async def pause_worker(
         None,
         description="Target a specific worker instance (default: legacy by-name behavior)",
     ),
+    session_id: Optional[str] = Query(
+        None,
+        description=(
+            "Address the worker in this session only. Without it, a worker name "
+            "held by several sessions is refused with 409 rather than guessed."
+        ),
+    ),
 ):
     """Pause a running worker after it completes its current turn.
 
@@ -1884,8 +1984,16 @@ async def pause_worker(
     When ``instance_id`` is provided the command targets that specific
     instance: the directory is resolved as ``<name>`` (instance 1) or
     ``<name>#<N>`` (N>1) and only the matching in-memory thread is signalled.
-    Without it, the legacy by-name behavior is kept (first matching directory,
-    all matching threads).
+    Without it, the legacy by-name behavior is kept (all matching threads).
+
+    ``session_id`` names the session this verb is for, and resolution honours it
+    exactly: only ``workers/<session_id>/<label>`` may be considered, so a Pause
+    pressed in one session can never signal another session's worker of the
+    same name.  A ``session_id`` with no such directory is a 404 naming the
+    session and the label -- never a fallback to another session.  Without
+    ``session_id`` the legacy layouts still resolve as before, except that a
+    worker name held by MORE THAN ONE session directory is refused with 409
+    listing the candidate sessions, instead of silently taking the first one.
 
     Pauses in process when a live thread for this worker is in the registry:
     that thread's own ``pause(manual_only=True)`` is then the ONE write path
@@ -1916,7 +2024,13 @@ async def pause_worker(
             nothing left to read it) or the durable write itself failed
             (``pause_command_written: false``).
         404 only if the worker directory does not exist — the body is
-            ``{"status": "not_found", "name": name}`` under ``detail``.
+            ``{"status": "not_found", "name": name}`` under ``detail`` (plus
+            ``session_id``/``instance_label`` when a ``session_id`` was named
+            and that session holds no such worker).
+        409 with ``{"status": "ambiguous_session", "candidate_sessions":
+            [...]}`` when no ``session_id`` was given and more than one session
+            directory holds a worker of this name: the caller must say which
+            session, and nothing is paused.
     """
     ensure_workspace_dirs(ws_id)
     ws_dir = _workspace_dir(ws_id)
@@ -1931,36 +2045,20 @@ async def pause_worker(
         if instance_id is not None else None
     )
 
-    # ── Find the worker directory (session-scoped first, then legacy) ──
-    worker_dir: Optional[Path] = None
-    # The session the command is addressed to (None when the directory
-    # layout is legacy).
-    resolved_session_id: Optional[str] = None
+    # Same normalization for the session: a direct (non-HTTP) caller hands in
+    # the ``Query`` sentinel rather than ``None``.
+    session_id = _query_default(session_id)
 
-    if workers_dir.is_dir():
-        for subdir in workers_dir.iterdir():
-            if not subdir.is_dir():
-                continue
-            # Check if this is a session directory (contains sub-worker dirs)
-            first_child = next(subdir.iterdir(), None) if subdir.is_dir() else None
-            if first_child is not None and first_child.is_dir():
-                # Session-scoped: workers/<session_id>/<name>/ or <name#N>/
-                candidate = subdir / (target_label if target_label is not None else name)
-                if candidate.is_dir():
-                    worker_dir = candidate
-                    resolved_session_id = subdir.name
-                    break
-            else:
-                # Legacy: workers/<name>/ or workers/<name#N>/
-                if subdir.name == (target_label if target_label is not None else name):
-                    worker_dir = subdir
-                    break
-
-    if worker_dir is None or not worker_dir.is_dir():
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail={"status": "not_found", "name": name},
-        )
+    # ── Resolve THE worker this verb is for, and the session it lives in ──
+    # Not "the first directory that matches": the session is either the one the
+    # caller named or (for the legacy layout) absent -- see
+    # ``_resolve_worker_dir_for_verb`` for the 404/409 rules.
+    worker_dir, resolved_session_id = _resolve_worker_dir_for_verb(
+        workers_dir,
+        name=name,
+        target_label=target_label,
+        session_id=session_id,
+    )
 
     # Instance the resolved directory belongs to: the caller's when given,
     # else the one the label encodes (``<name>`` is instance 1).
@@ -2106,6 +2204,13 @@ async def resume_worker(
         None,
         description="Target a specific worker instance (default: legacy by-name behavior)",
     ),
+    session_id: Optional[str] = Query(
+        None,
+        description=(
+            "Address the worker in this session only. Without it, a worker name "
+            "held by several sessions is refused with 409 rather than guessed."
+        ),
+    ),
 ):
     """Resume a paused worker.
 
@@ -2116,8 +2221,16 @@ async def resume_worker(
     When ``instance_id`` is provided the command targets that specific
     instance: the directory is resolved as ``<name>`` (instance 1) or
     ``<name>#<N>`` (N>1) and only the matching in-memory thread is signalled.
-    Without it, the legacy by-name behavior is kept (first matching directory,
-    all matching threads).
+    Without it, the legacy by-name behavior is kept (all matching threads).
+
+    ``session_id`` names the session this verb is for, and resolution honours it
+    exactly: only ``workers/<session_id>/<label>`` may be considered, so a
+    Resume pressed in one session can never revive another session's worker of
+    the same name.  A ``session_id`` with no such directory is a 404 naming the
+    session and the label -- never a fallback to another session.  Without
+    ``session_id`` the legacy layouts still resolve as before, except that a
+    worker name held by MORE THAN ONE session directory is refused with 409
+    listing the candidate sessions, instead of silently taking the first one.
 
     Writes ``{"action": "resume"}`` to the worker's ``command.json`` so that
     the worker thread (which polls for this file) picks it up within 2 seconds.
@@ -2136,7 +2249,13 @@ async def resume_worker(
             within ~2 seconds.  That is delivery, not a confirmed revive, so
             the body does not claim "resumed".
         404 only if the worker directory does not exist -- the body is
-            ``{"status": "not_found", "name": name}`` under ``detail``.
+            ``{"status": "not_found", "name": name}`` under ``detail`` (plus
+            ``session_id``/``instance_label`` when a ``session_id`` was named
+            and that session holds no such worker).
+        409 with ``{"status": "ambiguous_session", "candidate_sessions":
+            [...]}`` when no ``session_id`` was given and more than one session
+            directory holds a worker of this name: the caller must say which
+            session, and nothing is resumed.
         200 with ``{"status": "refused", "workers_refused": [...]}`` when the
             matching live instance refused because a stop is already in
             flight.
@@ -2154,36 +2273,20 @@ async def resume_worker(
         if instance_id is not None else None
     )
 
-    # ── Find the worker directory (session-scoped first, then legacy) ──
-    worker_dir: Optional[Path] = None
-    # The session the command is addressed to (None when the directory
-    # layout is legacy).
-    resolved_session_id: Optional[str] = None
+    # Same normalization for the session: a direct (non-HTTP) caller hands in
+    # the ``Query`` sentinel rather than ``None``.
+    session_id = _query_default(session_id)
 
-    if workers_dir.is_dir():
-        for subdir in workers_dir.iterdir():
-            if not subdir.is_dir():
-                continue
-            # Check if this is a session directory (contains sub-worker dirs)
-            first_child = next(subdir.iterdir(), None) if subdir.is_dir() else None
-            if first_child is not None and first_child.is_dir():
-                # Session-scoped: workers/<session_id>/<name>/ or <name#N>/
-                candidate = subdir / (target_label if target_label is not None else name)
-                if candidate.is_dir():
-                    worker_dir = candidate
-                    resolved_session_id = subdir.name
-                    break
-            else:
-                # Legacy: workers/<name>/ or workers/<name#N>/
-                if subdir.name == (target_label if target_label is not None else name):
-                    worker_dir = subdir
-                    break
-
-    if worker_dir is None or not worker_dir.is_dir():
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail={"status": "not_found", "name": name},
-        )
+    # ── Resolve THE worker this verb is for, and the session it lives in ──
+    # Not "the first directory that matches": the session is either the one the
+    # caller named or (for the legacy layout) absent -- see
+    # ``_resolve_worker_dir_for_verb`` for the 404/409 rules.
+    worker_dir, resolved_session_id = _resolve_worker_dir_for_verb(
+        workers_dir,
+        name=name,
+        target_label=target_label,
+        session_id=session_id,
+    )
 
     # Instance the resolved directory belongs to: the caller's when given,
     # else the one the label encodes (``<name>`` is instance 1).
@@ -2207,7 +2310,7 @@ async def resume_worker(
     # Fast-path: if the thread is in-memory (same process), signal directly.
     # Registry keys are tuples (session_id, worker_name[, instance_id]), so
     # iterate all entries matching the worker name — optionally narrowed to
-    # the requested instance.
+    # the requested session and/or instance.
     # ``resume()`` returns False when the worker has a stop already in flight
     # (a stop signalled out-of-process sets the stop event without touching
     # ``status``, so a "paused"-looking thread may still be dying). Report that
@@ -2219,6 +2322,18 @@ async def resume_worker(
         for key, thread in list(_worker_registry.items()):
             wname = key[1]
             if wname != name:
+                continue
+            # The session is the FIRST key component in BOTH arities --
+            # ``(session_id, worker_name, instance_id)`` and the legacy
+            # ``(session_id, worker_name)`` (tools/workspace/worker_registry.py)
+            # -- so an addressed resume must skip every entry owned by another
+            # session: reviving it would resume a same-named thread this verb
+            # was never addressed to.  ``resolved_session_id`` is ``None`` only
+            # for the legacy directory layout, which keeps the old behaviour.
+            if (
+                resolved_session_id is not None
+                and (key[0] if len(key) > 0 else None) != resolved_session_id
+            ):
                 continue
             tid = key[2] if len(key) > 2 else 1
             if instance_id is not None and tid != instance_id:
