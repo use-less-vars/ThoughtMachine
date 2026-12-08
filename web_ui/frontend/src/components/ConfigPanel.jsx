@@ -59,6 +59,10 @@ const isEqualRaw = (a, b) => {
   return keysA.every((k) => a[k] === b[k]);
 }
 
+// Stable empty array: a zustand selector must not return a fresh [] on every
+// render, or the subscription re-renders forever.
+const EMPTY_LIST = [];
+
 // Backend-canonical key → human label for the "Not global defaults" notice.
 // translate_frontend_config renames provider→provider_type and tools→enabled_tools
 // BEFORE the allowlist split, so dropped_keys carries the BACKEND names.
@@ -466,6 +470,13 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
     sessionId ? (s.sessionConfigs[sessionId]?.defaultProviderId || '') : ''
   ))
 
+  // Quarantined profiles ({id, reason}) riding beside `providers` in the same
+  // providers_list frame: they could not be loaded, so they are missing from
+  // the list above and must be surfaced instead of silently omitted.
+  const storeInvalidProfiles = useStore((s) => (
+    sessionId ? (s.sessionConfigs[sessionId]?.invalidProfiles || EMPTY_LIST) : EMPTY_LIST
+  ))
+
   // ── Derived: selected provider object ──────────────────────────────
   // Backend sends 'provider' in config_changed; fall back if 'provider_id' not set.
   // Try matching by UUID id first, then by legacy provider_type string.
@@ -475,7 +486,9 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
       if (match) return draft.provider_id;
     }
     if (draft.provider) {
-      const match = providers.find(p => p.provider_type === draft.provider);
+      // `provider` carries the PROTOCOL token, provider_type is the legacy
+      // field: match the same field the modal's Type column shows.
+      const match = providers.find(p => (p.protocol || p.provider_type) === draft.provider);
       if (match) return match.id;
     }
     return '';
@@ -1490,6 +1503,7 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
               defaultProviderId={storeDefaultProviderId}
               onSelectProvider={handleSelectProvider}
               onSetDefault={handleSetProviderDefault}
+              invalidProfiles={storeInvalidProfiles}
               onClose={() => setShowManageProviders(false)}
               onProviderSaved={() => setProviderVersion(v => v + 1)}
             />

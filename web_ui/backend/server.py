@@ -2955,6 +2955,11 @@ async def websocket_endpoint(ws: WebSocket, project: Optional[str] = None):
                             # Sibling of the list: public_dict() carries no
                             # active flag, so the default marker comes from here.
                             "active_profile_id": manager.active_profile_id,
+                            # Quarantined entries of the last load: {id, reason}.
+                            # They are NOT usable and are absent from the list
+                            # above, so a tab that never learns about them would
+                            # silently show an incomplete store.
+                            "invalid_profiles": manager.invalid_profiles(),
                         })
                         log('INFO', 'server.config', f"Returned {len(safe_profiles)} provider profiles")
                     except Exception as exc:
@@ -2964,6 +2969,7 @@ async def websocket_endpoint(ws: WebSocket, project: Optional[str] = None):
                             "session_id": provider_session_id,
                             "providers": [],
                             "active_profile_id": None,
+                            "invalid_profiles": [],
                         })
 
                 elif command == "save_provider":

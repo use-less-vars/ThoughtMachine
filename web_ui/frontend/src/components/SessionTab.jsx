@@ -1104,10 +1104,13 @@ function SessionTab({ sessionId, tabId, hubReady, staggerMs = 0, loadOnConnect =
         }
         // active_profile_id is the sibling default marker of the frame: the
         // provider entries carry no active flag, so it must be forwarded too.
+        // invalid_profiles is the quarantine companion of the list: entries
+        // the backend could NOT load, so they are absent from `providers`.
         useStore.getState().receiveProvidersList(
           msg.session_id || currentSessionIdRef.current,
           msg.providers || [],
           msg.active_profile_id ?? null,
+          msg.invalid_profiles || [],
         )
         break
 

@@ -304,7 +304,7 @@ describe('Onboarding wizard — component', () => {
 
     expect(sendCommand).toHaveBeenCalledWith('save_provider', {
       provider: {
-        id: 'openai_compatible',
+        id: 'default',
         label: 'OpenAI Compatible',
         provider_type: 'openai_compatible',
         base_url: 'https://example.com/v1',
