@@ -26,7 +26,12 @@ from pathlib import Path
 import pytest
 
 from agent.config import AgentConfig
-from agent.config.models import RESPAWN_BLOCKING_FIELDS, respawn_fields_differ
+from agent.config.models import (
+    RESPAWN_BLOCKING_FIELDS,
+    RESPAWN_REQUIRED_EXCEPTIONS,
+    respawn_compare_value,
+    respawn_fields_differ,
+)
 from agent.core.agent import config_requires_respawn
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -42,19 +47,24 @@ EXPECTED_RESPAWN_FIELDS = {
     'workspace_path',
     'worktree_root',
     'provider_config',
+    'auth',
 }
 
 #: Config fields that must stay hot-swappable. ``auth``/``mode``/the rag group
 #: are ``RESTART_REQUIRED`` in ``FIELD_CATEGORIES`` (UI metadata) yet no
 #: hot-swap decision reads them -- which is exactly why the categories cannot
 #: be used as the declaration.
+#: Model fields the tier table does not classify (pre-existing; both are
+#: derived/display values, not user-set configuration).  Pinned so a new field
+#: landing without a category fails the consistency test.
+UNCATEGORISED_FIELDS = {'resolved_tool_names', 'permission_footprint'}
+
 HOT_SWAP_ONLY_FIELDS = (
     'temperature',
     'max_turns',
     'token_limit',
     'log_level',
     'detail',
-    'auth',
     'mode',
     'rag_enabled',
     'provider_id',
@@ -105,11 +115,11 @@ def test_the_declaration_is_the_expected_set():
 
 
 def test_field_categories_are_not_the_declaration():
-    """The category map answers a different question and must not be reused.
+    """The category map answers a wider question and must not be reused.
 
-    ``auth`` is declared RESTART_REQUIRED in the categories because it is new
-    on this branch; if that map ever became the respawn authority, this test
-    would catch the extra fields (``mode``, ``rag_*`` ...) it would drag in.
+    If that map ever became the respawn authority, this test would catch the
+    extra fields (``mode``, ``rag_*`` ...) it would drag in -- they are UI
+    metadata, not construction-time inputs of the provider/tool stack.
     """
     categories = AgentConfig.FIELD_CATEGORIES
     restart_required = {
@@ -142,6 +152,62 @@ def test_every_declared_field_actually_respawns(field_name):
     candidate = base.model_copy(update={field_name: _probe(getattr(base, field_name))})
     assert respawn_fields_differ(base, candidate) is True
     assert config_requires_respawn(base, candidate) is True
+
+
+def test_restart_required_is_fully_accounted_for():
+    """Consistency BY CONSTRUCTION: no field may sit in the gap.
+
+    Every field the tier table calls ``restart_required`` must be either in
+    :data:`RESPAWN_BLOCKING_FIELDS` (so a change really respawns) or named in
+    :data:`RESPAWN_REQUIRED_EXCEPTIONS` (so the divergence is a stated
+    decision).  A NEW ``RESTART_REQUIRED`` field that lands in neither table
+    fails here, which is the whole point: the earlier ``auth`` mismatch was
+    invisible precisely because nothing compared the two lists.
+    """
+    from agent.config.models import RESTART_REQUIRED
+
+    categories = AgentConfig.FIELD_CATEGORIES
+    restart_required = {
+        name for name, category in categories.items() if category == RESTART_REQUIRED
+    }
+    declared = set(RESPAWN_BLOCKING_FIELDS)
+    excused = set(RESPAWN_REQUIRED_EXCEPTIONS)
+
+    unaccounted = restart_required - declared - excused
+    assert unaccounted == set(), (
+        'RESTART_REQUIRED but neither compared nor excused: %s' % sorted(unaccounted)
+    )
+    # One place, one answer: an exception may not also be compared ...
+    assert declared & excused == set()
+    # ... and an entry that stopped being RESTART_REQUIRED is stale.
+    assert excused <= restart_required
+    # Nothing may respawn that the tier table presents as hot-swappable.
+    assert declared <= restart_required
+    # Every compared field must be classified at all (it is, and the tier
+    # table is where a UI reads that from).
+    assert declared <= set(categories)
+    # Two pre-existing model fields carry no category entry at all: pinned so
+    # that a NEW field cannot be added without someone deciding its category.
+    assert set(AgentConfig.model_fields) - set(categories) == UNCATEGORISED_FIELDS
+    # An exception without a real reason is not an exception.
+    for name, reason in RESPAWN_REQUIRED_EXCEPTIONS.items():
+        assert isinstance(reason, str) and len(reason.split()) >= 5, name
+
+
+def test_auth_belongs_to_the_compared_set_by_structure():
+    """``auth`` is construction-time input: a dict compared whole, no rule."""
+    base = AgentConfig()
+    changed = base.model_copy(update={'auth': {'mode': 'api_key_header',
+                                               'header_name': 'x-api-key',
+                                               'env_var': 'ACME_KEY'}})
+    assert respawn_fields_differ(base, changed) is True
+    assert config_requires_respawn(base, changed) is True
+    # No normalisation rule of its own: the value is compared as-is.
+    payload = {'mode': 'bearer', 'header_name': 'Authorization', 'env_var': 'K'}
+    assert respawn_compare_value('auth', payload) == payload
+    assert respawn_compare_value('auth', payload) != respawn_compare_value(
+        'auth', {**payload, 'header_name': 'x-api-key'}
+    )
 
 
 @pytest.mark.parametrize('field_name', HOT_SWAP_ONLY_FIELDS)

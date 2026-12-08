@@ -104,10 +104,18 @@ TOKEN_LIMIT_CRITICAL_RATIO = 0.80
 #: ``RESTART_REQUIRED`` there is UI metadata answering a different question
 #: (``mode``, the ``rag_*``/``kb_*`` groups, ``provider_id`` ... are marked
 #: there for their settings screens while no hot-swap decision reads them).
-#: ``auth`` is declared ``RESTART_REQUIRED`` in the categories because it is
-#: new on this branch, but it is NOT part of the compared set below: adding it
-#: here would change the hot-swap verdict, and this declaration must reproduce
-#: the existing behaviour exactly.
+#: ``auth`` belongs here for the same reason it is ``RESTART_REQUIRED`` in the
+#: categories: the auth spec (``mode`` / ``header_name`` / ``env_var``) is an
+#: input to the provider client's CONSTRUCTION.  Hot-swapping it would leave
+#: the running client authenticating by the old rule while the config claims
+#: the new one, so it must respawn.
+#:
+#: The categories answer a wider question (which settings screens should warn
+#: that a change is not live yet), so some ``RESTART_REQUIRED`` fields are
+#: deliberately NOT compared here.  Those are not left to chance: every one of
+#: them is named in :data:`RESPAWN_REQUIRED_EXCEPTIONS` with its reason, and
+#: ``tests/test_config_respawn_single_source.py`` fails if a new
+#: ``RESTART_REQUIRED`` field lands outside both tables.
 RESPAWN_BLOCKING_FIELDS: Tuple[str, ...] = (
     'provider_type',
     'model',
@@ -118,7 +126,52 @@ RESPAWN_BLOCKING_FIELDS: Tuple[str, ...] = (
     'workspace_path',
     'worktree_root',
     'provider_config',
+    'auth',
 )
+
+#: ``RESTART_REQUIRED`` fields in :attr:`AgentConfig.FIELD_CATEGORIES` that are
+#: deliberately NOT compared by :func:`respawn_fields_differ`, each with the
+#: reason the two answers may differ.  This table is the ONLY place such an
+#: exception may be recorded -- the consistency test walks it against the
+#: categories, so a new field cannot land in the gap unnoticed, and an entry
+#: that stops being ``RESTART_REQUIRED`` fails the test as stale.
+RESPAWN_REQUIRED_EXCEPTIONS: Dict[str, str] = {
+    'stop_check': (
+        'A live callable, not configuration: re-bound per run by the controller '
+        'and excluded from config diffs too (_config_diff skips it), so '
+        'comparing or probing it is meaningless.'
+    ),
+    'mode': (
+        'Folded into enabled_tools when the agent config is seeded; the live '
+        'tool set -- which IS hot-swappable -- is what governs a running '
+        'session, so nothing reads mode again mid-session.'
+    ),
+    'provider_id': (
+        'Consumed while the session config is resolved into provider fields, '
+        'before an Agent exists; nothing in the agent stack consults it '
+        'afterwards, so a live session cannot hold a stale copy.'
+    ),
+    'model_override': (
+        'Same lifetime as provider_id: applied during provider-field '
+        'resolution, not read by any live component.'
+    ),
+    'rag_enabled': (
+        'Not consulted anywhere in the agent/tool stack today (no reader '
+        'outside the AgentConfig helpers), so no live component can go stale; '
+        'the category exists for the settings screen.'
+    ),
+    'rag_embedding_model': 'As rag_enabled: no runtime reader to go stale.',
+    'rag_vector_store_path': 'As rag_enabled: no runtime reader to go stale.',
+    'rag_chunk_size': 'As rag_enabled: no runtime reader to go stale.',
+    'rag_chunk_overlap': 'As rag_enabled: no runtime reader to go stale.',
+    'rag_batch_size': 'As rag_enabled: no runtime reader to go stale.',
+    'rag_truncate_dim': 'As rag_enabled: no runtime reader to go stale.',
+    'kb_enabled': (
+        'As rag_enabled: read only by the AgentConfig KB helpers / settings '
+        'surface, never by a live turn.'
+    ),
+    'kb_path': 'As kb_enabled: no runtime reader to go stale.',
+}
 
 
 def respawn_compare_value(field_name: str, value: Any) -> Any:
@@ -134,6 +187,11 @@ def respawn_compare_value(field_name: str, value: Any) -> Any:
         return normalize_base_url(value)
     if field_name == 'system_prompt_addendum':
         return value or ''
+    # ``auth`` deliberately has NO rule: it is a fully materialised dict of the
+    # three wire facts (mode / header_name / env_var), written whole by the
+    # profile path, so structural ``!=`` is exactly the question to ask.  Any
+    # normalisation here would be a second opinion about what "the same auth"
+    # means, which is the kind of drift this module exists to prevent.
     return value
 
 
