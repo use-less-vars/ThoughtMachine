@@ -90,6 +90,21 @@ EXIT CODES (never 0 for a refusal or a masked skip)
     1  refused / error (nothing written; the reason is printed)
     2  proof failed (reassembly is not byte-exact; the reason is printed)
 
+AFTER A SPLIT (the last step is not this CLI's)
+    A split is not finished when the archive and the trimmed file are on disk.
+    The original's ceiling in the size-ratchet baseline still names the OLD,
+    larger size, so ``evaluate`` reports the result as slack and nobody is told
+    to tighten it. The last step is one scoped call --
+    ``tools.kb_size_ratchet.ratchet_down(root, baseline, [rel])`` -- which
+    rewrites that entry's ceiling to the bytes measured on disk, and refuses
+    with a machine-readable reason a path that has no entry, is not on disk, or
+    did not actually shrink. Re-recording the whole baseline is NOT an
+    acceptable substitute: ``record`` rebuilds every ceiling at once, so it
+    re-stamps entries this split never measured and moves the baseline's
+    timestamp, and the baseline diff stops being the list of files that changed.
+    This CLI deliberately makes no ratchet import of its own (see THE CUT); the
+    caller owns that call.
+
 Usage:
     python scripts/kb_split_md.py <file.md>                  # dry run
     python scripts/kb_split_md.py <file.md> --apply          # do it

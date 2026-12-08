@@ -23,14 +23,18 @@ applied, and never silently dropped.
 
 Nothing here reads the clock, prints, or touches argv: every function takes its
 inputs and returns plain data, so the whole policy is testable in a tmp dir. The
-only I/O is reading the tree and the baseline file, and neither can raise at the
-caller - a missing, unreadable or non-UTF-8 file becomes a named warning.
+only I/O is reading the tree and the baseline file - plus the ONE rewrite
+``ratchet_down`` performs when it is handed a path to persist to, under the same
+temp-file + ``os.replace`` discipline the CLI already uses - and neither read can
+raise at the caller: a missing, unreadable or non-UTF-8 file becomes a named
+warning.
 """
 
 from __future__ import annotations
 
 import datetime as dt
 import json
+import os
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Optional, Sequence
 
@@ -389,3 +393,88 @@ def record(root: Path, baseline: Optional[Mapping[str, Any]],
         payload["free_bytes"] = inherited
     return {"payload": payload, "added": added, "lowered": lowered, "raised": raised,
             "refused": refused, "absent": absent, "warnings": warnings}
+
+
+# --- lowering, one path at a time ------------------------------------------
+
+
+def ratchet_down(root: Path, baseline: Optional[Mapping[str, Any]], paths: Sequence[str],
+                 baseline_path: Optional[Path] = None) -> dict[str, Any]:
+    """Lower the ceilings of the NAMED paths to their measured bytes, nothing else.
+
+    ``record`` is the wrong tool after a split. It rebuilds every ceiling from the
+    live tree in one pass, so an operation that touched ONE file re-stamps entries
+    nobody measured: the run's timestamp moves for the whole baseline, absent
+    entries are re-listed, new files are adopted, and the diff of the baseline
+    stops being readable as evidence of what the split actually changed. This
+    function rewrites exactly the entries it was handed and copies every other key
+    and value through untouched, so a baseline diff is the list of files that
+    shrank.
+
+    The direction is not negotiable: a ceiling may only come DOWN, and only to a
+    size measured on disk in this run. Each path is judged on its own and refused
+    with a machine-readable ``reason``; a refusal is never partially applied:
+
+    * ``unbaselined`` - no ceiling to lower; adopt the file with ``record`` first.
+    * ``absent`` - a baselined path that is not a readable ``.md`` on disk today:
+      it may be gone (a successful split) or unreadable, and either way there is
+      no measurement to freeze.
+    * ``not-lower`` - the file is exactly at its ceiling, so "lowering" it would
+      be a no-op that still churns the baseline.
+    * ``grown`` - the file is bigger than its ceiling. Writing the larger number
+      would be a RAISE wearing a ratchet's clothes; a raise is a reviewed act
+      (``record`` with ``bless``/``force``), never a side effect.
+
+    Persistence is opt-in: pass ``baseline_path`` and the payload is written
+    atomically - temp file in the SAME directory, then ``os.replace`` - but only
+    when at least one ceiling really came down, so a run in which every path was
+    refused leaves the file bit-identical. Without a path the caller gets the
+    payload and writes it through its own writer, exactly as ``record`` is used.
+    """
+    sizes, warnings = scan(root)
+    previous: dict[str, int] = {}
+    for rel, value in ((baseline or {}).get("files") or {}).items():
+        size = _entry_bytes(value)
+        if size is not None:
+            previous[str(rel)] = size
+
+    # Copied, not rebuilt: every key and every other entry's raw value survives
+    # verbatim, so this write can only ever be the diff of the paths it lowered.
+    payload: dict[str, Any] = dict(baseline or {})
+    files: dict[str, Any] = dict(payload.get("files") or {})
+    lowered: list[dict[str, Any]] = []
+    refused: list[dict[str, Any]] = []
+
+    for item in paths or ():
+        rel = str(item).replace("\\", "/")
+        if rel not in previous:
+            entry: dict[str, Any] = {"path": rel, "reason": "unbaselined"}
+            if rel in sizes:
+                entry["bytes"] = sizes[rel]["bytes"]
+            refused.append(entry)
+            continue
+        ceiling = previous[rel]
+        if rel not in sizes:
+            refused.append({"path": rel, "reason": "absent", "ceiling": ceiling})
+            continue
+        current = sizes[rel]["bytes"]
+        if current == ceiling:
+            refused.append({"path": rel, "reason": "not-lower", "ceiling": ceiling, "bytes": current})
+            continue
+        if current > ceiling:
+            refused.append({"path": rel, "reason": "grown", "ceiling": ceiling, "bytes": current,
+                            "delta": current - ceiling})
+            continue
+        files[rel] = current
+        lowered.append({"path": rel, "ceiling": ceiling, "bytes": current, "delta": ceiling - current})
+
+    if lowered:
+        payload["files"] = files
+        if baseline_path is not None:
+            target = Path(baseline_path)
+            tmp = target.with_name(target.name + ".tmp")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            tmp.write_text(dump(payload), encoding="utf-8")
+            os.replace(tmp, target)
+
+    return {"payload": payload, "lowered": lowered, "refused": refused, "warnings": warnings}
