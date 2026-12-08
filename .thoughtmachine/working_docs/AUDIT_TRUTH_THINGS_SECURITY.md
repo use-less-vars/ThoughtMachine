@@ -4,10 +4,13 @@
 as things, security posture, machine-state unifier) against `dev` at `17d6ac57`, plus six
 orchestrator-verified verdicts that take precedence over any reader's phrasing.
 
-**Tree.** `dev @ 17d6ac57` (dev HEAD). The **running backend process reports `0b041e95`**
-(`CheckSystem` version) — one **docs-only** commit behind HEAD. Every source claim below was read
-from the tree; the running process is therefore equivalent for code claims and is *not* evidence for
-behaviour.
+**Tree.** `dev @ 266bdb38` — the commit this document lives in. It was **composed** at `17d6ac57`
+(dev HEAD at read time); PR #608 (`feat/w5-payload-dump`) merged at `d7c88b80` in between, eight
+minutes before this document was committed, so the document's own "does not exist" measurement of
+`thoughtmachine/payload_dump.py` is **superseded by that merge, not falsified by it**. The **running
+backend process reports `0b041e95`** (`CheckSystem` version) — one **docs-only** commit behind HEAD.
+Every source claim below was read from the tree; the running process is therefore equivalent for code
+claims and is *not* evidence for behaviour.
 
 **What was NOT measured — read this before quoting anything:**
 
@@ -16,7 +19,7 @@ behaviour.
 | No live UI was clicked | no browser session in this audit |
 | No exec / no test run | the exec container is **STOPPED** (`ContainerStatusTool`) |
 | **The live pause test did not run** | same stopped container — pause is verified by source-read only, not by observation |
-| Payload mirror / dump replay | `thoughtmachine/payload_dump.py` **does not exist** on this tree; branch `feat/w5-payload-dump` (`6f276043`, PR #608) is **not merged** (`merge_base is_ancestor 6f276043 -> dev` = not an ancestor) — **BLOCKED ON A MERGE**, not failed |
+| Payload mirror / dump replay | `thoughtmachine/payload_dump.py` was **measured absent at `17d6ac57`**; PR #608 merged it at `d7c88b80` eight minutes later, so it **exists on `dev` at `266bdb38`**. The UI-vs-payload comparison is **UNRUN**: it needs `provider_config['dump_payload']` set true (RESTART_REQUIRED, defaults false) **plus a server restart**, which this read-only audit window could not do |
 | Resume's guard behaviour, dead-state vocabulary, three result envelopes | reader budget (Q2 §3–§5) |
 | Dedup of the doubled status line | reader budget (Q1 §5) |
 | Docker-socket talkers, build/install tools, MCP grain, git-tool host path end-to-end | reader budget (Q4 §1) |
@@ -112,7 +115,7 @@ rows — **no**. The number comes from the payload, so this is embellishment rat
 but the transcript displays a sentence the core never uttered, and prefix-stripping means the
 operator cannot tell it is a system notification by text alone.
 
-### 1.4 Payload mirror — verdict: BLOCKED ON A MERGE [ORCH-VERIFIED]
+### 1.4 Payload mirror — verdict: UNRUN (the merge landed after measurement) [ORCH-VERIFIED]
 
 `thoughtmachine/payload_dump.py` **does not exist** on dev `17d6ac57`; the string `dump_payload`
 appears nowhere in `agent/`, `thoughtmachine/`, `web_ui/backend/` [ORCH-VERIFIED]. Reader had
@@ -120,9 +123,12 @@ independently measured the same absence and additionally found repo-wide `*paylo
 only `DISK:tests/test_open_sessions_ws_payload.py` and
 `DISK:tests/test_resource_container_exec_timeout_payload.py`.
 
-That is **expected**: branch `feat/w5-payload-dump` (`6f276043`, PR #608) is **not merged**
-(`merge_base is_ancestor 6f276043 -> dev` = not an ancestor). The sub-check is **blocked on a
-merge**, not failed. Nothing about a restart can be stated — the flag is absent, not cold-cached.
+That absence is **real but dated**: branch `feat/w5-payload-dump` (`6f276043`, PR #608) **merged at
+`d7c88b80`** — eight minutes before this document was committed — so the dump module **now exists on
+`dev` at `266bdb38`**. The sub-check is therefore no longer *blocked on a merge*; it is **UNRUN**.
+Running it requires `provider_config['dump_payload']` set true **plus a server restart** (the flag is
+RESTART_REQUIRED and defaults false), which this audit's read-only window could not perform.
+**Measured absent at `17d6ac57`; merged eight minutes later at `d7c88b80`; the check remains unrun.**
 
 ### 1.5 Duplication — partial, NOT MEASURED [READER-MEASURED]
 
@@ -634,12 +640,19 @@ MCP/credentials.
 
 | Instrument | Claims |
 |---|---|
-| **[ORCH-VERIFIED]** | F4 is real and is Stop **and** Kill (`DISK:web_ui/backend/workspace_routes.py:1618`, `:1661`, guard `:1448`, file fence `:1400-1426`, pause contrast `:2001-2005`); F4 is structural (`DISK:tools/workspace/worker_registry.py:196-198`); the second host-execution path exists and is knowing (`DISK:tools/mcp_client.py` `start()`, pinned by `DISK:tests/test_mcp_client_uses_host_port.py`); `host_bash` is gated not unregistered (`DISK:tools/host_bash_tool.py:89`, trap at `:79-88` vs `DISK:security/security_gate.py:1483-1485`); the payload mirror is **blocked on a merge** (`6f276043` / PR #608 not an ancestor of dev `17d6ac57`); running backend `0b041e95` vs HEAD `17d6ac57`, exec container stopped |
+| **[ORCH-VERIFIED]** | F4 is real and is Stop **and** Kill (`DISK:web_ui/backend/workspace_routes.py:1618`, `:1661`, guard `:1448`, file fence `:1400-1426`, pause contrast `:2001-2005`); F4 is structural (`DISK:tools/workspace/worker_registry.py:196-198`); the second host-execution path exists and is knowing (`DISK:tools/mcp_client.py` `start()`, pinned by `DISK:tests/test_mcp_client_uses_host_port.py`); `host_bash` is gated not unregistered (`DISK:tools/host_bash_tool.py:89`, trap at `:79-88` vs `DISK:security/security_gate.py:1483-1485`); the payload mirror is verified absent at `17d6ac57`, merged at `d7c88b80`, and the comparison is **UNRUN** (needs `dump_payload` true + a restart), so the check is open, not blocked; running backend `0b041e95` vs HEAD `17d6ac57`, exec container stopped |
 | **[READER-MEASURED]** (a worker read the file at this tree) | all Q1 display claims; Q2 pause/stop/kill/resume route tables and receipt vocabulary; all Q3 definition-vs-instance claims; Q4 chokepoints, guard census, invocation-time gate, credential injection sites, kill-switch verb and reaper; all Q5 loop line numbers, slice constants, `ExecutionState`, `runtime_dispatch_handle`, latch sites, scope-label absence |
-| **[NOT MEASURED]** | live UI behaviour; anything requiring test execution (container stopped); **the live pause test**; payload dump / restart replay (blocked on merge); Q1 §5 dedup of the doubled status line; Q2 §3 resume guards and §4–§5 dead-state vocabulary and three result envelopes; Q3 §2 the provider/LLM constructor site; Q4 §1 docker-socket and build/install tools, MCP grain, git-tool host path end-to-end; Q4 §3 key-in-log/result paths, vault store write-only property, PR #604; Q4 §4 survivors enumeration; Q4 §3 paginate-ticket residuals at this rev; Q5 whether a `state` frame already exists on the runtime protocol |
+| **[NOT MEASURED]** | live UI behaviour; anything requiring test execution (container stopped); **the live pause test**; payload dump / restart replay (merge landed at `d7c88b80`; **UNRUN** — needs `dump_payload` true + a server restart); Q1 §5 dedup of the doubled status line; Q2 §3 resume guards and §4–§5 dead-state vocabulary and three result envelopes; Q3 §2 the provider/LLM constructor site; Q4 §1 docker-socket and build/install tools, MCP grain, git-tool host path end-to-end; Q4 §3 key-in-log/result paths, vault store write-only property, PR #604; Q4 §4 survivors enumeration; Q4 §3 paginate-ticket residuals at this rev; Q5 whether a `state` frame already exists on the runtime protocol |
 
 **Reader/orchestrator disagreements**: none material. The Q2 reader put the vacuous guard at
 `:1452-1454` and the match/kill loop at `:1463-1469`; the orchestrator's read puts the guard at `:1448`
 with the same semantics. The verdict stands; the finding is identical. The Q1 reader independently
 measured the payload-dump absence that the orchestrator confirmed as merge-blocked, and drew a weaker
-conclusion ("impossible without adding the dump") than the correct one (**blocked on a merge**).
+conclusion ("impossible without adding the dump") than the correct one (open, not blocked: the merge landed at `d7c88b80` and the check is still UNRUN).
+
+## Post-commit correction (same night)
+
+- **Corrected:** the tree statement (now `dev @ 266bdb38`, the commit this document lives in, composed at `17d6ac57`) and the payload-mirror rows — no longer *blocked on a merge*: the module exists on `dev`, and the UI-vs-payload comparison is **UNRUN** because it needs `provider_config['dump_payload']` true (RESTART_REQUIRED, defaults false) plus a server restart.
+- **Root for the merge:** `d7c88b80` — "Merge pull request #608 from use-less-vars/feat/w5-payload-dump", at 03:06; `6f276043` is now an ancestor of `266bdb38`, and this document was committed at 03:14.
+- A document's measurements age: this merge landed *before* the commit that published the document, which is exactly why a doc must carry the revision it was **measured** at and not the revision it was **committed** at.
+
