@@ -1,8 +1,9 @@
 """
 Operation semantics for the instance-aware worker registry (Unit A).
 
-Covers the 3-tuple ``(session_id, worker_name, instance_id)`` registry
-semantics end-to-end:
+Covers the 4-tuple ``(session_id, worker_name, instance_id, workspace_id)``
+registry semantics end-to-end (``workspace_id`` is the LAST component, so
+``key[:3]`` still reads as the retired 3-tuple):
 
   1. name-only spawns allocate fresh instance ids (1, 2, ...) and every
      instance is a separate registry entry;
@@ -18,7 +19,8 @@ semantics end-to-end:
      foreign session's instance of the same name survives untouched) and
      respawns a fresh instance 1;
   7. the job registry tracks jobs per ``instance_id``;
-  8. the WorkerRegistry singleton API is 3-tuple aware end-to-end.
+  8. the WorkerRegistry singleton API is workspace-scoped end-to-end: every
+     key is built through ``make_key`` and carries ``workspace_id`` LAST.
 
 Harness mirrors tests/test_worker_max_workers.py (real WorkerRegistry
 singleton; ``resolve_workspace_id`` / ``_workspace_dir`` / ``WorkerThread``
@@ -39,9 +41,17 @@ from unittest.mock import MagicMock
 from agent.config.defaults import WORKER_TIMEOUT_SECONDS as _DETACHED_TTL_SECONDS
 from tools.workspace.command_channel import COMMAND_FILENAME, write_command
 from tools.workspace.worker import Worker
+from tools.workspace.worker_registry import make_key
 
 SESSION = "sess-op-semantics"
 WORKER_NAMES = [f"w{i}" for i in range(1, 11)]  # w1..w10 in workers.json
+
+#: The workspace every registry key in this module is scoped to.  ``setUp``
+#: patches ``resolve_workspace_id`` to return exactly this string -- that is the
+#: workspace production registers under (``_action_spawn`` passes its resolved
+#: ``ws_id`` to the thread AND to the key), so a literal seeded under any other
+#: workspace would address a key nothing was registered under.
+_WS = "ws_op_sem_test"
 
 
 def _parse_result(result: str) -> dict:
@@ -53,6 +63,10 @@ def _live_thread(status: str = "ready") -> MagicMock:
     t.is_alive.return_value = True
     t.status = status
     t._manual_only_pause = False  # explicit: bare MagicMock auto-creates truthy attrs
+    # The spawn path registers under ``thread.workspace_id`` and the reset path
+    # re-derives a key from it, so a bare MagicMock auto-attribute here would
+    # silently disagree with the workspace every seeded key is built under.
+    t.workspace_id = _WS
     t._timeout_seconds = 30  # keep the force-path join loop bounded
     # The check success path reads ``_worker_ctx.user_history`` for
     # conversation_length; a MagicMock would blow up on len().
@@ -93,7 +107,7 @@ class TestWorkerOperationSemantics(unittest.TestCase):
 
         # ── Patch workspace plumbing so _action_spawn reaches the logic ──
         self._p_resolve = mock.patch(
-            "tools.workspace.worker.resolve_workspace_id", return_value="ws_op_sem_test"
+            "tools.workspace.worker.resolve_workspace_id", return_value=_WS
         )
         self._p_ws_dir = mock.patch("tools.workspace.worker._workspace_dir")
         self._p_thread_cls = mock.patch("tools.workspace.worker.WorkerThread")
@@ -122,6 +136,7 @@ class TestWorkerOperationSemantics(unittest.TestCase):
         )
         t.status = "ready"  # keep continue-existing reuse payloads JSON-serializable
         t._timeout_seconds = 30
+        t.workspace_id = _WS
         return t
 
     def _restore_registry(self) -> None:
@@ -151,7 +166,9 @@ class TestWorkerOperationSemantics(unittest.TestCase):
         t.instance_id = iid
         t.instance_label = WorkerRegistry.instance_label(name, iid)
         with self._registry._registry_lock:
-            self._registry._worker_registry[(session, name, iid)] = t
+            self._registry._worker_registry[
+                make_key(session, name, iid, workspace_id=_WS)
+            ] = t
         return t
 
     def _spawn(
@@ -214,7 +231,10 @@ class TestWorkerOperationSemantics(unittest.TestCase):
 
         self.assertEqual(
             self._registry_keys_for("w1"),
-            [(SESSION, "w1", 1), (SESSION, "w1", 2)],
+            [
+                make_key(SESSION, "w1", 1, workspace_id=_WS),
+                make_key(SESSION, "w1", 2, workspace_id=_WS),
+            ],
         )
 
     # ── 2. every live instance counts toward the cap ───────────────────
@@ -378,7 +398,10 @@ class TestWorkerOperationSemantics(unittest.TestCase):
         self.assertEqual(result2.get("instance_label"), "w1#2")
         self.assertEqual(
             self._registry_keys_for("w1"),
-            [(SESSION, "w1", 1), (SESSION, "w1", 2)],
+            [
+                make_key(SESSION, "w1", 1, workspace_id=_WS),
+                make_key(SESSION, "w1", 2, workspace_id=_WS),
+            ],
         )
 
     # ── 5. sole PAUSED instance → auto-resume instead of duplicate ─────
@@ -393,7 +416,9 @@ class TestWorkerOperationSemantics(unittest.TestCase):
         fake._output_queue.get.return_value = '{"response": "hi"}'
         fake._last_elapsed.return_value = None
         with self._registry._registry_lock:
-            self._registry._worker_registry[(SESSION, "w2", 1)] = fake
+            self._registry._worker_registry[
+                make_key(SESSION, "w2", 1, workspace_id=_WS)
+            ] = fake
 
         result = self._spawn("w2")
         fake.resume.assert_called_once()
@@ -402,7 +427,10 @@ class TestWorkerOperationSemantics(unittest.TestCase):
         self.assertEqual(result.get("instance_label"), "w2")
         self.assertEqual(result.get("response"), "hi")
         # No second instance was created.
-        self.assertEqual(self._registry_keys_for("w2"), [(SESSION, "w2", 1)])
+        self.assertEqual(
+            self._registry_keys_for("w2"),
+            [make_key(SESSION, "w2", 1, workspace_id=_WS)],
+        )
 
     # ── 6. force stops ALL instances of the name, then fresh spawn ─────
 
@@ -422,7 +450,10 @@ class TestWorkerOperationSemantics(unittest.TestCase):
         self.assertEqual(result.get("instance_id"), 1)
         self.assertEqual(result.get("instance_label"), "w3")
         # Exactly one registry entry for "w3" remains.
-        self.assertEqual(self._registry_keys_for("w3"), [(SESSION, "w3", 1)])
+        self.assertEqual(
+            self._registry_keys_for("w3"),
+            [make_key(SESSION, "w3", 1, workspace_id=_WS)],
+        )
 
     # ── 6b. force is session-scoped ──────────────────────────────────
 
@@ -444,7 +475,7 @@ class TestWorkerOperationSemantics(unittest.TestCase):
         with self._registry._registry_lock:
             survivors = dict(self._registry._worker_registry)
         self.assertIs(
-            survivors.get((other_session, "w4", 1)),
+            survivors.get(make_key(other_session, "w4", 1, workspace_id=_WS)),
             foreign,
             "force spawn stopped/unregistered another session's instance",
         )
@@ -481,22 +512,40 @@ class TestWorkerOperationSemantics(unittest.TestCase):
     # ── 8. WorkerRegistry singleton API is 3-tuple aware ───────────────
 
     def test_worker_registry_3tuple_keys(self):
-        """register/get/unregister/find are keyed by (session, name, iid)."""
+        """register/get/unregister are keyed by the 4-tuple
+        ``(session_id, worker_name, instance_id, workspace_id)``.
+
+        Historical name: this test used to pin the 3-tuple ``(session, name,
+        iid)`` contract.  That contract is RETIRED by this chunk -- the key now
+        carries ``workspace_id`` LAST, so ``key[:3]`` still reads as the old key
+        but is no longer a complete identity: the same ``(session, name, iid)``
+        registered under another workspace must NOT resolve here.
+        """
         from tools.workspace.worker_registry import WorkerRegistry
 
         reg = WorkerRegistry.get_instance()
         thread = MagicMock()
 
-        reg.register_worker("s", "w", thread, instance_id=2)
-        self.assertIs(reg.get_worker("s", "w", 2), thread)
+        reg.register_worker("s", "w", thread, instance_id=2, workspace_id=_WS)
+        key = make_key("s", "w", 2, workspace_id=_WS)
+        # Workspace LAST; the first three components are the retired 3-tuple.
+        self.assertEqual(key, ("s", "w", 2, _WS))
+        self.assertEqual(key[:3], ("s", "w", 2))
+        self.assertIs(reg.get_worker("s", "w", 2, workspace_id=_WS), thread)
         # Default instance_id is 1 — a different instance is not found.
-        self.assertIsNone(reg.get_worker("s", "w"))
-        self.assertIsNone(reg.get_worker("s", "w", 1))
+        self.assertIsNone(reg.get_worker("s", "w", workspace_id=_WS))
+        self.assertIsNone(reg.get_worker("s", "w", 1, workspace_id=_WS))
+        # Another workspace is a different identity: same (s, w, 2), no hit.
+        self.assertIsNone(reg.get_worker("s", "w", 2, workspace_id="ws-other"))
 
-        self.assertIs(reg.unregister_worker("s", "w", 2), thread)
-        self.assertIsNone(reg.get_worker("s", "w", 2))
+        self.assertIs(
+            reg.unregister_worker("s", "w", 2, workspace_id=_WS), thread
+        )
+        self.assertIsNone(reg.get_worker("s", "w", 2, workspace_id=_WS))
 
-        reg.register_worker("s", "w", thread, instance_id=2)
+        reg.register_worker("s", "w", thread, instance_id=2, workspace_id=_WS)
+        # ``find_workers_by_name`` stays workspace-agnostic and returns
+        # ``(session_key, thread)`` -- the workspace is not part of that shape.
         self.assertEqual(reg.find_workers_by_name("w"), [("s", thread)])
 
         self.assertEqual(WorkerRegistry.instance_label("w", None), "w")
@@ -544,7 +593,7 @@ class _OpSemBase(unittest.TestCase):
         self.addCleanup(self._restore_registry)
 
         self._p_resolve = mock.patch(
-            "tools.workspace.worker.resolve_workspace_id", return_value="ws_op_sem_test"
+            "tools.workspace.worker.resolve_workspace_id", return_value=_WS
         )
         self._p_ws_dir = mock.patch("tools.workspace.worker._workspace_dir")
         self._p_thread_cls = mock.patch("tools.workspace.worker.WorkerThread")
@@ -569,6 +618,7 @@ class _OpSemBase(unittest.TestCase):
         t.instance_label = WorkerRegistry.instance_label(
             kwargs.get("name", "worker"), t.instance_id
         )
+        t.workspace_id = _WS
         return t
 
     def _restore_registry(self) -> None:
@@ -594,7 +644,9 @@ class _OpSemBase(unittest.TestCase):
     ) -> MagicMock:
         t = _live_thread(status=status)
         with self._registry._registry_lock:
-            self._registry._worker_registry[(session, name, iid)] = t
+            self._registry._worker_registry[
+                make_key(session, name, iid, workspace_id=_WS)
+            ] = t
         return t
 
     def _seed_join_fake(
@@ -602,7 +654,9 @@ class _OpSemBase(unittest.TestCase):
     ) -> MagicMock:
         t = _join_thread(status=status)
         with self._registry._registry_lock:
-            self._registry._worker_registry[(session, name, iid)] = t
+            self._registry._worker_registry[
+                make_key(session, name, iid, workspace_id=_WS)
+            ] = t
         return t
 
     def _spawn(
@@ -1045,7 +1099,9 @@ class TestWorkerPauseResumeSemantics(_OpSemBase):
         fake._output_queue = MagicMock()
         fake._stop_event = threading.Event()
         with self._registry._registry_lock:
-            self._registry._worker_registry[(session, name, iid)] = fake
+            self._registry._worker_registry[
+                make_key(session, name, iid, workspace_id=_WS)
+            ] = fake
         return fake
 
     def test_spawn_manual_only_paused_not_auto_resumed(self):
@@ -1057,7 +1113,10 @@ class TestWorkerPauseResumeSemantics(_OpSemBase):
         self.assertEqual(result.get("status"), "paused")
         self.assertIn("manual-only", result.get("error", ""))
         fake.resume.assert_not_called()
-        self.assertEqual(self._registry_keys_for("w2"), [(SESSION, "w2", 1)])
+        self.assertEqual(
+            self._registry_keys_for("w2"),
+            [make_key(SESSION, "w2", 1, workspace_id=_WS)],
+        )
 
     def test_spawn_manual_only_paused_explicit_iid_not_auto_resumed(self):
         """Explicit instance_id targeting a manual-only pause also refuses."""
@@ -1068,7 +1127,10 @@ class TestWorkerPauseResumeSemantics(_OpSemBase):
         self.assertEqual(result.get("status"), "paused")
         self.assertIn("manual-only", result.get("error", ""))
         fake.resume.assert_not_called()
-        self.assertEqual(self._registry_keys_for("w3"), [(SESSION, "w3", 3)])
+        self.assertEqual(
+            self._registry_keys_for("w3"),
+            [make_key(SESSION, "w3", 3, workspace_id=_WS)],
+        )
 
     def test_spawn_paused_live_instance_counts_toward_cap(self):
         """A paused-but-live instance still consumes a spawn-cap slot."""
@@ -1259,7 +1321,10 @@ class TestOperatorOnlyActions(_OpSemBase):
         fake.kill.assert_not_called()
         fake.stop.assert_not_called()
         self.assertEqual(fake.status, "ready")
-        self.assertIn((SESSION, "w1", 1), self._registry._worker_registry)
+        self.assertIn(
+            make_key(SESSION, "w1", 1, workspace_id=_WS),
+            self._registry._worker_registry,
+        )
 
     def test_action_kill_on_detached_worker_keeps_it_detached(self):
         """A kill request cannot reach a parked worker either."""
@@ -1270,7 +1335,10 @@ class TestOperatorOnlyActions(_OpSemBase):
         self.assertIn("operator-only", result.get("error", ""))
         fake.kill.assert_not_called()
         self.assertEqual(fake.status, "detached")
-        self.assertIn((SESSION, "w1", 1), self._registry._worker_registry)
+        self.assertIn(
+            make_key(SESSION, "w1", 1, workspace_id=_WS),
+            self._registry._worker_registry,
+        )
 
     def test_action_stop_still_detaches(self):
         """stop remains available and DETACHES: registration and thread live on."""
@@ -1282,7 +1350,10 @@ class TestOperatorOnlyActions(_OpSemBase):
         fake.stop.assert_called_once()
         fake.kill.assert_not_called()
         self.assertEqual(fake.status, "detached")
-        self.assertIn((SESSION, "w1", 1), self._registry._worker_registry)
+        self.assertIn(
+            make_key(SESSION, "w1", 1, workspace_id=_WS),
+            self._registry._worker_registry,
+        )
 
 
 def _fake_tool_loop(self, query):
@@ -1488,9 +1559,12 @@ def _spawn_ready_persisting_context(tmp_path, monkeypatch, name, session_id):
         max_container_count=4,
         max_token_usage=None,
         max_runtime_s=None,
+        workspace_id=_WS,
     )
     with worker_module._registry_lock:
-        worker_module._worker_registry[(session_id, name, 1)] = thread
+        worker_module._worker_registry[
+            make_key(session_id, name, 1, workspace_id=thread.workspace_id)
+        ] = thread
     thread.start()
     # ``status`` is already "ready" from __init__ (worker_thread.py:1051), so a
     # status-based wait returns before run() has done anything.  Wait for the
@@ -1574,7 +1648,12 @@ def test_command_file_stop_detaches_and_keeps_the_registration(tmp_path, monkeyp
     assert thread._detach_requested is True
     assert thread._detached_at is not None
     with worker_module._registry_lock:
-        assert worker_module._worker_registry[("sess-cmd-stop", "w1", 1)] is thread
+        assert (
+            worker_module._worker_registry[
+                make_key("sess-cmd-stop", "w1", 1, workspace_id=thread.workspace_id)
+            ]
+            is thread
+        )
     assert is_worker_detached(thread.owner_identity) is True
     # The stop branch persisted the live context (same instance/generation,
     # real payload), so the worker is revivable from disk.  The POST-flip

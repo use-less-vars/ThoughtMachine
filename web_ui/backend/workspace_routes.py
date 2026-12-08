@@ -862,7 +862,10 @@ def _collect_active_workers(ws_id: str) -> List[Dict[str, Any]]:
             all_workers = getattr(registry, "get_all_workers", lambda: {})() or {}
         except Exception:
             all_workers = {}
-        for (sid, _wname, _iid), thread in all_workers.items():
+        for key, thread in all_workers.items():
+            # S2: the key is a 3- or 4-tuple; ``key_parts()`` normalises the
+            # arity in one place and the session is always the FIRST component.
+            sid = key_parts(key)[0]
             try:
                 from session.session_registry import SessionRegistry
 

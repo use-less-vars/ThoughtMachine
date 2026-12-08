@@ -20,7 +20,14 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from tools.workspace.worker_registry import ALL_SESSIONS, WorkerRegistry
+from tools.workspace.worker_registry import ALL_SESSIONS, WorkerRegistry, make_key
+
+#: The workspace the entries these tests plant belong to.  The fixtures write
+#: straight into ``registry._worker_registry`` (bypassing ``register_worker``),
+#: so they build the key through ``make_key`` -- the one place a key is shaped --
+#: instead of a literal, which would silently stop being found.  Session scoping
+#: is what these tests discriminate on, so every entry shares one workspace.
+_WS = "ws-test"
 
 
 class _FakeLiveWorker:
@@ -68,8 +75,8 @@ def pair(registry):
     worker_a = _FakeLiveWorker("w", "sess-a")
     worker_b = _FakeLiveWorker("w", "sess-b")
     with registry._registry_lock:
-        registry._worker_registry[("sess-a", "w", 1)] = worker_a
-        registry._worker_registry[("sess-b", "w", 1)] = worker_b
+        registry._worker_registry[make_key("sess-a", "w", 1, workspace_id=_WS)] = worker_a
+        registry._worker_registry[make_key("sess-b", "w", 1, workspace_id=_WS)] = worker_b
     return worker_a, worker_b
 
 
@@ -119,8 +126,8 @@ class TestSessionScopedShutdown:
         empty = _FakeLiveWorker("w", "")
         named = _FakeLiveWorker("w", "sess-a")
         with registry._registry_lock:
-            registry._worker_registry[("", "w", 1)] = empty
-            registry._worker_registry[("sess-a", "w", 1)] = named
+            registry._worker_registry[make_key("", "w", 1, workspace_id=_WS)] = empty
+            registry._worker_registry[make_key("sess-a", "w", 1, workspace_id=_WS)] = named
 
         with pytest.raises(ValueError, match="explicit session_id"):
             registry.shutdown_workers(timeout=0.5, session_id=None)
@@ -141,8 +148,8 @@ class TestSessionScopedShutdown:
         empty = _FakeLiveWorker("w", "")
         named = _FakeLiveWorker("w", "sess-a")
         with registry._registry_lock:
-            registry._worker_registry[("", "w", 1)] = empty
-            registry._worker_registry[("sess-a", "w", 1)] = named
+            registry._worker_registry[make_key("", "w", 1, workspace_id=_WS)] = empty
+            registry._worker_registry[make_key("sess-a", "w", 1, workspace_id=_WS)] = named
 
         registry.shutdown_workers(timeout=0.5, session_id="")
 
@@ -179,7 +186,7 @@ class TestSessionScopedShutdown:
         dead = _FakeLiveWorker("w", "sess-a")
         dead.stop_calls = 1  # is_alive() -> False
         with registry._registry_lock:
-            registry._worker_registry[("sess-a", "w", 1)] = dead
+            registry._worker_registry[make_key("sess-a", "w", 1, workspace_id=_WS)] = dead
 
         registry.shutdown_workers(timeout=0.5, session_id="sess-a")
 

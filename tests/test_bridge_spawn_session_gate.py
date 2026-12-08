@@ -84,6 +84,9 @@ PARKED_ATTR = '_parked_worker_spawns'
 PARKED_MAX = 32
 #: Accepted names for the session-bind entry point, preferred first.
 ADOPT_METHODS = ('_bind_session_id', '_adopt_session_id', '_adopt_session')
+#: The workspace the workers in this file are spawned into. Registry keys are
+#: workspace-scoped, so registration and release must name the SAME workspace.
+_WS = 'ws-test'
 
 
 # ── helpers ──────────────────────────────────────────────────────────────────
@@ -157,7 +160,7 @@ def _frame_worker_name(frame):
 
 def _release(bridge, session_id, worker_name):
     bridge._unsubscribe_worker_events()
-    unregister_worker_event_bus(session_id, worker_name)
+    unregister_worker_event_bus(session_id, worker_name, workspace_id=_WS)
 
 
 # ── (a) park before the session is bound, replay on bind ─────────────────────
@@ -173,7 +176,9 @@ def test_spawn_before_session_bound_is_parked_then_replayed():
     bridge, received = _make_bridge(None)
     # Register the worker's bus so a *fixed* bridge has something real to bind
     # to, and so "no subscription yet" is a meaningful assertion below.
-    register_worker_event_bus(session_id, worker_name, EventBus(), instance_id=1)
+    register_worker_event_bus(
+        session_id, worker_name, EventBus(), instance_id=1, workspace_id=_WS
+    )
     try:
         _publish_spawn(session_id, worker_name)
 

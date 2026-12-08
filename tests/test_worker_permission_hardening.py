@@ -76,6 +76,7 @@ from tools.workspace.worker import (
     _restrictive_merge,
 )
 
+from tools.workspace.worker_registry import key_parts
 from agent.config.loader import load_config, save_config
 from agent.config.models import AgentConfig
 from agent.core.tool_executor import ToolExecutor
@@ -501,11 +502,12 @@ class TestMaxWorkersCap:
         result = _spawn_worker(spawn_harness, "w3", force=True)
         assert result.get("spawned"), f"force-replace at cap: {result}"
         with spawn_harness.registry._registry_lock:
-            live = [
-                (sid, name)
-                for (sid, name, _iid), t in spawn_harness.registry._worker_registry.items()
-                if sid == SESSION_H and t.is_alive()
-            ]
+            live = []
+            for key, t in spawn_harness.registry._worker_registry.items():
+                # S2: keys are 4-tuples; ``key_parts`` is the one splitter.
+                sid, name, _iid, _workspace_id = key_parts(key)
+                if sid == SESSION_H and t.is_alive():
+                    live.append((sid, name))
         assert len(live) == 3
 
 

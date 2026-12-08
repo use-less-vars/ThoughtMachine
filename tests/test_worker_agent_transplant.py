@@ -1635,6 +1635,11 @@ class TestSpawnContextFixes:
     separate ``action=query`` call.
     """
 
+    #: Registry keys are workspace-scoped, so every ``WorkerThread`` built in
+    #: this class must name the workspace it registers (and unregisters) its
+    #: event bus under.
+    _WS = "ws-test"
+
     def test_spawn_with_context_replaces_stale_persistence(
         self, tmp_path: Path
     ):
@@ -1662,6 +1667,7 @@ class TestSpawnContextFixes:
             session_permissions={},
             project_root=None,
             timeout_seconds=30,
+            workspace_id=self._WS,
         )
 
         # ── Arrange: write a stale context.json ──
@@ -1729,6 +1735,7 @@ class TestSpawnContextFixes:
             session_permissions={},
             project_root=None,
             timeout_seconds=30,
+            workspace_id=self._WS,
         )
 
         try:
@@ -1785,6 +1792,7 @@ class TestSpawnContextFixes:
             session_permissions={},
             project_root=None,
             timeout_seconds=30,
+            workspace_id=self._WS,
         )
 
         # ── Arrange: write a valid context.json ──

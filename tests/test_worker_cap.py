@@ -27,6 +27,7 @@ from thoughtmachine.container_record import LIFECYCLE_EPHEMERAL
 from tests.test_worker_sync_query_timeout_containment import (
     _FakeContainerManager,
     _FakeContext,
+    _WS,
     _owned_container,
     _resource_container,
     _spawn_worker,
@@ -124,7 +125,7 @@ def test_reset_worker_stops_and_frees_slot(tmp_path, monkeypatch):
     assert result["live_workers"] == 2
     assert not ctx_file.exists()
     with worker_module._registry_lock:
-        assert (SID, "w2", 1) not in worker_module._worker_registry
+        assert (SID, "w2", 1, _WS) not in worker_module._worker_registry
     assert not target.is_alive()
 
     # The freed slot can be reused: a 4th worker spawns fine now.
@@ -177,8 +178,8 @@ def test_reset_does_not_touch_other_workers_or_resources(tmp_path, monkeypatch):
     assert [c.id for c in cm.removed] == ["c1"]
     assert [c.id for c in cm.containers] == ["c2", "rc1"]
     with worker_module._registry_lock:
-        assert (SID, "w2", 1) in worker_module._worker_registry
-        assert (SID, "w1", 1) not in worker_module._worker_registry
+        assert (SID, "w2", 1, _WS) in worker_module._worker_registry
+        assert (SID, "w1", 1, _WS) not in worker_module._worker_registry
 
 
 def test_reset_fallback_is_session_scoped(tmp_path, monkeypatch):
@@ -195,7 +196,7 @@ def test_reset_fallback_is_session_scoped(tmp_path, monkeypatch):
         tmp_path / "foreign", monkeypatch, name="w1", session_id=OTHER_SID
     )
     with worker_module._registry_lock:
-        assert (OTHER_SID, "w1", 1) in worker_module._worker_registry
+        assert (OTHER_SID, "w1", 1, _WS) in worker_module._worker_registry
 
     result = Worker(action="reset", worker_name="w1", session_id=SID)._action_reset(
         workers=[_def("w1")]
@@ -206,7 +207,7 @@ def test_reset_fallback_is_session_scoped(tmp_path, monkeypatch):
     assert result["freed_slot"] is False
     # The foreign session's worker and its registry entry both survive.
     assert foreign.is_alive()
-    assert worker_module._worker_registry[(OTHER_SID, "w1", 1)] is foreign
+    assert worker_module._worker_registry[(OTHER_SID, "w1", 1, _WS)] is foreign
 
 
 def test_stop_fallback_is_session_scoped(tmp_path, monkeypatch):
@@ -226,7 +227,7 @@ def test_stop_fallback_is_session_scoped(tmp_path, monkeypatch):
     assert result["status"] == "detached"
     assert "was not running" in result["message"]
     assert foreign.is_alive()
-    assert worker_module._worker_registry[(OTHER_SID, "w1", 1)] is foreign
+    assert worker_module._worker_registry[(OTHER_SID, "w1", 1, _WS)] is foreign
 
 
 def test_reset_fallback_still_resets_own_dead_instance(tmp_path, monkeypatch):
@@ -238,7 +239,7 @@ def test_reset_fallback_still_resets_own_dead_instance(tmp_path, monkeypatch):
     thread.kill()
     assert _wait_until(lambda: not thread.is_alive(), timeout=10.0)
     with worker_module._registry_lock:
-        assert (SID, "w1", 1) in worker_module._worker_registry
+        assert (SID, "w1", 1, _WS) in worker_module._worker_registry
 
     result = Worker(action="reset", worker_name="w1", session_id=SID)._action_reset(
         workers=[_def("w1")]
@@ -248,7 +249,7 @@ def test_reset_fallback_still_resets_own_dead_instance(tmp_path, monkeypatch):
     assert result["freed_slot"] is True
     assert [i["session_id"] for i in result["reset_instances"]] == [SID]
     with worker_module._registry_lock:
-        assert (SID, "w1", 1) not in worker_module._worker_registry
+        assert (SID, "w1", 1, _WS) not in worker_module._worker_registry
 
 
 def test_default_cap_is_three(tmp_path, monkeypatch):
@@ -280,13 +281,14 @@ def _spawn_worker_with_live_context_saves(tmp_path, monkeypatch, name, session_i
         agent_config={},
         workspace_dir=tmp_path,
         session_id=session_id,
+        workspace_id=_WS,
         container_manager=None,
         max_container_count=4,
         max_token_usage=None,
         max_runtime_s=None,
     )
     with worker_module._registry_lock:
-        worker_module._worker_registry[(session_id, name, 1)] = thread
+        worker_module._worker_registry[(session_id, name, 1, _WS)] = thread
     thread.start()
     # ``status`` is already "ready" from __init__ (worker_thread.py:1051), so a
     # status-based wait returns before run() has done anything.  Wait for the
@@ -330,7 +332,7 @@ def test_reset_drops_state_files_after_the_threads_final_save(tmp_path, monkeypa
     assert not status_file.exists()
     assert not (worker_dir / "command.json").exists()
     with worker_module._registry_lock:
-        assert (SID, "w1", 1) not in worker_module._worker_registry
+        assert (SID, "w1", 1, _WS) not in worker_module._worker_registry
 
 
 def test_user_override_cap_allows_more_workers(tmp_path, monkeypatch):

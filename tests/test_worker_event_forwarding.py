@@ -43,6 +43,11 @@ SESSION = "sess-forwarding"
 WORKER = "w1"
 INSTANCE = 1
 EPOCH = 7
+# The registry is workspace-scoped now, so every lookup needs a workspace id.
+# These tests exercise the PARENT half of forwarding and never build a real
+# workspace, so they share one synthetic id (same pattern as
+# ``tests/tools/test_worker_registry_session_scope.py``).
+_WS = "ws-test"
 
 
 class FakeWorker:
@@ -120,11 +125,11 @@ class Recorder:
 @pytest.fixture
 def registry():
     reg = WorkerRegistry.get_instance()
-    reg.unregister_event_bus(SESSION, WORKER, INSTANCE)
+    reg.unregister_event_bus(SESSION, WORKER, INSTANCE, workspace_id=_WS)
     yield reg
     # ``epoch=None`` is the legacy unversioned pop: it always removes the key,
     # so a later test cannot inherit this one's bus (no cross-test leakage).
-    reg.unregister_event_bus(SESSION, WORKER, INSTANCE)
+    reg.unregister_event_bus(SESSION, WORKER, INSTANCE, workspace_id=_WS)
 
 
 @pytest.fixture
@@ -155,7 +160,9 @@ def test_global_stream_event_reaches_the_parent_global_bus(
     registry, global_recorder
 ):
     """A ``global`` frame lands on this process' module-level bus, revived."""
-    handle = WorkerRuntimeHandle(FakeWorker(), mode=MODE_PROCESS)
+    handle = WorkerRuntimeHandle(
+        FakeWorker(), mode=MODE_PROCESS, workspace_id=_WS
+    )
 
     _deliver(handle, _frame(stream=EVENT_STREAM_GLOBAL, status="running"))
 
@@ -171,11 +178,13 @@ def test_global_stream_event_reaches_the_parent_global_bus(
 
 def test_worker_stream_event_reaches_the_registered_worker_bus(registry):
     """A ``worker`` frame lands on the bus the bridge resolves by identity."""
-    handle = WorkerRuntimeHandle(FakeWorker(), mode=MODE_PROCESS)
+    handle = WorkerRuntimeHandle(
+        FakeWorker(), mode=MODE_PROCESS, workspace_id=_WS
+    )
 
     from tools.workspace.worker_thread import get_worker_event_bus
 
-    bus = get_worker_event_bus(SESSION, WORKER, INSTANCE)
+    bus = get_worker_event_bus(SESSION, WORKER, INSTANCE, workspace_id=_WS)
     assert bus is not None
     recorders = {"all": [], "global": []}
 
@@ -206,11 +215,16 @@ def test_worker_bus_is_registered_at_construction_not_on_first_event(registry):
     Zero frames are delivered here: a bus registered on the first event would
     lose that worker's whole event stream for the incarnation's lifetime.
     """
-    handle = WorkerRuntimeHandle(FakeWorker(), mode=MODE_PROCESS)
+    handle = WorkerRuntimeHandle(
+        FakeWorker(), mode=MODE_PROCESS, workspace_id=_WS
+    )
 
     from tools.workspace.worker_thread import get_worker_event_bus
 
-    assert get_worker_event_bus(SESSION, WORKER, INSTANCE) is handle._event_bus
+    assert (
+        get_worker_event_bus(SESSION, WORKER, INSTANCE, workspace_id=_WS)
+        is handle._event_bus
+    )
     assert handle._event_bus is not None
 
 
@@ -218,11 +232,13 @@ def test_legacy_frame_without_stream_is_treated_as_global(
     registry, global_recorder
 ):
     """A peer built before ``stream`` existed publishes on ``global`` only."""
-    handle = WorkerRuntimeHandle(FakeWorker(), mode=MODE_PROCESS)
+    handle = WorkerRuntimeHandle(
+        FakeWorker(), mode=MODE_PROCESS, workspace_id=_WS
+    )
 
     from tools.workspace.worker_thread import get_worker_event_bus
 
-    bus = get_worker_event_bus(SESSION, WORKER, INSTANCE)
+    bus = get_worker_event_bus(SESSION, WORKER, INSTANCE, workspace_id=_WS)
     on_worker = Recorder()
     bus.subscribe(None, on_worker)
     try:
@@ -283,7 +299,9 @@ def test_the_observable_catches_a_double_delivery_of_the_same_frame(
     DEDUPLICATE, or the ``== 1`` claim would stay green on a frame that was
     really republished twice.
     """
-    handle = WorkerRuntimeHandle(FakeWorker(), mode=MODE_PROCESS)
+    handle = WorkerRuntimeHandle(
+        FakeWorker(), mode=MODE_PROCESS, workspace_id=_WS
+    )
     frame = _frame(stream=None, status="running")
 
     _deliver(handle, frame)
@@ -309,7 +327,9 @@ def test_the_observable_ignores_a_stray_event_from_another_publisher(
     really did reach the bus, so "the observable ignored them" cannot be
     vacuous.
     """
-    handle = WorkerRuntimeHandle(FakeWorker(), mode=MODE_PROCESS)
+    handle = WorkerRuntimeHandle(
+        FakeWorker(), mode=MODE_PROCESS, workspace_id=_WS
+    )
     _deliver(handle, _frame(stream=None, status="running"))
 
     # The witness is narrowed to the stray session as well: counting "whatever
@@ -337,12 +357,16 @@ def test_thread_mode_registers_no_parent_bus(registry, global_recorder):
     one the in-process body registers, so this handle must register nothing --
     and it still must not raise when a ``worker``-stream frame arrives.
     """
-    handle = WorkerRuntimeHandle(FakeWorker(), mode=MODE_THREAD)
+    handle = WorkerRuntimeHandle(
+        FakeWorker(), mode=MODE_THREAD, workspace_id=_WS
+    )
 
     from tools.workspace.worker_thread import get_worker_event_bus
 
     assert handle._event_bus is None
-    assert get_worker_event_bus(SESSION, WORKER, INSTANCE) is None
+    assert (
+        get_worker_event_bus(SESSION, WORKER, INSTANCE, workspace_id=_WS) is None
+    )
 
     _deliver(handle, _frame(stream=EVENT_STREAM_WORKER, status="running"))
 
@@ -470,7 +494,9 @@ def test_forwarded_worker_spawned_passes_the_real_bridge_session_gate(registry):
         # nothing to subscribe -- any subscription below comes from the spawn.
         assert bridge._worker_bus_subs == {}
 
-        handle = WorkerRuntimeHandle(FakeWorker(), mode=MODE_PROCESS)
+        handle = WorkerRuntimeHandle(
+            FakeWorker(), mode=MODE_PROCESS, workspace_id=_WS
+        )
         bus = handle._event_bus
         assert bus is not None
         assert bridge._worker_bus_subs == {}
@@ -545,7 +571,9 @@ def _forwarding_warnings(caplog):
 
 def test_a_revive_failure_warns_once_per_handle(registry, caplog):
     """First refused event warns at WARNING; the second is silent, not DEBUG-lost."""
-    handle = WorkerRuntimeHandle(FakeWorker(), mode=MODE_PROCESS)
+    handle = WorkerRuntimeHandle(
+        FakeWorker(), mode=MODE_PROCESS, workspace_id=_WS
+    )
 
     with caplog.at_level(logging.WARNING, logger="tools.workspace.worker_runtime"):
         handle.on_frame(FrameEvent.from_frame(_unrevivable_frame()))
@@ -571,7 +599,9 @@ def test_a_republish_failure_warns_once_per_handle(registry, caplog, monkeypatch
     monkeypatch.setattr(
         worker_runtime, "_parent_global_event_bus", lambda: ExplodingBus()
     )
-    handle = WorkerRuntimeHandle(FakeWorker(), mode=MODE_PROCESS)
+    handle = WorkerRuntimeHandle(
+        FakeWorker(), mode=MODE_PROCESS, workspace_id=_WS
+    )
     frame = FrameEvent.from_frame(_frame(stream=EVENT_STREAM_GLOBAL, status="running"))
 
     with caplog.at_level(logging.WARNING, logger="tools.workspace.worker_runtime"):

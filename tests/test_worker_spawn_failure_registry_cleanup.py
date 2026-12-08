@@ -38,6 +38,9 @@ from tools.workspace.worker_runtime import (
 
 WORKER = "w-fenced"
 INSTANCE = 1
+#: The workspace the spawn site is driven with -- one value, so the rollback
+#: teardown below cannot silently release a key in a different workspace.
+WS_ID = "ws-fenced"
 
 
 class _FencedSpawnThread(threading.Thread):
@@ -111,7 +114,7 @@ def _drive_the_spawn_site(tmp_path, monkeypatch, session_id: str) -> dict:
         agent_config={"provider": "openai", "model": "gpt-4"},
         context={"query": "say hi"},
     )
-    return tool._action_spawn([{"name": WORKER, "status": "ready"}], "ws-fenced")
+    return tool._action_spawn([{"name": WORKER, "status": "ready"}], WS_ID)
 
 
 @pytest.fixture
@@ -125,7 +128,7 @@ def _clean_registry():
     yield _track
     for session_id, worker_name, instance_id in keys:
         WorkerRegistry.get_instance().unregister_worker(
-            session_id, worker_name, instance_id=instance_id
+            session_id, worker_name, instance_id=instance_id, workspace_id=WS_ID
         )
         unregister_runtime_handle(session_id, worker_name, instance_id=instance_id)
 
@@ -152,6 +155,9 @@ def test_a_fenced_spawn_leaves_no_registration_behind(
 
     # ...and it left the registry, the epoch record and the handle store exactly
     # as it found them.
-    assert registry.get_worker(session_id, WORKER, instance_id=INSTANCE) is None
-    assert (session_id, WORKER, INSTANCE) not in registry.get_all_workers()
+    assert (
+        registry.get_worker(session_id, WORKER, instance_id=INSTANCE, workspace_id=WS_ID)
+        is None
+    )
+    assert (session_id, WORKER, INSTANCE, WS_ID) not in registry.get_all_workers()
     assert runtime_handle_for(session_id, WORKER, INSTANCE) is None

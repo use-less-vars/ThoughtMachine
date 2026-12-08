@@ -35,6 +35,15 @@ from thoughtmachine.container_record import LIFECYCLE_EPHEMERAL, RECORD_LABEL_KE
 
 from llm_providers.base import LLMProvider, ProviderConfig, LLMResponse
 from llm_providers.factory import ProviderFactory
+from tools.workspace.worker_registry import make_key
+
+#: Registry keys are the 4-tuple
+#: ``(session_id, worker_name, instance_id, workspace_id)`` with the workspace
+#: LAST and built only through ``make_key``.  ``run()`` registers under
+#: ``self.workspace_id``, so the threads spawned below must carry this same
+#: non-empty workspace or the facade raises ``ValueError`` and the seed lands
+#: on a key nothing reads.
+_WS = "ws_sync_query_test"
 
 # ── fakes ──────────────────────────────────────────────────────────────────
 
@@ -242,9 +251,12 @@ def _spawn_worker(tmp_path, monkeypatch, name, session_id, container_manager=Non
         max_container_count=4,
         max_token_usage=None,
         max_runtime_s=None,
+        workspace_id=_WS,
     )
     with worker_module._registry_lock:
-        worker_module._worker_registry[(session_id, name, 1)] = thread
+        worker_module._worker_registry[
+            make_key(session_id, name, 1, workspace_id=thread.workspace_id)
+        ] = thread
     thread.start()
     assert _wait_until(lambda: thread.status == "ready"), (
         f"worker {name!r} did not reach ready "
@@ -327,7 +339,9 @@ def test_query_timeout_invokes_cooperative_stop_and_returns_envelope(tmp_path, m
     # 2) terminal state visible in the registry afterwards
     assert _wait_until(lambda: not thread.is_alive(), timeout=10.0), "worker thread still alive"
     with worker_module._registry_lock:
-        assert worker_module._worker_registry[("sess-1", "w1", 1)].status == "killed"
+        assert worker_module._worker_registry[
+            make_key("sess-1", "w1", 1, workspace_id=_WS)
+        ].status == "killed"
 
     # 3) owned container stopped + removed
     assert [c.id for c in cm.stopped] == ["c-owned"]
@@ -374,7 +388,9 @@ def test_cleanup_reclaims_owned_containers_from_real_cm_style_dicts(tmp_path, mo
     thread.kill()
     assert _wait_until(lambda: not thread.is_alive(), timeout=10.0), "worker thread still alive"
     with worker_module._registry_lock:
-        assert worker_module._worker_registry[("sess-d", "w-d", 1)].status == "killed"
+        assert worker_module._worker_registry[
+            make_key("sess-d", "w-d", 1, workspace_id=_WS)
+        ].status == "killed"
 
     # only the exact-owner dict entry is reclaimed (targeted by container_id)
     assert cm.stopped == ["c-owned"]
@@ -403,7 +419,9 @@ def test_cooperative_stop_reclaims_worker_containers_only(tmp_path, monkeypatch)
     thread.kill()
     assert _wait_until(lambda: not thread.is_alive(), timeout=10.0), "worker thread still alive"
     with worker_module._registry_lock:
-        assert worker_module._worker_registry[("sess-2", "w2", 1)].status == "killed"
+        assert worker_module._worker_registry[
+            make_key("sess-2", "w2", 1, workspace_id=_WS)
+        ].status == "killed"
 
     assert [c.id for c in cm.stopped] == ["c-owned"]
     assert [c.id for c in cm.removed] == ["c-owned"]
@@ -471,7 +489,9 @@ def test_stop_during_busy_query_drains_and_cleans_up(tmp_path, monkeypatch):
     assert _wait_until(lambda: not thread.is_alive(), timeout=10.0), "worker thread still alive"
     assert thread.status == "killed"
     with worker_module._registry_lock:
-        entry = worker_module._worker_registry.get(("sess-3", "w3", 1))
+        entry = worker_module._worker_registry.get(
+            make_key("sess-3", "w3", 1, workspace_id=_WS)
+        )
     assert entry is None or entry.status == "killed"
     assert not reply_q.empty(), "in-flight query never drained to its reply queue"
     envelope = json.loads(reply_q.get_nowait())
@@ -591,7 +611,9 @@ def test_query_timeout_while_busy_reclaims_containers_synchronously(tmp_path, mo
 
     # (6) Terminal path ran: registry shows the KILLED terminal status; in-flight query drained.
     with worker_module._registry_lock:
-        entry = worker_module._worker_registry.get(("sess-4", "w4", 1))
+        entry = worker_module._worker_registry.get(
+            make_key("sess-4", "w4", 1, workspace_id=_WS)
+        )
     assert entry is None or entry.status == "killed"
     assert not reply_q.empty(), "in-flight query never drained to its reply queue"
     env2 = json.loads(reply_q.get_nowait())

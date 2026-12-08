@@ -908,6 +908,7 @@ class WorkerRuntimeHandle:
         session_id: Optional[str] = None,
         worker_name: Optional[str] = None,
         instance_id: Optional[int] = None,
+        workspace_id: Optional[str] = None,
     ) -> None:
         # No default for ``mode``, deliberately: a default does not make
         # the mode *known*, it makes it *guessed*. A caller that forgets must
@@ -949,6 +950,13 @@ class WorkerRuntimeHandle:
             instance_id if instance_id is not None
             else getattr(worker, "instance_id", None)
         )
+        # S2: the workspace axis of the registry key, captured with the rest of
+        # the identity and for the same reason -- the handle must be able to
+        # name the workspace this incarnation belongs to at registration time.
+        # Stored as given: ``None`` means "unknown", never a default and never a
+        # path-derived guess, because a wrong workspace is worse than a visible
+        # hole (an unfilterable key is exactly what ``make_key`` refuses).
+        self._workspace_id = workspace_id
         self._epoch = _epoch_or_none(getattr(worker, "_generation", None))
         # Process mode is built lazily: constructing a handle must not spawn an
         # OS process (§7), so the runtime spec and the runtime itself stay
@@ -1145,7 +1153,12 @@ class WorkerRuntimeHandle:
         instance_id = 1 if self._instance_id is None else self._instance_id
         registry = WorkerRegistry.get_instance()
         try:
-            existing = registry.get_event_bus(session_id, self._worker_name, instance_id)
+            existing = registry.get_event_bus(
+                session_id,
+                self._worker_name,
+                instance_id,
+                workspace_id=self._workspace_id,
+            )
             if existing is not None:
                 return existing
             bus = EventBus()
@@ -1155,6 +1168,7 @@ class WorkerRuntimeHandle:
                 bus,
                 instance_id=instance_id,
                 epoch=self._epoch,
+                workspace_id=self._workspace_id,
             )
         except Exception as exc:  # noqa: BLE001 - reported, never fatal
             _LOGGER.warning(
@@ -1165,7 +1179,12 @@ class WorkerRuntimeHandle:
             return None
         if registered is False:
             # Epoch-fenced: a strictly newer incarnation owns the key.
-            return registry.get_event_bus(session_id, self._worker_name, instance_id)
+            return registry.get_event_bus(
+                session_id,
+                self._worker_name,
+                instance_id,
+                workspace_id=self._workspace_id,
+            )
         return bus
 
     def _republish_event(self, frame: Event) -> None:
@@ -2145,7 +2164,11 @@ def attach_thread_frame_sink(
     """
     resolved_mode = resolve_runtime_mode() if mode is None else mode
     _announce_resolved_mode(resolved_mode)
-    handle = WorkerRuntimeHandle(worker, mode=resolved_mode)
+    handle = WorkerRuntimeHandle(
+        worker,
+        mode=resolved_mode,
+        workspace_id=getattr(worker, "workspace_id", None),
+    )
     worker._frame_sink = handle.on_frame
     worker._runtime_handle = handle
     return handle

@@ -112,6 +112,44 @@ cannot stop another session's worker threads.
 # narrowing decision goes through :func:`key_matches` instead of ``key[0] == ...``.
 
 
+def make_key(session_id: Any, worker_name: Any, instance_id: Any = None, *,
+             workspace_id: str) -> tuple[str, str, int, str]:
+    """THE one place a registry key is built.
+
+    The workspace is the LAST component, so ``key[0]``/``key[1]``/``key[2]``
+    keep meaning exactly what they meant in the 3-tuple, and the first three
+    components are reproduced byte-identically to the legacy inline literal
+    ``(session_id or "", worker_name, instance_id)`` -- nothing is normalised
+    here that was not already normalised there.
+
+    ``workspace_id`` is keyword-only and REQUIRED, with deliberately NO
+    default.  A ``None`` workspace is wrong in both directions at once: on a
+    strict workspace filter the key matches NO workspace, and on a tolerant
+    one it matches EVERY workspace.  Either way the entry cannot be addressed
+    on the axis it was stored under, so a registry entry that cannot name its
+    workspace must not be created -- a missing workspace raises at the call
+    site instead of silently minting an unfilterable key.  A falsy value is
+    rejected for the same reason: ``""`` is what a leaked
+    ``.get("workspace_id")`` produces, i.e. the hole wearing a string.
+
+    Args:
+        session_id: Owning session; stored in the normalised ``session_id or ""``
+            form ``register_worker`` has always written.
+        worker_name: Worker name.
+        instance_id: Instance number (stored exactly as given).
+        workspace_id: Owning workspace. Keyword-only, required, non-empty.
+
+    Returns:
+        ``(session_id, worker_name, instance_id, workspace_id)``.
+
+    Raises:
+        ValueError: When *workspace_id* is falsy.
+    """
+    if not workspace_id:
+        raise ValueError("registry key needs a workspace_id")
+    return (session_id or "", worker_name, instance_id, workspace_id)
+
+
 def key_parts(key: Any) -> tuple[Any, Any, Any, Any]:
     """Split a registry key into its four components.
 
@@ -151,22 +189,22 @@ def key_matches(key: Any, *, session_id: Any = None, worker_name: Any = None,
     (``session_id or ""``, the shape ``register_worker`` writes), so a caller
     holding ``None`` still finds a key stored as ``""``.
 
-    TEMPORARY FAIL-OPEN ON THE WORKSPACE AXIS: while the writers are still
-    3-tuple, a key that carries NO workspace matches ANY ``workspace_id``
-    filter.  Without that tolerance every existing key would stop matching the
-    moment a caller filtered by workspace, i.e. adding the axis would silently
-    empty the registry.
-
-    TODO(chunk 2): flip to strict — no workspace on the key means it matches no
-    named workspace.  The tolerance is a migration bypass, not the intended end
-    state, and must not survive as permanent behaviour.
+    STRICT ON THE WORKSPACE AXIS: a key that carries a workspace matches only
+    its OWN workspace, and a key that carries no workspace component at all
+    (a legacy 3-tuple) matches NO ``workspace_id`` filter.  Strict is the only
+    safe reading of a workspace filter: every writer stores a 4-tuple, so a
+    filter that also matched workspace-less keys would let the first real
+    caller match every workspace — which is precisely the opposite of what it
+    asked for.  A key without a workspace is unaddressable on this axis, not
+    universal on it.
 
     Args:
         key: A registry key of any tolerated arity.
         session_id: Narrow to one session.
         worker_name: Narrow to one worker name.
         instance_id: Narrow to one instance.
-        workspace_id: Narrow to one workspace (fail-open on 3-tuple keys).
+        workspace_id: Narrow to one workspace.  A key that carries no
+            workspace component never satisfies this filter.
 
     Returns:
         ``True`` when the key matches every supplied filter.
@@ -179,9 +217,10 @@ def key_matches(key: Any, *, session_id: Any = None, worker_name: Any = None,
     if instance_id is not None and key_instance != instance_id:
         return False
     if workspace_id is not None:
-        # TODO(chunk 2): flip to strict — no workspace on the key means it
-        # matches no named workspace.
-        if key_workspace is not None and key_workspace != workspace_id:
+        # Strict: the key's own workspace must BE the one asked for.  A key
+        # with no workspace component has ``None`` here and therefore matches
+        # no named workspace.
+        if key_workspace != workspace_id:
             return False
     return True
 
@@ -276,20 +315,23 @@ class WorkerRegistry:
     def __init__(self) -> None:
         if WorkerRegistry._instance is not None:
             raise RuntimeError("Use WorkerRegistry.get_instance() instead")
-        # (session_id, worker_name, instance_id) → WorkerThread
-        self._worker_registry: dict[tuple[str, str, int], Any] = {}
+        # (session_id, worker_name, instance_id, workspace_id) → WorkerThread
+        self._worker_registry: dict[tuple[str, str, int, str], Any] = {}
         self._registry_lock = threading.Lock()
-        # (session_id, worker_name, instance_id) → last accepted register epoch.
+        # (session_id, worker_name, instance_id, workspace_id) → last
+        # accepted register epoch.
         # Parallel to _worker_registry, guarded by the SAME _registry_lock (see
         # the epoch-fencing comment above the class).
-        self._worker_epochs: dict[tuple[str, str, int], int] = {}
+        self._worker_epochs: dict[tuple[str, str, int, str], int] = {}
 
-        # (session_id, worker_name, instance_id) → per-worker EventBus
-        self._worker_event_bus_registry: Dict[Tuple[str, str, int], Any] = {}
+        # (session_id, worker_name, instance_id, workspace_id) → per-worker
+        # EventBus
+        self._worker_event_bus_registry: Dict[Tuple[str, str, int, str], Any] = {}
         self._bus_registry_lock = threading.Lock()
-        # (session_id, worker_name, instance_id) → last accepted register epoch.
+        # (session_id, worker_name, instance_id, workspace_id) → last
+        # accepted register epoch.
         # Parallel to _worker_event_bus_registry, guarded by _bus_registry_lock.
-        self._bus_epochs: dict[tuple[str, str, int], int] = {}
+        self._bus_epochs: dict[tuple[str, str, int, str], int] = {}
 
         # Register the shutdown handler once. The whole-registry sweep is the
         # process-exit semantics, so the handler passes the ALL_SESSIONS
@@ -358,7 +400,8 @@ class WorkerRegistry:
     # -- Worker thread registry ----------------------------------------------
 
     def register_worker(self, session_id: str, worker_name: str, thread: Any,
-                        instance_id: int = 1, *, epoch: int | None = None) -> Any:
+                        instance_id: int = 1, *, epoch: int | None = None,
+                        workspace_id: str) -> Any:
         """Register a worker thread under (session_id, worker_name, instance_id).
 
         With an int *epoch* the write is compare-and-set: it is refused
@@ -371,7 +414,8 @@ class WorkerRegistry:
         non-int *epoch* is treated as absent.
         """
         epoch = _coerce_epoch(epoch)
-        key = (session_id or "", worker_name, instance_id)
+        key = make_key(session_id, worker_name, instance_id,
+                       workspace_id=workspace_id)
         with self._registry_lock:
             if epoch is not None:
                 stored = self._worker_epochs.get(key)
@@ -383,15 +427,17 @@ class WorkerRegistry:
         return True if epoch is not None else None
 
     def get_worker(self, session_id: str, worker_name: str,
-                   instance_id: int = 1) -> Any:
+                   instance_id: int = 1, *, workspace_id: str) -> Any:
         """Get a registered worker thread, or None if not found."""
-        key = (session_id or "", worker_name, instance_id)
+        key = make_key(session_id, worker_name, instance_id,
+                       workspace_id=workspace_id)
         with self._registry_lock:
             return self._worker_registry.get(key)
 
     def unregister_worker(self, session_id: str, worker_name: str,
                           instance_id: int = 1, default: Any = None,
-                          *, epoch: int | None = None) -> Any:
+                          *, epoch: int | None = None,
+                          workspace_id: str) -> Any:
         """Unregister and return a worker thread, or *default* if not found.
 
         With an int *epoch* the pop is compare-and-set on ``stored <= epoch``:
@@ -409,7 +455,8 @@ class WorkerRegistry:
         forgotten (§5.1).
         """
         epoch = _coerce_epoch(epoch)
-        key = (session_id or "", worker_name, instance_id)
+        key = make_key(session_id, worker_name, instance_id,
+                       workspace_id=workspace_id)
         with self._registry_lock:
             existing = self._worker_registry.get(key)
         # §5.1: forgetting a worker whose runtime body is still running is not a
@@ -476,7 +523,8 @@ class WorkerRegistry:
     # -- Per-worker EventBus registry ----------------------------------------
 
     def register_event_bus(self, session_id: str, worker_name: str, event_bus: Any,
-                           instance_id: int = 1, *, epoch: int | None = None) -> Any:
+                           instance_id: int = 1, *, epoch: int | None = None,
+                           workspace_id: str) -> Any:
         """Register a worker's per-worker EventBus.
 
         With an int *epoch* the write is compare-and-set against the bus epoch
@@ -487,7 +535,8 @@ class WorkerRegistry:
         *epoch* is treated as absent.
         """
         epoch = _coerce_epoch(epoch)
-        key = (session_id or "", worker_name, instance_id)
+        key = make_key(session_id, worker_name, instance_id,
+                       workspace_id=workspace_id)
         with self._bus_registry_lock:
             if epoch is not None:
                 stored = self._bus_epochs.get(key)
@@ -499,7 +548,8 @@ class WorkerRegistry:
 
     def unregister_event_bus(self, session_id: str, worker_name: str,
                              instance_id: int = 1, *,
-                             epoch: int | None = None) -> Any:
+                             epoch: int | None = None,
+                             workspace_id: str) -> Any:
         """Unregister a worker's per-worker EventBus.
 
         With an int *epoch* the pop is compare-and-set on ``stored <= epoch``:
@@ -512,7 +562,8 @@ class WorkerRegistry:
         pops, returns ``None``).  A non-int *epoch* is treated as absent.
         """
         epoch = _coerce_epoch(epoch)
-        key = (session_id or "", worker_name, instance_id)
+        key = make_key(session_id, worker_name, instance_id,
+                       workspace_id=workspace_id)
         with self._bus_registry_lock:
             if epoch is None:
                 self._worker_event_bus_registry.pop(key, None)
@@ -533,9 +584,10 @@ class WorkerRegistry:
         return True
 
     def get_event_bus(self, session_id: str, worker_name: str,
-                      instance_id: int = 1) -> Any:
+                      instance_id: int = 1, *, workspace_id: str) -> Any:
         """Get a worker's per-worker EventBus, or None if not registered."""
-        key = (session_id or "", worker_name, instance_id)
+        key = make_key(session_id, worker_name, instance_id,
+                       workspace_id=workspace_id)
         with self._bus_registry_lock:
             return self._worker_event_bus_registry.get(key)
 

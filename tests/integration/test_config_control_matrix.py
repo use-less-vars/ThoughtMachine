@@ -18,6 +18,7 @@ import pytest
 
 from thoughtmachine.permission_store import read_session_permissions
 from thoughtmachine.vault import vault_root
+from tools.workspace.worker_registry import make_key
 
 try:
     from tests.integration import harness
@@ -25,6 +26,11 @@ except ImportError:  # non-package layout: tests/integration on sys.path
     import harness
 
 pytestmark = pytest.mark.integration
+
+# S2: registry keys are
+# ``(session_id, worker_name, instance_id, workspace_id)`` -- the workspace is
+# the fourth component and every registry write must name it.
+_WS = "ws_config_matrix_test"
 
 
 @pytest.fixture(scope="module")
@@ -74,17 +80,19 @@ class _FakeRegistry:
     def __init__(self):
         self._workers = {}
 
-    def register_worker(self, session_id, worker_name, thread, instance_id=1, *, epoch=None):
-        self._workers[(session_id or "", worker_name, instance_id)] = thread
+    def register_worker(self, session_id, worker_name, thread, instance_id=1, *, epoch=None, workspace_id):
+        self._workers[make_key(session_id, worker_name, instance_id, workspace_id=workspace_id)] = thread
 
-    def unregister_worker(self, session_id, worker_name, instance_id=1, default=None, *, epoch=None):
+    def unregister_worker(self, session_id, worker_name, instance_id=1, default=None, *, epoch=None, workspace_id):
         return self._workers.pop(
-            (session_id or "", worker_name, instance_id), default
+            make_key(session_id, worker_name, instance_id, workspace_id=workspace_id),
+            default,
         )
 
-    def get_worker(self, session_id, worker_name, instance_id=1, default=None):
+    def get_worker(self, session_id, worker_name, instance_id=1, default=None, *, workspace_id):
         return self._workers.get(
-            (session_id or "", worker_name, instance_id), default
+            make_key(session_id, worker_name, instance_id, workspace_id=workspace_id),
+            default,
         )
 
     def get_all_workers(self):
@@ -93,8 +101,10 @@ class _FakeRegistry:
         return dict(self._workers)
 
     def find_workers_by_name(self, worker_name):
+        # S2: keys are 4-tuples; the production method splays the session out
+        # of the key and returns ``(session_key, thread)``.
         return [
-            (key, thread)
+            (key[0], thread)
             for key, thread in self._workers.items()
             if key[1] == worker_name
         ]
@@ -299,6 +309,7 @@ def test_session_worker_timeout_propagates_to_workermanager(tmp_path):
     class _FakeThread:
         worker_name = "w"
         instance_id = 1
+        workspace_id = _WS
         context_tag = None
         _timeout_seconds = 123
 

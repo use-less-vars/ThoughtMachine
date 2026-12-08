@@ -28,7 +28,7 @@ from typing import Any, List
 
 import tools.workspace.worker as worker_module
 import tools.workspace.worker_thread as worker_thread_module
-from tools.workspace.worker_registry import WorkerRegistry
+from tools.workspace.worker_registry import WorkerRegistry, make_key
 from tools.workspace.worker_runtime import (
     MODE_PROCESS,
     WorkerRuntimeHandle,
@@ -252,11 +252,13 @@ def test_spawn_site_attaches_the_sink_before_starting_the_thread(tmp_path, monke
         agent_config={"provider": "openai", "model": "gpt-4"},
     )
 
-    key = (session_id, WORKER, 1)
+    # The registry key carries a workspace component (LAST).
+    ws_id = "ws-sink-test"
+    key = make_key(session_id, WORKER, 1, workspace_id=ws_id)
     try:
         # A real ws_id is required: with ``None`` the path returns early at
         # "no workspace directory resolved" and never reaches the ctor.
-        result = tool._action_spawn([{"name": WORKER, "status": "ready"}], "ws-sink-test")
+        result = tool._action_spawn([{"name": WORKER, "status": "ready"}], ws_id)
         (fake,) = created
 
         assert fake.started, "the spawn site never started the thread"
@@ -273,6 +275,6 @@ def test_spawn_site_attaches_the_sink_before_starting_the_thread(tmp_path, monke
         assert result["spawned"] is True
         assert result["worker_name"] == WORKER
         assert result["instance_id"] == 1
-        assert worker_module._worker_registry[(session_id, WORKER, 1)] is fake
+        assert worker_module._worker_registry[key] is fake
     finally:
         worker_module._worker_registry.pop(key, None)

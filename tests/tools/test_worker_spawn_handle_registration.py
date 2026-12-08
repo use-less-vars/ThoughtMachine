@@ -57,6 +57,8 @@ from web_ui.backend.workspace_routes import router
 SESSION = "sess-s7a3"
 WORKER = "w1"
 INSTANCE = 1
+#: Registry keys are workspace-scoped, so the test declares its own workspace.
+_WS = "ws-test"
 
 #: Deliberately not 1: a fence that defaulted its epoch would pass by accident.
 _PREDECESSOR_EPOCH = 7
@@ -240,7 +242,7 @@ def test_a_stale_handle_cannot_dispatch_into_its_successor(_isolated_stores):
     # The slot moves on: a successor is born at epoch 8 and registers itself,
     # so the registry now has evidence of a newer incarnation for this pair.
     successor = FakeWorker(generation=_SUCCESSOR_EPOCH, reply="successor")
-    registry.register_worker(SESSION, WORKER, successor, INSTANCE, epoch=_SUCCESSOR_EPOCH)
+    registry.register_worker(SESSION, WORKER, successor, INSTANCE, epoch=_SUCCESSOR_EPOCH, workspace_id=_WS)
     successor_handle = _register_like_the_spawn_site(successor)
 
     with pytest.raises(StaleWorkerFence):
