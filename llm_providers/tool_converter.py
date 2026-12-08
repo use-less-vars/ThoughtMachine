@@ -89,19 +89,6 @@ class ToolFormatConverter:
         return [{"function_declarations": declarations}]
     
     @staticmethod
-    def from_tool_calls(response, provider: str) -> List[Dict]:
-        """
-        Convert provider-specific tool calls back to internal format.
-        """
-        if provider == "anthropic":
-            return ToolFormatConverter._from_anthropic_tool_calls(response)
-        elif provider == "openai_compatible":
-            return ToolFormatConverter._from_openai_tool_calls(response)
-        else:
-            log('WARNING', 'llm.tool_converter', f'Unknown provider for tool call conversion: {provider}')
-            return []
-    
-    @staticmethod
     def _from_openai_tool_calls(response) -> List[Dict]:
         """Extract tool calls from OpenAI response"""
         if not hasattr(response, 'choices') or not response.choices:

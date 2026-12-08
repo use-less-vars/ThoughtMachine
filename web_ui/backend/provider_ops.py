@@ -11,7 +11,8 @@ every provider write now goes through this module:
 
 * persistence is ``ProviderManager.save()`` (atomic, owner-only 0600);
 * an empty incoming ``api_key`` preserves the stored key instead of blanking
-  it -- the GUI never receives the key, so it cannot send it back;
+  it -- the GUI never receives the key, so it cannot send it back -- and an
+  empty ``base_url`` preserves the stored URL through the same rule;
 * the payload is validated by ``ProviderProfile`` (unknown fields rejected);
 * every successful write publishes the new, secret-free list to every open
   tab via ``EventForwarder.broadcast_providers_list()``, so a tab that did
@@ -71,16 +72,56 @@ def providers_payload(store_path: Optional[Path] = None) -> Dict[str, Any]:
     """Return the secret-free provider list AND the id of the active profile.
 
     The envelope is ``{"providers": [public_dict(), ...],
-    "active_profile_id": <id or None>}``: the list alone cannot say which
-    profile is the default, and ``public_dict()`` carries no active flag, so
-    the id travels beside it.  Every entry is ``public_dict()`` -- the raw
-    ``api_key`` never crosses this boundary.
+    "active_profile_id": <id or None>, "invalid_profiles": [{"id", "reason"}]}``:
+    the list alone cannot say which profile is the default, and
+    ``public_dict()`` carries no active flag, so the id travels beside it.
+    Every entry is ``public_dict()`` -- the raw ``api_key`` never crosses this
+    boundary.
+
+    ``invalid_profiles`` names the profiles the store holds but that could not
+    be loaded (the load is fail-soft, see ``ProviderManager._load``); it is an
+    empty list when the whole store loaded, so a caller can tell "no providers"
+    apart from "providers that were rejected".
     """
     manager = ProviderManager(file_path=_store_path(store_path))
     return {
         "providers": [p.public_dict() for p in manager.list_profiles()],
         "active_profile_id": manager.active_profile_id,
+        "invalid_profiles": manager.invalid_profiles(),
     }
+
+
+#: Fields the client may send blank meaning "keep what is stored".
+_PRESERVED_WHEN_BLANK = ("api_key", "base_url")
+
+
+def _preserve_stored_values(
+    provider_data: Dict[str, Any],
+    existing: Optional[ProviderProfile],
+) -> None:
+    """Keep the stored value of each ``_PRESERVED_WHEN_BLANK`` field if blank.
+
+    ``api_key`` and ``base_url`` go through this ONE loop, so their
+    preservation rules cannot drift apart.  The rule is "falsy incoming,
+    truthy stored": the stored value is folded in only when
+    ``provider_data.get(field)`` is falsy AND the store holds a truthy one.
+
+    That treats an ABSENT field and a PRESENT-but-EMPTY (``""``/``None``) one
+    identically -- both mean "unchanged" -- which is what the GUI needs: it
+    never receives ``api_key`` and cannot echo it back, and its ``base_url``
+    input is submitted empty when the operator did not touch it.  Consequence:
+    neither field can be CLEARED through this path; send a non-empty value or
+    delete the profile instead.  The profile's own defaults (``""``) still
+    apply for a profile that is not stored yet.
+
+    Mutates *provider_data* in place.
+    """
+    if existing is None:
+        return
+    for field in _PRESERVED_WHEN_BLANK:
+        stored_value = getattr(existing, field, "")
+        if not provider_data.get(field) and stored_value:
+            provider_data[field] = stored_value
 
 
 def save_provider(
@@ -90,8 +131,10 @@ def save_provider(
     """Create or update *provider_data* and announce the new list.
 
     ``provider_data`` needs an ``id``; a blank ``api_key`` keeps the key
-    already stored under that id.  Returns the STORED profile (re-read from
-    disk), the new public list, and whether the profile was created.
+    already stored under that id, and a blank ``base_url`` keeps the stored
+    URL (see :func:`_preserve_stored_values`).  Returns the STORED profile
+    (re-read from disk), the new public list, and whether the profile was
+    created.
     """
     if not isinstance(provider_data, dict) or not provider_data.get("id"):
         raise ProviderOpError("Provider must have an id")
@@ -100,10 +143,10 @@ def save_provider(
     store_path = _store_path(store_path)
     manager = ProviderManager(file_path=store_path)
     existing = manager.get_profile(provider_data["id"])
-    # Preserve the stored api_key when the incoming value is blank: the client
-    # never holds the key (it is write-only), so a blank field means "unchanged".
-    if not provider_data.get("api_key") and existing and existing.api_key:
-        provider_data["api_key"] = existing.api_key
+    # Preserve stored api_key/base_url when the incoming value is blank: the
+    # client never holds the key (it is write-only) and submits an untouched
+    # base_url empty, so an absent-or-empty field means "unchanged" for both.
+    _preserve_stored_values(provider_data, existing)
     try:
         profile = ProviderProfile(**provider_data)
     except ValidationError as exc:

@@ -253,6 +253,28 @@ def test_activate_unknown_id_404(client):
     assert "does-not-exist" in resp.json()["error"]
 
 
+def test_get_stays_a_bare_array_when_a_stored_profile_is_quarantined(client, store):
+    # A profile the load cannot use is dropped (fail-soft) but does NOT change
+    # the shape of GET /api/providers: still a bare array, no envelope.
+    store.write_text(
+        json.dumps(
+            {
+                "profiles": [_provider(), _provider(id="bad", bogus_field="nope")],
+                "active_profile_id": "openai",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    resp = client.get("/api/providers")
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert isinstance(body, list)
+    assert [p["id"] for p in body] == ["openai"]
+    assert "invalid_profiles" not in json.dumps(body)
+
+
 def test_activate_leaves_the_provider_set_unchanged(client, store):
     _post(client, _provider())
 

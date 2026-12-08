@@ -1,7 +1,7 @@
 """
 Configuration models for the ThoughtMachine agent.
 """
-from typing import ClassVar, Optional, Callable, List, Any, Dict, FrozenSet, Literal
+from typing import ClassVar, Optional, Callable, List, Any, Dict, FrozenSet, Literal, Tuple
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 from pydantic import BaseModel, Field, field_validator, model_validator, model_serializer, ConfigDict
@@ -88,6 +88,134 @@ TOKEN_LIMIT_WARNING_RATIO = 0.60
 TOKEN_LIMIT_CRITICAL_RATIO = 0.80
 
 
+#: The ONE declaration of which ``AgentConfig`` fields force a process respawn
+#: when their value changes.
+#:
+#: Every consumer derives from this tuple -- ``agent.core.agent
+#: .config_requires_respawn`` (the authority ``Agent._can_hot_swap`` delegates
+#: to) through :func:`respawn_fields_differ`, and ``agent.config.audit
+#: .restart_required_for`` through ``RESTART_BLOCKING_FIELDS`` -- so the three
+#: copies that used to live here, in ``agent/core/agent.py`` and in ``audit.py``
+#: cannot drift apart.
+#:
+#: Membership is a BEHAVIOURAL fact (does ``Agent._hot_swap`` /
+#: ``Agent.restart`` rebuild the component that owns the field?), and it is
+#: deliberately NOT derived from :attr:`AgentConfig.FIELD_CATEGORIES`:
+#: ``RESTART_REQUIRED`` there is UI metadata answering a different question
+#: (``mode``, the ``rag_*``/``kb_*`` groups, ``provider_id`` ... are marked
+#: there for their settings screens while no hot-swap decision reads them).
+#: ``auth`` belongs here for the same reason it is ``RESTART_REQUIRED`` in the
+#: categories: the auth spec (``mode`` / ``header_name`` / ``env_var``) is an
+#: input to the provider client's CONSTRUCTION.  Hot-swapping it would leave
+#: the running client authenticating by the old rule while the config claims
+#: the new one, so it must respawn.
+#:
+#: The categories answer a wider question (which settings screens should warn
+#: that a change is not live yet), so some ``RESTART_REQUIRED`` fields are
+#: deliberately NOT compared here.  Those are not left to chance: every one of
+#: them is named in :data:`RESPAWN_REQUIRED_EXCEPTIONS` with its reason, and
+#: ``tests/test_config_respawn_single_source.py`` fails if a new
+#: ``RESTART_REQUIRED`` field lands outside both tables.
+RESPAWN_BLOCKING_FIELDS: Tuple[str, ...] = (
+    'provider_type',
+    'model',
+    'api_key',
+    'base_url',
+    'system_prompt',
+    'system_prompt_addendum',
+    'workspace_path',
+    'worktree_root',
+    'provider_config',
+    'auth',
+)
+
+#: ``RESTART_REQUIRED`` fields in :attr:`AgentConfig.FIELD_CATEGORIES` that are
+#: deliberately NOT compared by :func:`respawn_fields_differ`, each with the
+#: reason the two answers may differ.  This table is the ONLY place such an
+#: exception may be recorded -- the consistency test walks it against the
+#: categories, so a new field cannot land in the gap unnoticed, and an entry
+#: that stops being ``RESTART_REQUIRED`` fails the test as stale.
+RESPAWN_REQUIRED_EXCEPTIONS: Dict[str, str] = {
+    'stop_check': (
+        'A live callable, not configuration: re-bound per run by the controller '
+        'and excluded from config diffs too (_config_diff skips it), so '
+        'comparing or probing it is meaningless.'
+    ),
+    'mode': (
+        'Folded into enabled_tools when the agent config is seeded; the live '
+        'tool set -- which IS hot-swappable -- is what governs a running '
+        'session, so nothing reads mode again mid-session.'
+    ),
+    'provider_id': (
+        'Consumed while the session config is resolved into provider fields, '
+        'before an Agent exists; nothing in the agent stack consults it '
+        'afterwards, so a live session cannot hold a stale copy.'
+    ),
+    'model_override': (
+        'Same lifetime as provider_id: applied during provider-field '
+        'resolution, not read by any live component.'
+    ),
+    'rag_enabled': (
+        'Not consulted anywhere in the agent/tool stack today (no reader '
+        'outside the AgentConfig helpers), so no live component can go stale; '
+        'the category exists for the settings screen.'
+    ),
+    'rag_embedding_model': 'As rag_enabled: no runtime reader to go stale.',
+    'rag_vector_store_path': 'As rag_enabled: no runtime reader to go stale.',
+    'rag_chunk_size': 'As rag_enabled: no runtime reader to go stale.',
+    'rag_chunk_overlap': 'As rag_enabled: no runtime reader to go stale.',
+    'rag_batch_size': 'As rag_enabled: no runtime reader to go stale.',
+    'rag_truncate_dim': 'As rag_enabled: no runtime reader to go stale.',
+    'kb_enabled': (
+        'As rag_enabled: read only by the AgentConfig KB helpers / settings '
+        'surface, never by a live turn.'
+    ),
+    'kb_path': 'As kb_enabled: no runtime reader to go stale.',
+}
+
+
+def respawn_compare_value(field_name: str, value: Any) -> Any:
+    """Normalise *value* of *field_name* for the respawn comparison.
+
+    Two fields are compared under a rule rather than with a plain ``!=``:
+    ``base_url`` through :func:`normalize_base_url` (a trailing slash or a
+    case-folded host is not a configuration change), and
+    ``system_prompt_addendum`` treating ``None`` and ``''`` as the same
+    "no addendum".  Everything else compares as-is.
+    """
+    if field_name == 'base_url':
+        return normalize_base_url(value)
+    if field_name == 'system_prompt_addendum':
+        return value or ''
+    # ``auth`` deliberately has NO rule: it is a fully materialised dict of the
+    # three wire facts (mode / header_name / env_var), written whole by the
+    # profile path, so structural ``!=`` is exactly the question to ask.  Any
+    # normalisation here would be a second opinion about what "the same auth"
+    # means, which is the kind of drift this module exists to prevent.
+    return value
+
+
+def respawn_fields_differ(old_config: Any, new_config: Any) -> bool:
+    """True when any :data:`RESPAWN_BLOCKING_FIELDS` value differs.
+
+    The comparison body behind
+    :func:`agent.core.agent.config_requires_respawn`, kept next to the field
+    list so the list and the rule that compares each member live together.
+    """
+    for field_name in RESPAWN_BLOCKING_FIELDS:
+        if field_name == 'system_prompt_addendum':
+            old_value = getattr(old_config, field_name, '')
+            new_value = getattr(new_config, field_name, '')
+        else:
+            old_value = getattr(old_config, field_name)
+            new_value = getattr(new_config, field_name)
+        if respawn_compare_value(field_name, old_value) != respawn_compare_value(
+            field_name, new_value
+        ):
+            return True
+    return False
+
+
 class AgentConfig(BaseModel):
     """Main configuration model for the ThoughtMachine agent."""
 
@@ -100,6 +228,7 @@ class AgentConfig(BaseModel):
         'temperature': HOT_SWAPPABLE,
         'stop_check': RESTART_REQUIRED,
         'provider_config': RESTART_REQUIRED,
+        'auth': RESTART_REQUIRED,
         'max_turns': HOT_SWAPPABLE,
         'system_prompt': RESTART_REQUIRED,
         'system_prompt_addendum': RESTART_REQUIRED,
@@ -170,6 +299,11 @@ class AgentConfig(BaseModel):
     # inside ProviderFactory.create_provider().
     provider_type: str = 'openai_compatible'
     provider_config: Dict[str, Any] = Field(default_factory=dict)
+    #: How the provider presents its key on the wire (``mode``/``header_name``/
+    #: ``env_var``), carried from the active provider profile.  Vocabulary
+    #: only -- it never holds the key itself.  Empty means "whatever the
+    #: protocol's default is", which is exactly what the factory falls back to.
+    auth: Dict[str, str] = Field(default_factory=dict)
     provider_id: Optional[str] = Field(default=None, description='Active provider profile id from providers.json')
     model_override: Optional[str] = Field(default=None, description='Override model from the profile (leaves provider_id intact)')
     temperature: float = 0.2

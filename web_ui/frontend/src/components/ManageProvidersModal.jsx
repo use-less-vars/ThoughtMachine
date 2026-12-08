@@ -84,6 +84,7 @@ function ManageProvidersModal({
   defaultProviderId = '',
   onSelectProvider,
   onSetDefault,
+  invalidProfiles = [],
 }) {
   const [editProvider, setEditProvider] = useState(null);  // null = list view, object = editing
   const [confirmDeleteId, setConfirmDeleteId] = useState(null);
@@ -216,6 +217,42 @@ function ManageProvidersModal({
           </p>
         )}
 
+        {/* Quarantined profiles: entries the backend could NOT load, so they
+            are absent from the table below. Surfaced here rather than hidden,
+            because a silently incomplete provider store looks like a normal
+            one. */}
+        {invalidProfiles.length > 0 && (
+          <div
+            role="status"
+            data-testid="invalid-profiles-warning"
+            style={{
+              background: 'rgba(249,226,175,0.12)',
+              border: '1px solid rgba(249,226,175,0.5)',
+              color: '#f9e2af',
+              borderRadius: '4px',
+              padding: '0.45rem 0.6rem',
+              fontSize: '0.78rem',
+              marginBottom: '0.6rem',
+            }}
+          >
+            <strong style={{ display: 'block', marginBottom: '0.2rem' }}>
+              {invalidProfiles.length} provider{invalidProfiles.length === 1 ? '' : 's'} could not be loaded
+            </strong>
+            <ul style={{ margin: 0, paddingLeft: '1rem' }}>
+              {invalidProfiles.map((entry) => (
+                <li key={entry.id} data-testid={`invalid-profile-${entry.id}`}>
+                  <span style={{ fontFamily: 'monospace' }}>{entry.id}</span>
+                  {' — '}
+                  {entry.reason || 'invalid entry'}
+                </li>
+              ))}
+            </ul>
+            <div style={{ marginTop: '0.2rem', color: '#a6adc8' }}>
+              They are skipped until fixed; saving the store drops them.
+            </div>
+          </div>
+        )}
+
         {/* Action error (never swallowed) */}
         {actionError && (
           <div
@@ -286,7 +323,9 @@ function ManageProvidersModal({
                         )}
                       </td>
                       <td style={{ ...TABLE_CELL_STYLE, fontFamily: 'monospace', fontSize: '0.78rem' }}>{p.id}</td>
-                      <td style={TABLE_CELL_STYLE}>{p.provider_type}</td>
+                      {/* The protocol is what actually talks to the endpoint;
+                          provider_type is only the legacy fallback. */}
+                      <td style={TABLE_CELL_STYLE}>{p.protocol || p.provider_type}</td>
                       <td style={{ ...TABLE_CELL_STYLE, maxWidth: '180px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                         {p.base_url}
                       </td>

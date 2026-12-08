@@ -53,6 +53,22 @@ const INPUT_STYLE = {
 
 const FIELD_GAP = { marginBottom: '0.75rem' };
 
+// Only protocols that an adapter actually implements are offered. `google` and
+// `custom` used to be in this picker while nothing implemented them, so a
+// profile saved with one was unusable (`custom` is a *mode*, not a protocol).
+// `supportsBaseUrl` mirrors llm_providers.protocol_specs.ProtocolSpec: BOTH
+// shipped adapters forward a custom endpoint, so neither needs an "endpoint
+// ignored" notice today — the hint is driven by this table, not by a literal.
+const PROTOCOLS = [
+  { value: 'openai_compatible', label: 'OpenAI Compatible', supportsBaseUrl: true },
+  { value: 'anthropic', label: 'Anthropic', supportsBaseUrl: true },
+];
+
+const PROTOCOL_VALUES = PROTOCOLS.map((p) => p.value);
+
+const protocolLabel = (value) =>
+  (PROTOCOLS.find((p) => p.value === value) || {}).label || value;
+
 function ProviderEditModal({ provider, onSave, onCancel }) {
   const isNew = !provider;
   const [id, setId] = useState('');
@@ -70,11 +86,28 @@ function ProviderEditModal({ provider, onSave, onCancel }) {
   const [error, setError] = useState('');
   const [showApiKey, setShowApiKey] = useState(false);
 
+  // A stored value the picker does not implement -- typically a legacy ALIAS
+  // such as `openai` / `local`, which the protocol layer still resolves -- is
+  // kept as the CURRENT value and shown as its own option. Editing an
+  // unrelated field (rotating the key, renaming, changing the model) must not
+  // be blocked by a protocol decision the operator did not ask for. Only a
+  // not-implemented value the operator PICKS afresh is refused below, and the
+  // backend stays the authority on what a stored token resolves to.
+  const storedProtocol = provider ? (provider.protocol || provider.provider_type || '') : '';
+  const keepsStoredProtocol = !!storedProtocol
+    && !PROTOCOL_VALUES.includes(storedProtocol)
+    && providerType === storedProtocol;
+
   useEffect(() => {
     if (provider) {
       setId(provider.id || '');
       setLabel(provider.label || '');
-      setProviderType(provider.provider_type || 'openai_compatible');
+      // `protocol` is the backend's resolved protocol; `provider_type` may
+      // still be a legacy alias (e.g. `openai`). The stored value is kept
+      // AS-IS (never silently rewritten): an implemented protocol shows up as
+      // that protocol, anything else shows up as its own "stored" option so
+      // an unrelated edit can still be saved.
+      setProviderType(provider.protocol || provider.provider_type || '');
       setBaseUrl(provider.base_url || '');
       // Never read a key back out of the profile: the field starts empty and
       // only the operator's typing in THIS session can populate it. The hint
@@ -110,8 +143,28 @@ function ProviderEditModal({ provider, onSave, onCancel }) {
       setError('Label is required');
       return;
     }
+    if (!PROTOCOL_VALUES.includes(providerType) && !keepsStoredProtocol) {
+      setError(
+        providerType
+          ? `Protocol "${providerType}" is not implemented — choose one of: ${PROTOCOLS.map((p) => p.label).join(', ')}`
+          : 'A protocol is required'
+      );
+      return;
+    }
     if (!baseUrl.trim()) {
       setError('Base URL is required');
+      return;
+    }
+    try {
+      const parsed = new URL(baseUrl.trim());
+      if (!/^https?:$/.test(parsed.protocol)) throw new Error('scheme');
+    } catch {
+      setError('Base URL must be an absolute http(s) URL');
+      return;
+    }
+    const timeoutSeconds = parseInt(timeout, 10);
+    if (!Number.isFinite(timeoutSeconds) || timeoutSeconds < 1 || timeoutSeconds > 600) {
+      setError('Timeout must be a whole number of seconds between 1 and 600');
       return;
     }
 
@@ -177,20 +230,30 @@ function ProviderEditModal({ provider, onSave, onCancel }) {
           />
         </div>
 
-        {/* Provider Type */}
+        {/* Protocol — only what the adapters implement. */}
         <div style={FIELD_GAP}>
-          <label style={LABEL_STYLE}>Type</label>
+          <label style={LABEL_STYLE}>Protocol</label>
           <select
             style={INPUT_STYLE}
             value={providerType}
             onChange={(e) => setProviderType(e.target.value)}
+            aria-label="Protocol"
           >
-            <option value="openai_compatible">OpenAI Compatible</option>
-            <option value="openai">OpenAI</option>
-            <option value="anthropic">Anthropic</option>
-            <option value="google">Google</option>
-            <option value="custom">Custom</option>
+            {!providerType && (
+              <option value="">— select a protocol —</option>
+            )}
+            {keepsStoredProtocol && (
+              <option value={storedProtocol}>{storedProtocol} (stored)</option>
+            )}
+            {PROTOCOLS.map((p) => (
+              <option key={p.value} value={p.value}>{p.label}</option>
+            ))}
           </select>
+          <div style={{ fontSize: '0.7rem', color: '#6c7086', marginTop: '0.2rem' }}>
+            {providerType && (PROTOCOLS.find((p) => p.value === providerType) || {}).supportsBaseUrl === false
+              ? `${protocolLabel(providerType)} ignores Base URL — the endpoint is fixed by the protocol.`
+              : 'The Base URL below is used for this protocol.'}
+          </div>
         </div>
 
         {/* Base URL */}

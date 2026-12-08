@@ -395,13 +395,16 @@ def test_providers_list_payload_contract(contract_server):
     assert isinstance(providers, list), (
         f"providers_list.providers must be a list (got {type(providers).__name__})"
     )
-    real_keys = {"id", "label", "provider_type", "base_url", "key_set",
-                 "key_hint", "default_model", "models", "timeout"}
+    real_keys = {"id", "label", "provider_type", "protocol", "auth",
+                 "base_url", "key_set", "key_hint", "default_model",
+                 "models", "timeout"}
     if providers:
         for p in providers:
             assert isinstance(p, dict), f"each provider must be a dict (got {p!r})"
-            missing = [k for k in real_keys if k not in p]
-            assert not missing, f"provider {p.get('id')!r} missing key(s) {missing}"
+            assert set(p) == real_keys, (
+                f"provider {p.get('id')!r} keys {sorted(p)} != contract "
+                f"{sorted(real_keys)}"
+            )
     seeded = [p for p in providers if p.get("id") == "f3-provider"]
     assert seeded, f"expected seeded provider f3-provider in {providers!r}"
     assert seeded[0]["label"] == "F3 Provider"

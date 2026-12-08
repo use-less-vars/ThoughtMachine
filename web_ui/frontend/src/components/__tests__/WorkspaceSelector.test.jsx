@@ -638,6 +638,23 @@ describe('WorkspaceSelector', () => {
     expect(sent.provider).not.toHaveProperty('api_key')
   })
 
+  it('saves a legacy-ALIAS profile without forcing a protocol change', async () => {
+    // STORED_PROVIDER carries provider_type 'openai' — a legacy alias the
+    // picker no longer lists. Round B blanked that value, which refused the
+    // save entirely: rotating a key must not demand a protocol decision first.
+    // The stored token rides through unchanged, and the backend stays the
+    // authority on what it resolves to.
+    const { fetchMock } = stubFetchByUrl(storedProviderRoutes())
+    await openStoredProviderForEdit()
+
+    expect(screen.getByLabelText('Protocol').value).toBe('openai')
+    fireEvent.click(screen.getByRole('button', { name: /^Save Changes$/ }))
+
+    await waitFor(() => expect(providerPostBodies(fetchMock).length).toBe(1))
+    const sent = JSON.parse(providerPostBodies(fetchMock)[0].body)
+    expect(sent.provider.provider_type).toBe('openai')
+  })
+
   it('typing a key in this session includes it in the request', async () => {
     const { fetchMock } = stubFetchByUrl(storedProviderRoutes())
     await openStoredProviderForEdit()

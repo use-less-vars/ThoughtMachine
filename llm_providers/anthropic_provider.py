@@ -59,7 +59,19 @@ class AnthropicProvider(LLMProvider):
         super().__init__(config)
         # REVEAL SITE: the raw key crosses into the Anthropic SDK here (it
         # becomes the ``x-api-key`` header inside the SDK).
-        self.client = anthropic.Anthropic(api_key=reveal_secret(config.api_key), timeout=config.timeout, max_retries=config.max_retries)
+        self.client = anthropic.Anthropic(
+            api_key=reveal_secret(config.api_key),
+            timeout=config.timeout,
+            max_retries=config.max_retries,
+            # The profile's endpoint, forwarded as data: a Claude-compatible
+            # proxy or a self-hosted gateway is reached through this, not
+            # through a new protocol.  ``None`` keeps the SDK default.
+            base_url=config.base_url or None,
+            # ``extra_headers`` is the profile's additive header set (an
+            # ``auth.header_name`` override lands here); the SDK still sends
+            # its own ``x-api-key``.
+            default_headers=dict(config.extra_headers) if config.extra_headers else None,
+        )
         self.converter = ToolFormatConverter()
 
     @staticmethod

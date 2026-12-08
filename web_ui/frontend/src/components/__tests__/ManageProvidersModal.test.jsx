@@ -142,6 +142,51 @@ describe('read-only session picker', () => {
   })
 })
 
+describe('protocol column and quarantine warning', () => {
+  // `protocol` is the backend's resolved protocol; `provider_type` may still be
+  // a legacy alias (`openai`, `local`) that the protocol layer resolves. The
+  // Type column must show what actually talks to the endpoint, so the protocol
+  // wins and provider_type is only the fallback.
+  const MIXED = [
+    { id: 'q1', label: 'Has protocol', provider_type: 'openai', protocol: 'openai_compatible', base_url: '' },
+    { id: 'q2', label: 'Legacy only', provider_type: 'local', base_url: '' },
+  ]
+
+  it('shows the protocol, falling back to provider_type for a legacy profile', () => {
+    render(<ManageProvidersModal providers={MIXED} onClose={vi.fn()} readOnly />)
+
+    expect(screen.getByText('openai_compatible')).toBeInTheDocument()
+    expect(screen.getByText('local')).toBeInTheDocument()
+    // q1's legacy provider_type must NOT be what the column shows.
+    expect(screen.queryByText('openai')).toBeNull()
+  })
+
+  it('warns about every quarantined profile the backend could not load', () => {
+    render(
+      <ManageProvidersModal
+        providers={MIXED}
+        onClose={vi.fn()}
+        readOnly
+        invalidProfiles={[
+          { id: 'bad-1', reason: 'missing provider_type' },
+          { id: 'bad-2', reason: 'store position #3: not an object' },
+        ]}
+      />
+    )
+
+    expect(screen.getByTestId('invalid-profiles-warning')).toBeInTheDocument()
+    expect(screen.getAllByTestId(/^invalid-profile-/)).toHaveLength(2)
+    expect(screen.getByTestId('invalid-profile-bad-1')).toHaveTextContent('missing provider_type')
+    expect(screen.getByTestId('invalid-profile-bad-2')).toHaveTextContent('store position #3: not an object')
+  })
+
+  it('renders no warning when nothing was quarantined', () => {
+    render(<ManageProvidersModal providers={MIXED} onClose={vi.fn()} readOnly invalidProfiles={[]} />)
+
+    expect(screen.queryByTestId('invalid-profiles-warning')).toBeNull()
+  })
+})
+
 describe('global management mode', () => {
   it('keeps Add / Edit / Delete and still offers Set as default', () => {
     renderManager()
