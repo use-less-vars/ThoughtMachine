@@ -19,7 +19,7 @@ import GlobalCredentials from './GlobalCredentials'
 import PromptLibrary from './PromptLibrary'
 import ManageProvidersModal from './ManageProvidersModal'
 import NewSessionModal from './workspace/modals/NewSessionModal'
-import { fetchGlobalSummary, fetchProviders, saveProvider, deleteProvider } from '../globalApi'
+import { fetchGlobalSummary, fetchProviders, saveProvider, deleteProvider, activateProvider } from '../globalApi'
 import './WorkspaceSelector.css'
 
 // Trim trailing separators so '/home/jojo' and '/home/jojo/' compare equal.
@@ -55,6 +55,10 @@ export default function WorkspaceSelector() {
   const [showProviders, setShowProviders] = useState(false)
   const [providersState, setProvidersState] = useState(null)
   const [providersError, setProvidersError] = useState('')
+  // The store-wide default provider. public_dict() carries no active flag, so
+  // the ONLY source of truth the frontend can see is the /activate echo — it is
+  // tracked here for the lifetime of the view (never persisted).
+  const [defaultProviderId, setDefaultProviderId] = useState('')
 
   // '+ New Session' flow: sessionTarget opens NewSessionModal directly (one
   // workspace); chooserOpen/chooserWsId pick the target when several exist.
@@ -110,6 +114,20 @@ export default function WorkspaceSelector() {
       if (command === 'get_providers') {
         await loadProviders()
       }
+    },
+    [loadProviders]
+  )
+
+  // Make `providerId` the store-wide default. Returns true on success (the modal
+  // surfaces the failure otherwise); refreshes the list from REST so the dialog
+  // never shows a stale provider set.
+  const handleSetDefaultProvider = useCallback(
+    async (providerId) => {
+      const result = await activateProvider(providerId)
+      if (!result) return false
+      setDefaultProviderId(providerId)
+      await loadProviders()
+      return true
     },
     [loadProviders]
   )
@@ -370,6 +388,8 @@ export default function WorkspaceSelector() {
           <ManageProvidersModal
             providers={shownProviders}
             sendCommand={providerCommandAdapter}
+            defaultProviderId={defaultProviderId}
+            onSetDefault={handleSetDefaultProvider}
             onClose={() => setShowProviders(false)}
             onProviderSaved={() => setShowProviders(false)}
           />

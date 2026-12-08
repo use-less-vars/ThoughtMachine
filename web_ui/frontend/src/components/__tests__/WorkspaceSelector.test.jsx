@@ -403,6 +403,50 @@ describe('WorkspaceSelector', () => {
     })
   })
 
+  it('keeps full management and sets the store default through the activate API', async () => {
+    const providerRoutes = [
+      ...ROUTES,
+      {
+        match: '/api/providers',
+        value: jsonOk([
+          { id: 'p1', label: 'OpenAI', provider_type: 'openai', base_url: 'https://api.openai.com/v1' },
+          { id: 'p2', label: 'Local vLLM', provider_type: 'openai_compatible', base_url: 'http://localhost:8000/v1' },
+        ]),
+      },
+      {
+        match: (url, init) =>
+          url.includes('/api/providers/p2/activate') && (init?.method || 'GET').toUpperCase() === 'POST',
+        value: jsonOk({ activated: true, provider: { id: 'p2' } }),
+      },
+    ]
+    const { fetchMock } = stubFetchByUrl(providerRoutes)
+    render(<WorkspaceSelector />)
+
+    await screen.findByRole('heading', { name: 'Alpha Workspace' })
+
+    fireEvent.click(screen.getByRole('button', { name: /Manage Providers/i }))
+
+    // Global management is unchanged: full Add / Edit / Delete stays available.
+    expect(await screen.findByRole('button', { name: /Add Provider/i })).toBeInTheDocument()
+    expect(screen.getAllByTitle('Edit provider')).toHaveLength(2)
+    expect(screen.getAllByTitle('Delete provider')).toHaveLength(2)
+
+    fireEvent.click(screen.getByTestId('set-default-p2'))
+
+    await waitFor(() => {
+      const activateCalls = fetchMock.mock.calls.filter(
+        ([input, init]) =>
+          String(input).includes('/api/providers/p2/activate') &&
+          (init?.method || 'GET').toUpperCase() === 'POST'
+      )
+      expect(activateCalls).toHaveLength(1)
+    })
+
+    // The dialog re-reads the list and now marks the new default.
+    expect(await screen.findByTestId('provider-default-badge')).toHaveTextContent('Default')
+    expect(screen.queryByTestId('set-default-p2')).toBeNull()
+  })
+
   it('alerts when the REST provider API rejects a save', async () => {
     const providerRoutes = [
       ...ROUTES,

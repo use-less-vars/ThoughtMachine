@@ -5,6 +5,7 @@ import SessionWorkspaceTab from './SessionWorkspaceTab';
 import PromptLibrary from './PromptLibrary';
 import useStore from '../store/useStore';
 import { apiUrl } from '../apiBase';
+import { activateProvider } from '../globalApi';
 
 // Canonical-only option lists, permissive-first; no rank map needed — some
 // canonical levels share a rank (write_on_feature_branch is a write-tier grant).
@@ -507,6 +508,33 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
 
   const handleModelChange = (e) => {
     updateDraft({ ...draft, model: e.target.value })
+  }
+
+  // ── Session-scoped provider picker (ManageProvidersModal in read-only mode) ──
+  // Picking a provider for THIS session reuses the existing session mechanism:
+  // the same draft.provider_id / draft.model fields handleProviderChange writes,
+  // applied through the existing apply_config command (precedent: the tool
+  // toggles in SessionSidebar). It can never mutate provider profiles —
+  // save_provider / delete_provider belong to Global management.
+  const handleSelectProvider = (provider) => {
+    if (!provider || !provider.id) return
+    const next = {
+      ...draft,
+      provider_id: provider.id,
+      model: provider.default_model || (provider.models?.[0]) || '',
+    }
+    updateDraft(next)
+    // Same defensive strip as handleApply: the payload never carries permissions.
+    const { session_permissions, ...configPayload } = next
+    sendCommand('apply_config', { config: configPayload })
+  }
+
+  // Store-wide default provider: POST /api/providers/{id}/activate. Returns
+  // false when the backend refused so the modal can surface the failure instead
+  // of silently swallowing it.
+  const handleSetProviderDefault = async (providerId) => {
+    const result = await activateProvider(providerId)
+    return Boolean(result)
   }
 
   // ── Permissions tab: raw-map edits (tab-local state only) ──────────
@@ -1418,7 +1446,12 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
           {/* Manage Providers button */}
           <div style={{ marginTop: '0.75rem' }}>
             <button
-              onClick={() => setShowManageProviders(true)}
+              onClick={() => {
+                // Pull fresh provider data on EVERY open: the store slice can be
+                // stale after a provider was added or edited in Global management.
+                sendCommand('get_providers')
+                setShowManageProviders(true)
+              }}
               style={{
                 background: '#45475a',
                 color: '#89b4fa',
@@ -1438,6 +1471,10 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
             <ManageProvidersModal
               providers={providers}
               sendCommand={sendCommand}
+              readOnly
+              activeProviderId={activeProviderId}
+              onSelectProvider={handleSelectProvider}
+              onSetDefault={handleSetProviderDefault}
               onClose={() => setShowManageProviders(false)}
               onProviderSaved={() => setProviderVersion(v => v + 1)}
             />
