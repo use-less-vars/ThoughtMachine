@@ -23,14 +23,18 @@ applied, and never silently dropped.
 
 Nothing here reads the clock, prints, or touches argv: every function takes its
 inputs and returns plain data, so the whole policy is testable in a tmp dir. The
-only I/O is reading the tree and the baseline file, and neither can raise at the
-caller - a missing, unreadable or non-UTF-8 file becomes a named warning.
+only I/O is reading the tree and the baseline file - plus the ONE rewrite
+``ratchet_down`` performs when it is handed a path to persist to, under the same
+temp-file + ``os.replace`` discipline the CLI already uses - and neither read can
+raise at the caller: a missing, unreadable or non-UTF-8 file becomes a named
+warning.
 """
 
 from __future__ import annotations
 
 import datetime as dt
 import json
+import os
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Optional, Sequence
 
@@ -43,6 +47,11 @@ MARKDOWN_SUFFIX = ".md"
 KB_MAX_NEW_FILE_BYTES = 65536
 
 
+def _is_archived(rel: str) -> bool:
+    """True when ``rel`` sits in the KB's top-level ``_archive/`` directory."""
+    return str(rel).startswith("_archive/")
+
+
 # --- scanning --------------------------------------------------------------
 
 
@@ -51,7 +60,11 @@ def scan(root: Path) -> tuple[dict[str, dict[str, int]], list[dict[str, str]]]:
 
     Only ``.md`` is measured: context cost is text, and a 5 MB screenshot is not a
     KB size problem. Archives and PRIVATE are NOT skipped - an archive that grows is
-    still growth, and a hidden file is still paid for at read time.
+    still growth, and a hidden file is still paid for at read time. The single
+    carve-out is admission: an ``_archive/`` file with NO baseline entry is not judged
+    against the unbaselined admission limit, because a dated archive is laid down once
+    and never edited, so its bytes measure what was retired rather than new live
+    content. An archived file that carries a ceiling is still held to it.
 
     Returns ``(sizes, warnings)``: a file that cannot be read, or that is not valid
     UTF-8, produces a named warning instead of a traceback, and is still measured by
@@ -100,6 +113,22 @@ def _entry_bytes(value: Any) -> Optional[int]:
     return None
 
 
+_KNOWN_KEYS = ("version", "recorded_at", "files", "free_bytes")
+
+
+def _extras(payload: Optional[Mapping[str, Any]]) -> dict[str, Any]:
+    """The top-level keys this module never interprets, copied through verbatim.
+
+    A baseline may carry keys the ratchet does not read - the committed one carries a
+    ``note`` explaining what the numbers are. Shedding them anywhere in the
+    load/record/dump cycle would rewrite the operator's record while every check still
+    passed, so they are carried instead. ``free_bytes`` is excluded on purpose: it has
+    its own conditional rule, emitted only when the baseline already pinned a limit.
+    """
+    return {str(key): payload[key] for key in sorted(payload or {}, key=str)
+            if str(key) not in _KNOWN_KEYS}
+
+
 def load_baseline(path: Path) -> tuple[Optional[dict[str, Any]], list[dict[str, str]]]:
     """Read the baseline: ``(payload, warnings)``, ``payload is None`` when absent.
 
@@ -110,7 +139,8 @@ def load_baseline(path: Path) -> tuple[Optional[dict[str, Any]], list[dict[str, 
     Tolerant by design: the pre-ratchet-format baseline stored
     ``{"bytes": N, "lines": N}`` per path and a ``free_bytes`` limit, so both entry
     shapes and a missing ``files`` map are accepted. A malformed file is a warning
-    plus uninitialised, never a traceback.
+    plus uninitialised, never a traceback. Keys this module never reads - a ``note``,
+    say - are carried through unread, so a later write can put them back.
     """
     warnings: list[dict[str, str]] = []
     path = Path(path)
@@ -164,6 +194,8 @@ def load_baseline(path: Path) -> tuple[Optional[dict[str, Any]], list[dict[str, 
         # Legacy baselines pinned their own free limit; honoured so re-recording is a
         # deliberate act, not an implicit loosening of the admission size.
         normalised["free_bytes"] = free
+    # Unread keys ride along: they are not ours to delete, and ``dump`` re-emits them.
+    normalised.update(_extras(payload))
     return normalised, warnings
 
 
@@ -177,6 +209,12 @@ def dump(payload: Mapping[str, Any]) -> str:
     ``free_bytes`` is emitted ONLY when the payload carries one: a legacy baseline
     pinned its own admission limit and re-recording must not shed that pin, while a
     payload without one must not acquire a limit this module never decided.
+
+    Any OTHER top-level key the payload carries is copied through as it stands,
+    never dropped: the baseline file is the operator's record, and a writer that
+    silently discards a key it was handed corrupts that record while looking green.
+    The copy is sorted by key, and ``sort_keys=True`` orders the emitted text anyway,
+    so a payload with no such keys dumps byte-for-byte as it did before.
     """
     ordered = {
         "version": int(payload.get("version", BASELINE_VERSION)),
@@ -186,6 +224,9 @@ def dump(payload: Mapping[str, Any]) -> str:
     free = payload.get("free_bytes")
     if isinstance(free, int) and not isinstance(free, bool):
         ordered["free_bytes"] = free
+    # ``free_bytes`` is a known key, so the rule above stays the only way it is emitted;
+    # every OTHER unread key rides through here rather than being quietly dropped.
+    ordered.update(_extras(payload))
     return json.dumps(ordered, indent=2, sort_keys=True) + "\n"
 
 
@@ -246,6 +287,12 @@ def evaluate(root: Path, baseline: Optional[Mapping[str, Any]],
             continue
         current = sizes[rel]["bytes"]
         if current > limit:
+            if _is_archived(rel):
+                # A dated archive is cold and never edited, so it is not new live
+                # content and the admission limit does not judge it. It gains no
+                # ceiling here either - the growth loop above still holds any archive
+                # that does carry one.
+                continue
             delta = current - limit
             findings.append({"kind": "oversized-new", "path": rel, "bytes": current,
                              "lines": sizes[rel]["lines"], "ceiling": limit, "delta": delta,
@@ -348,6 +395,11 @@ def record(root: Path, baseline: Optional[Mapping[str, Any]],
             continue
         current = sizes[rel]["bytes"]
         if current > limit and not force and rel not in blessed:
+            if _is_archived(rel):
+                # Exempt for the reason evaluate() gives: not new live content. It gets
+                # NO ceiling, so a recording run cannot adopt it silently - an archive
+                # acquires a ceiling only when it is blessed by name.
+                continue
             # Refused, so the file gets NO ceiling: the next evaluate() keeps reporting
             # it as oversized-new until a human records it deliberately.
             refused.append({"path": rel, "ceiling": limit, "bytes": current,
@@ -367,5 +419,97 @@ def record(root: Path, baseline: Optional[Mapping[str, Any]],
         # Carried into the new payload so ``dump`` can keep the pin: dropping it here
         # would silently widen the admission limit this baseline already tightened.
         payload["free_bytes"] = inherited
+    # Re-record rebuilds the ceilings, not the file: keys this module never reads (the
+    # committed baseline's ``note``) survive, so recording the tree cannot erase them.
+    payload.update(_extras(baseline))
     return {"payload": payload, "added": added, "lowered": lowered, "raised": raised,
             "refused": refused, "absent": absent, "warnings": warnings}
+
+
+# --- lowering, one path at a time ------------------------------------------
+
+
+def ratchet_down(root: Path, baseline: Optional[Mapping[str, Any]], paths: Sequence[str],
+                 baseline_path: Optional[Path] = None) -> dict[str, Any]:
+    """Lower the ceilings of the NAMED paths to their measured bytes, nothing else.
+
+    ``record`` is the wrong tool after a split. It rebuilds every ceiling from the
+    live tree in one pass, so an operation that touched ONE file re-stamps entries
+    nobody measured: the run's timestamp moves for the whole baseline, absent
+    entries are re-listed, new files are adopted, and the diff of the baseline
+    stops being readable as evidence of what the split actually changed. This
+    function rewrites exactly the entries it was handed and copies every other key
+    and value through untouched, so a baseline diff is the list of files that
+    shrank - where "the baseline" is the payload this function holds. The FILE is
+    ``dump``'s spec shape, so a legacy baseline whose entries are
+    ``{"bytes": N, "lines": N}`` is written back with integer ceilings, and one with
+    no ``recorded_at`` gains ``"recorded_at": null``: those two normalisations, not
+    this function, are the rest of what such a diff shows.
+
+    The direction is not negotiable: a ceiling may only come DOWN, and only to a
+    size measured on disk in this run. Each path is judged on its own and refused
+    with a machine-readable ``reason``; a refusal is never partially applied:
+
+    * ``unbaselined`` - no ceiling to lower; adopt the file with ``record`` first.
+    * ``absent`` - a baselined path that is not a readable ``.md`` on disk today:
+      it may be gone (a successful split) or unreadable, and either way there is
+      no measurement to freeze.
+    * ``not-lower`` - the file is exactly at its ceiling, so "lowering" it would
+      be a no-op that still churns the baseline.
+    * ``grown`` - the file is bigger than its ceiling. Writing the larger number
+      would be a RAISE wearing a ratchet's clothes; a raise is a reviewed act
+      (``record`` with ``bless``/``force``), never a side effect.
+
+    Persistence is opt-in: pass ``baseline_path`` and the payload is written
+    atomically - temp file in the SAME directory, then ``os.replace`` - but only
+    when at least one ceiling really came down, so a run in which every path was
+    refused leaves the file bit-identical. Without a path the caller gets the
+    payload and writes it through its own writer, exactly as ``record`` is used.
+    """
+    sizes, warnings = scan(root)
+    previous: dict[str, int] = {}
+    for rel, value in ((baseline or {}).get("files") or {}).items():
+        size = _entry_bytes(value)
+        if size is not None:
+            previous[str(rel)] = size
+
+    # Copied, not rebuilt: every key and every other entry's raw value survives
+    # verbatim, so this write can only ever be the diff of the paths it lowered.
+    payload: dict[str, Any] = dict(baseline or {})
+    files: dict[str, Any] = dict(payload.get("files") or {})
+    lowered: list[dict[str, Any]] = []
+    refused: list[dict[str, Any]] = []
+
+    for item in paths or ():
+        rel = str(item).replace("\\", "/")
+        if rel not in previous:
+            entry: dict[str, Any] = {"path": rel, "reason": "unbaselined"}
+            if rel in sizes:
+                entry["bytes"] = sizes[rel]["bytes"]
+            refused.append(entry)
+            continue
+        ceiling = previous[rel]
+        if rel not in sizes:
+            refused.append({"path": rel, "reason": "absent", "ceiling": ceiling})
+            continue
+        current = sizes[rel]["bytes"]
+        if current == ceiling:
+            refused.append({"path": rel, "reason": "not-lower", "ceiling": ceiling, "bytes": current})
+            continue
+        if current > ceiling:
+            refused.append({"path": rel, "reason": "grown", "ceiling": ceiling, "bytes": current,
+                            "delta": current - ceiling})
+            continue
+        files[rel] = current
+        lowered.append({"path": rel, "ceiling": ceiling, "bytes": current, "delta": ceiling - current})
+
+    if lowered:
+        payload["files"] = files
+        if baseline_path is not None:
+            target = Path(baseline_path)
+            tmp = target.with_name(target.name + ".tmp")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            tmp.write_text(dump(payload), encoding="utf-8")
+            os.replace(tmp, target)
+
+    return {"payload": payload, "lowered": lowered, "refused": refused, "warnings": warnings}

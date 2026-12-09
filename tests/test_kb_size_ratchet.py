@@ -67,6 +67,23 @@ def _baseline(files: dict) -> dict:
     return {"version": 1, "recorded_at": "2026-01-01T00:00:00+00:00", "files": files}
 
 
+def _pre_fix_dump(payload: dict) -> str:
+    """The writer as it stood before unread keys were carried, frozen as the oracle.
+
+    Kept verbatim so the next change to ``dump`` has to prove that a payload carrying
+    no extra key still produces exactly this text, byte for byte.
+    """
+    ordered = {
+        "version": int(payload.get("version", RATCHET.BASELINE_VERSION)),
+        "recorded_at": payload.get("recorded_at"),
+        "files": {str(rel): int(payload["files"][rel]) for rel in sorted(payload.get("files") or {})},
+    }
+    free = payload.get("free_bytes")
+    if isinstance(free, int) and not isinstance(free, bool):
+        ordered["free_bytes"] = free
+    return json.dumps(ordered, indent=2, sort_keys=True) + "\n"
+
+
 def _kinds(items) -> dict:
     return {item["path"]: item["kind"] for item in items}
 
@@ -369,6 +386,39 @@ def test_dump_never_invents_free_bytes(tmp_path):
     assert set(json.loads(RATCHET.dump(recorded["payload"]))) == {"version", "recorded_at", "files"}
 
 
+def test_an_unread_key_survives_dump_and_a_real_write(tmp_path):
+    """A key the ratchet never reads is not the writer's to delete.
+
+    The committed baseline carries a ``note`` saying what the numbers are. A writer that
+    reshapes the payload and drops it rewrites the operator's record while every check
+    still passes, which is exactly the failure the ratchet exists to prevent. So the
+    key is asserted through the whole write path - load, record, dump - not just at
+    ``dump``, because an earlier stage shedding it would look the same in the file.
+    """
+    note = "Frozen ceilings: growth is a finding; lowering one is always allowed."
+    payload = dict(_baseline({"a.md": 10}), note=note)
+    assert json.loads(RATCHET.dump(payload))["note"] == note
+    # Nothing invented alongside it: still the spec shape, plus the one carried key.
+    assert sorted(json.loads(RATCHET.dump(payload))) == ["files", "note", "recorded_at", "version"]
+
+    # The same key through ``--ratchet-record``, which loads the file before dumping it.
+    kb = tmp_path / "kb"
+    _write(kb, "a.md", _body(10))
+    path = tmp_path / "kb_size_baseline.json"
+    path.write_text(json.dumps(dict(_baseline({"a.md": 10}), note=note)), encoding="utf-8")
+    audit = _load_audit()
+    assert audit.main(["--kb-root", str(kb), "--baseline", str(path), "--ratchet-record"]) == 0
+    written = json.loads(path.read_text(encoding="utf-8"))
+    assert written["note"] == note
+    assert written["files"] == {"a.md": 10}
+
+    # Carrying keys costs a payload without them nothing: byte-identical to the old text.
+    for bare in (_baseline({"a.md": 10, "b.md": 200}),
+                 dict(_baseline({"a.md": 10}), free_bytes=16384)):
+        assert RATCHET.dump(bare) == _pre_fix_dump(bare)
+    assert RATCHET.dump({}) == _pre_fix_dump({})
+
+
 def test_cli_record_exits_non_zero_when_a_path_is_refused(tmp_path, capsys):
     """The record path's exit code is the only signal a script sees; a refusal is not green."""
     audit = _load_audit()
@@ -401,4 +451,106 @@ def test_cli_record_exits_non_zero_when_a_path_is_refused(tmp_path, capsys):
     capsys.readouterr()
     assert json.loads(baseline_path.read_text(encoding="utf-8"))["files"]["huge.md"] == (
         RATCHET.KB_MAX_NEW_FILE_BYTES + 500)
+
+
+
+# --- lowering exactly the named ceilings (--ratchet-down) -----------------
+#
+# ``--ratchet-record`` re-stamps every entry from the live tree; after a split that
+# is more than the operation changed. ``--ratchet-down`` writes only the entries it
+# was handed, so the baseline diff is the list of files that shrank - which means it
+# must be impossible for that path to raise a ceiling, or to churn a refused file.
+
+
+def _baseline_file(path: Path, files: dict, **extra) -> str:
+    """Write a baseline file the way the tool does, and return its exact text."""
+    payload = _baseline(files)
+    payload.update(extra)
+    text = RATCHET.dump(payload)
+    path.write_text(text, encoding="utf-8")
+    return text
+
+
+def _down_argv(kb_root: Path, baseline_path: Path, paths) -> list:
+    argv = ["--kb-root", str(kb_root), "--baseline", str(baseline_path)]
+    for rel in paths:
+        argv += ["--ratchet-down", rel]
+    return argv
+
+
+def test_ratchet_down_lowers_only_the_named_ceiling(tmp_path, capsys):
+    audit = _load_audit()
+    kb_root = tmp_path / "kb"
+    _write(kb_root, "project/split.md", _body(200))
+    _write(kb_root, "project/kept.md", _body(60))  # shrunk, but NOT named on the command line
+    baseline_path = tmp_path / "kb_size_baseline.json"
+    before = json.loads(_baseline_file(baseline_path, {"project/split.md": 500, "project/kept.md": 999},
+                                       free_bytes=16384))
+
+    assert audit.main(_down_argv(kb_root, baseline_path, ["project/split.md"])) == 0
+    assert capsys.readouterr().out.splitlines() == ["LOWERED project/split.md: 500 -> 200"]
+
+    payload = json.loads(baseline_path.read_text(encoding="utf-8"))
+    # The ceiling became the MEASURED size, and the unnamed entry kept 999 even though
+    # the file is now 60 bytes: re-recording would have lowered it, this must not.
+    assert payload["files"] == {"project/kept.md": 999, "project/split.md": 200}
+    assert payload["recorded_at"] == before["recorded_at"]
+    assert payload["free_bytes"] == before["free_bytes"] == 16384
+    assert payload["version"] == before["version"]
+    # Atomic write: the temp file is renamed, never left beside the baseline.
+    assert [p.name for p in tmp_path.iterdir() if p.name.endswith(".tmp")] == []
+
+
+def test_ratchet_down_refuses_unbaselined_absent_and_not_lower(tmp_path, capsys):
+    audit = _load_audit()
+    kb_root = tmp_path / "kb"
+    _write(kb_root, "project/new.md", _body(42))      # no ceiling to lower
+    _write(kb_root, "project/same.md", _body(100))    # exactly at its ceiling
+    baseline_path = tmp_path / "kb_size_baseline.json"
+    before = _baseline_file(baseline_path, {"project/gone.md": 999, "project/same.md": 100})
+
+    argv = _down_argv(kb_root, baseline_path, ["project/new.md", "project/gone.md", "project/same.md"])
+    assert audit.main(argv) == 1
+    assert capsys.readouterr().out.splitlines() == [
+        "REFUSED project/new.md: unbaselined (ceiling=- bytes=42)",
+        "REFUSED project/gone.md: absent (ceiling=999 bytes=-)",
+        "REFUSED project/same.md: not-lower (ceiling=100 bytes=100)",
+    ]
+    # Every path was refused, so nothing came down and nothing was written: the file is
+    # BYTE-identical, not merely JSON-equal, so the diff stays empty.
+    assert baseline_path.read_text(encoding="utf-8") == before
+
+
+def test_ratchet_down_refuses_growth_and_never_raises_the_ceiling(tmp_path, capsys):
+    audit = _load_audit()
+    kb_root = tmp_path / "kb"
+    _write(kb_root, "project/grown.md", _body(160))
+    baseline_path = tmp_path / "kb_size_baseline.json"
+    before = _baseline_file(baseline_path, {"project/grown.md": 100})
+
+    assert audit.main(_down_argv(kb_root, baseline_path, ["project/grown.md"])) == 1
+    assert capsys.readouterr().out.splitlines() == [
+        "REFUSED project/grown.md: grown (ceiling=100 bytes=160)"]
+    assert baseline_path.read_text(encoding="utf-8") == before
+    # The one thing this path must never do: write the larger number.
+    assert json.loads(before)["files"]["project/grown.md"] == 100
+
+
+def test_ratchet_down_writes_the_lowered_entries_but_still_exits_non_zero(tmp_path, capsys):
+    """A refusal does not cancel the paths that did come down - but it is not green."""
+    audit = _load_audit()
+    kb_root = tmp_path / "kb"
+    _write(kb_root, "project/split.md", _body(150))
+    _write(kb_root, "project/grown.md", _body(400))
+    baseline_path = tmp_path / "kb_size_baseline.json"
+    _baseline_file(baseline_path, {"project/split.md": 300, "project/grown.md": 100})
+
+    assert audit.main(_down_argv(kb_root, baseline_path,
+                                 ["project/split.md", "project/grown.md"])) == 1
+    assert capsys.readouterr().out.splitlines() == [
+        "LOWERED project/split.md: 300 -> 150",
+        "REFUSED project/grown.md: grown (ceiling=100 bytes=400)",
+    ]
+    payload = json.loads(baseline_path.read_text(encoding="utf-8"))
+    assert payload["files"] == {"project/grown.md": 100, "project/split.md": 150}
 
