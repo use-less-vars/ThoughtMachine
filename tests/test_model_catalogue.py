@@ -402,3 +402,227 @@ def test_generator_script_is_the_documented_entry_point():
     source = script.read_text(encoding="utf-8")
     assert "models.dev/api.json" in source
     assert "data/model_catalogue.json" in source or "CATALOGUE_PATH" in source
+
+
+# ---------------------------------------------------------------------------
+# reasoning efforts
+#
+# The rule these tests defend: efforts come from upstream or they are absent.
+# A reasoning model that publishes no effort list gets None, never a default
+# ladder, and options in a shape we cannot express as efforts are reported as
+# such instead of being translated.
+# ---------------------------------------------------------------------------
+
+
+def test_reasoning_efforts_are_the_upstream_list_in_upstream_order():
+    opus = mc.get_model("anthropic", "claude-opus-4-6")
+    assert opus is not None and opus.supports_reasoning is True
+    assert opus.reasoning_efforts == ("low", "medium", "high", "max")
+
+    older = mc.get_model("anthropic", "claude-opus-4-5")
+    assert older is not None and older.supports_reasoning is True
+    # A shorter ladder is upstream data, not this loader truncating the newer
+    # one: the two models really do publish different lists.
+    assert older.reasoning_efforts == ("low", "medium", "high")
+    assert older.reasoning_efforts != opus.reasoning_efforts
+
+
+def test_reasoning_model_with_no_published_options_has_no_efforts(tmp_path, monkeypatch):
+    """No effort ladder is ever invented for a reasoning model that publishes none."""
+    path = tmp_path / "snapshot.json"
+    path.write_text(
+        json.dumps(
+            {
+                "schema_version": mc.SCHEMA_VERSION,
+                "source": "models.dev",
+                "effort_sets": [["low", "high"], ["medium"]],
+                "vendors": {
+                    "acme": {
+                        "id": "acme",
+                        "name": "Acme",
+                        "models": {
+                            "mystery": {"context": 1000, "reasoning": True},
+                            "listed": {"context": 1000, "reasoning": True, "ef": 1},
+                            "dangling": {"context": 1000, "reasoning": True, "ef": 7},
+                        },
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(mc, "CATALOGUE_PATH", path)
+    monkeypatch.setattr(mc, "_CATALOGUE", None)
+
+    mystery = mc.get_model("acme", "mystery")
+    assert mystery is not None and mystery.supports_reasoning is True
+    assert mystery.reasoning_efforts is None
+    assert mystery.has_unmodelled_reasoning_options is None
+
+    # The legend itself is honoured when a model points at it...
+    listed = mc.get_model("acme", "listed")
+    assert listed is not None
+    assert listed.reasoning_efforts == ("medium",)
+
+    # ...and an index outside it degrades to unknown instead of raising.
+    dangling = mc.get_model("acme", "dangling")
+    assert dangling is not None
+    assert dangling.reasoning_efforts is None
+
+
+def test_non_reasoning_model_has_no_efforts():
+    info = mc.get_model("openai", "gpt-4o-mini")
+    assert info is not None
+    assert info.supports_reasoning is False
+    assert info.reasoning_efforts is None
+    assert info.has_unmodelled_reasoning_options is None
+
+
+def test_unmodelled_options_are_distinguishable_from_no_options():
+    """Same capability, different answer: options we cannot express vs none."""
+    haiku = mc.get_model("anthropic", "claude-haiku-4-5")
+    assert haiku is not None and haiku.supports_reasoning is True
+    # Upstream publishes a toggle and a budget-token range, no effort list.
+    assert haiku.reasoning_efforts is None
+    assert haiku.has_unmodelled_reasoning_options is True
+
+    silent = [
+        model
+        for vendor in mc.vendors()
+        for model in mc.models_for(vendor)
+        if model.supports_reasoning is True
+        and model.reasoning_efforts is None
+        and model.has_unmodelled_reasoning_options is None
+    ]
+    assert silent, "upstream has reasoning models with no published options"
+
+
+def test_reasoning_fields_never_appear_on_non_reasoning_models(all_models: list):
+    with_efforts = 0
+    with_unmodelled = 0
+    reasoning_with_nothing = 0
+    for vendor, model in all_models:
+        efforts = model.reasoning_efforts
+        assert efforts is None or isinstance(efforts, tuple)
+        if efforts is not None:
+            assert efforts, f"{vendor}/{model.model}: empty effort tuple is not a list"
+            assert all(isinstance(e, str) and e for e in efforts), f"{vendor}/{model.model}"
+            assert model.supports_reasoning is True, (
+                f"{vendor}/{model.model} publishes efforts but is not a reasoning model"
+            )
+            with_efforts += 1
+        # True or absent, never a stored False: the snapshot omits the flag.
+        assert model.has_unmodelled_reasoning_options in (None, True), (
+            f"{vendor}/{model.model}"
+        )
+        if model.has_unmodelled_reasoning_options is True:
+            assert model.supports_reasoning is True, f"{vendor}/{model.model}"
+            with_unmodelled += 1
+        if model.supports_reasoning is True and efforts is None and (
+            model.has_unmodelled_reasoning_options is None
+        ):
+            reasoning_with_nothing += 1
+    assert with_efforts > 5_000
+    assert with_unmodelled > 1_000
+    assert reasoning_with_nothing > 0
+
+
+def test_effort_legend_is_deduplicated_sorted_and_in_use(snapshot: dict):
+    legend = snapshot["effort_sets"]
+    assert isinstance(legend, list) and legend
+    for entry in legend:
+        assert isinstance(entry, list) and entry
+        assert all(isinstance(value, str) and value for value in entry)
+    tuples = [tuple(entry) for entry in legend]
+    assert tuples == sorted(set(tuples)), "the legend must be unique and sorted"
+
+    indices = [
+        model["ef"]
+        for vendor in snapshot["vendors"].values()
+        for model in vendor["models"].values()
+        if "ef" in model
+    ]
+    assert indices
+    assert all(isinstance(i, int) and 0 <= i < len(legend) for i in indices)
+    # Every entry earns its place: no dead weight in a size-budgeted snapshot.
+    assert set(indices) == set(range(len(legend)))
+
+
+def test_loader_resolves_every_effort_index_against_the_legend(snapshot: dict):
+    legend = [tuple(entry) for entry in snapshot["effort_sets"]]
+    checked = 0
+    for vendor in mc.vendors():
+        snapshot_vendor = snapshot["vendors"][vendor]
+        for model in mc.models_for(vendor):
+            entry = snapshot_vendor["models"][model.model]
+            expected = legend[entry["ef"]] if "ef" in entry else None
+            assert model.reasoning_efforts == expected, f"{vendor}/{model.model}"
+            expected_flag = True if entry.get("rou") is True else None
+            assert model.has_unmodelled_reasoning_options is expected_flag, (
+                f"{vendor}/{model.model}"
+            )
+            checked += 1
+    assert checked > 9_000
+
+
+def test_provenance_counts_the_reasoning_fields(provenance: dict, snapshot: dict):
+    counts = provenance["counts"]
+    models = [
+        model
+        for vendor in snapshot["vendors"].values()
+        for model in vendor["models"].values()
+    ]
+    with_efforts = sum(1 for model in models if "ef" in model)
+    with_unmodelled = sum(1 for model in models if model.get("rou") is True)
+    with_both = sum(1 for model in models if "ef" in model and model.get("rou") is True)
+
+    assert counts["models_with_effort_options"] == with_efforts
+    assert counts["models_with_unmodelled_reasoning_options"] == with_unmodelled
+    # Every model that publishes a usable option is in exactly one of the two
+    # buckets, or in both when it publishes efforts and something else.
+    assert counts["models_with_reasoning_options"] == with_efforts + with_unmodelled - with_both
+    assert counts["reasoning_effort_sets"] == len(snapshot["effort_sets"])
+
+    shapes = counts["reasoning_option_shapes"]
+    assert shapes["effort"] >= with_efforts
+    assert sum(shapes.values()) > with_efforts
+    assert all(isinstance(n, int) and n > 0 for n in shapes.values())
+
+    field_map = provenance["field_map"]["models"]
+    assert "effort" in field_map["ef"]
+    assert "reasoning_options" in field_map["rou"]
+
+
+def test_version_1_snapshot_still_loads(tmp_path, monkeypatch):
+    """A v1 snapshot predates these fields; it must load, just without them."""
+    assert mc.OLDEST_SUPPORTED_SCHEMA_VERSION <= 1 < mc.SCHEMA_VERSION
+    path = tmp_path / "v1.json"
+    path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "source": "models.dev",
+                "vendors": {
+                    "acme": {
+                        "id": "acme",
+                        "name": "Acme",
+                        "models": {
+                            "m1": {"context": 1000, "reasoning": True, "ef": 0},
+                        },
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(mc, "CATALOGUE_PATH", path)
+    monkeypatch.setattr(mc, "_CATALOGUE", None)
+
+    assert mc.vendors() == ("acme",)
+    info = mc.get_model("acme", "m1")
+    assert info is not None
+    assert info.context_window == 1000
+    assert info.supports_reasoning is True
+    # No legend in a v1 snapshot, so even a stray index resolves to unknown.
+    assert info.reasoning_efforts is None
+    assert info.has_unmodelled_reasoning_options is None

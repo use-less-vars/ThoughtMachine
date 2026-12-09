@@ -20,6 +20,14 @@ The snapshot is not the source of truth -- models.dev is.  This script refuses
 to write anything when the upstream envelope or a required field disappears,
 because a silently "successful" empty run would quietly strip the catalogue.
 
+Reasoning efforts are carried as data only.  A ``reasoning_options`` entry with
+``type: "effort"`` contributes its ``values`` list verbatim, in upstream order;
+the distinct lists are de-duplicated into the top-level ``effort_sets`` legend
+and each model points at one by index (``ef``).  Every other option shape --
+budget-token ranges, toggle switches, anything not modelled here -- is recorded
+as ``rou`` ("this model has reasoning options that are not expressible as
+efforts") and is never translated into invented effort names.
+
 Usage:
 
     python scripts/update_model_catalogue.py                    # fetch + write
@@ -56,8 +64,14 @@ USER_AGENT = (
     f"(+{UPSTREAM_REPO_URL})"
 )
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 DEFAULT_MAX_BYTES = 2_000_000
+
+#: Top-level key holding the de-duplicated effort lists (see
+#: ``_reasoning_options``): every per-model ``ef`` value is an index into it.
+#: A few dozen distinct lists cover ~6k models, so the legend costs under 2 kB
+#: and saves the same strings being repeated once per model.
+EFFORT_SETS_KEY = "effort_sets"
 
 CATALOGUE_PATH = REPO_ROOT / "data" / "model_catalogue.json"
 PROVENANCE_PATH = REPO_ROOT / "data" / "MODEL_CATALOGUE_PROVENANCE.json"
@@ -106,6 +120,8 @@ MODEL_FIELD_MAP = {
     "reasoning": "reasoning",
     "deprecated": "status",
     "open_weights": "open_weights",
+    "ef": "reasoning_options[type=effort].values",
+    "rou": "reasoning_options[type!=effort]",
 }
 
 VENDOR_FIELD_MAP = {
@@ -128,7 +144,6 @@ OMITTED_UPSTREAM_FIELDS = (
     "knowledge",
     "temperature",
     "structured_output",
-    "reasoning_options",
     "interleaved",
     "canonical_model_id",
     "experimental",
@@ -266,6 +281,18 @@ def validate_payload(payload: object) -> None:
             modalities = model.get("modalities")
             if not isinstance(modalities, dict):
                 fail(f"{provider_key}/{model_key} has non-object modalities")
+            reasoning_options = model.get("reasoning_options")
+            if reasoning_options is not None:
+                if not isinstance(reasoning_options, list):
+                    fail(f"{provider_key}/{model_key} has non-list reasoning_options")
+                else:
+                    for option in reasoning_options:
+                        if not isinstance(option, dict):
+                            fail(
+                                f"{provider_key}/{model_key} has a non-object "
+                                "reasoning_options entry"
+                            )
+                            break
             cost = model.get("cost")
             if cost is not None:
                 if not isinstance(cost, dict):
@@ -318,6 +345,65 @@ def _supports_text_output(model: dict) -> bool:
     return "text" in output
 
 
+def _reasoning_options(model: dict) -> tuple[tuple[str, ...] | None, bool]:
+    """Split upstream ``reasoning_options`` into (effort names, unmodelled flag).
+
+    Only entries with ``type == "effort"`` and a non-empty list of non-empty
+    strings are modelled, and their ``values`` are kept verbatim in upstream
+    order.  Every other entry -- budget-token ranges, ``toggle`` switches,
+    shapes that do not exist yet -- sets the unmodelled flag instead of being
+    translated into effort names upstream never published.
+
+    ``(None, False)`` means upstream says nothing about reasoning options;
+    ``(None, True)`` means it does, but not in a shape we can express as
+    efforts.  The distinction is the point: it keeps "no reasoning" apart from
+    "reasoning we cannot express".
+    """
+    options = model.get("reasoning_options")
+    if not isinstance(options, list):
+        return None, False
+    efforts: tuple[str, ...] | None = None
+    unmodelled = False
+    for entry in options:
+        if not isinstance(entry, dict):
+            unmodelled = True
+            continue
+        if entry.get("type") != "effort":
+            unmodelled = True
+            continue
+        if efforts is not None:
+            # Upstream carries at most one effort entry per model today.  A
+            # second one is ignored rather than merged, because merging would
+            # invent an order upstream never published.
+            continue
+        values = entry.get("values")
+        if (
+            isinstance(values, list)
+            and values
+            and all(isinstance(value, str) and value for value in values)
+        ):
+            efforts = tuple(values)
+        else:
+            unmodelled = True
+    return efforts, unmodelled
+
+
+def _reasoning_option_shapes(model: dict) -> dict[str, int]:
+    """Count the upstream reasoning option entries of ``model`` by ``type``."""
+    options = model.get("reasoning_options")
+    if not isinstance(options, list):
+        return {}
+    shapes: dict[str, int] = {}
+    for entry in options:
+        if not isinstance(entry, dict):
+            shape = "not-an-object"
+        else:
+            kind = entry.get("type")
+            shape = kind if isinstance(kind, str) and kind else "untyped"
+        shapes[shape] = shapes.get(shape, 0) + 1
+    return shapes
+
+
 def trim_model(model: dict) -> dict:
     limit = model["limit"]
     cost = model.get("cost") or {}
@@ -368,7 +454,15 @@ def build_catalogue(payload: dict) -> tuple[dict, dict]:
         "dropped_non_text_output": 0,
         "dropped_both_reasons": 0,
         "dropped_by_type": {},
+        "models_with_reasoning_options": 0,
+        "models_with_effort_options": 0,
+        "models_with_unmodelled_reasoning_options": 0,
+        "reasoning_option_shapes": {},
+        "reasoning_effort_sets": 0,
     }
+    # (snapshot model entry, effort values, unmodelled flag); the ``ef`` index
+    # can only be filled in once every kept model has been seen.
+    pending: list[tuple[dict, tuple[str, ...] | None, bool]] = []
 
     for provider_key in sorted(payload):
         provider = payload[provider_key]
@@ -394,15 +488,41 @@ def build_catalogue(payload: dict) -> tuple[dict, dict]:
                     by_type = stats["dropped_by_type"]
                     by_type[model_type] = by_type.get(model_type, 0) + 1
                 continue
-            models[model_key] = trim_model(model)
+            trimmed = trim_model(model)
+            models[model_key] = trimmed
+            efforts, unmodelled = _reasoning_options(model)
+            pending.append((trimmed, efforts, unmodelled))
+            if efforts is not None or unmodelled:
+                # Upstream carries an empty list for a handful of models; that
+                # declares no option at all, so it is not counted here.
+                stats["models_with_reasoning_options"] += 1
+            if efforts is not None:
+                stats["models_with_effort_options"] += 1
+            if unmodelled:
+                stats["models_with_unmodelled_reasoning_options"] += 1
+            for shape, count in _reasoning_option_shapes(model).items():
+                shapes = stats["reasoning_option_shapes"]
+                shapes[shape] = shapes.get(shape, 0) + count
         vendor["models"] = models
         vendors[provider_key] = vendor
         stats["vendors"] += 1
         stats["models_kept"] += len(models)
 
+    # De-duplicate the effort lists: a few dozen distinct lists cover ~6k models,
+    # so a legend plus a per-model index is far smaller than repeating arrays.
+    effort_sets = sorted({efforts for _, efforts, _ in pending if efforts is not None})
+    effort_index = {values: position for position, values in enumerate(effort_sets)}
+    for trimmed, efforts, unmodelled in pending:
+        if efforts is not None:
+            trimmed["ef"] = effort_index[efforts]
+        if unmodelled:
+            trimmed["rou"] = True
+    stats["reasoning_effort_sets"] = len(effort_sets)
+
     catalogue = {
         "schema_version": SCHEMA_VERSION,
         "source": "models.dev",
+        EFFORT_SETS_KEY: [list(values) for values in effort_sets],
         "vendors": vendors,
     }
     return catalogue, stats
@@ -498,6 +618,23 @@ def build_provenance(
                 "Per-model snapshot keys are abbreviated because they repeat once per "
                 "model; see field_map.models."
             ),
+            (
+                "Reasoning efforts are upstream data, never an inference: 'ef' is an "
+                "index into the top-level 'effort_sets' legend, which holds the "
+                "distinct reasoning_options entries of type 'effort' verbatim (their "
+                "'values', in upstream order).  A model whose supports_reasoning is "
+                "true but which publishes no effort entry carries no 'ef' at all -- "
+                "there is no default list."
+            ),
+            (
+                "'rou': true records that upstream publishes reasoning_options for "
+                "the model that this snapshot does not model as efforts "
+                "(budget_tokens ranges, toggle switches, shapes not modelled).  Such "
+                "options are recorded, never translated into invented effort names; "
+                "absent means upstream declares no such option, so 'no reasoning "
+                "options' and 'options we cannot express as efforts' stay "
+                "distinguishable."
+            ),
         ],
     }
 
@@ -518,6 +655,16 @@ def _print_report(stats: dict, snapshot_bytes: bytes, snapshot_path: Path, prove
     )
     if by_type:
         print(f"  dropped by type: {by_type}")
+    shapes = ", ".join(
+        f"{k} {v}" for k, v in sorted(stats["reasoning_option_shapes"].items())
+    )
+    print(
+        f"reasoning: {stats['models_with_effort_options']} models with effort options, "
+        f"{stats['models_with_unmodelled_reasoning_options']} with options not "
+        f"modelled as efforts, {stats['reasoning_effort_sets']} distinct effort sets"
+    )
+    if shapes:
+        print(f"  reasoning_options entries by type: {shapes}")
     print(f"snapshot: {snapshot_path.as_posix()} {len(snapshot_bytes)} bytes")
     print(f"provenance: {provenance_path.as_posix()}")
 
