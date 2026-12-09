@@ -935,6 +935,7 @@ class ToolExecutor:
                     'provider': getattr(self.config, 'provider_type', None),
                     'base_url': getattr(self.config, 'base_url', None),
                     'model': getattr(self.config, 'model', None),
+                    'token_limit': getattr(self.config, 'token_limit', None),
                     'tool_output_token_limit': getattr(self.config, 'tool_output_token_limit', None),
                     'token_monitor_warning_threshold': getattr(self.config, 'token_monitor_warning_threshold', None),
                     'token_monitor_critical_threshold': getattr(self.config, 'token_monitor_critical_threshold', None),

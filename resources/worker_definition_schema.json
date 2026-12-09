@@ -110,6 +110,32 @@
       "description": "Token truncation limit for worker conversations. None means the worker default.",
       "title": "Truncation Limit"
     },
+    "token_limit": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Context token budget for this worker: the context size the model is declared to hold. Used as ``token_limit`` in this worker's AgentConfig, from which the warning (60%) and critical (80%) token thresholds are DERIVED. None (the default) means the value is inherited from the spawning session (session_config.token_limit).",
+      "title": "Token Limit"
+    },
+    "tool_output_token_limit": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Maximum number of tokens kept from a single tool output. Used as ``tool_output_token_limit`` in this worker's AgentConfig. None (the default) means the value is inherited from the spawning session (default 10000).",
+      "title": "Tool Output Token Limit"
+    },
     "warning_threshold_tokens": {
       "anyOf": [
         {
