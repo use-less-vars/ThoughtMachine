@@ -17,17 +17,17 @@ When a class has no home, add a row — do not create a second site.*
 
 | Content class | Home | Cadence | Owner |
 |---|---|---|---|
-| Current state (what is true now) | `project/status.md` | strand close | whoever closes the strand |
-| Phase orientation (where we are) | `project/current_map.md` | phase boundary | Main |
-| Machine model (what it promises) | `project/machine_model.md` | phase boundary | Main |
+| Current state | `project/status.md` | strand close | whoever closes the strand |
+| Phase orientation | `project/current_map.md` | phase boundary | Main |
+| Machine model | `project/machine_model.md` | phase boundary | Main |
 | Design decisions | `project/design_*.md` (pinned, sha256) | one-shot | Infra |
 | Architecture invariants (already-true rules a re-derivation would break; pointer-only, never a second home) | `project/architecture_invariants.md` | on earning | Infra |
-| Container trust contract (what a container promises) | `project/design_container_trust_contract.md` (pinned, sha256 `d1d27c2e15f7ac9480088967c0c38c16fc884f964495d854f4562826b29ef122`) | on ruling | Infra |
+| Container trust contract | `project/design_container_trust_contract.md` (pinned, sha256 `d1d27c2e15f7ac9480088967c0c38c16fc884f964495d854f4562826b29ef122`) | on ruling | Infra |
 | Binding rulings | `working_docs/rulings-*.md` | append-only | Main rules, Infra records |
 | How we work (rules) | `project/working_agreements.md` | on earning | Infra encodes, Main owns intent |
-| Reading index (what to read) | `project/INFRA_ONBOARDING.md` | when a file's role changes | Infra |
+| Reading index | `project/INFRA_ONBOARDING.md` | when a file's role changes | Infra |
 | Tickets | `project/operator_observations.md` | on filing | Infra |
-| Raw operator notes (unfinished thoughts) | `project/operator_notes.md` | on thought | operator |
+| Raw operator notes | `project/operator_notes.md` | on thought | operator |
 | Structural debt | `project/structural_debt_register.md` | on earning | Infra |
 | Open items | `project/open_items_register.md` | on discovery | Infra |
 | Roadmap / vision | `project/v3_*.md`, `project/roadmap.md` | on phase | Main |
