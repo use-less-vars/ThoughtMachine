@@ -370,7 +370,7 @@ class TestOnlyAnExactProcessStampTakesTheProcessBranch(unittest.TestCase):
         # which is exactly why an explicit vocabulary test is required.
         self.assertNotIn(thread._runtime_mode, (None, MODE_THREAD, MODE_PROCESS))
         with self._registry._registry_lock:
-            self._registry._worker_registry[(SESSION, "w1", 1)] = thread
+            self._registry._worker_registry[(SESSION, "w1", 1, WORKSPACE_ID)] = thread
 
         self.assertIs(worker_is_live(thread), False)
         self.assertEqual(

@@ -36,6 +36,11 @@ from tools.workspace.worker import (
     WorkerThread,
 )
 
+# The workspace every worker in this module is built for.  Registry keys are
+# 4-tuples whose last component is the workspace, so a worker built without one
+# cannot be keyed at all.
+_WS = "ws-budget"
+
 
 class FakeCM:
     """Legacy ContainerManager double: start/stop only, tracks requests."""
@@ -55,8 +60,14 @@ class FakeCM:
         return {"status": "stopped", "container_id": container_id}
 
 
-def make_worker(tmp_path, **kwargs):
-    """Build a WorkerThread with hermetic defaults (no Agent is constructed)."""
+def make_worker(tmp_path, workspace_id, **kwargs):
+    """Build a WorkerThread with hermetic defaults (no Agent is constructed).
+
+    ``workspace_id`` is explicit and deliberately has NO default: a worker that
+    cannot name its workspace cannot be given a registry key (``make_key``
+    refuses a falsy workspace), so every caller states which workspace it is
+    building the worker for.
+    """
     agent_config = kwargs.pop(
         "agent_config", {"provider": "openai", "model": "gpt-4"}
     )
@@ -65,6 +76,7 @@ def make_worker(tmp_path, **kwargs):
         definition={},
         agent_config=agent_config,
         workspace_dir=tmp_path,
+        workspace_id=workspace_id,
         session_permissions={},
         **kwargs,
     )
@@ -75,7 +87,7 @@ def make_worker(tmp_path, **kwargs):
 # ---------------------------------------------------------------------------
 
 def test_defaults_applied_and_generous(tmp_path):
-    worker = make_worker(tmp_path)
+    worker = make_worker(tmp_path, _WS)
     assert worker._max_container_count == WORKER_DEFAULT_MAX_CONTAINERS == 6
     assert worker._max_token_usage is WORKER_DEFAULT_MAX_TOKENS is None
     assert worker._max_runtime_s is WORKER_DEFAULT_MAX_RUNTIME_S is None
@@ -128,7 +140,7 @@ def test_supervisor_default_container_budget_matches_module_default():
 # ---------------------------------------------------------------------------
 
 def test_token_budget_exceeded_fails_closed(tmp_path):
-    worker = make_worker(tmp_path, max_token_usage=100)
+    worker = make_worker(tmp_path, _WS, max_token_usage=100)
     worker._cached_context_tokens = 150
     payload = worker._budget_check()
     assert payload is not None
@@ -141,7 +153,7 @@ def test_token_budget_exceeded_fails_closed(tmp_path):
 # ---------------------------------------------------------------------------
 
 def test_runtime_budget_exceeded_fails_closed(tmp_path):
-    worker = make_worker(tmp_path, max_runtime_s=0)
+    worker = make_worker(tmp_path, _WS, max_runtime_s=0)
     worker._budget_started_at = time.monotonic() - 100
     payload = worker._budget_check()
     assert payload is not None
@@ -161,6 +173,7 @@ def test_budgets_from_session_config(tmp_path):
     }
     worker = make_worker(
         tmp_path,
+        _WS,
         agent_config={"provider": "openai", "model": "gpt-4",
                       "session_config": session_config},
     )
@@ -171,6 +184,7 @@ def test_budgets_from_session_config(tmp_path):
     # Explicit constructor params take precedence over session config.
     worker2 = make_worker(
         tmp_path,
+        _WS,
         name="budget-w2",
         agent_config={"provider": "openai", "model": "gpt-4",
                       "session_config": session_config},
@@ -187,6 +201,6 @@ def test_budgets_from_session_config(tmp_path):
 # ---------------------------------------------------------------------------
 
 def test_under_budget_unaffected(tmp_path):
-    worker = make_worker(tmp_path, max_token_usage=100, max_runtime_s=60)
+    worker = make_worker(tmp_path, _WS, max_token_usage=100, max_runtime_s=60)
     worker._cached_context_tokens = 50
     assert worker._budget_check() is None

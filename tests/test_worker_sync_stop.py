@@ -397,7 +397,7 @@ def test_sync_worker_no_orphan_thread_after_return(tmp_path, monkeypatch):
     assert not thread.is_alive(), "orphan thread survived the sync call"
     assert thread.status == "killed"
     with worker_module._registry_lock:
-        entry = worker_module._worker_registry.get(("sess-s4", "w4"))
+        entry = worker_module._worker_registry.get(("sess-s4", "w4", 1, _WS))
     assert entry is None or entry.status == "killed"
 
     # run()'s terminal path ran: the in-flight query drained with a reply.

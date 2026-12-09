@@ -124,7 +124,7 @@ def _register(session_id, name=WORKER, instance_id=1, verdict=True):
     filters on it), so this is what "a worker is alive in that session" means.
     """
     thread = _FakeThread(verdict)
-    workspace_routes._worker_registry[(session_id, name, instance_id)] = thread
+    workspace_routes._worker_registry[(session_id, name, instance_id, WS)] = thread
     return thread
 
 

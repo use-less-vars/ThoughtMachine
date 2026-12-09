@@ -220,7 +220,7 @@ def test_the_default_spawn_path_is_answered_by_the_substrate_it_declares(
             )
     finally:
         handle.close(grace_ms=2000)
-        worker_module._worker_registry.pop((session_id, WORKER, 1), None)
+        worker_module._worker_registry.pop((session_id, WORKER, 1, fake.workspace_id), None)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -308,7 +308,7 @@ def test_the_source_of_truth_constant_is_what_the_default_path_resolves(
         )
     finally:
         handle.close(grace_ms=2000)
-        worker_module._worker_registry.pop((session_id, WORKER, 1), None)
+        worker_module._worker_registry.pop((session_id, WORKER, 1, fake.workspace_id), None)
 
 
 # ──────────────────────────────────────────────────────────────────────────────

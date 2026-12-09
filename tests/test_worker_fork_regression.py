@@ -298,7 +298,7 @@ def _cleanup(session_id: str, thread: Any) -> None:
             handle.close(grace_ms=2000)
         except Exception:  # pragma: no cover - teardown is best effort
             pass
-    worker_module._worker_registry.pop((session_id, WORKER, 1), None)
+    worker_module._worker_registry.pop((session_id, WORKER, 1, getattr(thread, "workspace_id", None)), None)
 
 
 # ─────────────────────────────────────────────────────────────────────────────

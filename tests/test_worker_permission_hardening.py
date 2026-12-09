@@ -454,7 +454,7 @@ class TestMaxWorkersCap:
 
                 t.stop.side_effect = _detach
                 t.kill.side_effect = _kill
-                harness.registry._worker_registry[(session, name, 1)] = t
+                harness.registry._worker_registry[(session, name, 1, _WS)] = t
 
     def test_default_cap_refuses_sixth(self, spawn_harness):
         # The default cap is now 3, so the "sixth" spawn is really the 4th.

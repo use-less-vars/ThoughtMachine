@@ -88,7 +88,7 @@ def _spawn_worker(tmp_path, monkeypatch, name=_WORKER):
         max_runtime_s=None,
     )
     with worker_module._registry_lock:
-        worker_module._worker_registry[(_SESSION, name, 1)] = thread
+        worker_module._worker_registry[(_SESSION, name, 1, _WS)] = thread
     thread.start()
     assert _wait_until(lambda: thread.status == "ready"), (
         f"worker {name!r} did not reach ready "

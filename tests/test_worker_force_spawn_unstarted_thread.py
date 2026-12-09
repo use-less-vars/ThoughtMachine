@@ -134,7 +134,7 @@ class TestForceSpawnOnNeverStartedThread(unittest.TestCase):
             stale.ident, "fixture must be a never-started thread (ident is None)"
         )
         with self._registry._registry_lock:
-            self._registry._worker_registry[(SESSION, WORKER, 1)] = stale
+            self._registry._worker_registry[(SESSION, WORKER, 1, WORKSPACE)] = stale
         return stale
 
     def _spawn(self, force: bool) -> dict:

@@ -114,7 +114,7 @@ class TestWorkerMaxWorkers(unittest.TestCase):
     ) -> None:
         with self._registry._registry_lock:
             for name in names:
-                self._registry._worker_registry[(session, name, 1)] = (
+                self._registry._worker_registry[(session, name, 1, "ws_cap_test")] = (
                     _live_thread() if alive else _dead_thread()
                 )
 

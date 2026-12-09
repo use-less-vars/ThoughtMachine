@@ -134,7 +134,7 @@ class TestSpawnBriefingDelivery(unittest.TestCase):
         t.instance_id = iid
         t.instance_label = WorkerRegistry.instance_label(name, iid)
         with self._registry._registry_lock:
-            self._registry._worker_registry[(session, name, iid)] = t
+            self._registry._worker_registry[(session, name, iid, "ws_brief_test")] = t
         return t
 
     def _spawn(
@@ -266,7 +266,7 @@ class TestSpawnBriefingDelivery(unittest.TestCase):
         fake._output_queue.get.return_value = '{"response": "hi"}'
         fake._last_elapsed.return_value = None
         with self._registry._registry_lock:
-            self._registry._worker_registry[(SESSION, "w2", 1)] = fake
+            self._registry._worker_registry[(SESSION, "w2", 1, "ws_brief_test")] = fake
 
         result = self._spawn(
             "w2", context={"query": "review src/", "briefing": "B5"}

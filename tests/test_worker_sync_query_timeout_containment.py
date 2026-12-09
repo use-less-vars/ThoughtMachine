@@ -902,7 +902,7 @@ def test_live_sync_query_timeout_reclaims_runner_container(tmp_path, monkeypatch
             timeout_seconds=120,
         )
         with worker_module._registry_lock:
-            worker_module._worker_registry[("sess-live", "wlive", 1)] = thread
+            worker_module._worker_registry[("sess-live", "wlive", 1, _WS)] = thread
         thread.start()
         assert _wait_until(lambda: thread.status == "ready", timeout=20.0), (
             f"worker did not reach ready (status={thread.status}, error={thread.error})"
@@ -962,7 +962,7 @@ def test_live_sync_query_timeout_reclaims_runner_container(tmp_path, monkeypatch
         except Exception:
             pass
         with worker_module._registry_lock:
-            worker_module._worker_registry.pop(("sess-live", "wlive", 1), None)
+            worker_module._worker_registry.pop(("sess-live", "wlive", 1, _WS), None)
         if thread is not None and thread.is_alive():
             try:
                 thread.kill()

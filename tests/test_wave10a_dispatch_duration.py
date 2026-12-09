@@ -153,7 +153,7 @@ class TestDispatchDuration(unittest.TestCase):
         t.instance_label = WorkerRegistry.instance_label(name, iid)
         t._last_elapsed.return_value = self._self_report
         with self._registry._registry_lock:
-            self._registry._worker_registry[(SESSION, name, iid)] = t
+            self._registry._worker_registry[(SESSION, name, iid, "ws_w10a_test")] = t
         return t
 
     def _assert_all_duration_keys(self, envelope: dict) -> None:
