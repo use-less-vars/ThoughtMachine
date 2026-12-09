@@ -20,7 +20,7 @@ can be falsified and therefore how it may decay.
 | axis | question it answers | values | what it decides |
 |---|---|---|---|
 | `tier` | how long do we keep this? | t0 … t3 | lifetime |
-| `kind` | what does it assert, and what would prove it wrong? | the 10 kind tokens in §2 | the falsifier, and decay eligibility within the tier |
+| `kind` | what does it assert, and what would prove it wrong? | the twelve kind tokens in §2 | the falsifier, and decay eligibility within the tier |
 
 The two are independent. Neither can be derived from the other:
 
@@ -43,7 +43,7 @@ Nothing in §2 changes a tier, and nothing in the tier design changes a kind.
 
 ---
 
-## 2. Ten kinds, and the rejected `user-space` proposal
+## 2. The twelve kinds
 
 Each row is one token. "The assertion" is what the document puts on the record.
 "The falsifier" is the observation that makes it rot — read it as the test a
@@ -57,17 +57,22 @@ reader would run before trusting the file.
 | `job` | A procedure to run: steps, order, preconditions. | The steps fail on a clean machine. | `on_supersede` by a working procedure. | the worktree/branch protocol. |
 | `complaint` | A record that something hurt, with the artifact. | Never falsified — it is a receipt of a past event; it is *retired* when the pain is fixed, or voted thrice into a fix. | `after_reads` (t3, read once). | a friction-log line. |
 | `vision` | A design not yet built. | Being built (it becomes `truth`/`job`), or being abandoned. | `expires_when`, a date, always set. | the Epistemic Decay design. |
-| `user-space` | Not a kind; modelled as provenance instead — see §4. Never a valid `kinds` value. | n/a (see §4) | n/a (see §4) | a note the operator wrote. |
+| `user-space` | Operator-authored material: notes, rulings, preferences. Lives under `PRIVATE/`, excluded from the shared view by path. | operator changes their mind or moves the material out of scope; never falsified by the agent's opinion. | `never` — the operator's memory is not the agent's to prune. | an operator ruling note under `PRIVATE/`. |
+| `worker-report` | A worker's report to its orchestrator: findings, receipts, and the tool caveats it hit. | a later report from the same instance, or the work being re-run. | `after_reads: 1` — consumed once by the orchestrator, then archived, never deleted. | a locate report naming file:line hits. |
 | `entity` | A stable reference entry for a thing: a service, a container, a provider, a person's role. | The thing changes. | `on_supersede`, plus a staleness check. | "container prompt-recon has no git binary". |
 | `decision` | A choice made, with rationale and the alternatives rejected. | Only a later decision; never evidence. | `never`; superseded by a newer decision carrying `superseded_by`. | "kinds are not implemented in kb_audit.py yet". |
 | `external-ref` | A pointer to something outside the KB: an upstream doc, a vendored spec. | The target moves or changes. | Link-rot detection only; no time-based decay. | a link to an upstream API doc. |
 | `open-question` | A question we have not answered, with what would answer it. | Being answered (it becomes `truth`), or becoming irrelevant. | `expires_when`, a date. | "does is_busy stay true during a worker dispatch?". |
 
-Ten of these are kinds. `user-space` sits in the table because it was proposed
-under that name and the proposal has to be answered somewhere; §4 is the
-answer. The consequence is exact: `user-space` must never appear as a value of
-`kinds`. A document asserting something the operator wrote uses `kinds: [rule]`
-plus `origin: user`.
+All twelve of these are kinds. `user-space` is a real kind, and it carries the
+`PRIVATE/` path rule plus the `origin` label described in §4: `PRIVATE/` is the
+only place it lives, and a document read from there is labelled `origin: user`.
+`worker-report` **supersedes** the previously planned "Exchange" primitive. A
+worker inbox is not a new API; it is KB lifecycle decay, and the machinery
+already exists.
+
+`after_reads: 1` is the only decay parameter this kind set introduces and needs
+no new code.
 
 Four decay values appear above, and only four:
 
@@ -85,8 +90,7 @@ Four decay values appear above, and only four:
 - `kinds: []` — a **list**, because a real document often asserts more than one
   thing. A bug post-mortem is a `complaint` + `truth` + `decision`. Element
   order is author preference; the first element is the retrieval bucket.
-- Closed vocabulary: exactly the ten kind tokens in §2 (`user-space` is
-  excluded — a document cannot declare itself user-space, see §4), lower-case,
+- Closed vocabulary: exactly the twelve kind tokens in §2, lower-case,
   hyphenated. An unknown token is an **audit warning, never a hard error** —
   the KB must stay writable when the taxonomy lags.
 - Absent `kinds` means "unclassified legacy", **not** an error. 96 of 134
@@ -104,8 +108,10 @@ It is `kind`-driven and bounded by `tier` (§8 Epistemic Decay):
 | kind group | auto-decay | condition |
 |---|---|---|
 | `guarantee`, `decision` | never | regardless of tier |
+| `user-space` | never | the operator's memory is not the agent's to prune |
 | `complaint`, `truth` | yes | bounded by `tier` |
 | `vision`, `open-question` | yes | must carry `expires_when` |
+| `worker-report` | yes | `after_reads: 1` — consumed once by the orchestrator, then archived |
 
 ### Composition
 
@@ -122,32 +128,34 @@ expires_when: 2026-12-15
 
 ---
 
-## 4. Why "user-space" is not a kind
+## 4. User-space: the PRIVATE/ and origin rule
 
-Provenance and semantics are different axes. "Written by the user" says **who
-wrote it**, not **what it asserts**. Folding the two into one token would make
-the facet unable to say "this is a rule, and the operator wrote it", which is a
-combination that occurs and that matters.
-
-| facet | question it answers | values |
-|---|---|---|
-| `kind` | what does this document assert? | the 10 kind tokens in §2 |
-| `origin` | who wrote it? | `agent`, `user`, `external`; default `agent` |
-
-User-written material is kept out of the shared view by **path**, not by kind:
+`user-space` is identified by **path**, not by trust. Trust is not something a
+document can carry; a path is.
 
 1. Everything under `PRIVATE/` is excluded by discovery — `SKIP_DIRS` already
-   contains `PRIVATE`.
-2. It is never read unless an agent explicitly opts in.
+   contains `PRIVATE`, so it never appears in the shared view.
+2. A `PRIVATE/` document is never read unless the agent opts in to that path.
 3. When it is read, it is labelled `origin: user` in the session, so the
    operator can see whose claim is on the table.
 
-Consequence: a user-written instruction is `kind: rule, origin: user`. The two
-facets compose. A single "user-space kind" cannot express that document, which
-is the whole argument against it.
+A `PRIVATE/` document MUST declare **both** facets: `kinds` including
+`user-space`, **and** `origin: user`. The pair is what makes the document
+legible, and it is why two tokens exist rather than one: `kinds: [rule,
+user-space]` must be expressible — that document asserts a rule *and* it is the
+operator's.
 
-A second consequence: `origin` has to stand on its own. A document may carry
-`origin` and no `kinds` at all, or `kinds` and be agent-written.
+| facet | question it answers | values |
+|---|---|---|
+| `kind` | what does this document assert? | the twelve kind tokens in §2 |
+| `origin` | who wrote it? | `agent`, `user`, `external`; default `agent` |
+
+`origin` takes the closed set `agent|user|external`, defaults to `agent`, and
+may appear without `kinds` at all. `kinds` may appear without `origin`; the
+facet is then `agent` by default.
+
+User-space documents are never auto-decayed and never summarised on the
+operator's behalf. The operator's memory is not the agent's to prune.
 
 ---
 
@@ -157,6 +165,10 @@ A second consequence: `origin` has to stand on its own. A document may carry
   does not yet read it.
 - No new directories, no file moves, no backfill of the 96 legacy files.
 - No changes to the health/audit output format.
+- No worker-inbox API. A report travels as a KB document with
+  `kinds: [worker-report]` and `after_reads: 1`.
+- No Exchange tool. There is nothing for it to do that the decay parameter does
+  not already do.
 
 The same non-goals as a footprint:
 
@@ -186,3 +198,6 @@ a comment that happens to parse.
 4. Is `truth` distinguishable from `entity` in practice, or should they merge?
    Both rot when the thing they describe changes; the falsifier may not be
    distinct enough to survive the §1 test.
+5. Is `worker-report` a kind, or a transient class hidden from retrieval once
+   read? It is the only kind whose decay *is* its purpose, so the answer decides
+   whether it belongs in the vocabulary or beside it.

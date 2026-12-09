@@ -735,3 +735,22 @@ proc = mod._regenerate(Path(tempfile.mkdtemp())); assert proc.returncode == 0, p
 mod.HANDOFF.write_text(proc.stdout, encoding="utf-8")
 ```
 
+
+## 2026-12-08 — FRONTEND TEST RECIPE in the worker sandbox (measured 2026-12...
+
+FRONTEND TEST RECIPE in the worker sandbox (measured 2026-12-08, gen82/83). A JSX change is not verifiable until this runs — CI caught 5 stale URL assertions on a branch I handed over without it.
+
+Runnable: node v20.19.2 / npm 9.2.0 / npx 9.2.0 exist in DockerCodeRunner. Each call gets a FRESH container, so the worktree has no node_modules — symlink it first:
+`ln -sfn /workspace/web_ui/frontend/node_modules /workspace/.thoughtmachine/tmp/<wt>/web_ui/frontend/node_modules`
+vitest also needs a writable TMPDIR or all 79 files error on `ENOENT mkdir /var/tmp/.../ssr`:
+`TMPDIR=/workspace/.thoughtmachine/tmp/vtmp ./node_modules/.bin/vitest run`
+
+HARD LIMIT: the worker tool cap is 420 s regardless of the requested timeout (measured: requested 480 → effective 420, `cut_by: agent_turn_restriction`; two calls died on it). The full suite (79 files / 928 tests) does NOT fit cold. Never run it. Filter by component name instead — positional args are filename filters:
+`./node_modules/.bin/vitest run WorkerManagementPanel WorkerOutputPanel` → seconds, not minutes.
+Always write the log to a FILE first (`> …/vtmp/sub.log 2>&1`) and grep it in the same or a later call: a kill then costs nothing, because the evidence survives.
+
+Cheapest finding tool of all: a 13-second `grep -rn "instance_id=" src --include=*.jsx` located the exact stale assertions after two 7-minute runs had produced nothing. Grep before you run.
+
+Ask-him-first alternative: the operator can run `npm test` in `web_ui/frontend` in ~80 s with warm caches — if the agent has already burned one capped call, that is the faster instrument.
+
+LESSON: any change to a fetch URL needs its test assertions checked in the SAME pass, by grep for the URL fragment, before the branch is handed to the operator.

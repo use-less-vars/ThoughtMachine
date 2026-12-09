@@ -24,9 +24,19 @@ from agent.core.image_store import (
     IMAGE_UNSUPPORTED_PLACEHOLDER,
 )
 from agent.core.ir import UnsupportedContentError
+from .model_catalogue import get_model
 from agent.logging import log
 
 logger = logging.getLogger(__name__)
+
+#: Output-token budget sent when neither the caller nor the catalogue says
+#: otherwise.
+#:
+#: This is a *transport* floor, not a model fact: the Messages API requires
+#: ``max_tokens`` on every request, so some value must be sent.  It is never a
+#: ceiling claim -- when the model catalogue knows the model's real
+#: ``max_output``, that number is sent instead.
+ANTHROPIC_TRANSPORT_FLOOR_MAX_TOKENS = 4096
 
 # Models already reported as having no pricing entry, so cost reporting warns
 # once per model rather than once per response.
@@ -36,6 +46,10 @@ _warned_unpriced_models = set()
 # ``(model, image_id)``.  A transcript is rebuilt on every turn, so without this
 # the warning would repeat once per image per turn.
 _warned_unsupported_images = set()
+
+# Models already reported as having no known output limit, so the fallback
+# warning fires once per model rather than once per request.
+_warned_unknown_output_limits = set()
 
 #: Internal-only transcript roles that still have to reach the wire.
 #:
@@ -244,6 +258,35 @@ class AnthropicProvider(LLMProvider):
             degraded.append(rewritten)
         return degraded
 
+    def _max_tokens_for_request(self, explicit: Optional[int] = None) -> int:
+        """Output-token budget for one Messages API call.
+
+        Precedence: an explicit caller override, then the model catalogue's
+        ``max_output`` for this exact model id, then
+        ``ANTHROPIC_TRANSPORT_FLOOR_MAX_TOKENS``.
+
+        The catalogue is keyed on the bare model id, so an aggregator spelling
+        such as ``anthropic/claude-haiku-4-5`` is simply not found and falls
+        back with a warning -- never stripped and guessed at, because guessing
+        wrong turns into a 400 from the API.
+        """
+        if explicit is not None:
+            return explicit
+        model = self.config.model
+        info = get_model('anthropic', model) if model else None
+        if info is not None and info.max_output:
+            return info.max_output
+        if model not in _warned_unknown_output_limits:
+            _warned_unknown_output_limits.add(model)
+            log(
+                'WARNING',
+                'llm.anthropic',
+                f'No catalogue output limit for model {model!r}; sending '
+                f'max_tokens={ANTHROPIC_TRANSPORT_FLOOR_MAX_TOKENS}. If this model '
+                f'can emit more, pass max_tokens explicitly.',
+            )
+        return ANTHROPIC_TRANSPORT_FLOOR_MAX_TOKENS
+
     def chat_completion(self, messages: List[Dict[str, str]], tools: Optional[List[Dict]]=None, **kwargs) -> LLMResponse:
         """Execute chat completion with Claude API"""
         # Images this adapter cannot express are replaced in-band rather than
@@ -253,12 +296,22 @@ class AnthropicProvider(LLMProvider):
         start_time = time.time()
         try:
             system_msg, anthropic_messages = self._serialize_messages(messages)
-            api_kwargs = {'model': self.config.model, 'messages': anthropic_messages, 'max_tokens': kwargs.get('max_tokens', 4096), 'temperature': kwargs.get('temperature', self.config.temperature), **kwargs}
+            api_kwargs = {'model': self.config.model, 'messages': anthropic_messages, 'max_tokens': self._max_tokens_for_request(kwargs.get('max_tokens')), 'temperature': kwargs.get('temperature', self.config.temperature), **kwargs}
             if system_msg:
                 api_kwargs['system'] = system_msg
             if tools:
                 api_kwargs['tools'] = self.converter.to_anthropic(tools)
             log('DEBUG', 'llm.anthropic', f"[DEBUG_ANTHROPIC] API call: model={api_kwargs.get('model')}, temperature={api_kwargs.get('temperature')}, max_tokens={api_kwargs.get('max_tokens')}, tools_count={(len(tools) if tools else 0)}, api_key={self.config.api_key}")
+            # Last point where this repo still owns the request body: the
+            # ``system`` fold (:239) and the ``tools`` conversion (:241) are done,
+            # the next statement hands the dict to the SDK.  Opt-in dump; a no-op
+            # (first line: ``if not self.enabled: return``) when off.
+            self.config.payload_dump.dump(
+                provider='anthropic',
+                model=self.config.model,
+                base_url=self.config.base_url,
+                body=api_kwargs,
+            )
             response = self.client.messages.create(**api_kwargs)
             if os.environ.get('DEBUG_ANTHROPIC'):
                 raw_str = str(response)

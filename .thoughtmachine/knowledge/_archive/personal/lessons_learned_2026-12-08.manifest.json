@@ -1,0 +1,1248 @@
+{
+  "tool": "kb_split_md",
+  "version": "1.0.0",
+  "created_at": "2026-12-08T17:39:25+00:00",
+  "splitter": "tools.knowledge_base._kb_split_blocks",
+  "target_bytes": 65536,
+  "kb_root": "/workspace/.thoughtmachine/knowledge",
+  "target": "personal/lessons_learned.md",
+  "archive": "_archive/personal/lessons_learned_2026-12-08.md",
+  "backup": ".thoughtmachine/working_docs/lessons_learned.md.bak-2026-12-08",
+  "original_bytes": 299179,
+  "original_sha256": "1e883f3249b93aa9e73b8438c27c1a5e6ada1ffc6c21e6a770040151f124dc4e",
+  "preamble_length": 1084,
+  "preamble_sha256": "7c30e9bfef82e2f1497e9eb2fa06e75f9f880d9379ef81e9c2672945fccb1d3b",
+  "block_count": 153,
+  "split_index": 123,
+  "kept_bytes": 60977,
+  "kept_blocks": 30,
+  "moved_bytes": 237118,
+  "moved_blocks": 123,
+  "boundary_heading": "2026-12-01 - Gen 72 (cont.) - four frictions that cost the operator time",
+  "blocks": [
+    {
+      "index": 0,
+      "offset": 1084,
+      "length": 3105,
+      "sha256": "4913541c59f2cb1c6669422dcb3d20e52717fcacc7e533aa1bce3f2b84abc348",
+      "heading": "SUBSTRATE-AUDIT STANDARD: verify symbols against ASSIGNMENT sites, not grep hits",
+      "destination": "archive"
+    },
+    {
+      "index": 1,
+      "offset": 4189,
+      "length": 3353,
+      "sha256": "ad32352d9189fceaa56eed88da230b2a3032f94723b07f132d50f1272bc499f3",
+      "heading": "S3b dispatch: what worked, and two tooling defects hit live",
+      "destination": "archive"
+    },
+    {
+      "index": 2,
+      "offset": 7542,
+      "length": 5418,
+      "sha256": "a1333f90c31c15f0242cd8f67450cacc6ff946ab42ce7d381894017515a8455a",
+      "heading": "S4 audit: the frame surface has no transport seam, and six brief claims are false",
+      "destination": "archive"
+    },
+    {
+      "index": 3,
+      "offset": 12960,
+      "length": 29,
+      "sha256": "286136df04a78cbe4d47c061065eee838643eca7d9ccb512455849d90bb287eb",
+      "heading": "Substrate-Audit Standard",
+      "destination": "archive"
+    },
+    {
+      "index": 4,
+      "offset": 12989,
+      "length": 2172,
+      "sha256": "1031e6d88ec8112c9288a2d958d36d016da57f075e8260663e8f4e7d56dd4b35",
+      "heading": "Live tooling / orchestration problems observed (reported to engineer)",
+      "destination": "archive"
+    },
+    {
+      "index": 5,
+      "offset": 15161,
+      "length": 2248,
+      "sha256": "d55c6cece63a426bdc8e1ffa326c332bd5a66dfaacdec8851fca4f966b6bfa4f",
+      "heading": "Reproducing macOS-class path bugs on Linux + reading CI reds correctly (macOS CI red on w8/p3s6b / PR #281)",
+      "destination": "archive"
+    },
+    {
+      "index": 6,
+      "offset": 17409,
+      "length": 1878,
+      "sha256": "b2cbab88323ecd527d4e3c0f4704c3ba0504ef92fecb338a5ae80e8efd2cd945",
+      "heading": "Post-restart smoke probe: thread→process worker migration (runtime f4324ecf, dev)",
+      "destination": "archive"
+    },
+    {
+      "index": 7,
+      "offset": 19287,
+      "length": 2312,
+      "sha256": "5d9476aa52260f886548bc673d3232d3ffbd7efbb79d354564039a4b628d7819",
+      "heading": "Epoch fencing landed (S7a-1) — patterns worth reusing",
+      "destination": "archive"
+    },
+    {
+      "index": 8,
+      "offset": 21599,
+      "length": 940,
+      "sha256": "109a93a74ed314a35e6dd01cf3dcf7ea656488b01844810b8eaef40176b19f22",
+      "heading": "Tooling complaints (live)",
+      "destination": "archive"
+    },
+    {
+      "index": 9,
+      "offset": 22539,
+      "length": 2469,
+      "sha256": "c70bc5ac1b051a44063c7995a138204fc3618e9624976787a8285e72e01d0c0c",
+      "heading": "Live tooling fault: `Worker(spawn)` returned an empty envelope (\"Unknown error\") on a healthy worker (2026-11-03, S7a-2)",
+      "destination": "archive"
+    },
+    {
+      "index": 10,
+      "offset": 25008,
+      "length": 3228,
+      "sha256": "04e47a294c9b218d078a3fb35882a1aed143241059621d5770c8bd588abcf38b",
+      "heading": "S7a-3 slice: orchestrating a worker through summarisation + soft timeout (commit 8e68447b)",
+      "destination": "archive"
+    },
+    {
+      "index": 11,
+      "offset": 28236,
+      "length": 1811,
+      "sha256": "7e5f3068c238faca4891935a33e82befa981dd07be64276023ca9997a7152e90",
+      "heading": "S7b session — live tooling problems (for engineers)",
+      "destination": "archive"
+    },
+    {
+      "index": 12,
+      "offset": 30047,
+      "length": 651,
+      "sha256": "8afa985e0fee1a29dec520a58a7f365f6a1cb24ed9e38ac1aa127f4511c9a30d",
+      "heading": "Lesson: the orchestrator cannot review what it cannot read",
+      "destination": "archive"
+    },
+    {
+      "index": 13,
+      "offset": 30698,
+      "length": 529,
+      "sha256": "aaf77db81e3b3bd2171b091fd627d7992d0dbd6bf30fa56eed8002bbf6918926",
+      "heading": "Lesson: fail-closed primitives make a write point safe by construction",
+      "destination": "archive"
+    },
+    {
+      "index": 14,
+      "offset": 31227,
+      "length": 1286,
+      "sha256": "916fa2e2b38b5a10eac3932898b58a7b8d83a02b0bad226dc29f851ca5444393",
+      "heading": "Silent envelopes from Worker spawn/query (seen twice, S7b-3)",
+      "destination": "archive"
+    },
+    {
+      "index": 15,
+      "offset": 32513,
+      "length": 781,
+      "sha256": "9084df42c0bc8681e0782cbe0925d269c0422e2be7b02a018b15fef4fcea8c99",
+      "heading": "`git_read blame` is the read-range workaround (no grep, no sed)",
+      "destination": "archive"
+    },
+    {
+      "index": 16,
+      "offset": 33294,
+      "length": 3854,
+      "sha256": "abb7f2f595208d2603b541b08edd80c170d5631414c478417f193450403e04a2",
+      "heading": "S7c phase A: independent verification caught a false invariant (2026-11-04)",
+      "destination": "archive"
+    },
+    {
+      "index": 17,
+      "offset": 37148,
+      "length": 2555,
+      "sha256": "a6921c08d5db0e7f09e7b4db59869ac13a1e03485b04caca9ca84ab02f5e6bc2",
+      "heading": "Live tooling friction — gen57, S7c session (reported, not worked around silently)",
+      "destination": "archive"
+    },
+    {
+      "index": 18,
+      "offset": 39703,
+      "length": 1314,
+      "sha256": "d7f67bd6bf082f18710ea5d2e37b8470e369b7eb7e21bc8aec99297c6b32746d",
+      "heading": "Pause looks exactly like \"stale\" to the watchdog (S7c interaction, noted for gen58)",
+      "destination": "archive"
+    },
+    {
+      "index": 19,
+      "offset": 41017,
+      "length": 4558,
+      "sha256": "fc61ee4d293105bdeeeeb4826eca99e6633a91b41863841fb79b22f27695fde4",
+      "heading": "LIVE tooling problems hit while working (Gen 58 onboarding session) — for the engineers",
+      "destination": "archive"
+    },
+    {
+      "index": 20,
+      "offset": 45575,
+      "length": 26,
+      "sha256": "1cb63e84de570c57a5967c113922ee393e3bf0ca9f8cc6ef3f29e6f596ddad5f",
+      "heading": "LIVE tooling problems",
+      "destination": "archive"
+    },
+    {
+      "index": 21,
+      "offset": 45601,
+      "length": 43,
+      "sha256": "23dc6d3ef1a0ee4151e9975dccb3cab67aa4739339f0f7320b67981f310660d5",
+      "heading": "Live tooling problems (agent-reported)",
+      "destination": "archive"
+    },
+    {
+      "index": 22,
+      "offset": 45644,
+      "length": 83,
+      "sha256": "60ff46342a05a2662ee26e79fa591eb9037182f45b6a528f26ce315fa2496658",
+      "heading": "2026-11-06 — ## Reviewing a worker's \"tests passed\" claim (log-spam fix, ...",
+      "destination": "archive"
+    },
+    {
+      "index": 23,
+      "offset": 45727,
+      "length": 1518,
+      "sha256": "b1fd8f7aad3cde7530ba2ffc364ccd0a805e00f6e7a67c934350b935ae19df12",
+      "heading": "Reviewing a worker's \"tests passed\" claim (log-spam fix, commit aeaf1de6)",
+      "destination": "archive"
+    },
+    {
+      "index": 24,
+      "offset": 47245,
+      "length": 83,
+      "sha256": "af7b80e76f712f203c8705126f3d7755ea5b8c6afdc83a16b46d9f6e296ec4ed",
+      "heading": "2026-11-06 — ## A log line that contradicts the return value is the cheap...",
+      "destination": "archive"
+    },
+    {
+      "index": 25,
+      "offset": 47328,
+      "length": 2050,
+      "sha256": "85dabc882865f346ffcd09c17a68b5f3ddbf9a23c02e1c40e76279158a5d9fc5",
+      "heading": "A log line that contradicts the return value is the cheapest bug signal there is (gen19, c0142021 follow-up)",
+      "destination": "archive"
+    },
+    {
+      "index": 26,
+      "offset": 49378,
+      "length": 85,
+      "sha256": "1f08289ac7131b61cfa001593c4f9385a431956cc9bb4c5fed55e13de1e1a092",
+      "heading": "2026-11-06 — ## 2026-11-06 — Gen 60 handoff: the tooling that cost us tim...",
+      "destination": "archive"
+    },
+    {
+      "index": 27,
+      "offset": 49463,
+      "length": 4201,
+      "sha256": "2649278eba1a49ad02c5445e1b1518193abcce83315867fa023d797985187dac",
+      "heading": "2026-11-06 — Gen 60 handoff: the tooling that cost us time, and the process failure behind it",
+      "destination": "archive"
+    },
+    {
+      "index": 28,
+      "offset": 53664,
+      "length": 85,
+      "sha256": "802030a93d5829b5d0e53d336b21cf4f07aeb432b110b4d1f7d7ba57c5c51acd",
+      "heading": "2026-11-06 — ## 2026-11-06 (Gen 60) — LIVE tooling failures observed whil...",
+      "destination": "archive"
+    },
+    {
+      "index": 29,
+      "offset": 53749,
+      "length": 2456,
+      "sha256": "e7eac4bb19309f401c607c5e12cc5647f73b9730a29e1ed1ff0605ae954a980f",
+      "heading": "2026-11-06 (Gen 60) — LIVE tooling failures observed while running the 4-question read-only audit",
+      "destination": "archive"
+    },
+    {
+      "index": 30,
+      "offset": 56205,
+      "length": 85,
+      "sha256": "83b454fc4dce6251776c0e8e9090f7145ea866eef4c435cae058700637335a7e",
+      "heading": "2026-11-06 — ## Gen 60 — root cause of the \"hallucinated commits / worktr...",
+      "destination": "archive"
+    },
+    {
+      "index": 31,
+      "offset": 56290,
+      "length": 1353,
+      "sha256": "ba3a0bb08d33ea1d26fc45cfe2bc651433bbf1d1df0c199fd2343817d99f24f0",
+      "heading": "Gen 60 — root cause of the \"hallucinated commits / worktrees\" incident",
+      "destination": "archive"
+    },
+    {
+      "index": 32,
+      "offset": 57643,
+      "length": 710,
+      "sha256": "ddb93cc62145056da273e63861635368d6d5498541d35b028f85fb8ca07d3169",
+      "heading": "Gen 60 — `git_write push` is unusable in a `network:banned` session",
+      "destination": "archive"
+    },
+    {
+      "index": 33,
+      "offset": 58353,
+      "length": 85,
+      "sha256": "efb76c096b83b61990263697383c90097fe73ebd7ce627bcb36d1547e94a5d4a",
+      "heading": "2026-11-06 — ## Gen 60 — FALSE BELIEF: \"tests cannot run in this sandbox\"...",
+      "destination": "archive"
+    },
+    {
+      "index": 34,
+      "offset": 58438,
+      "length": 1143,
+      "sha256": "e51c87277e583b6400910230bbb00f5953cad7c2870b59122f47f0fe8243b86f",
+      "heading": "Gen 60 — FALSE BELIEF: \"tests cannot run in this sandbox\" (it cost a pushed broken PR)",
+      "destination": "archive"
+    },
+    {
+      "index": 35,
+      "offset": 59581,
+      "length": 1372,
+      "sha256": "78720861135c450bbaf0a2393658452f8c60687971fb7e48751365f9c8ed5aa4",
+      "heading": "Gen 60 — test-fixture schema drift: `context.json` stores history under `conversation`, not `user_history`",
+      "destination": "archive"
+    },
+    {
+      "index": 36,
+      "offset": 60953,
+      "length": 767,
+      "sha256": "12ade8c79786542d9b487e770f5377a30fb216b7652a714d467187787b9cb6bc",
+      "heading": "Gen 60 — verification pattern that actually caught things",
+      "destination": "archive"
+    },
+    {
+      "index": 37,
+      "offset": 61720,
+      "length": 85,
+      "sha256": "ee916d7ae8b13471b844e9cffc6b04fe6b15bbb947d27edb33dff1cacf1e9ab9",
+      "heading": "2026-11-14 — ## Gen64 doc-truth wave — live problems hit while working (s...",
+      "destination": "archive"
+    },
+    {
+      "index": 38,
+      "offset": 61805,
+      "length": 3444,
+      "sha256": "c837f70d9e94a25fad93de2aa7e13cf72829df3e662e309b8d7d9a6b451dcdaa",
+      "heading": "Gen64 doc-truth wave — live problems hit while working (supervisor side)",
+      "destination": "archive"
+    },
+    {
+      "index": 39,
+      "offset": 65249,
+      "length": 85,
+      "sha256": "801b5717a83a13b10d4e372c1f75bf9070d50c724d59a01d62236b9c98ef76dd",
+      "heading": "2026-11-14 — ## Gen65 — live problems, ranked by how much they cost",
+      "destination": "archive"
+    },
+    {
+      "index": 40,
+      "offset": 65334,
+      "length": 5465,
+      "sha256": "a6c0bf937cd80a681232f94e9e3d932a9f798581b1ed5f411a10b3f856fd5465",
+      "heading": "Gen65 — live problems, ranked by how much they cost",
+      "destination": "archive"
+    },
+    {
+      "index": 41,
+      "offset": 70799,
+      "length": 85,
+      "sha256": "71b27b8e1d42529b598070e86a149194ff36d15c6d2319250a957e8ec5f9a3fe",
+      "heading": "2026-11-14 — ## Gen65 — the HANDOFF.md sha256 trap (why PR #380 went red,...",
+      "destination": "archive"
+    },
+    {
+      "index": 42,
+      "offset": 70884,
+      "length": 2956,
+      "sha256": "b12944922316153d77f767f77684d4c75db0dece8a8a54ecaa533734435aef6f",
+      "heading": "Gen65 — the HANDOFF.md sha256 trap (why PR #380 went red, and how to regenerate it safely)",
+      "destination": "archive"
+    },
+    {
+      "index": 43,
+      "offset": 73840,
+      "length": 85,
+      "sha256": "85dfd3640935a188476e41a399fcd6305951875dceaa208bd6b10b65fe73fa51",
+      "heading": "2026-11-15 — ## Gen65 — a new `docs/` file is INVISIBLE to git (cost: wou...",
+      "destination": "archive"
+    },
+    {
+      "index": 44,
+      "offset": 73925,
+      "length": 1722,
+      "sha256": "6074769df51b7040dcdfcc866c3cffc2aa49c012484df20056abe340bbddc236",
+      "heading": "Gen65 — a new `docs/` file is INVISIBLE to git (cost: would have shipped an empty contract gate)",
+      "destination": "archive"
+    },
+    {
+      "index": 45,
+      "offset": 75647,
+      "length": 1508,
+      "sha256": "a043e65d90616db9cf9c812414606c9a8e6d4a4b65830d84b6d12ffa9235b8b8",
+      "heading": "Verification-first briefs: three confident anchors, two wrong",
+      "destination": "archive"
+    },
+    {
+      "index": 46,
+      "offset": 77155,
+      "length": 85,
+      "sha256": "2a532ee9e7e1e8e92104afb1d29e30138cb614bcd3daa86184efd5d33b6041ac",
+      "heading": "2026-11-15 — ## C77b — why the worker output panel never streamed (root c...",
+      "destination": "archive"
+    },
+    {
+      "index": 47,
+      "offset": 77240,
+      "length": 3052,
+      "sha256": "f3791b6f23b7b5119f708e3a20f1c451d9957e86e5ca1114da5a2a22acc849c2",
+      "heading": "C77b — why the worker output panel never streamed (root cause + live tooling friction)",
+      "destination": "archive"
+    },
+    {
+      "index": 48,
+      "offset": 80292,
+      "length": 2739,
+      "sha256": "e0a273efa50c7b00eb405bdab195dd378f50b9cfaa4f3c54188efef2cfaf2d97",
+      "heading": "2026-11-15 — ### Live tooling / agent-worker problems observed while hard...",
+      "destination": "archive"
+    },
+    {
+      "index": 49,
+      "offset": 83031,
+      "length": 1386,
+      "sha256": "fb5b7d3e0367262e301ad1b1542ee7c0fa6ac719cdfa44b1d5fab93d098a4f95",
+      "heading": "2026-11-15 — **8. A worker can silently LOSE its own task instructions wh...",
+      "destination": "archive"
+    },
+    {
+      "index": 50,
+      "offset": 84417,
+      "length": 1747,
+      "sha256": "3bdcfb918379a7d8a37aadc26215b441181b3ec4db168bfd35bb30fdc17f0930",
+      "heading": "2026-11-15 — **10. `Worker spawn` in process mode can hard-fail with `Wor...",
+      "destination": "archive"
+    },
+    {
+      "index": 51,
+      "offset": 86164,
+      "length": 1398,
+      "sha256": "36962427169f9950ed424da2c0407b4ba363b8aa31ff5e48a959519fe8250db5",
+      "heading": "2026-11-15 — FRONTEND SILENT-GATE PATTERN (found on the worker-panel-blan...",
+      "destination": "archive"
+    },
+    {
+      "index": 52,
+      "offset": 87562,
+      "length": 1498,
+      "sha256": "901895b05554a05d742f95de5b3c7267ce6b6fcfad1ce16f6409a7b2f371e739",
+      "heading": "2026-11-15 — LIVE TOOLING PROBLEMS (for the engineer, session Gen65). (1)...",
+      "destination": "archive"
+    },
+    {
+      "index": 53,
+      "offset": 89060,
+      "length": 2071,
+      "sha256": "472c68dc9513e44ae8375597679e1e1ec5fd15b12e9ffde367ce7f51be17a646",
+      "heading": "2026-11-15 — PROCESS FAILURE (mine, Gen65): before writing a NEW test fil...",
+      "destination": "archive"
+    },
+    {
+      "index": 54,
+      "offset": 91131,
+      "length": 86,
+      "sha256": "59671eab1ba3749f698faf6f2bb80e7f797809ce5a6eecebf09c428d5c4221e4",
+      "heading": "2026-11-15 — ## 2026-02 — I was wrong about \"no Zustand\", and a §live-too...",
+      "destination": "archive"
+    },
+    {
+      "index": 55,
+      "offset": 91217,
+      "length": 3820,
+      "sha256": "f2b730db9452111e7bf1db1a6c02859660bcad9ab30e18621b60880a0ca0f48e",
+      "heading": "2026-02 — I was wrong about \"no Zustand\", and a §live-tooling note",
+      "destination": "archive"
+    },
+    {
+      "index": 56,
+      "offset": 95037,
+      "length": 83,
+      "sha256": "8363c8f37b6ac89973385f12becf9d4298995118f9e9dc126b91016662b9ff85",
+      "heading": "2026-11-15 — ## Live tooling problems (Gen65, worker-isolation investigat...",
+      "destination": "archive"
+    },
+    {
+      "index": 57,
+      "offset": 95120,
+      "length": 2694,
+      "sha256": "d3b84a542d0dfc08f399d5aa7e3e4ea09201520988bbdd97672ff48b8020abd4",
+      "heading": "Live tooling problems (Gen65, worker-isolation investigation)",
+      "destination": "archive"
+    },
+    {
+      "index": 58,
+      "offset": 97814,
+      "length": 85,
+      "sha256": "b178f32941757d7f29df5147038a6415e91dad4e3303dc981ef8ff56a204f156",
+      "heading": "2026-11-16 — ## Gen66 — live tooling problems (reported, not worked aroun...",
+      "destination": "archive"
+    },
+    {
+      "index": 59,
+      "offset": 97899,
+      "length": 3112,
+      "sha256": "ed85a9a4d78a4eceab90146b67f8f8a55d78c374f0246642722e9ac218772b73",
+      "heading": "Gen66 — live tooling problems (reported, not worked around silently)",
+      "destination": "archive"
+    },
+    {
+      "index": 60,
+      "offset": 101011,
+      "length": 85,
+      "sha256": "3dc5fe5f46c2cd66ba60e3a2cce401271976110918f333f45fb74ac9181133f1",
+      "heading": "2026-11-16 — ## Production logging threshold is WARNING — any DEBUG/INFO ...",
+      "destination": "archive"
+    },
+    {
+      "index": 61,
+      "offset": 101096,
+      "length": 2733,
+      "sha256": "2e5b83d121eaa1761d7e4e65efe92c0a8b73b7f8a89983693ea231573e3f567f",
+      "heading": "Production logging threshold is WARNING — any DEBUG/INFO diagnostic is invisible (verified at dev ee1ac54c)",
+      "destination": "archive"
+    },
+    {
+      "index": 62,
+      "offset": 103829,
+      "length": 83,
+      "sha256": "192a3ee51456676946ef64390c190c0855cd345d5917e5241c1fbf9ff54d9a9e",
+      "heading": "2026-11-16 — ## `.gitignore` catch-alls silently swallow new docs (bit me...",
+      "destination": "archive"
+    },
+    {
+      "index": 63,
+      "offset": 103912,
+      "length": 1545,
+      "sha256": "80293f8252898da978b4a56a114540b7a0e82a1ea4b2ff7fd6bc0cc095007063",
+      "heading": "`.gitignore` catch-alls silently swallow new docs (bit me on `docs/`)",
+      "destination": "archive"
+    },
+    {
+      "index": 64,
+      "offset": 105457,
+      "length": 85,
+      "sha256": "37a479a22b730dd297dd232d2b636e3467b0b2fd87623cdebd2ab2038f49082f",
+      "heading": "2026-11-16 — ## C76 measurement (spawn 1) — suite-wide trust harness: sma...",
+      "destination": "archive"
+    },
+    {
+      "index": 65,
+      "offset": 105542,
+      "length": 3588,
+      "sha256": "bb8d0c546b38fd3ba5907ca108fd9a72c91982cc015515b339be028ae7e272e6",
+      "heading": "C76 measurement (spawn 1) — suite-wide trust harness: small blast radius in auth_boundary, concentrated in tests/",
+      "destination": "archive"
+    },
+    {
+      "index": 66,
+      "offset": 109130,
+      "length": 4364,
+      "sha256": "c38d54e6acd14dc8bd5c4ae2c70160dc917662e8ff2f0916ab3aebe91e060bdb",
+      "heading": "2026-11-16 — **Gen 68 — WorkingDocument `create` is silently lossy. Use `...",
+      "destination": "archive"
+    },
+    {
+      "index": 67,
+      "offset": 113494,
+      "length": 5225,
+      "sha256": "214f2374f72309412900c59dcb38c91e2545c16980a8656358259a66d5f00035",
+      "heading": "2026-11-16 — **Gen 69 — the C76 marker poison is a snapshot taken too ear...",
+      "destination": "archive"
+    },
+    {
+      "index": 68,
+      "offset": 118719,
+      "length": 85,
+      "sha256": "a0bb70a13f2044a42d69a7bd270f1942c9835803e5a887d50769e333c30a63ed",
+      "heading": "2026-11-16 — ## C76 2b-ii-b / b-1 — marking the trust harness: measure-fi...",
+      "destination": "archive"
+    },
+    {
+      "index": 69,
+      "offset": 118804,
+      "length": 2211,
+      "sha256": "45cd4f0f66e8dc24b1b6c33eeaf75164c9386bc97b9e7e4df06fccf31acec2aa",
+      "heading": "C76 2b-ii-b / b-1 — marking the trust harness: measure-first, then a falling-count gate",
+      "destination": "archive"
+    },
+    {
+      "index": 70,
+      "offset": 121015,
+      "length": 1431,
+      "sha256": "9ce421eee53b070d16ccc32c1ada639b549c7d215fb5cb3b4cec6ea744b78dd5",
+      "heading": "2026-11-16 — **Long-document construction by delegation: verify, don't tr...",
+      "destination": "archive"
+    },
+    {
+      "index": 71,
+      "offset": 122446,
+      "length": 85,
+      "sha256": "1a80fe0b3b4861d8a079105ea5483c54eab7a2914902317f728c5ac45384ebd1",
+      "heading": "2026-11-16 — ## Gen69 — C76 integration chunk 5b closed; two ledger corre...",
+      "destination": "archive"
+    },
+    {
+      "index": 72,
+      "offset": 122531,
+      "length": 5310,
+      "sha256": "c3b2889fb7a7f5229bdd368757774b7742648985d8d0d01d32f51bed03f9598c",
+      "heading": "Gen69 — C76 integration chunk 5b closed; two ledger corrections + a hard tooling bug",
+      "destination": "archive"
+    },
+    {
+      "index": 73,
+      "offset": 127841,
+      "length": 85,
+      "sha256": "f0104dc1b0cdb43176d3e4c3a90a2cd376c10c20b835bee8c71085154b874a1b",
+      "heading": "2026-11-17 — ## Gen69 — C76 flip landed (`7ea107ce`); the flip was NOT a ...",
+      "destination": "archive"
+    },
+    {
+      "index": 74,
+      "offset": 127926,
+      "length": 3657,
+      "sha256": "06518b006dae889292d1c29f70efcc3476f8492a8f25318d58847ac4a268019b",
+      "heading": "Gen69 — C76 flip landed (`7ea107ce`); the flip was NOT a two-line change",
+      "destination": "archive"
+    },
+    {
+      "index": 75,
+      "offset": 131583,
+      "length": 85,
+      "sha256": "060f6b31787126174b2d95e117f20be7596e229ea971bbce3ded7b2fd05e6aa4",
+      "heading": "2026-11-18 — ## Problems I had live — agent/worker/tooling shortcomings o...",
+      "destination": "archive"
+    },
+    {
+      "index": 76,
+      "offset": 131668,
+      "length": 4340,
+      "sha256": "e1fbf76897187c90d54b2e7fdca2dfd718bb1cf4dc514f0adb1206594aaec48c",
+      "heading": "Problems I had live — agent/worker/tooling shortcomings observed 2026-11-18",
+      "destination": "archive"
+    },
+    {
+      "index": 77,
+      "offset": 136008,
+      "length": 85,
+      "sha256": "cfbb3619e7a97cbfd3ae26d4d8d4d33e68a742568ea5df05322b9c895149d31e",
+      "heading": "2026-11-18 — ## MEASURED 2026-11-18 — `Worker(action=\"query\")` is broken ...",
+      "destination": "archive"
+    },
+    {
+      "index": 78,
+      "offset": 136093,
+      "length": 3249,
+      "sha256": "dd310a7698fcf852916e251aee5be1764cf42845ec91be6845596c4bf13ba4ab",
+      "heading": "MEASURED 2026-11-18 — `Worker(action=\"query\")` is broken by DEFAULT and the workaround is `instance_id`",
+      "destination": "archive"
+    },
+    {
+      "index": 79,
+      "offset": 139342,
+      "length": 85,
+      "sha256": "42e9bc6316625d900ce76810d27d00628b4d706bc3cad960a771cbd335717d64",
+      "heading": "2026-11-18 — ## 2026-11-18 \"A kill is not an environment law\" — and how t...",
+      "destination": "archive"
+    },
+    {
+      "index": 80,
+      "offset": 139427,
+      "length": 2436,
+      "sha256": "6b8b0d669c1977a3697a0fe0da5ddd9ba911dceda9c230ff25f043f234b2d89c",
+      "heading": "2026-11-18 \"A kill is not an environment law\" — and how to tell cost from kill",
+      "destination": "archive"
+    },
+    {
+      "index": 81,
+      "offset": 141863,
+      "length": 1500,
+      "sha256": "f7547bd914d84c91c545d8a8dd802cf857aaadb794b82def44fd25c27d1a8e8f",
+      "heading": "2026-11-19 — Gen 69 Final Offboarding (Infra 66)",
+      "destination": "archive"
+    },
+    {
+      "index": 82,
+      "offset": 143363,
+      "length": 85,
+      "sha256": "aa4dedd437af94c67a6bc6b5615b3a8e0e20b2a3cc73c75730d2bafeef3d7b0f",
+      "heading": "2026-11-19 — ## Live problems encountered (agent-side), 2026-11-19 — \"pro...",
+      "destination": "archive"
+    },
+    {
+      "index": 83,
+      "offset": 143448,
+      "length": 4565,
+      "sha256": "b5098c271c1e7eabbddd5e1c2aa9e8df8e01ce0f826e26fad92cdbea00ba4709",
+      "heading": "Live problems encountered (agent-side), 2026-11-19 — \"problems I had live\"",
+      "destination": "archive"
+    },
+    {
+      "index": 84,
+      "offset": 148013,
+      "length": 83,
+      "sha256": "fb01d12ede068915bc707712d82786b8fe10b0126a6e0cae61a2b24ace5a2b65",
+      "heading": "2026-11-19 — ## CORRECTION to a defect I myself filed: \"pytest unusable i...",
+      "destination": "archive"
+    },
+    {
+      "index": 85,
+      "offset": 148096,
+      "length": 2913,
+      "sha256": "7172ae4e077b01718bca047b9b1d5ab782a870cbb1621e2115b18f0e861f99be",
+      "heading": "CORRECTION to a defect I myself filed: \"pytest unusable in container\" is FALSE (measured 2026-xx)",
+      "destination": "archive"
+    },
+    {
+      "index": 86,
+      "offset": 151009,
+      "length": 83,
+      "sha256": "efa6954a57cb72447c8194690d7a8007ca003a62bc52ec037277ca040c65c3d9",
+      "heading": "2026-11-19 — ## Host paths and host interpreters are NOT the container's ...",
+      "destination": "archive"
+    },
+    {
+      "index": 87,
+      "offset": 151092,
+      "length": 1871,
+      "sha256": "2beb094b9c8511bb9fe509461ac1d108915d01133d812bfd05392313fd54f55b",
+      "heading": "Host paths and host interpreters are NOT the container's (measured, cost 2 round trips)",
+      "destination": "archive"
+    },
+    {
+      "index": 88,
+      "offset": 152963,
+      "length": 89,
+      "sha256": "6a4279e9f04fbfe24744e029c388a565b98bc614542e96ef2278648dfcefae0e",
+      "heading": "2026-11-19 — ## Vitest IN the container: set TMPDIR/HOME, and re-read the branc...",
+      "destination": "archive"
+    },
+    {
+      "index": 89,
+      "offset": 153052,
+      "length": 1858,
+      "sha256": "d943f4fe1ae2f7dd5d0ec9bb788b98a38cb1c31544e2a5b2ed6130ce4750fc75",
+      "heading": "Vitest IN the container: set TMPDIR/HOME, and re-read the branch before re-applying a fix",
+      "destination": "archive"
+    },
+    {
+      "index": 90,
+      "offset": 154910,
+      "length": 4221,
+      "sha256": "6fe228d9bbffb2c4637825b71020e927b464a32563481f9f69b7ddcefa661ca1",
+      "heading": "Declaration discipline — hard-won rules (2026-11-20 session)",
+      "destination": "archive"
+    },
+    {
+      "index": 91,
+      "offset": 159131,
+      "length": 2611,
+      "sha256": "e987c1035e9c162cdac4522659d111bf459d5a41d06f085bca3a56ac11ceeae6",
+      "heading": "2026-11-21 — **2026-11-21 (J2) — the guarantee system's own coverage, MEA...",
+      "destination": "archive"
+    },
+    {
+      "index": 92,
+      "offset": 161742,
+      "length": 2539,
+      "sha256": "359f158cb67fbaad37e813e17e335df9ec4cbc396d8ba4c5a6ca7686321f9fb0",
+      "heading": "2026-11-21 — Worker reliability: reliable at refusing, unreliable at facts (recorded, not fixed)",
+      "destination": "archive"
+    },
+    {
+      "index": 93,
+      "offset": 164281,
+      "length": 1828,
+      "sha256": "a3e2b7cbde69b3f451c62b8be4da61bb1678bc49a7ee5aa491c9c0dfb909490c",
+      "heading": "2026-11-21 (late) — Chokepoint ruling, and the two measurements it corrected",
+      "destination": "archive"
+    },
+    {
+      "index": 94,
+      "offset": 166109,
+      "length": 1436,
+      "sha256": "32a019c04de0e297572793a64c7f9f97415e8e1501693280825ef891336502e4",
+      "heading": "Two open contradictions (do not resolve by reading)",
+      "destination": "archive"
+    },
+    {
+      "index": 95,
+      "offset": 167545,
+      "length": 918,
+      "sha256": "378b07c8f0af3c9be95a7742a1b5435ac125d7d2da259cd666bf105dc6a372ed",
+      "heading": "Mutation gate (band closed, three stacked PRs)",
+      "destination": "archive"
+    },
+    {
+      "index": 96,
+      "offset": 168463,
+      "length": 3405,
+      "sha256": "34ba7611a95563ab9cc66e17aa19faee8d3145160d8a84a094c2ee768732d915",
+      "heading": "2026-11-23 — 2026-11-21 — THREE INSTRUMENT LESSONS from the mutation-gate...",
+      "destination": "archive"
+    },
+    {
+      "index": 97,
+      "offset": 171868,
+      "length": 2200,
+      "sha256": "24b2c2b58c66d73b3bc08b159eb86b6630ccf71aea40ce743b744b6b22a98fac",
+      "heading": "Live problems observed while working (agent-side, container retention task)",
+      "destination": "archive"
+    },
+    {
+      "index": 98,
+      "offset": 174068,
+      "length": 1727,
+      "sha256": "e436d40613cf090bca7e5599e182d1239146febc129c6b170a7636fc69382dad",
+      "heading": "2026-11-24 — A pin with no verifier is a hope, not a guarantee (measured, with a version number)",
+      "destination": "archive"
+    },
+    {
+      "index": 99,
+      "offset": 175795,
+      "length": 1130,
+      "sha256": "7a94dc689e6278021f34c3f52f4236a5f5301b071d1f84f6ad9d074aafc0c3ca",
+      "heading": "2026-11-24 — When the host has no swap, CI is the only instrument",
+      "destination": "archive"
+    },
+    {
+      "index": 100,
+      "offset": 176925,
+      "length": 7429,
+      "sha256": "ad1abf0a18d6a0ed45529c00627c19c6dcdf0c54391b4943cecbc5edfdacb07d",
+      "heading": "Standing instructions from the operator (2026-11-24) — measurement honesty",
+      "destination": "archive"
+    },
+    {
+      "index": 101,
+      "offset": 184354,
+      "length": 2954,
+      "sha256": "6fb529326a384d69c490098f67295a8551190c0a8cd06e6a98f1b478aac019f2",
+      "heading": "Tool/interface facts that cost this session real time (2026-11-25, Gen 67)",
+      "destination": "archive"
+    },
+    {
+      "index": 102,
+      "offset": 187308,
+      "length": 1854,
+      "sha256": "650883bf070a702025ff40eedae9effa956a44df7a9f498fd44344cae8f1c97b",
+      "heading": "MACHINERY DEFECT — FileSearchTool is token-pathological on long single files (2026-11-26, gen67)",
+      "destination": "archive"
+    },
+    {
+      "index": 103,
+      "offset": 189162,
+      "length": 2510,
+      "sha256": "f0a533557fd7c1bde5b33b22dea9322fb2d73e1b7e5d41dd570eec3cd368e154",
+      "heading": "SESSION NOTES — gen67/68 turn-lifecycle band (2026-11-26)",
+      "destination": "archive"
+    },
+    {
+      "index": 104,
+      "offset": 191672,
+      "length": 2099,
+      "sha256": "9cebd81abd7b9d2d298085704a45d66bc86b4dbcb30c9de910420dce0a0f518a",
+      "heading": "2026-11-26 — 2026-11-26 — machinery: a killed worker turn does not stop i...",
+      "destination": "archive"
+    },
+    {
+      "index": 105,
+      "offset": 193771,
+      "length": 1498,
+      "sha256": "d159ed9bd19d6b0b175d8c6344dc842ea255f53d7853536ad9417e72ef91896c",
+      "heading": "2026-11-26 · machinery: worker shell redirects write junk into the repo root",
+      "destination": "archive"
+    },
+    {
+      "index": 106,
+      "offset": 195269,
+      "length": 2606,
+      "sha256": "2989753da90b1f12f4d4faed3cbfdb6c3b030672df4bbb4aef64ae722a5f22c4",
+      "heading": "2026-11-27 — **2026-11-27 — Pause is ONE latch and it lives in the child;...",
+      "destination": "archive"
+    },
+    {
+      "index": 107,
+      "offset": 197875,
+      "length": 2434,
+      "sha256": "6cc60624f4cf11316f2caf9040861ca589f0fbfc62c25b9862ccd36df37ad408",
+      "heading": "2026-11-27 — Worker delegation: the wall is 120 s and the token gate is ~85k. Order the deliverable FIRST.",
+      "destination": "archive"
+    },
+    {
+      "index": 108,
+      "offset": 200309,
+      "length": 928,
+      "sha256": "c06e2288cda81a78a943b9d0ca8dcc4fbe92f4834f328d1ee48d6546085ade81",
+      "heading": "2026-11-27 — CORRECTION to \"the worker wall is 120 s\" (same day, later measurement)",
+      "destination": "archive"
+    },
+    {
+      "index": 109,
+      "offset": 201237,
+      "length": 2348,
+      "sha256": "3fe7cd7d883c568ce80cdcd09bfc4dda22f82f160467ccf9d6228865e974a62a",
+      "heading": "2026-11-27 — dispatching workers: three failures measured today",
+      "destination": "archive"
+    },
+    {
+      "index": 110,
+      "offset": 203585,
+      "length": 2023,
+      "sha256": "9758081aac43193d40ec230191086be8793da549e795091159bf20b1efbec5b0",
+      "heading": "gen 68 · worker dispatch: the spawn task channel was silent (FIXED, PR pending)",
+      "destination": "archive"
+    },
+    {
+      "index": 111,
+      "offset": 205608,
+      "length": 933,
+      "sha256": "e0078b8f980e2495b1162355ff6bdabaf7996ec70bb096903328547442711711",
+      "heading": "gen 68 · a worker left a tracked file unparseable — recovery instrument",
+      "destination": "archive"
+    },
+    {
+      "index": 112,
+      "offset": 206541,
+      "length": 7212,
+      "sha256": "628ecf1e855a1fe5b71fd04636b3e19a41d85d688d0e961d6196ecd25dff9d58",
+      "heading": "2026-11-28 (gen 68) — how the machinery actually behaves (measured, not declared)",
+      "destination": "archive"
+    },
+    {
+      "index": 113,
+      "offset": 213753,
+      "length": 1205,
+      "sha256": "835e4c805a02bfa85d549ac0d151b23f9ba4e45ddd6f53279858c1d32b8a1ae1",
+      "heading": "2026-11-30 (gen 68) — a gate that can be bypassed by creating a new gate is not a gate",
+      "destination": "archive"
+    },
+    {
+      "index": 114,
+      "offset": 214958,
+      "length": 2440,
+      "sha256": "93671994b45a4eea18931774424eb8437cc7fa89221c8869dfa449dab6258250",
+      "heading": "2026-11-30 · A test's own precondition can be the CI failure — reproduce the runner's world, don't argue with it",
+      "destination": "archive"
+    },
+    {
+      "index": 115,
+      "offset": 217398,
+      "length": 1796,
+      "sha256": "f95651cb69aa9e15a40acb90777fc110a097d5a0a3c5002060adb3baacb2c7f2",
+      "heading": "2026-12-01 · Measure before ranking: the handoff named a location that does not contain the code",
+      "destination": "archive"
+    },
+    {
+      "index": 116,
+      "offset": 219194,
+      "length": 1831,
+      "sha256": "50a682ad8cc3eb0c8b74424c46a6f0e9d5a74474038e425d16a96e87741f1b5b",
+      "heading": "2026-11-30 — TOOLING DEFECTS 2026-12-01 (orchestrator, Gen 70) — four, al...",
+      "destination": "archive"
+    },
+    {
+      "index": 117,
+      "offset": 221025,
+      "length": 2860,
+      "sha256": "26d35ccdfe45332466d18f8387d12bf7ff98933a445fce2bdee43ab83a06ca89",
+      "heading": "Gen 71 · machinery defects hit while building ledger v1 (all reproducible, none worked around silently)",
+      "destination": "archive"
+    },
+    {
+      "index": 118,
+      "offset": 223885,
+      "length": 1675,
+      "sha256": "39e9b224b5b37cbecdabbb4253eddd489ca307b864f5ff45014172d42c1d8d6a",
+      "heading": "Gen 71 · CORRECTION to the entry above (operator, same session)",
+      "destination": "archive"
+    },
+    {
+      "index": 119,
+      "offset": 225560,
+      "length": 2339,
+      "sha256": "22bcb20816def1b1cf28c7da9d26f24612afc21db7a7b0ce4c1a5f7005b36a95",
+      "heading": "2026-11-30 (Gen 71) — worker machinery, measured this session",
+      "destination": "archive"
+    },
+    {
+      "index": 120,
+      "offset": 227899,
+      "length": 2808,
+      "sha256": "c4db8558ba5f11ac11a44f82017cc008a76f4765a0351ef709bd071e12769093",
+      "heading": "2026-11-30 (Gen 71) — MACHINERY DEFECT: the token gate destroys the payload it refuses",
+      "destination": "archive"
+    },
+    {
+      "index": 121,
+      "offset": 230707,
+      "length": 2470,
+      "sha256": "3546552629e61c45c828aeb899e52d2d38b69287e14c2b3b526e589daa8b3bdd",
+      "heading": "2026-12-01 — Gen 71 (cont.) — machinery, measured. Six findings, all cost...",
+      "destination": "archive"
+    },
+    {
+      "index": 122,
+      "offset": 233177,
+      "length": 5025,
+      "sha256": "6a4cb3d777e9a6bec79e085a00d6de991d1ab21fd593202ad0630bb215f28549",
+      "heading": "Gen 72 machinery lessons (orchestrator <-> operator <-> worker), 2026-12-01",
+      "destination": "archive"
+    },
+    {
+      "index": 123,
+      "offset": 238202,
+      "length": 2653,
+      "sha256": "a28aa52fcdafc8b249f779685a9d8ba9b11eb9cf91a1761a333fa039c998cd89",
+      "heading": "2026-12-01 - Gen 72 (cont.) - four frictions that cost the operator time",
+      "destination": "live"
+    },
+    {
+      "index": 124,
+      "offset": 240855,
+      "length": 3092,
+      "sha256": "75e7858b2a580dfe598d6dddfd2f30ca2d49062f30ce77b28305aaedfc39c04d",
+      "heading": "Gen 72 machinery, second batch (worker runtime, gh transport, delivery)",
+      "destination": "live"
+    },
+    {
+      "index": 125,
+      "offset": 243947,
+      "length": 4470,
+      "sha256": "5f52b4843d60cfa12ee4e934dae798f8a26aefc4dced588ce672b8263228b169",
+      "heading": "Gen 72 — machinery batch 3 (delivery path, invisible docs, measurement traps)",
+      "destination": "live"
+    },
+    {
+      "index": 126,
+      "offset": 248417,
+      "length": 2287,
+      "sha256": "eb28ff368e95b3213e4c757146adfad4c1678b2db1a0d6c70ad24a4638f52106",
+      "heading": "2026-12-01 — ### Gen 72 — the one mistake I made three times in a single ...",
+      "destination": "live"
+    },
+    {
+      "index": 127,
+      "offset": 250704,
+      "length": 4082,
+      "sha256": "d3a2b4c7e6c0eec0e2c96ef9c7793bffc0915595c8b709f03b8d9e3a8d3989fb",
+      "heading": "M16–M20 — worker-runtime faults measured in gen 72 (dispatch 022/023)",
+      "destination": "live"
+    },
+    {
+      "index": 128,
+      "offset": 254786,
+      "length": 748,
+      "sha256": "5734b2596b80f813a3720821e42573991d8586cbf2abb0e4584018e339997828",
+      "heading": "M22 — `FileSearchTool` output is not file bytes",
+      "destination": "live"
+    },
+    {
+      "index": 129,
+      "offset": 255534,
+      "length": 1246,
+      "sha256": "5dff929186ac4218fe808e6795525f8e72153baa27673b0efe1a9fc533b053a1",
+      "heading": "M23 — a regression band scoped by filename prefix is a band scoped by luck",
+      "destination": "live"
+    },
+    {
+      "index": 130,
+      "offset": 256780,
+      "length": 1073,
+      "sha256": "f2243ae806a6173036988f3d39bc5614cd55962fbf1764e30b4ec5b34b64315d",
+      "heading": "2026-12-01 — Dispatch tables from a peer agent must be re-derived before ...",
+      "destination": "live"
+    },
+    {
+      "index": 131,
+      "offset": 257853,
+      "length": 1051,
+      "sha256": "38be8f4ff7e6c8605bcb378e272861f81e4053f8188fec1879fe299cc9b56106",
+      "heading": "A computed disposition with no reader is a promise the machine does not keep",
+      "destination": "live"
+    },
+    {
+      "index": 132,
+      "offset": 258904,
+      "length": 332,
+      "sha256": "c3ab4cd04766598ed2fc8a5ee81f9aa82d13196ad054bdd0e8722d11786d6a67",
+      "heading": "Trap: compose_demand precedence inverts the test seam",
+      "destination": "live"
+    },
+    {
+      "index": 133,
+      "offset": 259236,
+      "length": 413,
+      "sha256": "78934cede3a5dcb86e6d545fdf78392d67e8af3f4953251d8c110fae8ea4f16c",
+      "heading": "Trap: token_budget in compose_demand contradicts the operator ruling",
+      "destination": "live"
+    },
+    {
+      "index": 134,
+      "offset": 259649,
+      "length": 996,
+      "sha256": "990d76c98ffc09e19bd08019f06fcdd0650dd2e137dbbde32b50815132f68b38",
+      "heading": "Test-authoring facts that cost a round trip each",
+      "destination": "live"
+    },
+    {
+      "index": 135,
+      "offset": 260645,
+      "length": 579,
+      "sha256": "7f14c444dd6f3ef56d5756e9049bbf9e3b89709e10bb0231b3804e95a2f00e4d",
+      "heading": "Worker wall discipline (repeated, still the main cost)",
+      "destination": "live"
+    },
+    {
+      "index": 136,
+      "offset": 261224,
+      "length": 2694,
+      "sha256": "ddc73ef895fc99da6b18a5cfd4eeb505c0d5346bcb4f926aacaba5abc35748c8",
+      "heading": "2026-12-02 — Measure the tree before you measure the report; and a doubtful premise must not become a shipped control",
+      "destination": "live"
+    },
+    {
+      "index": 137,
+      "offset": 263918,
+      "length": 2841,
+      "sha256": "79595439230db4d12a43ca7f196bbdbd81c745a840f864f7a93bb46bb2da4281",
+      "heading": "Worker substrate: measured, 2026-12-03 (Gen 74)",
+      "destination": "live"
+    },
+    {
+      "index": 138,
+      "offset": 266759,
+      "length": 3054,
+      "sha256": "0e8018c400ddf85e2d262fe852447af48dbd8f8d9f44b179f501752b07aeb1e0",
+      "heading": "2026-12-02 — GEN 74 — instruments that lie by name (and two worker-substr...",
+      "destination": "live"
+    },
+    {
+      "index": 139,
+      "offset": 269813,
+      "length": 3511,
+      "sha256": "d76bb90cfca7d00625f6f0f3cf95ea0dc12d0751649b4c21e210ee05c7b2daaa",
+      "heading": "2026-12-03 — the squash-merge tax: measure the COMMIT GRAPH, never the PR page (re-appended: the first copy was wiped by a `reset --hard` in the main checkout)",
+      "destination": "live"
+    },
+    {
+      "index": 140,
+      "offset": 273324,
+      "length": 1330,
+      "sha256": "a58135927b42b8d472e0068eaea12008689d8cb70fd3223ccfede39ef155a1f6",
+      "heading": "2026-12-03 — the \"verify the readers of a renamed signal\" probe (cheap, caught nothing twice — keep doing it)",
+      "destination": "live"
+    },
+    {
+      "index": 141,
+      "offset": 274654,
+      "length": 3222,
+      "sha256": "1a31eb3f913f9e295d04f2b28373c032a30ab3e1b3c6543bb838beb256b013b4",
+      "heading": "Worker/tooling measurements (Gen 75, feat/pause-policy-seam)",
+      "destination": "live"
+    },
+    {
+      "index": 142,
+      "offset": 277876,
+      "length": 36,
+      "sha256": "dba72f7889ae39d0c242d0208576fa75a7ef8ff057bf439dd993896da6e9cc48",
+      "heading": "Worker and tooling measurements",
+      "destination": "live"
+    },
+    {
+      "index": 143,
+      "offset": 277912,
+      "length": 1820,
+      "sha256": "37a2add304883d96c4aa65f3131c87a8d991d96d681cb8c5bdf765a92c550440",
+      "heading": "2026-12-05 — 2026-11-25 (Gen 76) · WORKER SLOT TOKEN EXHAUSTION IS UNRECO...",
+      "destination": "live"
+    },
+    {
+      "index": 144,
+      "offset": 279732,
+      "length": 1598,
+      "sha256": "7efe7efbd34b44a1469cef16c6cebe68d093c8069074f396492b3277f3e80752",
+      "heading": "2026-12-05 — 2026-11-25 (Gen 76) · CI-visibility channel is closed to the...",
+      "destination": "live"
+    },
+    {
+      "index": 145,
+      "offset": 281330,
+      "length": 2065,
+      "sha256": "252cc71492df2592037e5fff3b13485c5b245bee2027a6f521a8d0f83b15b357",
+      "heading": "UI legibility: transient system banners are GREY, core context injections are RED (dispatch 069)",
+      "destination": "live"
+    },
+    {
+      "index": 146,
+      "offset": 283395,
+      "length": 2619,
+      "sha256": "533f5a766b04ca22bd2d71ffbcc73e8000a87400aa0c5f2df3e918f9c0d4c249",
+      "heading": "2026-12-07 — Pause/stop control plane (\"nervous system\") — gen80 session,...",
+      "destination": "live"
+    },
+    {
+      "index": 147,
+      "offset": 286014,
+      "length": 2405,
+      "sha256": "2222747f5f244a9042cbdae1fa72eb776792f774a43b4bcf8df361444c34efa4",
+      "heading": "Provider-layer audit (docs/DESIGN_PROVIDER_LAYER.md, branch docs/provider-layer)",
+      "destination": "live"
+    },
+    {
+      "index": 148,
+      "offset": 288419,
+      "length": 3073,
+      "sha256": "080d183fdd5b65b257c347e87cc24c5519e1e3570f749122d3932d89068fae23",
+      "heading": "2026-12-05 — live defect: `Worker` refused twice by a token restriction, and the envelope has two shapes",
+      "destination": "live"
+    },
+    {
+      "index": 149,
+      "offset": 291492,
+      "length": 2962,
+      "sha256": "04ce66575ff6f2cc84a73a3ae83082ffc9a0c7093779d222c9aac4da07a69fbe",
+      "heading": "P0/S0 provider-layer implementation (branch fix/provider-p0, 2026-12)",
+      "destination": "live"
+    },
+    {
+      "index": 150,
+      "offset": 294454,
+      "length": 1170,
+      "sha256": "11c3b557b11fa8bd57df4beb86f5e199447171de6117651311aa9dc684480609",
+      "heading": "Delivery shape, corrected by the operator (Gen 80, 2026-12-07)",
+      "destination": "live"
+    },
+    {
+      "index": 151,
+      "offset": 295624,
+      "length": 1870,
+      "sha256": "132dab3f395e86726d5230e425ada35974cd2ce029c672a40eca0b0b6c8346e6",
+      "heading": "Authoring a command for the operator is a TOOL SURFACE claim (Gen 82, 2026-12-08)",
+      "destination": "live"
+    },
+    {
+      "index": 152,
+      "offset": 297494,
+      "length": 1685,
+      "sha256": "ddeff86de178a4a3430513aca707b35efbb898cb3b70065e5a648904f15c38c8",
+      "heading": "Provider P0/S0 completion — worker-harness lessons (Agent 2)",
+      "destination": "live"
+    }
+  ]
+}

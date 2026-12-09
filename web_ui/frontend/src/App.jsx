@@ -494,14 +494,25 @@ export default function App() {
               if (other === ws) return
               const stray = useSessionTabsStore.getState().byWorkspace[other]
               if (stray?.tabs.some(t => t.sessionId === s.session_id)) {
-                useSessionTabsStore.getState().closeTab(other, s.session_id)
+                // dropTab, NOT closeTab: this is bookkeeping, and recording a
+                // dismissal here would forbid the workspace that DOES own the
+                // session from ever showing it as a tab again.
+                useSessionTabsStore.getState().dropTab(other, s.session_id)
                 removedStrayTabs = true
               }
             })
             const st = useSessionTabsStore.getState()
+            /* A tab the operator closed is a DECISION, not a gap in the strip.
+             * Without this, closing a tab was undone by the next F5: the
+             * session is still open server-side, open_sessions still lists it,
+             * and the merge below would open a fresh tab for it. */
+            if (st.isDismissed(ws, s.session_id)) return
             const entry = st.byWorkspace[ws]
             if (!entry?.tabs.some(t => t.sessionId === s.session_id)) {
-              st.openTab(ws, { sessionId: s.session_id, title: s.name || '' })
+              // restoreTab, not openTab: a background restore must not retract
+              // a dismissal (it is skipped above anyway; this keeps the seam
+              // honest for any future path that reaches it).
+              st.restoreTab(ws, { sessionId: s.session_id, title: s.name || '' })
             } else if (s.name) {
               // Tab already exists (e.g. opened early by route-driven
               // activation before the hub knew its name) — fill an EMPTY
@@ -1102,6 +1113,16 @@ export default function App() {
         const st0 = useSessionTabsStore.getState()
         if (!st0.byWorkspace[ws]) st0.hydrate(ws)
         const st = useSessionTabsStore.getState()
+        /* A restored URL is not a request to reopen a closed tab. F5 keeps
+         * #/workspace/<ws>/session/<id> in the address bar, so this effect ran
+         * on every reload and called openTab() — which ALSO retracted the
+         * dismissal, erasing the operator's decision for good. #613 guarded the
+         * open_sessions merge and missed this second door. Honour the decision
+         * and leave the session view: the strip is what they chose to keep. */
+        if (st.isDismissed(ws, route.id)) {
+          navigate(`/workspace/${encodeURIComponent(ws)}`)
+          return
+        }
         if (!st.byWorkspace[ws].tabs.some(t => t.sessionId === route.id)) {
           // (c) Deep-link admission: only CREATE a tab once the membership probe
           // has confirmed the session belongs to this workspace. Undecidable
@@ -1109,14 +1130,15 @@ export default function App() {
           // is never refused here (the probe is skipped for it).
           const verdict = deepLinkVerdictsRef.current[`${ws}:${route.id}`]
           if (verdict !== true && verdict !== null) return
-          st.openTab(ws, { sessionId: route.id, title: nameFromStore(route.id) })
+          // restoreTab: this is restoration, not the operator asking.
+          st.restoreTab(ws, { sessionId: route.id, title: nameFromStore(route.id) })
         }
         st.setActiveTab(ws, route.id)
       }
     } else if (route?.view === 'workspace') {
       lastKnownWorkspaceRef.current = route.id
     }
-  }, [route, workspaceKnownTick, routeSessionConfig, currentWs, deepLinkTick])
+  }, [route, workspaceKnownTick, routeSessionConfig, currentWs, deepLinkTick, navigate])
 
   // ── Keep-mounted session deck lifecycle ───────────────────────────────
   // Sessions activated on the session layer stay mounted (hidden when not

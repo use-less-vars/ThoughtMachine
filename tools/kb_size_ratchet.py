@@ -1,0 +1,371 @@
+"""kb_size_ratchet - the byte-size ratchet for knowledge-base markdown, as data.
+
+A threshold cannot police KB size: on the day it is introduced every existing file
+is already too big, so the check fails on day one and is switched off on day two.
+A ratchet instead freezes the size each file has TODAY as a ceiling and only ever
+complains about growth. Shrinking is not punished - it makes the ceiling slack, and
+slack is reported so a human can lower it deliberately.
+
+Five outcomes, and exactly two of them are findings (they fail ``--strict``):
+
+* ``grown`` - a baselined path is bigger than its frozen ceiling.
+* ``oversized-new`` - a path with no ceiling is bigger than
+  ``KB_MAX_NEW_FILE_BYTES``: a new file may not be born huge without a review.
+* ``shrunk`` - advisory: the ceiling can be lowered by re-recording.
+* ``absent`` - advisory: a baselined path is gone (a successful split deletes the
+  monolith); drop the entry when re-recording.
+* ``unbaselined`` - advisory: free, but only up to the admission limit.
+
+Recording is the ratchet's one dangerous operation, so it is asymmetric: adding an
+entry and lowering a ceiling are always allowed, raising one requires the caller to
+name the path (``bless``) or to force every raise. Refused raises are returned, not
+applied, and never silently dropped.
+
+Nothing here reads the clock, prints, or touches argv: every function takes its
+inputs and returns plain data, so the whole policy is testable in a tmp dir. The
+only I/O is reading the tree and the baseline file, and neither can raise at the
+caller - a missing, unreadable or non-UTF-8 file becomes a named warning.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+from pathlib import Path
+from typing import Any, Iterable, Mapping, Optional, Sequence
+
+BASELINE_VERSION = 1
+MARKDOWN_SUFFIX = ".md"
+
+# A new .md above this must be reviewed before it enters the KB: four times the
+# 16 KiB free limit it replaces, and well under half the 188 KB log that motivated
+# the ratchet - generous to a long design doc, hostile to an unread one.
+KB_MAX_NEW_FILE_BYTES = 65536
+
+
+# --- scanning --------------------------------------------------------------
+
+
+def scan(root: Path) -> tuple[dict[str, dict[str, int]], list[dict[str, str]]]:
+    """Bytes and lines for every ``.md`` under ``root``, keys POSIX-relative.
+
+    Only ``.md`` is measured: context cost is text, and a 5 MB screenshot is not a
+    KB size problem. Archives and PRIVATE are NOT skipped - an archive that grows is
+    still growth, and a hidden file is still paid for at read time.
+
+    Returns ``(sizes, warnings)``: a file that cannot be read, or that is not valid
+    UTF-8, produces a named warning instead of a traceback, and is still measured by
+    bytes (the thing the ratchet compares) with ``lines`` counted on replaced text.
+    """
+    sizes: dict[str, dict[str, int]] = {}
+    warnings: list[dict[str, str]] = []
+    root = Path(root)
+    if not root.is_dir():
+        warnings.append({"kind": "missing-root", "path": root.as_posix(),
+                         "message": f"{root.as_posix()}: not a directory - nothing measured"})
+        return sizes, warnings
+    for path in sorted(root.rglob("*")):
+        if not path.is_file() or path.suffix.lower() != MARKDOWN_SUFFIX:
+            continue
+        rel = path.relative_to(root).as_posix()
+        try:
+            raw = path.read_bytes()
+        except OSError as exc:
+            warnings.append({"kind": "unreadable", "path": rel,
+                             "message": f"{rel}: unreadable ({exc.__class__.__name__}) - not measured"})
+            continue
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            text = raw.decode("utf-8", errors="replace")
+            warnings.append({"kind": "not-utf8", "path": rel,
+                             "message": f"{rel}: not valid UTF-8 - measured by bytes only"})
+        sizes[rel] = {"bytes": len(raw), "lines": len(text.splitlines())}
+    return sizes, warnings
+
+
+# --- baseline --------------------------------------------------------------
+
+
+def _entry_bytes(value: Any) -> Optional[int]:
+    """Bytes from a baseline entry: a bare int, or the legacy ``{"bytes": N}``."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value >= 0 else None
+    if isinstance(value, Mapping):
+        inner = value.get("bytes")
+        if isinstance(inner, int) and not isinstance(inner, bool) and inner >= 0:
+            return inner
+    return None
+
+
+def load_baseline(path: Path) -> tuple[Optional[dict[str, Any]], list[dict[str, str]]]:
+    """Read the baseline: ``(payload, warnings)``, ``payload is None`` when absent.
+
+    ``None`` means UNINITIALISED, which is different from "the KB is clean": there is
+    no ratchet until someone records one. It is not an error and not a finding, so a
+    fresh checkout does not fail the audit - but the report says so out loud.
+
+    Tolerant by design: the pre-ratchet-format baseline stored
+    ``{"bytes": N, "lines": N}`` per path and a ``free_bytes`` limit, so both entry
+    shapes and a missing ``files`` map are accepted. A malformed file is a warning
+    plus uninitialised, never a traceback.
+    """
+    warnings: list[dict[str, str]] = []
+    path = Path(path)
+    label = path.as_posix()
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None, warnings
+    except OSError as exc:
+        warnings.append({"kind": "baseline-unreadable", "path": label,
+                         "message": f"{label}: unreadable ({exc.__class__.__name__}) - ratchet uninitialised"})
+        return None, warnings
+    except UnicodeDecodeError:
+        warnings.append({"kind": "baseline-unreadable", "path": label,
+                         "message": f"{label}: not valid UTF-8 - ratchet uninitialised"})
+        return None, warnings
+    try:
+        payload = json.loads(raw)
+    except ValueError as exc:
+        warnings.append({"kind": "baseline-malformed", "path": label,
+                         "message": f"{label}: malformed JSON ({exc}) - ratchet uninitialised"})
+        return None, warnings
+    if not isinstance(payload, dict):
+        warnings.append({"kind": "baseline-malformed", "path": label,
+                         "message": f"{label}: top level is not an object - ratchet uninitialised"})
+        return None, warnings
+
+    files: dict[str, int] = {}
+    raw_files = payload.get("files")
+    if raw_files is not None and not isinstance(raw_files, Mapping):
+        warnings.append({"kind": "baseline-malformed", "path": label,
+                         "message": f"{label}: 'files' is not an object - no ceilings read"})
+    elif isinstance(raw_files, Mapping):
+        for rel in sorted(raw_files, key=str):
+            size = _entry_bytes(raw_files[rel])
+            if size is None:
+                warnings.append({"kind": "baseline-entry-malformed", "path": str(rel),
+                                 "message": f"{label}: entry {rel!r} has no usable byte count - ignored"})
+                continue
+            files[str(rel)] = size
+
+    version = payload.get("version")
+    recorded_at = payload.get("recorded_at")
+    free = payload.get("free_bytes")
+    normalised: dict[str, Any] = {
+        "version": version if isinstance(version, int) and not isinstance(version, bool) else BASELINE_VERSION,
+        "recorded_at": recorded_at if isinstance(recorded_at, str) else None,
+        "files": files,
+    }
+    if isinstance(free, int) and not isinstance(free, bool):
+        # Legacy baselines pinned their own free limit; honoured so re-recording is a
+        # deliberate act, not an implicit loosening of the admission size.
+        normalised["free_bytes"] = free
+    return normalised, warnings
+
+
+def dump(payload: Mapping[str, Any]) -> str:
+    """The baseline file text: spec shape, sorted keys, two-space indent, trailing \\n.
+
+    Deterministic on purpose - ``record`` is run twice on an unchanged tree in the
+    test suite and must produce byte-identical output, because a baseline that churns
+    on every run makes every diff untrustworthy.
+
+    ``free_bytes`` is emitted ONLY when the payload carries one: a legacy baseline
+    pinned its own admission limit and re-recording must not shed that pin, while a
+    payload without one must not acquire a limit this module never decided.
+    """
+    ordered = {
+        "version": int(payload.get("version", BASELINE_VERSION)),
+        "recorded_at": payload.get("recorded_at"),
+        "files": {str(rel): int(payload["files"][rel]) for rel in sorted(payload.get("files") or {})},
+    }
+    free = payload.get("free_bytes")
+    if isinstance(free, int) and not isinstance(free, bool):
+        ordered["free_bytes"] = free
+    return json.dumps(ordered, indent=2, sort_keys=True) + "\n"
+
+
+# --- evaluation ------------------------------------------------------------
+
+
+def _percent(delta: int, base: int) -> str:
+    return f"{round(delta * 100.0 / base, 1)}%" if base > 0 else "new"
+
+
+def evaluate(root: Path, baseline: Optional[Mapping[str, Any]],
+             max_new: Optional[int] = None) -> dict[str, Any]:
+    """Compare the live tree to the baseline and return findings as data.
+
+    ``baseline is None`` yields ``status == "uninitialised"``: no findings, no
+    advisories, no exit-code movement. Everything else is ``status == "measured"``.
+    """
+    limit = KB_MAX_NEW_FILE_BYTES if max_new is None else int(max_new)
+    sizes, warnings = scan(root)
+    if baseline is None:
+        return {"status": "uninitialised", "findings": [], "advisories": [],
+                "finding_count": 0, "advisory_count": 0, "max_new": limit,
+                "baseline_entries": 0, "measured": len(sizes), "warnings": warnings}
+
+    ceilings: dict[str, int] = {}
+    for rel, value in (baseline.get("files") or {}).items():
+        size = _entry_bytes(value)
+        if size is not None:
+            ceilings[str(rel)] = size
+
+    findings: list[dict[str, Any]] = []
+    advisories: list[dict[str, Any]] = []
+    for rel in sorted(ceilings):
+        ceiling = ceilings[rel]
+        if rel not in sizes:
+            advisories.append({"kind": "absent", "path": rel, "ceiling": ceiling, "message": (
+                f"{rel}: baselined at {ceiling} bytes but not on disk - drop the entry when you "
+                f"re-record")})
+            continue
+        current = sizes[rel]["bytes"]
+        if current > ceiling:
+            delta = current - ceiling
+            findings.append({"kind": "grown", "path": rel, "bytes": current, "lines": sizes[rel]["lines"],
+                             "ceiling": ceiling, "delta": delta, "percent": _percent(delta, ceiling),
+                             "message": (f"{rel}: {current} bytes exceeds its frozen ceiling of {ceiling} "
+                                         f"bytes by {delta} bytes (+{_percent(delta, ceiling)}) - split the "
+                                         f"file, or raise the ceiling deliberately with --ratchet-record "
+                                         f"--ratchet-bless {rel}")})
+        elif current < ceiling:
+            delta = ceiling - current
+            advisories.append({"kind": "shrunk", "path": rel, "bytes": current, "ceiling": ceiling,
+                               "delta": delta, "message": (
+                                   f"{rel}: ceiling is slack - {current} bytes now, ceiling {ceiling}; it can "
+                                   f"be lowered by {delta} bytes (re-record with --ratchet-record)")})
+
+    for rel in sorted(sizes):
+        if rel in ceilings:
+            continue
+        current = sizes[rel]["bytes"]
+        if current > limit:
+            delta = current - limit
+            findings.append({"kind": "oversized-new", "path": rel, "bytes": current,
+                             "lines": sizes[rel]["lines"], "ceiling": limit, "delta": delta,
+                             "percent": _percent(delta, limit), "unbaselined": True,
+                             "message": (f"{rel}: {current} bytes, not in the baseline and over the "
+                                         f"{limit}-byte admission limit by {delta} bytes "
+                                         f"(+{_percent(delta, limit)}) - split it, or record it "
+                                         f"deliberately with --ratchet-record --ratchet-bless {rel}")})
+        else:
+            advisories.append({"kind": "unbaselined", "path": rel, "bytes": current,
+                               "ceiling": limit, "message": (
+                                   f"{rel}: {current} bytes, not in the baseline and within the "
+                                   f"{limit}-byte admission limit - record it when convenient")})
+
+    return {"status": "measured", "findings": findings, "advisories": advisories,
+            "finding_count": len(findings), "advisory_count": len(advisories),
+            "max_new": limit, "baseline_entries": len(ceilings), "measured": len(sizes),
+            "warnings": warnings}
+
+
+# --- recording -------------------------------------------------------------
+
+
+def _timestamp(now: Optional[str]) -> str:
+    if now:
+        return str(now)
+    return dt.datetime.now(dt.timezone.utc).replace(microsecond=0).isoformat()
+
+
+def record(root: Path, baseline: Optional[Mapping[str, Any]],
+           bless: Sequence[str] = (), force: bool = False,
+           now: Optional[str] = None, max_new: Optional[int] = None) -> dict[str, Any]:
+    """Re-record the live tree: add new files, lower shrunk ceilings, refuse raises.
+
+    The asymmetry is the point. ``record`` can always make the ratchet TIGHTER
+    (lower a ceiling, adopt a new file at its current size) and never looser on its
+    own: a raise applies only when the caller names the path in ``bless`` or passes
+    ``force``. Everything it does and everything it refuses is returned, so the CLI
+    can print it - a raise that happens silently is the failure mode the ratchet
+    exists to prevent.
+
+    Admission is the same rule applied to a file that has no ceiling yet: a NEW file
+    larger than the admission limit is refused, not adopted, unless it is blessed or
+    forced. Otherwise ``record`` would be an unguarded side door around
+    ``evaluate``'s ``oversized-new`` finding - one recording run and an oversized new
+    file acquires a ceiling with no review, which is the thing the limit is for.
+
+    Idempotent: on an unchanged tree the returned payload is byte-identical to the
+    loaded one, ``recorded_at`` included, because the timestamp only moves when the
+    set of ceilings actually changes.
+    """
+    sizes, warnings = scan(root)
+    previous: dict[str, int] = {}
+    for rel, value in ((baseline or {}).get("files") or {}).items():
+        size = _entry_bytes(value)
+        if size is not None:
+            previous[str(rel)] = size
+    blessed = {str(item).replace("\\", "/") for item in (bless or ())}
+    limit = KB_MAX_NEW_FILE_BYTES if max_new is None else int(max_new)
+    if max_new is None:
+        pinned = (baseline or {}).get("free_bytes")
+        if isinstance(pinned, int) and not isinstance(pinned, bool):
+            # A legacy baseline pinned its own admission limit; honoured here too, so
+            # that re-recording before the new format lands cannot quietly loosen it
+            # from the old 16 KiB to KB_MAX_NEW_FILE_BYTES.
+            limit = pinned
+
+    files: dict[str, int] = {}
+    added: list[dict[str, Any]] = []
+    lowered: list[dict[str, Any]] = []
+    raised: list[dict[str, Any]] = []
+    refused: list[dict[str, Any]] = []
+    absent: list[dict[str, Any]] = []
+
+    for rel in sorted(previous):
+        ceiling = previous[rel]
+        if rel not in sizes:
+            # Kept, not dropped: deleting a ceiling is a decision for the human who
+            # made the split, and the entry is re-reported as an advisory until then.
+            files[rel] = ceiling
+            absent.append({"path": rel, "ceiling": ceiling})
+            continue
+        current = sizes[rel]["bytes"]
+        if current > ceiling:
+            item = {"path": rel, "ceiling": ceiling, "bytes": current, "delta": current - ceiling}
+            if force or rel in blessed:
+                files[rel] = current
+                raised.append(item)
+            else:
+                files[rel] = ceiling
+                refused.append(item)
+        elif current < ceiling:
+            files[rel] = current
+            lowered.append({"path": rel, "ceiling": ceiling, "bytes": current, "delta": ceiling - current})
+        else:
+            files[rel] = current
+
+    for rel in sorted(sizes):
+        if rel in previous:
+            continue
+        current = sizes[rel]["bytes"]
+        if current > limit and not force and rel not in blessed:
+            # Refused, so the file gets NO ceiling: the next evaluate() keeps reporting
+            # it as oversized-new until a human records it deliberately.
+            refused.append({"path": rel, "ceiling": limit, "bytes": current,
+                            "delta": current - limit, "reason": "admission"})
+            continue
+        files[rel] = current
+        added.append({"path": rel, "bytes": current})
+
+    unchanged = bool(baseline) and files == previous
+    recorded_at = None
+    if unchanged and baseline is not None:
+        carried = baseline.get("recorded_at")
+        recorded_at = carried if isinstance(carried, str) else None
+    payload = {"version": BASELINE_VERSION, "recorded_at": recorded_at or _timestamp(now), "files": files}
+    inherited = (baseline or {}).get("free_bytes")
+    if isinstance(inherited, int) and not isinstance(inherited, bool):
+        # Carried into the new payload so ``dump`` can keep the pin: dropping it here
+        # would silently widen the admission limit this baseline already tightened.
+        payload["free_bytes"] = inherited
+    return {"payload": payload, "added": added, "lowered": lowered, "raised": raised,
+            "refused": refused, "absent": absent, "warnings": warnings}

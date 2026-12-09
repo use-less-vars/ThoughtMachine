@@ -235,6 +235,12 @@ except ImportError as _exec_state_exc:
     TimeState = None
     _EXECUTION_STATE_IMPORT_ERROR = f"{type(_exec_state_exc).__name__}: {_exec_state_exc}"
 
+# The pause notice body has ONE source (agent/core/message.py) so the notice the
+# worker's agent received and the notice the worker panel renders cannot
+# diverge.  message.py has no imports beyond logging/uuid, so this is safe to
+# import eagerly.
+from agent.core.message import PAUSE_NOTICE_TEXT
+
 from tools.workspace.worker_container import (
     _WORKER_CONTAINER_LABEL,
     _RESOURCE_CONTAINER_LABEL,
@@ -5523,6 +5529,7 @@ class WorkerThread(threading.Thread):
                             'session_id': self.session_id or "",
                             'current_context_tokens': self.get_current_context_tokens(),
                             'max_context_tokens': self.max_context_tokens,
+                            'notice': PAUSE_NOTICE_TEXT,
                         })
                     if self._detach_requested:
                         final_content = json.dumps({
@@ -6147,6 +6154,7 @@ class WorkerThread(threading.Thread):
                             'session_id': self.session_id or "",
                             'current_context_tokens': self.get_current_context_tokens(),
                             'max_context_tokens': self.max_context_tokens,
+                            'notice': PAUSE_NOTICE_TEXT,
                         })
                         if global_event_bus is not None and EventType is not None and create_event is not None:
                             try:
@@ -6445,6 +6453,7 @@ class WorkerThread(threading.Thread):
                         'session_id': self.session_id or "",
                         'current_context_tokens': self.get_current_context_tokens(),
                         'max_context_tokens': self.max_context_tokens,
+                        'notice': PAUSE_NOTICE_TEXT,
                     })
                     # Also publish to global_event_bus so the bridge receives it
                     if global_event_bus is not None and EventType is not None and create_event is not None:
@@ -10131,8 +10140,11 @@ class Worker(ToolBase):
         """Check on a specific worker by name (+ optional instance_id).
 
         Resolves live instances for the current session first; when no
-        instance_id is given and none are live here, falls back to searching
-        across all sessions and reports any foreign-session instances found.
+        instance_id is given and none are live here, falls back to counting
+        any foreign-session instances found -- COUNTED, never DESCRIBED: a
+        worker owned by another session (and therefore another workspace) is
+        not this caller's property, so its status, in-flight query text,
+        heartbeat and error never leave this method.
         Name-only lookups against multiple live instances require an explicit
         instance_id.
         """
@@ -10158,30 +10170,26 @@ class Worker(ToolBase):
                 # Not found in current session → search across all sessions
                 all_instances = self._find_all_worker_threads(self.worker_name)
             if all_instances:
-                # Found in another session — report with note
+                # COUNTED, never DESCRIBED.  These instances belong to ANOTHER
+                # session (and therefore another workspace): they are not this
+                # caller's property, and the same doctrine governs them as the
+                # reset path (``_find_all_worker_threads`` scoped by
+                # ``self.session_id``) and CheckSystem's "another workspace's
+                # records are counted, never described".  So the answer says
+                # the name exists elsewhere -- and NOTHING about what it is
+                # doing: no ``status``, no ``current_task`` (a foreign worker's
+                # in-flight query text), no ``last_heartbeat``, no ``error``,
+                # no liveness.  The session keys stay: an identifier used for
+                # count-only attribution, not a description of the work.
                 if len(all_instances) == 1:
-                    sid, t = all_instances[0]
+                    sid, _ = all_instances[0]
                     return {
                         "worker_name": self.worker_name,
-                        "status": t.status,
-                        "current_task": t.current_task,
-                        "last_heartbeat": t.last_heartbeat,
-                        "error": t.error,
                         "session_id": sid,
                         "note": "Worker is from a different session",
-                        "alive": worker_is_live(t),
                     }
                 # Multiple instances across sessions
-                instances = []
-                for sid, t in all_instances:
-                    instances.append({
-                        "session_id": sid,
-                        "status": t.status,
-                        "current_task": t.current_task,
-                        "last_heartbeat": t.last_heartbeat,
-                        "error": t.error,
-                        "alive": worker_is_live(t),
-                    })
+                instances = [{"session_id": sid} for sid, _ in all_instances]
                 return {
                     "worker_name": self.worker_name,
                     "note": "Worker instances found across multiple sessions",

@@ -115,6 +115,9 @@ worker_live_test.txt
 
 # Workspace auto-generated files
 .thoughtmachine/workers.json
+# Opt-in LLM request payload dumps (see payload_dump.py): conversation
+# content, never committed.
+.thoughtmachine/payload_dump/
 .thoughtmachine/working_docs/
 !.thoughtmachine/working_docs/
 .thoughtmachine/working_docs/*
@@ -145,6 +148,8 @@ docs/*
 !docs/GUARANTEES.md
 !docs/DESIGN_AUTHORITY_RECONCILER.md
 !docs/DISPATCH_022_MEASURED.md
+# Gen 80 engineer report: dated artifact pinned to `dev` 72e2f6c3 — cited and superseded, not scratch.
+!docs/gen80-engineer-report.md
 # Resource evidence base for docs/DESIGN_RESOURCES.md: `docs/*` excludes the
 # `docs/evidence/` DIRECTORY itself, so git cannot descend into it without this.
 !docs/evidence/
@@ -586,6 +591,9 @@ web_ui/frontend/.dist-build-stamp
 # vanishes on the next clone -- while this design pass is cited by the KB
 # tooling work that follows it.
 !docs/DESIGN_KB_KINDS.md
+# System prompt spec (branch docs/kb-kinds): how the prompt must be written. Public
+# tier, ships with the repo; `docs/*` above is a catch-all, so this line is required.
+!docs/DESIGN_SYSTEM_PROMPT.md
 
 # --- agent scratch families (2026-12-05) -------------------------------
 # The closed scratch list above (.scratch/, .tmp-test/, *.tmp) covers the
@@ -599,3 +607,4 @@ web_ui/frontend/.dist-build-stamp
 .tm-kb*/
 .thoughtmachine/pr-*.md
 
+!.thoughtmachine/working_docs/AUDIT_*.md

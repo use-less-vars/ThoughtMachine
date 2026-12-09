@@ -10,6 +10,7 @@ from typing import Optional, List, Dict, Any
 from agent.logging import log
 from llm_providers.factory import ProviderFactory
 from llm_providers.exceptions import ProviderError, RateLimitExceeded, AuthenticationError, ModelNotFoundError, TokenLimitExceededError, ProviderTimeoutError, InvalidConfigError, ProviderNotFoundError, ToolFormatError
+from thoughtmachine.payload_dump import PayloadDump
 from .ir import CanonicalToolCall
 from .stream_events import Done, ReasoningDelta, TextDelta, ToolCallComplete, UsageUpdate
 
@@ -281,7 +282,12 @@ class LLMClient:
         # names, never the key itself).  It is passed even when empty: the
         # factory then falls back to the protocol's default, which is exactly
         # the behaviour a config with no profile had before the field existed.
-        self.provider = ProviderFactory.create_provider(provider_type=config.provider_type, api_key=config.api_key, auth=getattr(config, 'auth', None), base_url=config.base_url, model=config.model, temperature=config.temperature, timeout=timeout, max_retries=max_retries)
+        #
+        # Opt-in request-payload dump: a single read of
+        # provider_config['dump_payload']; falsy => the shared disabled sink,
+        # which does no work at all (see payload_dump.PayloadDump.dump).
+        payload_dump = PayloadDump.for_agent(config, session)
+        self.provider = ProviderFactory.create_provider(provider_type=config.provider_type, api_key=config.api_key, auth=getattr(config, 'auth', None), base_url=config.base_url, model=config.model, temperature=config.temperature, timeout=timeout, max_retries=max_retries, payload_dump=payload_dump)
         self.context_builder = None
 
     def create_context_builder(self):

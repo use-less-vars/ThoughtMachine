@@ -137,10 +137,18 @@ class ProviderConfig:
     #: model name" (see model_supports_images); True/False pins the answer for
     #: self-hosted or opaque model names.
     supports_images: Optional[bool] = None
+    #: Optional request-payload sink (``payload_dump.PayloadDump``).  Never
+    #: ``None`` after __post_init__: it defaults to the shared disabled sink,
+    #: whose ``dump()`` returns on its first line, so leaving the dump off costs
+    #: one attribute dereference per provider call and nothing else.
+    payload_dump: Optional[Any] = None
     
     def __post_init__(self):
         if self.extra_headers is None:
             self.extra_headers = {}
+        if self.payload_dump is None:
+            from thoughtmachine.payload_dump import DISABLED
+            self.payload_dump = DISABLED
         # A plain str api_key handed to the provider directly (provider built
         # without going through AgentConfig) is upgraded to Secret so the
         # class-level redaction applies to this layer's log lines too.

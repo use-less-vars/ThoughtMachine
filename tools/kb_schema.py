@@ -12,10 +12,11 @@ my claims* -- a code path or a document path are equally valid.
 from __future__ import annotations
 
 import datetime
+import json
 import os
 import re
 from pathlib import Path
-from typing import Protocol, runtime_checkable
+from typing import Any, Protocol, Sequence, runtime_checkable
 
 __all__ = [
     "SKIP_DIRS",
@@ -36,6 +37,16 @@ __all__ = [
     "default_runner",
     "staleness",
     "badge",
+    "FRICTION_FILENAME",
+    "FRICTION_ERROR_TYPES",
+    "FRICTION_TOP_N",
+    "normalize_friction_description",
+    "parse_friction_line",
+    "make_friction_record",
+    "friction_path",
+    "read_friction",
+    "aggregate_friction",
+    "friction_report",
 ]
 
 
@@ -706,3 +717,193 @@ def badge(meta: dict, status: str, reason: str = "") -> str:
     except UnicodeEncodeError:
         line = line.encode("ascii", "replace").decode("ascii")
     return line
+
+
+# ---------------------------------------------------------------------------
+# 5. Friction log
+# ---------------------------------------------------------------------------
+
+#: The append-only ledger an agent writes when the KB, or a tool, got in its way.
+#: One JSON object per line: a crash mid-write loses one entry, not the file.
+FRICTION_FILENAME = "friction.jsonl"
+
+#: The error types the report knows how to group by.  A record carrying anything
+#: else is still stored and still reported - it is named in the report's
+#: ``unknown_error_types`` instead of being silently rewritten to ``other``.
+FRICTION_ERROR_TYPES: tuple[str, ...] = (
+    "tool_gap",
+    "tool_bug",
+    "silent_failure",
+    "false_negative",
+    "permission",
+    "timeout",
+    "doc_rot",
+    "protocol",
+    "other",
+)
+
+#: How many aggregated entries a report shows unless the caller says otherwise.
+FRICTION_TOP_N = 5
+
+#: Defaults that make a half-written record usable instead of fatal.
+_FRICTION_DEFAULT_ERROR_TYPE = "other"
+_FRICTION_DEFAULT_SEAT = "unattributed"
+
+
+def _utc_now_iso() -> str:
+    """Now in UTC, ISO-8601, second resolution, with the trailing ``Z``."""
+    now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0)
+    return now.isoformat().replace("+00:00", "Z")
+
+
+def _text_or(value: Any, default: str) -> str:
+    """``str(value).strip()``, or ``default`` when the value is absent or blank."""
+    if value is None:
+        return default
+    text = str(value).strip()
+    return text if text else default
+
+
+def _friction_count(value: Any) -> int:
+    """``int(value)`` when that works and lands at 1 or more, else ``1``."""
+    try:
+        count = int(value)
+    except (TypeError, ValueError):
+        return 1
+    return count if count >= 1 else 1
+
+
+def _friction_record(payload: dict[str, Any]) -> dict[str, Any]:
+    """Coerce one mapping into the five-key record shape; never raises."""
+    ts = payload.get("ts")
+    return {
+        "ts": "" if ts is None else str(ts).strip(),
+        "seat": _text_or(payload.get("seat"), _FRICTION_DEFAULT_SEAT),
+        "error_type": _text_or(payload.get("error_type"), _FRICTION_DEFAULT_ERROR_TYPE),
+        "description": normalize_friction_description(payload.get("description")),
+        "count": _friction_count(payload.get("count")),
+    }
+
+
+def normalize_friction_description(text: Any) -> str:
+    """Collapse every whitespace run to a single space, so near-duplicates group."""
+    if text is None:
+        return ""
+    try:
+        return " ".join(str(text).split())
+    except Exception:  # pragma: no cover - str() on a pathological object
+        return ""
+
+
+def parse_friction_line(line: str) -> dict[str, Any] | None:
+    """One parsed record, or ``None`` for a blank line or a malformed one.
+
+    A blank line is not malformed: an editor may end the file that way.  A
+    malformed line is one that is not JSON, or is JSON that is not an object -
+    the caller counts those separately and never treats them as a record.
+    """
+    text = line.strip() if isinstance(line, str) else ""
+    if not text:
+        return None
+    try:
+        payload = json.loads(text)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    return _friction_record(payload)
+
+
+def make_friction_record(description: str, error_type: str, seat: str | None = None,
+                         ts: str | None = None) -> dict[str, Any]:
+    """Build one ledger record.  ``count`` is always 1: one row is one event."""
+    return _friction_record({
+        "ts": _utc_now_iso() if ts is None else ts,
+        "seat": seat,
+        "error_type": error_type,
+        "description": description,
+        "count": 1,
+    })
+
+
+def friction_path(root: Path) -> Path:
+    """Where the ledger lives under one kb-root."""
+    return Path(root) / FRICTION_FILENAME
+
+
+def read_friction(root: Path) -> tuple[list[dict[str, Any]], int]:
+    """``(records, malformed_line_count)``; a missing or unreadable ledger is empty."""
+    try:
+        text = friction_path(root).read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return [], 0
+    records: list[dict[str, Any]] = []
+    malformed = 0
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        record = parse_friction_line(line)
+        if record is None:
+            malformed += 1
+            continue
+        records.append(record)
+    return records, malformed
+
+
+def aggregate_friction(records: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Group by ``(error_type, normalized description)``, most painful first.
+
+    Order is count DESC, then most recently seen DESC, then error type and
+    description ASC - a total order, so two runs never disagree.
+    """
+    groups: dict[tuple[str, str], dict[str, Any]] = {}
+    for record in records or ():
+        if not isinstance(record, dict):
+            continue
+        row = _friction_record(record)
+        key = (row["error_type"], row["description"])
+        group = groups.get(key)
+        if group is None:
+            group = groups[key] = {
+                "error_type": row["error_type"],
+                "description": row["description"],
+                "count": 0,
+                "last_seen": "",
+                "seats": set(),
+            }
+        group["count"] += row["count"]
+        group["last_seen"] = max(group["last_seen"], row["ts"])
+        if row["seat"]:
+            group["seats"].add(row["seat"])
+
+    entries = [
+        {
+            "error_type": group["error_type"],
+            "description": group["description"],
+            "count": group["count"],
+            "last_seen": group["last_seen"],
+            "seats": sorted(group["seats"]),
+        }
+        for group in groups.values()
+    ]
+    # Two stable passes, tie-breakers first: the second sort is the dominant one.
+    entries.sort(key=lambda entry: (entry["error_type"], entry["description"]))
+    entries.sort(key=lambda entry: (entry["count"], entry["last_seen"]), reverse=True)
+    return entries
+
+
+def friction_report(root: Path, top_n: int | None = None) -> dict[str, Any]:
+    """The aggregated friction report for one kb-root: read-only, never raises."""
+    records, malformed = read_friction(root)
+    entries = aggregate_friction(records)
+    limit = FRICTION_TOP_N if top_n is None else max(int(top_n), 0)
+    unknown = sorted({entry["error_type"] for entry in entries
+                      if entry["error_type"] not in FRICTION_ERROR_TYPES})
+    return {
+        "entries": entries[:limit],
+        "count": len(entries),
+        "total_events": sum(entry["count"] for entry in entries),
+        "malformed_lines": malformed,
+        "unknown_error_types": unknown,
+        "truncated": len(entries) > limit,
+    }

@@ -1321,3 +1321,42 @@ describe('worker_paused / worker_resumed (WS bridge spellings)', () => {
   });
 });
 
+// ==========================================================================
+// 14. D14: the pause event carries the real notice body
+// ==========================================================================
+// The worker publishes the single-sourced pause notice
+// (agent/core/message.py::PAUSE_NOTICE_TEXT) in the `notice` field of its
+// `worker_paused` payload; WorkerOutputPanel copies that payload into
+// `response`.  The panel must render that body instead of only the generic
+// lifecycle pill, and must keep the pill as the fallback for events published
+// before the field existed.
+const PAUSE_NOTICE_BODY = 'You were paused by the user. Do not start new work and do not call tools — tool calls are refused.';
+
+describe('worker_paused carries the pause notice body (D14)', () => {
+  it.each(['paused', 'worker_paused'])('renders the notice body for %s', (event) => {
+    const result = adaptWorkerEvent(makeEvent({
+      event,
+      response: { status: 'paused', notice: PAUSE_NOTICE_BODY },
+    }));
+    expect(result.content).toBe(PAUSE_NOTICE_BODY);
+    expect(result.content).not.toBe(WORKER_PAUSED_TEXT);
+    expect(result.role).toBe('system');
+    expect(result.is_system_notification).toBe(true);
+    expect(result.client_only).toBe(true);
+  });
+
+  it.each(['paused', 'worker_paused'])('falls back to the pill for %s without a notice', (event) => {
+    for (const response of [{}, { status: 'paused' }, { status: 'paused', notice: '' }]) {
+      const result = adaptWorkerEvent(makeEvent({ event, response }));
+      expect(result.content).toBe(WORKER_PAUSED_TEXT);
+    }
+  });
+
+  it('ignores a notice that is not a non-blank string', () => {
+    for (const notice of ['   ', 42, null, { text: 'x' }]) {
+      const result = adaptWorkerEvent(makeEvent({ event: 'worker_paused', response: { notice } }));
+      expect(result.content).toBe(WORKER_PAUSED_TEXT);
+    }
+  });
+});
+

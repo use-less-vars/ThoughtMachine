@@ -12,9 +12,16 @@
  * branches directly).
  */
 
-import React, { useState, memo } from 'react'
+import React, { useState, memo, useEffect, useRef } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+/* The markdown component map: it replaces react-markdown's default `pre` with
+ * the copy/download code-block card. Every ReactMarkdown below passes it, so a
+ * fenced block reads the same in an assistant answer, a final card, a summary
+ * and a Respond report. See components/chat/CodeBlock.jsx. The two icons are
+ * shared so the answer-level footer action uses the same glyph set. */
+import { markdownComponents, CopyIcon, CheckIcon } from './CodeBlock'
+import { copyText } from '../../utils/clipboard'
 
 /* ── Copy-to-clipboard button ──
  *
@@ -24,18 +31,66 @@ import remarkGfm from 'remark-gfm'
 function CopyButton({ text, label }) {
   const [copied, setCopied] = useState(false)
   const handleCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(text)
-      setCopied(true)
-      setTimeout(() => setCopied(false), 1500)
-    } catch (e) {
-      console.warn('Copy failed:', e)
-    }
+    /* copyText owns the secure-context problem: `navigator.clipboard` does not
+     * exist on a plain-http origin, and a bare call there threw into a catch
+     * that showed the user nothing. It returns whether the text actually
+     * reached the clipboard, and only THAT earns the tick. */
+    const ok = await copyText(text)
+    if (!ok) return
+    setCopied(true)
+    setTimeout(() => setCopied(false), 1500)
   }
   return (
     <button className="copy-btn" onMouseDown={(e) => e.preventDefault()} onClick={handleCopy} title="Copy to clipboard">
       {copied ? '✅' : label || '📋'}
     </button>
+  )
+}
+
+/* ── Answer-level copy action (the footer of a reply) ──
+ *
+ * The header 📋 copies `thinking + answer`. That is right for a debugging row
+ * and wrong for "give me this reply": an operator pasting an answer into a
+ * ticket does not want the reasoning block stapled in front of it. So the
+ * answer-level action sits where the reading ENDS — under the text — and copies
+ * the answer only. The thinking block keeps its own 📋, which is the only place
+ * that text can be lifted from, so nothing becomes uncopyable.
+ */
+function AnswerActions({ text }) {
+  const [state, setState] = useState('idle') // idle | copied | failed
+  const timer = useRef(null)
+  /* A message can unmount mid-feedback (a conversation replace, a collapse). */
+  useEffect(() => () => { if (timer.current) clearTimeout(timer.current) }, [])
+  const handleCopy = async () => {
+    const ok = await copyText(text)
+    if (timer.current) clearTimeout(timer.current)
+    setState(ok ? 'copied' : 'failed')
+    timer.current = setTimeout(() => setState('idle'), 1500)
+  }
+  const copied = state === 'copied'
+  const failed = state === 'failed'
+  return (
+    <div className="message-actions">
+      <button
+        type="button"
+        className={`message-action${copied ? ' is-copied' : ''}${failed ? ' is-failed' : ''}`}
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={handleCopy}
+        title="Copy this message (the thinking block is not included)"
+        aria-label="Copy message text"
+      >
+        {copied ? <CheckIcon /> : <CopyIcon />}
+        <span className="message-action-label">
+          {copied ? 'Copied' : failed ? 'Copy failed' : 'Copy'}
+        </span>
+      </button>
+      {/* The label change alone is not announced: the button keeps focus, so a
+          polite live region states the outcome for a screen reader. */}
+      <span className="message-action-status" role="status" aria-live="polite">
+        {copied ? 'Message copied to clipboard'
+          : failed ? 'Could not copy the message' : ''}
+      </span>
+    </div>
   )
 }
 
@@ -75,7 +130,7 @@ function TruncatableContent({ text }) {
 function SummaryContent({ content }) {
   return (
     <div className="summary-markdown">
-      <ReactMarkdown remarkPlugins={[remarkGfm]}>
+      <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
         {content}
       </ReactMarkdown>
     </div>
@@ -256,7 +311,7 @@ function RespondToolCallContent({ content }) {
     <div className="respond-tool-call">
       {body ? (
         <div className="assistant-markdown">
-          <ReactMarkdown remarkPlugins={[remarkGfm]}>{body}</ReactMarkdown>
+          <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>{body}</ReactMarkdown>
         </div>
       ) : null}
 
@@ -274,7 +329,7 @@ function RespondToolCallContent({ content }) {
           </summary>
           {reportOpen ? (
             <div className="assistant-markdown respond-attachment-body">
-              <ReactMarkdown remarkPlugins={[remarkGfm]}>{reportBody}</ReactMarkdown>
+              <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>{reportBody}</ReactMarkdown>
             </div>
           ) : null}
         </details>
@@ -333,7 +388,7 @@ function AssistantContent({ msg }) {
             {isStreaming ? (
               <div style={{ whiteSpace: 'pre-wrap' }}>{msg.reasoning_content}</div>
             ) : (
-              <ReactMarkdown remarkPlugins={[remarkGfm]}>
+              <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
                 {msg.reasoning_content}
               </ReactMarkdown>
             )}
@@ -344,7 +399,7 @@ function AssistantContent({ msg }) {
         {isStreaming ? (
           <div style={{ whiteSpace: 'pre-wrap' }}>{msg.content}</div>
         ) : (
-          <ReactMarkdown remarkPlugins={[remarkGfm]}>
+          <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
             {msg.content}
           </ReactMarkdown>
         )}
@@ -551,7 +606,7 @@ function MessageContent({ msg, sessionId }) {
     if (finalText !== null) {
       return (
         <div className="final-markdown">
-          <ReactMarkdown remarkPlugins={[remarkGfm]}>
+          <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
             {finalText}
           </ReactMarkdown>
         </div>
@@ -626,16 +681,36 @@ const MessageBubble = React.memo(
    * replace. They get an extra modifier class so the transcript can tell them
    * apart from the enclosed, persisted system notices above. */
   const isEphemeral = msg.client_only === true
-  const copyText = msg.reasoning_content
+
+  /* ── Where the copy action lives ──
+   * An answer gets the footer action, copying the DISPLAYED answer only. Its
+   * header 📋 is suppressed rather than duplicated: two copy buttons that copy
+   * different text from the same bubble is a trap. Every other row (tool call,
+   * tool result, summary) keeps the header button — it has no footer. */
+  const isAnswerRole = effectiveRole === 'assistant'
+    || effectiveRole === 'final' || effectiveRole === 'question'
+  const answerText = (() => {
+    if (!isAnswerRole) return ''
+    if (effectiveRole === 'final' || effectiveRole === 'question') {
+      /* The card prints finalCardText(), not necessarily msg.content: a merged
+       * row keeps the payload in `answer`. Copy what is on screen. */
+      const shown = finalCardText(msg)
+      return typeof shown === 'string' ? shown : ''
+    }
+    return typeof msg.content === 'string' ? msg.content : ''
+  })()
+  const showAnswerActions = answerText.trim() !== ''
+  const headerCopyText = msg.reasoning_content
     ? `${msg.reasoning_content}\n\n---\n\n${msg.content}`
     : msg.content
   return (
     <div className={`message ${style.className}${isEphemeral ? ' message-ephemeral' : ''}`} key={index}>
       <div className="message-sender">
         {style.label}
-        <CopyButton text={copyText} label="📋" />
+        {showAnswerActions ? null : <CopyButton text={headerCopyText} label="📋" />}
       </div>
       <MessageContent msg={msg} sessionId={sessionId} />
+      {showAnswerActions ? <AnswerActions text={answerText} /> : null}
     </div>
   )
   },

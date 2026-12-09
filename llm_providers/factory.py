@@ -169,7 +169,10 @@ class ProviderFactory:
             max_retries=config.get("max_retries", 3),
             extra_headers=extra_headers,
             # None => decide from the model name (base.model_supports_images).
-            supports_images=config.get("supports_images")
+            supports_images=config.get("supports_images"),
+            # Optional payload sink built by LLMClient from
+            # provider_config['dump_payload']; None => disabled sink.
+            payload_dump=config.get("payload_dump")
         )
 
         # Instantiate provider

@@ -176,6 +176,21 @@ deliberately abolished mtime staleness ("WHY CONTENT AND NOT MTIME") -- and it h
 link graph, no expiry and no TTL. There is no TTL anywhere in the repo today.
 `kb_audit.py` is the first such check.
 
+**Size ratchet.** A threshold would fail on day one -- every file is already too
+big -- so the audit ratchets instead: `scripts/kb_size_baseline.json` freezes the byte
+size each `.md` has today as a ceiling, and only growth is a finding. Two things fail
+the audit under `--strict`: a baselined file that grew past its ceiling, and a `.md`
+with no entry that is over the admission limit (`KB_MAX_NEW_FILE_BYTES`, 64 KiB, in
+`tools/kb_size_ratchet.py`; a baseline that records its own `free_bytes` keeps that
+smaller limit across re-records). Shrinking a file, deleting one, and adding a small
+new one are advisories only. Re-record with `--ratchet-record`: it adopts new files
+and lowers ceilings it finds slack, but it will not raise one unless you name the
+file with `--ratchet-bless <path>` (or take every raise with `--ratchet-force`); every
+raise and refusal is printed, and a re-record that refused anything exits non-zero
+rather than reporting a clean run. That asymmetry is the point -- a baseline that
+raises itself is not a ratchet -- so the honest move is to split the file, not to
+bless it.
+
 ---
 
 ## 8. Reconciliation: the eight new names against files that already exist
@@ -290,8 +305,10 @@ to trusting whichever wording they happened to see.
 | Layer | Runs | Shape | Job |
 |---|---|---|---|
 | `tools/knowledge_base.py` (`KnowledgeBaseTool`) | where the agent runs, in band | advisory, read-mostly | `health`, the tree view and per-document badges: tells a reader what it is looking at |
-| `scripts/kb_audit.py` | out of band, in CI | authoritative gate with exit codes | stale / expired / orphan / old-scratch reports; fails the build under `--strict` |
+| `scripts/kb_audit.py` | out of band, manual: nothing invokes it yet | authoritative when run -- exit codes, no build gate | stale / expired / orphan / old-scratch reports; exits non-zero under `--strict`, but fails no build today |
 | `tools/kb_schema.py` | imported by both | the schema itself | `parse_front_matter`, `validate`, `staleness` -- the one definition both agree on |
+
+**Not wired yet:** nothing invokes the audit in CI today -- it is a script a human runs by hand, and wiring it as-is would go red on day one (its first run on this tree reports 2 orphans), so the authoritative layer above is intent, not a deployed gate.
 
 The audit is not a mode of the tool and does not become one: it is a separate CLI with
 the audits the tool does not have (orphans, expiries, TTL, exit codes). Sharing

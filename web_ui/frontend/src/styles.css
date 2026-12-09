@@ -2821,3 +2821,216 @@ body {
   font-size: 0.75rem;
 }
 
+
+/* ──────────────────────────────────────────────────────────────────────────
+   Fenced code blocks — the copy / download card
+   (components/chat/CodeBlock.jsx replaces react-markdown's default `pre`)
+
+   The card is a bordered box with a header strip: language on the left,
+   Copy + Download on the right. The <pre> inside loses the bubble's generic
+   `pre` chrome (rounding, outer margin, its own background) because the card
+   now draws it — hence the `.code-block pre.code-block-pre` selectors, which
+   tie the specificity of `.assistant-markdown pre` /
+   `.message-final .final-markdown pre` and win on source order (this file is
+   loaded once, and this block is last).
+   ────────────────────────────────────────────────────────────────────────── */
+
+.code-block {
+  background: rgba(0, 0, 0, 0.32);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  margin: 0.6em 0;
+  overflow: hidden;
+}
+
+.code-block-header {
+  align-items: center;
+  background: rgba(255, 255, 255, 0.04);
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  gap: 0.5rem;
+  padding: 0.2rem 0.35rem 0.2rem 0.7rem;
+}
+
+.code-block-language {
+  color: var(--text-secondary);
+  flex: 1 1 auto;
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  letter-spacing: 0.02em;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  /* Never selectable: the label is chrome, and a stray selection here would
+   * land in the middle of a drag that the user meant for the code. */
+  user-select: none;
+  white-space: nowrap;
+}
+
+.code-block-actions {
+  align-items: center;
+  display: flex;
+  flex: 0 0 auto;
+  gap: 0.1rem;
+}
+
+.code-block-btn {
+  align-items: center;
+  background: none;
+  border: none;
+  border-radius: 4px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  display: inline-flex;
+  font-family: var(--font-sans);
+  font-size: 0.7rem;
+  gap: 0.3rem;
+  line-height: 1;
+  opacity: 0.7;
+  padding: 0.3rem 0.45rem;
+  transition: background 0.15s, color 0.15s, opacity 0.15s;
+  user-select: none;
+  white-space: nowrap;
+}
+
+.code-block-btn:hover {
+  background: rgba(255, 255, 255, 0.09);
+  color: var(--text-primary);
+  opacity: 1;
+}
+
+.code-block-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  opacity: 1;
+}
+
+/* Success is a colour change on the SAME button, not a new element: the button
+ * keeps focus and the width, so the strip does not jump mid-click. */
+.code-block-btn.is-copied {
+  color: var(--success);
+  opacity: 1;
+}
+
+.code-block-btn.is-failed {
+  color: var(--danger);
+  opacity: 1;
+}
+
+.code-block-icon {
+  flex: 0 0 auto;
+}
+
+.code-block pre.code-block-pre {
+  background: none;
+  border-radius: 0;
+  font-family: var(--font-mono);
+  margin: 0;
+  overflow-x: auto;
+  padding: 0.7rem 1rem;
+}
+
+.code-block pre.code-block-pre code {
+  background: none;
+  border-radius: 0;
+  font-family: inherit;
+  font-size: 0.82rem;
+  padding: 0;
+  white-space: pre;
+}
+
+/* Screen-reader-only live region: the visible "Copied" label is not announced
+ * on its own because the button keeps focus. */
+.code-block-status {
+  border: 0;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  height: 1px;
+  overflow: hidden;
+  position: absolute;
+  white-space: nowrap;
+  width: 1px;
+}
+
+/* Narrow bubbles: drop the button words and keep the icons. */
+@media (max-width: 520px) {
+  .code-block-btn-label {
+    display: none;
+  }
+}
+
+/* ── Answer-level copy action (footer of a reply) ──
+ *
+ * Sits at the END of the message, not in the header: it copies the answer only
+ * (no thinking block), so it belongs where the reading finishes. Deliberately
+ * quiet — a bordered ghost button that only asserts itself on hover/focus — so
+ * a transcript of twenty replies is not twenty loud buttons. */
+.message-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.35rem;
+}
+
+.message-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.2rem 0.5rem;
+  background: transparent;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 6px;
+  color: var(--text-muted, #9aa0aa);
+  font-family: inherit;
+  font-size: 0.72rem;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: color 0.12s ease, border-color 0.12s ease, background 0.12s ease;
+}
+
+.message-action:hover {
+  color: var(--text-primary, #e6e8ec);
+  border-color: rgba(255, 255, 255, 0.32);
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.message-action:focus-visible {
+  outline: 2px solid var(--accent, #4a9eff);
+  outline-offset: 2px;
+}
+
+.message-action svg {
+  flex: none;
+}
+
+/* Success / failure live ON the same button, so nothing reflows mid-copy. */
+.message-action.is-copied {
+  color: var(--success, #4ade80);
+  border-color: rgba(74, 222, 128, 0.45);
+}
+
+.message-action.is-failed {
+  color: var(--danger, #f87171);
+  border-color: rgba(248, 113, 113, 0.45);
+}
+
+/* Outcome for screen readers: the button keeps focus, so the label change alone
+ * would not be announced. */
+.message-action-status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+@media (max-width: 520px) {
+  .message-action-label {
+    display: none;
+  }
+}
+
