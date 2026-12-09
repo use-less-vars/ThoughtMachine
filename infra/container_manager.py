@@ -6053,12 +6053,17 @@ class PersistedWorker:
     ``status`` is the worker's recorded ``runtime_status``, or ``"unknown"``
     when the record is missing / unreadable / key-less -- and "unknown" is a
     REFUSAL to reap, never a guess (design doc §I4).
+
+    ``paused_manually`` is the OPERATOR-owned pause marker the worker publishes
+    in that same payload (``WorkerThread._write_status_file``).  It is carried
+    on the record because a sweep cannot spare what the record does not carry.
     """
 
     session_id: str
     worker_name: str
     status: str
     worker_dir: Path
+    paused_manually: bool = False
 
     @property
     def identity(self) -> str:
@@ -6095,6 +6100,10 @@ def _persisted_worker(worker_dir, dir_session_id=None) -> PersistedWorker:
         worker_name=worker_dir.name,
         status=status,
         worker_dir=worker_dir,
+        # Read from the persisted payload, never inferred from ``status``:
+        # "paused" alone does not say WHO owns the pause (a proxied pause is
+        # auto-resumable, an operator pause is not).
+        paused_manually=payload.get("paused_manually") is True,
     )
 
 
@@ -6172,6 +6181,9 @@ def sweep_stale_worker_containers(docker_client, workers_dir, *,
       ``worker_status is not None => detached = False`` branch and reap on
       evidence that could not be read.  Removing a parked worker's containers
       is unrecoverable; deferring a crashed worker's reclaim is not.
+    - ``paused_manually`` -- an OPERATOR pause outlives the process that took it
+      (F3), so it is spared exactly as conservatively: until an explicit resume
+      clears the marker, the pause wins over the sweep.
 
     Returns the list of removed container ids (in catalogue order).  Never
     raises: one unreadable worker, or a failing Docker call for one identity,
@@ -6194,6 +6206,18 @@ def sweep_stale_worker_containers(docker_client, workers_dir, *,
                 f"Skipped stale worker container sweep for {worker.identity}: "
                 f"recorded status unknown in {worker.worker_dir} -- refusing to "
                 f"reap on a guess")
+            continue
+        if worker.paused_manually:
+            # F3: a MANUAL pause is operator intent that outlives the process
+            # that took it.  Reaping here destroys the containers the paused
+            # worker is holding, so the restart would leave the operator's pause
+            # in force with nothing to resume onto.  As conservative as the
+            # "unknown" refusal above: an unrecoverable removal is never traded
+            # for a deferrable reclaim.
+            log("INFO", "docker.container_manager",
+                f"Skipped stale worker container sweep for {worker.identity}: "
+                f"worker is MANUALLY paused ({worker.worker_dir}) -- spared across "
+                f"the restart until an explicit resume")
             continue
         try:
             removed.extend(

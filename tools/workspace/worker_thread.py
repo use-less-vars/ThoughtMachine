@@ -3897,6 +3897,44 @@ class WorkerThread(threading.Thread):
                     self.worker_name,
                     getattr(self, "instance_id", 1) or 1,
                 )
+                # THE DURABLE HALF OF THE SAME FACT (F3): the latch above lives
+                # and dies with this process, while the record a restart reads
+                # is ``status.json``.  ``_write_status_file`` is the ONE producer
+                # of that payload and derives ``paused_manually`` from the latch
+                # -- so the ORDER is load-bearing: the latch is set FIRST (above),
+                # the payload SECOND, and the publish is synchronous, so a restart
+                # arriving the instant ``pause()`` returns cannot read a stale
+                # "running, not paused" record and resume the worker.
+                # The status is derived from the park LEVEL exactly as
+                # ``_reassert_parked_status`` derives it (same terminal-status
+                # precedence, same detached/paused choice): the run loop's park
+                # tick is not guaranteed to run before the process dies, so this
+                # call cannot defer to it.
+                if self.status not in _TERMINAL_WORKER_STATUSES:
+                    self.status = ("detached" if self._detach_requested
+                                   else "paused")
+                try:
+                    self._write_status_file()
+                except Exception as exc:
+                    # NON-RAISING by contract (a pause must not crash on a
+                    # read-only or full filesystem) but never SILENT: a manual
+                    # pause that did not reach disk is a pause that a restart
+                    # will silently resume, so the failure has to be auditable.
+                    # ``logger`` is this module's own logger (:910) and
+                    # ``logger.error`` is exactly how ``_write_status_file``
+                    # already reports the same defect -- a stale status mirror.
+                    logger.error(
+                        "F3: MANUAL PAUSE NOT PERSISTED for worker '%s' "
+                        "(session=%s, dir=%s): status.json still describes the "
+                        "worker as NOT manually paused, so a restart / boot "
+                        "sweep may RESUME a worker the operator paused. "
+                        "cause: %s: %s",
+                        self.worker_name,
+                        getattr(self, "session_id", None),
+                        self._worker_dir,
+                        type(exc).__name__,
+                        exc,
+                    )
             # Reading mode: a paused worker's agent must stop calling tools and
             # conclude with a Respond, exactly like the main agent's Pause button.
             # Guarded -- _agent is None before spawn and after teardown.
