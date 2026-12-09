@@ -20,6 +20,8 @@ the quarantine logic (that lives with ``ProviderManager``).
 
 from __future__ import annotations
 
+import importlib
+
 import pytest
 from starlette.testclient import TestClient
 
@@ -73,7 +75,14 @@ def _providers_frame(ws, max_events=40):
 
 @pytest.mark.trust_harness
 def test_get_providers_frame_carries_the_managers_quarantined_profiles(monkeypatch):
-    monkeypatch.setattr(provider_profile, "ProviderManager", _GoodManager)
+    # Resolve the module AT CALL TIME rather than through the collection-time
+    # binding above.  ``server.py`` imports ``ProviderManager`` inside its
+    # handler, so a module purge between collection and execution leaves the
+    # patch on a module object the server never consults -- the frame would
+    # then carry the REAL manager's (empty) store and fail with ``[] != 'good'``.
+    # Patching the live module is the only form that survives reimports.
+    live_provider_profile = importlib.import_module("agent.config.provider_profile")
+    monkeypatch.setattr(live_provider_profile, "ProviderManager", _GoodManager)
 
     # NOT ``with TestClient(app)``: that runs the lifespan, which is not what
     # this frame's contract depends on, and the lighter client is the pattern
