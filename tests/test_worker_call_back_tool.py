@@ -25,7 +25,13 @@ the tool surface but untested is a verb we cannot ship.
       ``request_park_after_turn()`` returns False is recorded as
       ``{"status": <its status>, "message": "killed; not parked"}`` and is
       skipped (no context save, no status write), so the code never claims a
-      park it did not get.
+      park it did not get.  The ENVELOPE follows the same rule: ``not_parked``
+      counts the entries that were refused (or blew up), the message states
+      both numbers as soon as they differ, ``status`` stays 'running' only
+      while at least one park was actually booked, and a batch where NOTHING
+      could be parked reports ``park_after_turn`` False and a status that is
+      not 'running' -- the agent must never wait for a call back that cannot
+      arrive.
 
   C.  CONTRAST (the behaviour that was there before the flag, and must stay):
       ``keep_running=False`` still DETACHES NOW -- ``stop()`` called, body
@@ -112,6 +118,14 @@ class FakeThread:
 
     def _write_status_file(self):
         self.calls.append("_write_status_file")
+
+
+class ExplodingThread(FakeThread):
+    """A thread whose park request RAISES (the sweep's ``except`` branch)."""
+
+    def request_park_after_turn(self):
+        self.calls.append("request_park_after_turn")
+        raise RuntimeError("park request blew up")
 
 
 def make_tool(**kwargs):
@@ -294,6 +308,94 @@ class TestSweepKeepRunning(unittest.TestCase):
         self.assertEqual(healthy.named("request_park_after_turn"), 1)
         self.assertEqual(healthy.named("stop"), 0)
         self.assertEqual(healthy.named("_save_context"), 1)
+
+    def test_mixed_batch_claims_only_the_parks_it_actually_booked(self):
+        """The envelope must never claim more instances than it parked.
+
+        One healthy instance + one killed instance: the batch is NOT a clean
+        park, so the message has to state both numbers and the ``not_parked``
+        count has to name the one that will never call back.
+        """
+        healthy = FakeThread(instance_id=1)
+        dead = FakeThread(instance_id=2, killed=True)
+        tool = make_tool(keep_running=True)
+        resolve = mock.Mock(
+            side_effect=_WorkerAmbiguityError(f"Worker '{NAME}' is not running")
+        )
+        sweep = mock.Mock(return_value=[(SESSION, healthy), (SESSION, dead)])
+
+        env = call_stop(tool, resolve=resolve, sweep=sweep)
+
+        # One park WAS booked, so the call back is real for that one ...
+        self.assertIs(env["park_after_turn"], True)
+        self.assertEqual(env["status"], "running")
+        # ... and the other one is counted, not swallowed.
+        self.assertEqual(
+            env["not_parked"], 1,
+            msg="the killed instance must be counted as not parked",
+        )
+        # Both numbers are in the message ...
+        self.assertIn("1 instance(s)", env["message"])
+        self.assertIn("could NOT be parked", env["message"])
+        # ... and the single park is never generalised to the whole batch.
+        self.assertNotIn(
+            f"2 instance(s) of worker '{NAME}'",
+            env["message"],
+            msg="the envelope must not claim the killed instance keeps running",
+        )
+        # The RECORD stays complete and honest (unchanged shape).
+        self.assertEqual(
+            env["detached_instances"],
+            [
+                {"session_id": SESSION, "status": STATUS_RUNNING},
+                {
+                    "session_id": SESSION,
+                    "status": STATUS_KILLED,
+                    "message": "killed; not parked",
+                },
+            ],
+        )
+
+    def test_batch_where_nothing_can_be_parked_claims_no_running_worker(self):
+        """Refusals AND failures both mean "no call back": say so plainly."""
+        killed = FakeThread(instance_id=1, killed=True)
+        exploding = ExplodingThread(instance_id=2)
+        tool = make_tool(keep_running=True)
+        resolve = mock.Mock(
+            side_effect=_WorkerAmbiguityError(f"Worker '{NAME}' is not running")
+        )
+        sweep = mock.Mock(return_value=[(SESSION, killed), (SESSION, exploding)])
+
+        env = call_stop(tool, resolve=resolve, sweep=sweep)
+
+        # Neither instance was detached now ...
+        self.assertEqual(killed.named("stop"), 0)
+        self.assertEqual(exploding.named("stop"), 0)
+        self.assertEqual(exploding.named("_save_context"), 0)
+        # ... but no park was booked either, so no call back is coming.
+        self.assertIs(
+            env["park_after_turn"], False,
+            msg="nothing was parked: the envelope must not promise a call back",
+        )
+        self.assertNotEqual(
+            env["status"], "running",
+            msg="not one instance keeps running for us",
+        )
+        self.assertEqual(env["status"], "stopped")
+        self.assertEqual(env["not_parked"], 2)
+        self.assertIn("0 of 2 instance(s)", env["message"])
+        self.assertNotIn("will park", env["message"])
+        # Both non-parks are still on the record, one of each kind.
+        self.assertEqual(len(env["detached_instances"]), 2)
+        self.assertEqual(
+            env["detached_instances"][0],
+            {
+                "session_id": SESSION,
+                "status": STATUS_KILLED,
+                "message": "killed; not parked",
+            },
+        )
+        self.assertIn("error", env["detached_instances"][1])
 
 
 class TestWithoutKeepRunningStillDetachesNow(unittest.TestCase):

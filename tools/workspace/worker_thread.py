@@ -11796,16 +11796,50 @@ class Worker(ToolBase):
             if self.keep_running:
                 # "Call Back" over the sweep: every instance above was only ASKED
                 # to park after its turn, so the envelope must NOT claim they are
-                # detached already.
+                # detached already -- and it must not claim a park it never got.
+                # In this mode an entry is a BOOKED park only when it took the
+                # bookkeeping tail below; a refusal carries "message" and a
+                # failure carries "error", so those two keys are exactly the
+                # not-parked markers.  "detached_instances" keeps one entry per
+                # instance either way: the envelope shrinks its CLAIM, not the
+                # record.
+                not_parked = [
+                    info
+                    for info in detached_info
+                    if "error" in info or "message" in info
+                ]
+                parked = len(detached_info) - len(not_parked)
+                if not parked:
+                    # Nothing is coming back: do not report a running worker and
+                    # do not ask the agent to wait for a call back that will
+                    # never arrive.
+                    return {
+                        "worker_name": self.worker_name,
+                        "status": "stopped",
+                        "park_after_turn": False,
+                        "not_parked": len(not_parked),
+                        "message": (
+                            f"0 of {len(detached_info)} instance(s) of worker "
+                            f"'{self.worker_name}' could be parked; none of them "
+                            f"keep running."
+                        ),
+                        "detached_instances": detached_info,
+                    }
+                message = (
+                    f"{parked} instance(s) of worker '{self.worker_name}' keep "
+                    f"running and will park when their current turn concludes."
+                )
+                if not_parked:
+                    message += (
+                        f" {len(not_parked)} instance(s) could NOT be parked and "
+                        f"will never call back (see detached_instances)."
+                    )
                 return {
                     "worker_name": self.worker_name,
                     "status": "running",
                     "park_after_turn": True,
-                    "message": (
-                        f"{len(detached_info)} instance(s) of worker "
-                        f"'{self.worker_name}' keep running and will park when "
-                        f"their current turn concludes."
-                    ),
+                    "not_parked": len(not_parked),
+                    "message": message,
                     "detached_instances": detached_info,
                 }
 
