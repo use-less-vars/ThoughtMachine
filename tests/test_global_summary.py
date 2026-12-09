@@ -328,6 +328,8 @@ def test_build_summary_includes_providers(monkeypatch, tmp_path):
             "label": "Local",
             "provider_type": "openai_compatible",
             "protocol": "openai_compatible",
+            # ``openai_compatible`` is a protocol, not a catalogue vendor.
+            "vendor": None,
             "auth": {
                 "mode": "bearer",
                 "header_name": "Authorization",
@@ -345,6 +347,7 @@ def test_build_summary_includes_providers(monkeypatch, tmp_path):
             "label": "Cloud",
             "provider_type": "anthropic",
             "protocol": "anthropic",
+            "vendor": "anthropic",
             "auth": {
                 "mode": "api_key_header",
                 "header_name": "x-api-key",

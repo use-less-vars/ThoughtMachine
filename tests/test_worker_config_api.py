@@ -39,6 +39,7 @@ def _config(**overrides: Any) -> SimpleNamespace:
     """A stand-in config carrying exactly the attributes the authority reads."""
     values: Dict[str, Any] = dict(
         provider_type="openai",
+        vendor=None,
         model="gpt-4o",
         api_key="sk-test",
         base_url="https://api.example.com/v1",
@@ -166,6 +167,7 @@ class TestConfigFieldTiers:
     #: one thing a UI must not guess).
     RESPAWN_FIELDS = {
         "provider_type",
+        "vendor",
         "model",
         "api_key",
         "base_url",

@@ -538,11 +538,14 @@ class OpenAICompatibleProvider(LLMProvider):
                     messages,
                     model=self.config.model,
                     supports_images=getattr(self.config, 'supports_images', None),
-                    # The catalogue is keyed by (vendor, model): the profile's
-                    # provider_type names the vendor when it is one, and the
-                    # name heuristic decides when it is not.
-                    vendor=catalogue_vendor(
-                        getattr(self.config, 'provider_type', None)
+                    # The catalogue is keyed by (vendor, model).  The profile's
+                    # inferred ``vendor`` wins (it is the only hint that can
+                    # name the vendor behind ``openai_compatible``); without it
+                    # the provider_type is probed, and the name heuristic
+                    # decides when neither names a catalogue vendor.
+                    vendor=(
+                        getattr(self.config, 'vendor', None)
+                        or catalogue_vendor(getattr(self.config, 'provider_type', None))
                     ),
                 ),
             }
@@ -843,8 +846,11 @@ class OpenAICompatibleProvider(LLMProvider):
                 messages,
                 model=self.config.model,
                 supports_images=getattr(self.config, 'supports_images', None),
-                vendor=catalogue_vendor(
-                    getattr(self.config, 'provider_type', None)
+                # The profile's inferred ``vendor`` wins over the provider_type
+                # probe (see chat_completion).
+                vendor=(
+                    getattr(self.config, 'vendor', None)
+                    or catalogue_vendor(getattr(self.config, 'provider_type', None))
                 ),
             ),
         }
@@ -1175,7 +1181,10 @@ class OpenAICompatibleProvider(LLMProvider):
         prompt_tokens = response.usage.get('prompt_tokens', 0)
         completion_tokens = response.usage.get('completion_tokens', 0)
 
-        vendor = catalogue_vendor(getattr(self.config, 'provider_type', None))
+        vendor = (
+            getattr(self.config, 'vendor', None)
+            or catalogue_vendor(getattr(self.config, 'provider_type', None))
+        )
         info = get_model(vendor, model) if vendor and model else None
         if info is not None:
             cost_input = info.cost_input_per_million

@@ -176,6 +176,11 @@ class ProviderFactory:
             # it only when it IS a catalogue vendor id
             # (base.catalogue_vendor).
             provider_type=name,
+            # The profile's inferred catalogue vendor, carried through verbatim:
+            # when set it WINS over the provider_type probe above, because it is
+            # the only hint that can name the vendor behind
+            # ``openai_compatible``.  None => probe provider_type as before.
+            vendor=config.get("vendor"),
             # Optional payload sink built by LLMClient from
             # provider_config['dump_payload']; None => disabled sink.
             payload_dump=config.get("payload_dump")

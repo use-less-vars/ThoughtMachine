@@ -197,6 +197,12 @@ class ProviderConfig:
     #: built without a profile.  Never translated into a vendor id here - see
     #: :func:`catalogue_vendor`, which refuses to guess.
     provider_type: Optional[str] = None
+    #: The profile's model-catalogue ``vendor`` id, carried verbatim.  ``None``
+    #: means "not known": callers fall back to probing ``provider_type`` through
+    #: :func:`catalogue_vendor`.  An explicit vendor WINS over that probe -- the
+    #: profile is the only thing that says which vendor a model behind
+    #: ``openai_compatible`` belongs to, and the probe cannot guess it.
+    vendor: Optional[str] = None
 
     def __post_init__(self):
         if self.extra_headers is None:
