@@ -125,6 +125,7 @@ try:
         unregister_worker_event_bus,
     )
     from tools.workspace.worker_registry import WorkerRegistry as _WorkerRegistry
+    from tools.workspace.worker_registry import key_matches, key_parts
     _worker_registry = _WorkerRegistry.get_instance()._worker_registry
     _registry_lock = _WorkerRegistry.get_instance()._registry_lock
     WORKER_BUS_AVAILABLE = True
@@ -1029,6 +1030,73 @@ class WebAgentBridge:
         session_id, _, worker_label = key.partition(':')
         return session_id, worker_label
 
+    def _worker_bus_workspace_id(self) -> Optional[str]:
+        """The workspace this bridge's per-worker buses are registered under.
+
+        ``self._workspace_id`` is the binding authority (``_bind_workspace``);
+        the path fallback mirrors the pause/resume routes so a bridge that was
+        handed a workspace *path* (the apply_config registration) still names a
+        workspace id.
+
+        ``None`` means "this bridge cannot name its workspace" -- never "the
+        workspace is empty": a registry key requires a non-empty workspace and
+        ``make_key`` raises on a falsy one, so a caller must never pass this
+        value straight through as ``workspace_id``.
+        """
+        if self._workspace_id:
+            return self._workspace_id
+        if self._workspace_path:
+            return _resolve_workspace_id(self._workspace_path)
+        return None
+
+    def _get_worker_event_bus(self, session_id: str, worker_name: str,
+                              instance_id: int = 1) -> Any:
+        """THE one per-worker EventBus lookup this bridge uses.
+
+        Primary: the workspace-scoped registry lookup.  ``get_worker_event_bus``
+        takes ``workspace_id`` keyword-only and REQUIRED (the registry key is
+        ``(session_id, worker_name, instance_id, workspace_id)``), so the
+        workspace this bridge is bound to is named explicitly.
+
+        Fallback: the session-scoped bus map, which takes no workspace at all.
+        It is used when this bridge cannot name its workspace, and when the
+        worker was registered under a *different* one -- the worker side
+        derives its workspace from its own path/session probe
+        (``_resolve_worker_workspace_id``), which is a separate derivation from
+        this bridge's binding and may legitimately disagree.  A session belongs
+        to exactly one workspace, so the session-scoped map cannot cross a
+        workspace boundary, and it is the very map ``_discover_existing_workers``
+        already subscribes from.
+
+        Returns ``None`` only when no bus is registered for this worker
+        instance at all (or the worker-bus facade is unavailable).
+        """
+        if not (WORKER_BUS_AVAILABLE and get_worker_event_bus is not None):
+            return None
+        workspace_id = self._worker_bus_workspace_id()
+        if workspace_id:
+            worker_bus = get_worker_event_bus(
+                session_id, worker_name, instance_id=instance_id,
+                workspace_id=workspace_id,
+            )
+            if worker_bus is not None:
+                return worker_bus
+        else:
+            log('DEBUG', 'pipeline.bridge',
+                f"_get_worker_event_bus: no workspace bound to this bridge \u2014 "
+                f"falling back to the session-scoped bus map for "
+                f"{_worker_instance_label(worker_name, instance_id)}")
+        try:
+            buses = _WorkerRegistry.get_instance().get_event_buses_for_session(
+                session_id or ''
+            )
+        except Exception as exc:
+            log('DEBUG', 'pipeline.bridge',
+                f"_get_worker_event_bus: session-scoped bus scan failed for "
+                f"{worker_name}: {exc}")
+            return None
+        return buses.get(_worker_instance_label(worker_name, instance_id))
+
     def _worker_bus_is_stale(self, worker_label: str,
                              session_id: Optional[str] = None) -> bool:
         """True when the registry now holds a *different* bus for this worker.
@@ -1051,7 +1119,7 @@ class WebAgentBridge:
         session_id = entry.get('session_id') or self._session_id or ''
         instance_id = entry.get('instance_id') or 1
         try:
-            current_bus = get_worker_event_bus(
+            current_bus = self._get_worker_event_bus(
                 session_id, base_name, instance_id=instance_id
             )
         except Exception:
@@ -1668,7 +1736,7 @@ class WebAgentBridge:
             base_name, instance_id = _worker_instance_parts(worker_label)
             if WORKER_BUS_AVAILABLE and get_worker_event_bus is not None:
                 try:
-                    worker_bus = get_worker_event_bus(
+                    worker_bus = self._get_worker_event_bus(
                         self._session_id or '', base_name, instance_id=instance_id
                     )
                 except Exception:
@@ -1697,7 +1765,7 @@ class WebAgentBridge:
         """
         for attempt in range(1, self._WORKER_BUS_RESOLVE_ATTEMPTS + 1):
             try:
-                worker_bus = get_worker_event_bus(
+                worker_bus = self._get_worker_event_bus(
                     session_id, worker_name, instance_id=instance_id
                 )
             except Exception as exc:
@@ -2271,11 +2339,17 @@ class WebAgentBridge:
             if WORKER_BUS_AVAILABLE and _worker_registry is not None:
                 with _registry_lock:
                     for key, thread in list(_worker_registry.items()):
-                        if len(key) >= 3:
-                            sid, wname, _iid = key
-                        else:
-                            sid, wname = key
-                        if sid == self._session_id:
+                        # S2: key_parts() normalises the 2-/3-tuple arity and
+                        # key_matches() does the narrowing.
+                        _sid, wname, _iid, _wsid = key_parts(key)
+                        # The upstream BARE ``sid == self._session_id`` matched
+                        # NO entry when the key's session was None, while
+                        # key_matches(session_id=None) matches everything: the
+                        # explicit conjunct reproduces the old meaning.
+                        if (
+                            self._session_id is not None
+                            and key_matches(key, session_id=self._session_id)
+                        ):
                             try:
                                 # resume() returns False when a stop is already in
                                 # flight; the thread will die without ever
@@ -2317,11 +2391,14 @@ class WebAgentBridge:
         targets: List[Tuple[str, Any]] = []
         with _registry_lock:
             for key, thread in list(_worker_registry.items()):
-                if len(key) >= 3:
-                    sid, wname, _iid = key
-                else:
-                    sid, wname = key
-                if sid == session_id:
+                # S2: key_parts() for the arity, key_matches() for the narrow.
+                _sid, wname, _iid, _wsid = key_parts(key)
+                # ``session_id`` is already proven truthy above; the explicit
+                # conjunct keeps the old BARE compare's "no None scope" meaning.
+                if (
+                    session_id is not None
+                    and key_matches(key, session_id=session_id)
+                ):
                     targets.append((wname, thread))
 
         # Counted OUTSIDE the lock: is_alive()/status may read status files and

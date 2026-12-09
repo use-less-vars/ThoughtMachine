@@ -70,6 +70,10 @@ GLOBAL_SUB_ATTRS = (
     '_security_subscription',
 )
 
+#: Registry keys are workspace-scoped, so the worker this file spawns must name
+#: its own workspace when it registers and unregisters its event bus.
+_WS = "ws-test"
+
 
 class _ForwarderWithoutCallbacks:
     """A forwarder double that satisfies ``broadcast`` but has NO ``_callbacks``.
@@ -313,6 +317,7 @@ def _spawn_worker_thread(tmp_path, monkeypatch, name="w-census", session_id="s-c
         agent_config={},
         workspace_dir=tmp_path,
         session_id=session_id,
+        workspace_id=_WS,
         max_container_count=4,
         max_token_usage=None,
         max_runtime_s=None,

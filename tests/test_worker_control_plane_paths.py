@@ -27,6 +27,8 @@ patch is justified where it is applied.
 
 from __future__ import annotations
 
+_WS = "ws-test"
+
 import queue
 from pathlib import Path
 
@@ -50,7 +52,7 @@ SESSION_ID = "sess-cp-paths"
 
 def _real_worker(tmp_path: Path) -> WorkerThread:
     """A real ``WorkerThread`` that is never started (no run(), no Agent)."""
-    return WorkerThread(
+    return WorkerThread(workspace_id=_WS, 
         name=WORKER,
         definition={},
         agent_config={"provider": "openai", "model": "gpt-4"},

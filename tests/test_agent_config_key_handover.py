@@ -31,6 +31,9 @@ from tools.base import ToolBase
 
 PARENT_API_KEY = "sk-parent-secret-never-injected-into-plain-tools"
 
+#: Registry keys are workspace-scoped; a started WorkerThread must name its own.
+_WS = "ws-test"
+
 _SEEN: Dict[str, Any] = {}
 
 
@@ -221,6 +224,7 @@ def test_agent_construction_failure_becomes_a_clean_error_reply(tmp_path, monkey
         agent_config={"provider": "anthropic", "model": "claude-test-model"},
         workspace_dir=tmp_path,
         session_id="sess-handover",
+        workspace_id=_WS,
         max_container_count=4,
         max_token_usage=None,
         max_runtime_s=None,

@@ -48,6 +48,7 @@ The only real work is one ``multiprocessing`` spawn per spawn test.
 
 from __future__ import annotations
 
+import multiprocessing
 import os
 import re
 import shutil
@@ -71,36 +72,62 @@ _IMPOSSIBLE_PID = 2**31 - 1
 #: Bound on the join of the parent-side thread in ``_quiesce`` -- see there.
 _JOIN_TIMEOUT_S = 10.0
 
+#: Bound on the join of each child process in ``_reap_started_children``.
+_CHILD_GRACE_S = 2.0
 
-def _quiesce(result) -> None:
-    """Stop and JOIN the layer's parent-side ``WorkerThread``.
 
-    Registered as a cleanup *after* ``_fresh_workspace``, so -- cleanups being
-    LIFO -- this runs BEFORE the temp workspace is removed.  That order is the
-    whole point: a live ``WorkerThread`` keeps waking to persist its context
-    (``_save_context``), and a write into a deleted tree is a
-    ``FileNotFoundError`` raised inside a thread nobody awaits.  Joining with a
-    bound first is what makes the removal safe instead of lucky.
+def _quiesce(holder, children_before) -> None:
+    """Stop and JOIN the layer's parent thread AND any child process it started.
+
+    Registered BEFORE ``prove.run_layer`` so it fires even when that call
+    raises; a layer that dies early never reaches the script's own
+    ``_cleanup``, and the child it spawned then outlives the test.  At
+    interpreter exit ``multiprocessing.util._exit_function`` joins every
+    child with no timeout, so one survivor parks the run after pytest has
+    already printed its summary.
     """
+    result = getattr(holder, "result", None)
     worker = getattr(result, "worker", None)
-    if worker is None:
-        return
-    for verb in ("kill", "stop"):
+    if worker is not None:
+        for verb in ("kill", "stop"):
+            try:
+                getattr(worker, verb)()
+                break
+            except Exception:  # noqa: BLE001 - best effort, joining is what matters
+                continue
         try:
-            getattr(worker, verb)()
-            break
-        except Exception:  # noqa: BLE001 - best effort, joining is what matters
+            worker.join(timeout=_JOIN_TIMEOUT_S)
+        except Exception:  # noqa: BLE001 - a join that cannot run must not mask
+            pass
+    _reap_started_children(children_before)
+
+
+def _reap_started_children(before) -> None:
+    """Terminate, then KILL, then JOIN-with-bound every child this layer added."""
+    for proc in multiprocessing.active_children():
+        if proc.pid in before:
             continue
-    try:
-        worker.join(timeout=_JOIN_TIMEOUT_S)
-    except Exception:  # noqa: BLE001 - a join that cannot run must not mask
-        pass
+        for verb in ("terminate", "kill"):
+            try:
+                getattr(proc, verb)()
+            except Exception:  # noqa: BLE001 - best effort
+                continue
+            try:
+                proc.join(timeout=_CHILD_GRACE_S)
+            except Exception:  # noqa: BLE001
+                break
+            if not proc.is_alive():
+                break
 
 
 def _run_layer(test: unittest.TestCase, name: str, mode=None) -> "prove.LayerResult":
-    """One layer on a throwaway workspace, with its thread joined before exit."""
-    result = prove.run_layer(name, mode, _fresh_workspace(test))
-    test.addCleanup(_quiesce, result)
+    """One layer on a throwaway workspace, with its thread AND child joined."""
+    workspace = _fresh_workspace(test)
+    children_before = {p.pid for p in multiprocessing.active_children()}
+    holder = SimpleNamespace(result=None)
+    test.addCleanup(_quiesce, holder, children_before)
+    result = prove.run_layer(name, mode, workspace, workspace_id="ws-proof-test")
+    holder.result = result
     return result
 
 
@@ -301,7 +328,8 @@ class TestTheProofIsDrivenAndCannotPassVacuously(unittest.TestCase):
         """The top-level aggregation cannot turn "no child" into a proof."""
         with mock.patch.multiple(prove, **_isolated_identity(self)):
             self.assertEqual(
-                prove.main(["--layer", "thread"]), prove.EXIT_SAME_PROCESS
+                prove.main(["--layer", "thread", "--workspace-id", "ws-proof-test"]),
+                prove.EXIT_SAME_PROCESS,
             )
 
     def test_a_proof_that_cannot_read_a_pid_never_reports_proven(self):

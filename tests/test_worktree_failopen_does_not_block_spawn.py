@@ -47,6 +47,9 @@ from tools.workspace.worker_thread import WorkerThread
 SESSION = "sess-worktree-failopen"
 WORKER = "failopen-worker"
 PARENT_CFG = {"provider": "openai", "model": "gpt-4o"}
+#: Registry keys are workspace-scoped; this file declares the workspace its
+#: fixture worker is spawned into, and every registry call here names the same one.
+WS = "ws-test"
 
 #: Where the symbol is actually resolved: ``_build_agent_config`` imports it
 #: lazily, so the defining module's attribute is the one read at call time.
@@ -109,6 +112,7 @@ def _thread(tmp_path, project_root):
         session_permissions={},
         project_root=str(project_root),
         session_id=SESSION,
+        workspace_id=WS,
     )
 
 
@@ -128,7 +132,7 @@ class _RecordingBus:
             # Snapshot the per-worker bus while the worker is alive: run()'s
             # finally unregisters it on the way out.
             self.bus_at_spawn_publish = self.registry.get_event_bus(
-                SESSION, WORKER, 1
+                SESSION, WORKER, 1, workspace_id=WS
             )
 
 

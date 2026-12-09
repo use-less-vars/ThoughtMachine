@@ -15,6 +15,11 @@ import pytest
 
 from tools.workspace.worker_registry import ALL_SESSIONS, WorkerRegistry
 
+#: The workspace every registration in this module is scoped to.  Registry keys
+#: carry a workspace component (``(session_id, worker_name, instance_id,
+#: workspace_id)``), so every call into the six registry methods names it.
+_WS = "ws-test"
+
 
 class TestWorkerRegistrySingleton:
     """WorkerRegistry must be a true singleton."""
@@ -60,44 +65,47 @@ class TestWorkerThreadRegistry:
             wr._worker_registry.update(old)
 
     def test_register_and_get(self, registry):
-        registry.register_worker("sess1", "w1", "thread_a")
-        assert registry.get_worker("sess1", "w1") == "thread_a"
+        registry.register_worker("sess1", "w1", "thread_a", workspace_id=_WS)
+        assert registry.get_worker("sess1", "w1", workspace_id=_WS) == "thread_a"
 
     def test_get_missing(self, registry):
-        assert registry.get_worker("nonexistent", "x") is None
+        assert registry.get_worker("nonexistent", "x", workspace_id=_WS) is None
 
     def test_unregister(self, registry):
-        registry.register_worker("sess1", "w1", "thread_a")
-        assert registry.unregister_worker("sess1", "w1") == "thread_a"
-        assert registry.get_worker("sess1", "w1") is None
+        registry.register_worker("sess1", "w1", "thread_a", workspace_id=_WS)
+        assert registry.unregister_worker(
+            "sess1", "w1", workspace_id=_WS
+        ) == "thread_a"
+        assert registry.get_worker("sess1", "w1", workspace_id=_WS) is None
 
     def test_unregister_missing(self, registry):
-        assert registry.unregister_worker("x", "y") is None
+        assert registry.unregister_worker("x", "y", workspace_id=_WS) is None
 
     def test_get_all_workers(self, registry):
-        registry.register_worker("sess1", "w1", "a")
-        registry.register_worker("sess1", "w2", "b")
-        registry.register_worker("sess2", "w1", "c")
+        registry.register_worker("sess1", "w1", "a", workspace_id=_WS)
+        registry.register_worker("sess1", "w2", "b", workspace_id=_WS)
+        registry.register_worker("sess2", "w1", "c", workspace_id=_WS)
         all_w = registry.get_all_workers()
         assert len(all_w) == 3
-        # Keys are (session, name, instance_id) triples; default instance is 1.
-        assert all_w[("sess1", "w1", 1)] == "a"
-        assert all_w[("sess1", "w2", 1)] == "b"
-        assert all_w[("sess2", "w1", 1)] == "c"
+        # Keys are (session, name, instance_id, workspace_id) 4-tuples; the
+        # default instance is 1 and the workspace is the LAST component.
+        assert all_w[("sess1", "w1", 1, _WS)] == "a"
+        assert all_w[("sess1", "w2", 1, _WS)] == "b"
+        assert all_w[("sess2", "w1", 1, _WS)] == "c"
 
     def test_find_workers_by_name(self, registry):
-        registry.register_worker("sess1", "find_me", "thread_a")
-        registry.register_worker("sess2", "find_me", "thread_b")
-        registry.register_worker("sess1", "other", "thread_c")
+        registry.register_worker("sess1", "find_me", "thread_a", workspace_id=_WS)
+        registry.register_worker("sess2", "find_me", "thread_b", workspace_id=_WS)
+        registry.register_worker("sess1", "other", "thread_c", workspace_id=_WS)
         results = registry.find_workers_by_name("find_me")
         assert len(results) == 2
         assert ("sess1", "thread_a") in results
         assert ("sess2", "thread_b") in results
 
     def test_session_key_empty_normalized(self, registry):
-        registry.register_worker(None, "w1", "thread")
-        assert registry.get_worker("", "w1") == "thread"
-        assert registry.get_worker(None, "w1") == "thread"
+        registry.register_worker(None, "w1", "thread", workspace_id=_WS)
+        assert registry.get_worker("", "w1", workspace_id=_WS) == "thread"
+        assert registry.get_worker(None, "w1", workspace_id=_WS) == "thread"
 
 
 class TestEventBusRegistry:
@@ -116,21 +124,21 @@ class TestEventBusRegistry:
 
     def test_register_and_get(self, registry):
         bus = object()
-        registry.register_event_bus("sess1", "w1", bus)
-        assert registry.get_event_bus("sess1", "w1") is bus
+        registry.register_event_bus("sess1", "w1", bus, workspace_id=_WS)
+        assert registry.get_event_bus("sess1", "w1", workspace_id=_WS) is bus
 
     def test_unregister(self, registry):
         bus = object()
-        registry.register_event_bus("sess1", "w1", bus)
-        registry.unregister_event_bus("sess1", "w1")
-        assert registry.get_event_bus("sess1", "w1") is None
+        registry.register_event_bus("sess1", "w1", bus, workspace_id=_WS)
+        registry.unregister_event_bus("sess1", "w1", workspace_id=_WS)
+        assert registry.get_event_bus("sess1", "w1", workspace_id=_WS) is None
 
     def test_get_event_buses_for_session(self, registry):
         bus_a = object()
         bus_b = object()
-        registry.register_event_bus("sess1", "w1", bus_a)
-        registry.register_event_bus("sess1", "w2", bus_b)
-        registry.register_event_bus("sess2", "w1", object())
+        registry.register_event_bus("sess1", "w1", bus_a, workspace_id=_WS)
+        registry.register_event_bus("sess1", "w2", bus_b, workspace_id=_WS)
+        registry.register_event_bus("sess2", "w1", object(), workspace_id=_WS)
         buses = registry.get_event_buses_for_session("sess1")
         assert buses == {"w1": bus_a, "w2": bus_b}
 
@@ -171,19 +179,19 @@ class TestWorkerRegistryIntegration:
                 timeout=3.0, session_id=ALL_SESSIONS
             )
 
-            w.register_worker_event_bus("s", "w", "bus")
+            w.register_worker_event_bus("s", "w", "bus", workspace_id=_WS)
             mock_registry.register_event_bus.assert_called_once_with(
-                "s", "w", "bus", instance_id=1, epoch=None
+                "s", "w", "bus", instance_id=1, epoch=None, workspace_id=_WS
             )
 
-            w.unregister_worker_event_bus("s", "w")
+            w.unregister_worker_event_bus("s", "w", workspace_id=_WS)
             mock_registry.unregister_event_bus.assert_called_once_with(
-                "s", "w", instance_id=1, epoch=None
+                "s", "w", instance_id=1, epoch=None, workspace_id=_WS
             )
 
-            w.get_worker_event_bus("s", "w")
+            w.get_worker_event_bus("s", "w", workspace_id=_WS)
             mock_registry.get_event_bus.assert_called_once_with(
-                "s", "w", instance_id=1
+                "s", "w", instance_id=1, workspace_id=_WS
             )
 
             w.get_worker_event_buses_for_session("s")

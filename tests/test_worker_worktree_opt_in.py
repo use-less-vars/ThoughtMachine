@@ -24,6 +24,8 @@ container, no network, and the query loop is never entered.
 
 from __future__ import annotations
 
+_WS = "ws-test"
+
 import logging
 from typing import List
 
@@ -54,7 +56,7 @@ def project_root(tmp_path):
 
 
 def _thread(tmp_path, project_root, agent_config=None):
-    return WorkerThread(
+    return WorkerThread(workspace_id=_WS, 
         name=WORKER,
         definition={"system_prompt": "opt-in fixture"},
         agent_config=dict(agent_config if agent_config is not None else PARENT_CFG),

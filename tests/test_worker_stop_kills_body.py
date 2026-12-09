@@ -33,6 +33,11 @@ from tools.workspace.worker_runtime import (
     WorkerRuntimeHandle,
 )
 
+#: Workspace every registry key in this module is scoped to.  A registry key
+#: carries a workspace component, so a registration without one is not visible
+#: to these lookups.
+_WS = "ws-test"
+
 
 class _FakeBody:
     """``ProcessWorkerRuntime`` stand-in: records the verbs, answers liveness."""
@@ -157,7 +162,7 @@ def test_shutdown_workers_kills_body_when_thread_not_alive(registry):
     """
     body = _FakeBody()
     thread = _DeadThreadWithLiveBody(body)
-    registry.register_worker("s1", "w", thread, 1)
+    registry.register_worker("s1", "w", thread, 1, workspace_id=_WS)
 
     registry.shutdown_workers(0.1, session_id="s1")
 
@@ -171,7 +176,7 @@ def test_shutdown_workers_still_skips_a_bodyless_dead_thread(registry):
     body = _FakeBody()
     thread = _DeadThreadWithLiveBody(body)
     thread._runtime_handle = None
-    registry.register_worker("s1", "w", thread, 1)
+    registry.register_worker("s1", "w", thread, 1, workspace_id=_WS)
 
     registry.shutdown_workers(0.1, session_id="s1")
 
@@ -194,7 +199,7 @@ def test_stop_closes_body_before_the_registry_forgets(registry, monkeypatch):
     worker = _WorkerDouble()
     handle = _process_handle(body, worker)
     handle._worker_name = "w"
-    registry.register_worker("s1", "w", worker, 1)
+    registry.register_worker("s1", "w", worker, 1, workspace_id=_WS)
 
     real_unregister = WorkerRegistry.unregister_worker
 
@@ -205,12 +210,12 @@ def test_stop_closes_body_before_the_registry_forgets(registry, monkeypatch):
     monkeypatch.setattr(WorkerRegistry, "unregister_worker", spy)
 
     assert handle.stop() is True
-    registry.unregister_worker("s1", "w", 1, default=None)
+    registry.unregister_worker("s1", "w", 1, default=None, workspace_id=_WS)
 
     assert events == ["close", "unregister"]
     assert worker.stop_calls == 0, "process-mode stop must not merely park"
     assert handle._process_runtime is None
-    assert registry.get_worker("s1", "w", 1) is None
+    assert registry.get_worker("s1", "w", 1, workspace_id=_WS) is None
 
 
 # ---------------------------------------------------------------------------
@@ -239,7 +244,7 @@ def test_unverifiable_kill_keeps_reference_and_logs_error(
     monkeypatch.setattr(
         registry_module, "log_worker_event", fake_log_worker_event
     )
-    registry.register_worker("s1", "w", worker, 1)
+    registry.register_worker("s1", "w", worker, 1, workspace_id=_WS)
     assert logged == ["spawned"]
 
     with caplog.at_level(logging.ERROR):
@@ -249,8 +254,8 @@ def test_unverifiable_kill_keeps_reference_and_logs_error(
     assert "WORKER-STOP-UNVERIFIED" in caplog.text
 
     # The registry must refuse to forget what is still running.
-    assert registry.unregister_worker("s1", "w", 1, default=None) is None
-    assert registry.get_worker("s1", "w", 1) is worker
+    assert registry.unregister_worker("s1", "w", 1, default=None, workspace_id=_WS) is None
+    assert registry.get_worker("s1", "w", 1, workspace_id=_WS) is worker
     assert logged == ["spawned"], "a refused unregister logs no 'stopped'"
 
     # And a detach has no verdict of its own, so it must raise rather than

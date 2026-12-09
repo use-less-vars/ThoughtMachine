@@ -24,6 +24,8 @@ live source of the symbol they pin.
 
 from __future__ import annotations
 
+_WS = "ws-test"
+
 import inspect
 import multiprocessing
 import os
@@ -158,7 +160,7 @@ def test_item2_exactly_one_body_claims_command_json(tmp_path: Path):
     # C3-1/C3-2: the two bodies are the REAL objects, not two stand-ins -- the
     # seam is ``WorkerThread.polls_command`` and the question is what it
     # answers for the supervisor's handle versus for the spawned child.
-    supervisor_side = WorkerThread(
+    supervisor_side = WorkerThread(workspace_id=_WS, 
         name="contract",
         definition={},
         agent_config={},
@@ -169,7 +171,7 @@ def test_item2_exactly_one_body_claims_command_json(tmp_path: Path):
     # The handle the supervisor registers at spawn stamps process mode on the
     # worker it speaks for -- and that object is NOT the body.
     wr.WorkerRuntimeHandle(supervisor_side, mode=wr.MODE_PROCESS)
-    child_side = WorkerThread(
+    child_side = WorkerThread(workspace_id=_WS, 
         name="contract",
         definition={},
         agent_config={},

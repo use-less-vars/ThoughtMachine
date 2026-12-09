@@ -37,6 +37,8 @@ the same ``_unstarted_thread`` pattern as
 
 from __future__ import annotations
 
+_WS = "ws-test"
+
 import hashlib
 import json
 import sys
@@ -62,7 +64,7 @@ WORK = "THE TURN'S OWN ANSWER, delivered."
 
 def _unstarted_thread(tmp_path) -> WorkerThread:
     """A REAL ``WorkerThread`` that is never ``start()``ed."""
-    return WorkerThread(
+    return WorkerThread(workspace_id=_WS, 
         name="test-worker-journal",
         definition={"name": "test-worker-journal",
                     "system_prompt": "You are a test worker."},

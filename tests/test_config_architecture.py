@@ -43,6 +43,8 @@ Each test maps to one architecture requirement:
     ``workspace_path=None`` instead of inventing the project root.
 """
 
+_WS = "ws-test"
+
 import json
 import sys
 from pathlib import Path
@@ -372,7 +374,7 @@ def test_operator_flags_inherited_consistently(tmp_path):
     assert acfg.session_permissions.git == 'write'
     assert 'allow_host_resources' not in acfg.model_dump()
 
-    wt = worker_module.WorkerThread(
+    wt = worker_module.WorkerThread(workspace_id=_WS, 
         name="flags-w",
         definition={},
         agent_config={

@@ -24,6 +24,7 @@ from unittest import mock
 from unittest.mock import MagicMock
 
 from tools.workspace.worker import Worker
+from tools.workspace.worker_registry import key_parts
 
 SESSION = "sess-max-workers"
 WORKER_NAMES = [f"w{i}" for i in range(1, 11)]  # w1..w10 in workers.json
@@ -113,7 +114,7 @@ class TestWorkerMaxWorkers(unittest.TestCase):
     ) -> None:
         with self._registry._registry_lock:
             for name in names:
-                self._registry._worker_registry[(session, name, 1)] = (
+                self._registry._worker_registry[(session, name, 1, "ws_cap_test")] = (
                     _live_thread() if alive else _dead_thread()
                 )
 
@@ -223,11 +224,12 @@ class TestWorkerMaxWorkers(unittest.TestCase):
         self.assertEqual(result.get("worker_name"), "w3")
         # Registry still holds exactly 3 live entries (2 old + 1 replacement).
         with self._registry._registry_lock:
-            live = [
-                (sid, name)
-                for (sid, name, _iid), t in self._registry._worker_registry.items()
-                if sid == SESSION and t.is_alive()
-            ]
+            live = []
+            for key, t in self._registry._worker_registry.items():
+                # S2: keys are 4-tuples; ``key_parts`` is the one splitter.
+                sid, name, _iid, _workspace_id = key_parts(key)
+                if sid == SESSION and t.is_alive():
+                    live.append((sid, name))
         self.assertEqual(len(live), 3)
 
 

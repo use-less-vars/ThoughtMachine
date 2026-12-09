@@ -29,6 +29,8 @@ Run:  python -m pytest tests/test_worker_generation_allocation.py -q
 
 from __future__ import annotations
 
+_WS = "ws-test"
+
 import json
 import os
 import sys
@@ -54,7 +56,7 @@ SESSION_ID = "sess-generation"
 def _make_thread(tmp_path, name=WORKER_NAME, session_id=SESSION_ID):
     """A REAL ``WorkerThread`` (never ``start()``ed) whose epoch is already
     allocated by ``__init__`` — the production spawn path."""
-    return WorkerThread(
+    return WorkerThread(workspace_id=_WS, 
         name=name,
         definition={"name": name, "system_prompt": SYS_PROMPT},
         agent_config={},

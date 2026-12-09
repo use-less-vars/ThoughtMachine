@@ -43,6 +43,8 @@ from tools.workspace.worker_runtime import (
 SESSION = "sess-fence"
 WORKER = "w1"
 INSTANCE = 1
+#: Registry keys are workspace-scoped, so the test declares its own workspace.
+_WS = "ws-test"
 
 #: The recovery instruction the fence appends, pinned VERBATIM -- the operator's
 #: own sentence plus the exact glue in front of it. Written out as a literal
@@ -199,7 +201,7 @@ def test_dead_worker_raises_and_never_reaches_the_worker(registry):
 
 
 def test_registry_evidence_of_a_newer_epoch_raises(registry):
-    registry.register_worker(SESSION, WORKER, object(), INSTANCE, epoch=9)
+    registry.register_worker(SESSION, WORKER, object(), INSTANCE, epoch=9, workspace_id=_WS)
     worker = FakeWorker(generation=7)
     handle = WorkerRuntimeHandle(worker, mode=MODE_THREAD)
 
@@ -220,7 +222,7 @@ def test_registry_evidence_of_a_newer_epoch_raises(registry):
 
 
 def test_registry_evidence_fences_a_handle_that_knows_no_epoch(registry):
-    registry.register_worker(SESSION, WORKER, object(), INSTANCE, epoch=9)
+    registry.register_worker(SESSION, WORKER, object(), INSTANCE, epoch=9, workspace_id=_WS)
     worker = FakeWorker(generation=None)
     handle = WorkerRuntimeHandle(worker, mode=MODE_THREAD)
 
@@ -251,7 +253,7 @@ def test_stored_epoch_for_finds_a_none_session_seeded_through_register_worker(
     public writer on purpose: poking ``_worker_epochs`` would let the reader and
     the writer disagree about the key form and still pass.
     """
-    registry.register_worker(None, WORKER, object(), INSTANCE, epoch=5)
+    registry.register_worker(None, WORKER, object(), INSTANCE, epoch=5, workspace_id=_WS)
 
     assert stored_epoch_for(None, WORKER) == 5
     assert stored_epoch_for("", WORKER) == 5
@@ -259,7 +261,7 @@ def test_stored_epoch_for_finds_a_none_session_seeded_through_register_worker(
 
 
 def test_fence_sees_evidence_written_under_a_none_session(registry):
-    registry.register_worker(None, WORKER, object(), INSTANCE, epoch=5)
+    registry.register_worker(None, WORKER, object(), INSTANCE, epoch=5, workspace_id=_WS)
     worker = FakeWorker(generation=1, session_id=None)
     handle = WorkerRuntimeHandle(worker, mode=MODE_THREAD, session_id=None)
 
@@ -273,7 +275,7 @@ def test_fence_sees_evidence_written_under_a_none_session(registry):
 
 
 def test_fence_ignores_evidence_that_is_not_newer_under_a_none_session(registry):
-    registry.register_worker(None, WORKER, object(), INSTANCE, epoch=1)
+    registry.register_worker(None, WORKER, object(), INSTANCE, epoch=1, workspace_id=_WS)
     worker = FakeWorker(generation=1, session_id=None)
     handle = WorkerRuntimeHandle(worker, mode=MODE_THREAD, session_id=None)
 
@@ -408,7 +410,7 @@ def _drive_process_runtime_death(registry):
 
 def _drive_registry_ahead(registry):
     """Path 4: the registry announced a successor epoch this handle never saw."""
-    registry.register_worker(SESSION, WORKER, object(), INSTANCE, epoch=9)
+    registry.register_worker(SESSION, WORKER, object(), INSTANCE, epoch=9, workspace_id=_WS)
     return WorkerRuntimeHandle(FakeWorker(generation=7), mode=MODE_THREAD)
 
 

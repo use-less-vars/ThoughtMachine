@@ -47,7 +47,7 @@ from tools.workspace.command_channel import (
     CommandFence,
     write_command,
 )
-from tools.workspace.worker_registry import WorkerRegistry as _WorkerRegistry
+from tools.workspace.worker_registry import WorkerRegistry as _WorkerRegistry, key_parts
 from tools.workspace.worker_runtime import StaleWorkerFence, runtime_handle_for
 from tools.workspace.pause_delivery import signal_pause
 _worker_registry = _WorkerRegistry.get_instance()._worker_registry
@@ -862,7 +862,10 @@ def _collect_active_workers(ws_id: str) -> List[Dict[str, Any]]:
             all_workers = getattr(registry, "get_all_workers", lambda: {})() or {}
         except Exception:
             all_workers = {}
-        for (sid, _wname, _iid), thread in all_workers.items():
+        for key, thread in all_workers.items():
+            # S2: the key is a 3- or 4-tuple; ``key_parts()`` normalises the
+            # arity in one place and the session is always the FIRST component.
+            sid = key_parts(key)[0]
             try:
                 from session.session_registry import SessionRegistry
 
@@ -1456,12 +1459,17 @@ def _stop_worker_instance(
     matched: List[Any] = []
     with _registry_lock:
         for key, thread in list(_worker_registry.items()):
-            wname = key[1]
+            # S2: split the key through ``worker_registry.key_parts()`` so the
+            # 2-/3-tuple arity is normalised in one place instead of by hand.
+            key_session_id, wname, key_instance_id, _key_workspace_id = key_parts(key)
             if wname != name:
                 continue
-            if resolved_session_id is not None and (key[0] if len(key) > 0 else None) != resolved_session_id:
+            # ``resolved_session_id is not None`` keeps the legacy meaning: an
+            # unaddressed call must not narrow, and an addressed one must never
+            # match a key whose session component is None.
+            if resolved_session_id is not None and key_session_id != resolved_session_id:
                 continue
-            if instance_id is not None and (key[2] if len(key) > 2 else 1) != instance_id:
+            if instance_id is not None and key_instance_id != instance_id:
                 continue
             matched.append(thread)
 
@@ -2329,7 +2337,7 @@ async def resume_worker(
     matched: List[Any] = []
     with _registry_lock:
         for key, thread in list(_worker_registry.items()):
-            wname = key[1]
+            key_session_id, wname, key_instance_id, _key_workspace_id = key_parts(key)
             if wname != name:
                 continue
             # The session is the FIRST key component in BOTH arities --
@@ -2341,10 +2349,10 @@ async def resume_worker(
             # for the legacy directory layout, which keeps the old behaviour.
             if (
                 resolved_session_id is not None
-                and (key[0] if len(key) > 0 else None) != resolved_session_id
+                and key_session_id != resolved_session_id
             ):
                 continue
-            tid = key[2] if len(key) > 2 else 1
+            tid = key_instance_id
             if instance_id is not None and tid != instance_id:
                 continue
             matched.append((wname, tid, thread))

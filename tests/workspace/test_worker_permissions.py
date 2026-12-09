@@ -21,6 +21,8 @@ Key behavioural change (2025-04):
 
 from __future__ import annotations
 
+_WS = "ws-test"
+
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -252,7 +254,7 @@ def make_worker_thread(
     the worker dir must be a real path (the test's own ``tmp_path``).  These
     tests only assert on the permission merge built after that point.
     """
-    return WorkerThread(
+    return WorkerThread(workspace_id=_WS, 
         name="test-worker",
         definition=definition,
         agent_config={

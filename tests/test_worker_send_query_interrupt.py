@@ -15,6 +15,8 @@ queue's ``put`` is stubbed, so no reply is ever produced.
 Run:  python3 -m pytest tests/test_worker_send_query_interrupt.py -q
 """
 
+_WS = "ws-test"
+
 import json
 import sys
 import threading
@@ -37,7 +39,7 @@ WORKER = "w-send"
 
 def _thread(tmp_path: Path) -> WorkerThread:
     """A non-running WorkerThread: nothing ever answers its input queue."""
-    return WorkerThread(
+    return WorkerThread(workspace_id=_WS, 
         name=WORKER,
         definition={},
         agent_config={},

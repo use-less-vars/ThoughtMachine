@@ -28,6 +28,8 @@ Docker-free: the query never leaves this process (``send_query`` is replaced by
 a raise), and the journal is a real file under pytest's ``tmp_path``.
 """
 
+_WS = "ws-test"
+
 import json
 import threading
 from types import SimpleNamespace
@@ -74,7 +76,7 @@ def _spawn_worker(tmp_path, monkeypatch, name=_WORKER):
     monkeypatch.setattr(WorkerThread, "_load_context", lambda self: _FakeContext())
     monkeypatch.setattr(WorkerThread, "_save_context", lambda self: None)
     monkeypatch.setattr(WorkerThread, "_heartbeat_tick", lambda self: None)
-    thread = WorkerThread(
+    thread = WorkerThread(workspace_id=_WS, 
         name=name,
         definition={"name": name, "system_prompt": "You are a test worker."},
         agent_config={},
@@ -86,7 +88,7 @@ def _spawn_worker(tmp_path, monkeypatch, name=_WORKER):
         max_runtime_s=None,
     )
     with worker_module._registry_lock:
-        worker_module._worker_registry[(_SESSION, name, 1)] = thread
+        worker_module._worker_registry[(_SESSION, name, 1, _WS)] = thread
     thread.start()
     assert _wait_until(lambda: thread.status == "ready"), (
         f"worker {name!r} did not reach ready "

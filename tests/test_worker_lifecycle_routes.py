@@ -300,7 +300,7 @@ def test_resume_reports_refused_when_a_stop_is_in_flight(monkeypatch, tmp_path):
         dying._stop_event = threading.Event()
         dying._stop_event.set()
         with workspace_routes._registry_lock:
-            workspace_routes._worker_registry[("sess-life", "rw-dying", 1)] = dying
+            workspace_routes._worker_registry[("sess-life", "rw-dying", 1, WS_ID)] = dying
 
         resp = client.post(_url("rw-dying", "resume"))
 

@@ -24,6 +24,8 @@ sleeps-as-sync, stdlib + agent.events only.
 Run:  python3 -m pytest tests/test_worker_jobs.py -q
 """
 
+_WS = "ws-test"
+
 import json
 import queue
 import sys
@@ -46,7 +48,7 @@ SYS_PROMPT = "You are a helpful worker assistant."
 
 
 def make_thread(workspace_dir, name="w-jobs", timeout=60, session_id="s1"):
-    return WorkerThread(
+    return WorkerThread(workspace_id=_WS, 
         name=name,
         definition={"system_prompt": SYS_PROMPT},
         agent_config={"model": "gpt-4o"},
@@ -164,13 +166,13 @@ class _RunSafetyPatches(unittest.TestCase):
 
 def _inject_fake(worker_name, fake, session_id="s1"):
     with _registry_lock:
-        _worker_registry[(session_id, worker_name, 1)] = fake
+        _worker_registry[(session_id, worker_name, 1, _WS)] = fake
     return fake
 
 
 def _remove_fake(worker_name, session_id="s1"):
     with _registry_lock:
-        _worker_registry.pop((session_id, worker_name, 1), None)
+        _worker_registry.pop((session_id, worker_name, 1, _WS), None)
 
 
 # ---------------------------------------------------------------------------

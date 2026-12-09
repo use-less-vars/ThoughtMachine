@@ -17,7 +17,7 @@ server instance and verify:
 
 3. ``test_worker_in_session_a_not_visible_to_session_b``
    - The WorkerRegistry (``tools/workspace/worker_registry.py``) keys workers
-     by ``(session_id, worker_name, instance_id)``: a worker registered for
+     by ``(session_id, worker_name, instance_id, workspace_id)``: a worker registered for
      session A is invisible to session B's lookups (``get_all_workers`` /
      ``get_worker`` / ``get_event_buses_for_session`` / ``get_event_bus``).
 
@@ -83,9 +83,14 @@ from agent.events import (
     WorkerStatusEvent,
     global_event_bus,
 )
-from tools.workspace.worker_registry import WorkerRegistry
+from tools.workspace.worker_registry import WorkerRegistry, make_key
 
 pytestmark = pytest.mark.integration
+
+#: The workspace every registration in this module is scoped to.  A registry key
+#: carries a workspace component (LAST), so a registration without one is not
+#: expressible -- this is the value under test, not a placeholder.
+_WS = "ws-test"
 
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -501,18 +506,22 @@ def _prime_session(ws, query: str, label: str):
 
 def _register_worker_for_session(registry, session_id: str, worker_name: str) -> EventBus:
     """Register a fake worker + a real per-worker EventBus; return the bus."""
-    registry.register_worker(session_id, worker_name, object())
+    registry.register_worker(session_id, worker_name, object(), workspace_id=_WS)
     worker_bus = EventBus()
-    registry.register_event_bus(session_id, worker_name, worker_bus)
+    registry.register_event_bus(session_id, worker_name, worker_bus, workspace_id=_WS)
     return worker_bus
 
 
 @pytest.mark.trust_harness
 def test_worker_in_session_a_not_visible_to_session_b(mock_server):
     """
-    The WorkerRegistry keys workers by (session_id, worker_name, instance_id):
+    The WorkerRegistry keys workers by
+    (session_id, worker_name, instance_id, workspace_id) -- workspace LAST, and
+    every registration here shares one workspace, so the session stays the
+    discriminator:
     a worker registered under session A is invisible to session B — absent
-    from get_all_workers() under (sid_b, name), get_worker(sid_b, name) is
+    from get_all_workers() under (sid_b, name, instance_id, workspace_id),
+    get_worker(sid_b, name) is
     None, and the per-worker event bus never appears in B's session buses.
     """
     app, _tmp_home = mock_server
@@ -535,14 +544,14 @@ def test_worker_in_session_a_not_visible_to_session_b(mock_server):
 
                     # Registry visibility: present under A, absent under B.
                     all_workers = registry.get_all_workers()
-                    assert (sid_a, "worker_a", 1) in all_workers, (
+                    assert make_key(sid_a, "worker_a", 1, workspace_id=_WS) in all_workers, (
                         f"worker_a missing for {sid_a}: {list(all_workers.keys())}"
                     )
-                    assert (sid_b, "worker_a", 1) not in all_workers, (
+                    assert make_key(sid_b, "worker_a", 1, workspace_id=_WS) not in all_workers, (
                         f"worker_a visible under {sid_b}: {list(all_workers.keys())}"
                     )
-                    assert registry.get_worker(sid_a, "worker_a") is not None
-                    assert registry.get_worker(sid_b, "worker_a") is None
+                    assert registry.get_worker(sid_a, "worker_a", workspace_id=_WS) is not None
+                    assert registry.get_worker(sid_b, "worker_a", workspace_id=_WS) is None
 
                     # Per-worker EventBus visibility is likewise scoped.
                     buses_a = registry.get_event_buses_for_session(sid_a)
@@ -551,7 +560,7 @@ def test_worker_in_session_a_not_visible_to_session_b(mock_server):
                     assert "worker_a" not in buses_b, (
                         f"Session B can see A's worker bus: {list(buses_b.keys())}"
                     )
-                    assert registry.get_event_bus(sid_b, "worker_a") is None
+                    assert registry.get_event_bus(sid_b, "worker_a", workspace_id=_WS) is None
 
                     # A spawned event for A's worker must not surface on B.
                     global_event_bus.publish(WorkerSpawnedEvent(data={
@@ -566,8 +575,8 @@ def test_worker_in_session_a_not_visible_to_session_b(mock_server):
                     # B never sees worker:* about worker_a (LAST read on B).
                     b_drain = recv_n(ws_b, 5, timeout=1.0)
                 finally:
-                    registry.unregister_worker(sid_a, "worker_a")
-                    registry.unregister_event_bus(sid_a, "worker_a")
+                    registry.unregister_worker(sid_a, "worker_a", workspace_id=_WS)
+                    registry.unregister_event_bus(sid_a, "worker_a", workspace_id=_WS)
 
     assert not [m for m in b_drain if m.get("type", "").startswith("worker:")], (
         f"Session B received worker events about A's worker: {b_drain}"
@@ -632,8 +641,8 @@ def test_worker_in_session_b_not_visible_to_session_a(mock_server):
     """
     Mirror of the session-A test: a worker registered for session B is
     invisible to session A — absent from ``get_all_workers()`` under
-    (sid_a, name, instance_id), ``get_worker(sid_a, name)`` is None, and the
-    per-worker event bus never appears in A's session buses.
+    (sid_a, name, instance_id, workspace_id), ``get_worker(sid_a, name)`` is
+    None, and the per-worker event bus never appears in A's session buses.
     """
     app, _tmp_home = mock_server
     registry = WorkerRegistry.get_instance()
@@ -652,14 +661,14 @@ def test_worker_in_session_b_not_visible_to_session_a(mock_server):
 
                     # Registry visibility: present under B, absent under A.
                     all_workers = registry.get_all_workers()
-                    assert (sid_b, "worker_b", 1) in all_workers, (
+                    assert make_key(sid_b, "worker_b", 1, workspace_id=_WS) in all_workers, (
                         f"worker_b missing for {sid_b}: {list(all_workers.keys())}"
                     )
-                    assert (sid_a, "worker_b", 1) not in all_workers, (
+                    assert make_key(sid_a, "worker_b", 1, workspace_id=_WS) not in all_workers, (
                         f"worker_b visible under {sid_a}: {list(all_workers.keys())}"
                     )
-                    assert registry.get_worker(sid_b, "worker_b") is not None
-                    assert registry.get_worker(sid_a, "worker_b") is None
+                    assert registry.get_worker(sid_b, "worker_b", workspace_id=_WS) is not None
+                    assert registry.get_worker(sid_a, "worker_b", workspace_id=_WS) is None
 
                     # Per-worker EventBus visibility is likewise scoped.
                     buses_b = registry.get_event_buses_for_session(sid_b)
@@ -668,10 +677,10 @@ def test_worker_in_session_b_not_visible_to_session_a(mock_server):
                     assert "worker_b" not in buses_a, (
                         f"Session A can see B's worker bus: {list(buses_a.keys())}"
                     )
-                    assert registry.get_event_bus(sid_a, "worker_b") is None
+                    assert registry.get_event_bus(sid_a, "worker_b", workspace_id=_WS) is None
                 finally:
-                    registry.unregister_worker(sid_b, "worker_b")
-                    registry.unregister_event_bus(sid_b, "worker_b")
+                    registry.unregister_worker(sid_b, "worker_b", workspace_id=_WS)
+                    registry.unregister_event_bus(sid_b, "worker_b", workspace_id=_WS)
 
 
 @pytest.mark.trust_harness
@@ -735,8 +744,8 @@ def test_worker_events_delivered_only_to_owning_session(mock_server):
                     # B never sees worker:* about worker_a (LAST read on B).
                     b_drain = recv_n(ws_b, 5, timeout=1.0)
                 finally:
-                    registry.unregister_worker(sid_a, "worker_a")
-                    registry.unregister_event_bus(sid_a, "worker_a")
+                    registry.unregister_worker(sid_a, "worker_a", workspace_id=_WS)
+                    registry.unregister_event_bus(sid_a, "worker_a", workspace_id=_WS)
 
     assert not [m for m in b_drain if m.get("type", "").startswith("worker:")], (
         f"Session B received worker events about A's worker: {b_drain}"

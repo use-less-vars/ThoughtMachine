@@ -68,6 +68,7 @@ from unittest import mock
 from unittest.mock import MagicMock
 
 from tools.workspace.worker import Worker
+from tools.workspace.worker_registry import make_key
 
 SESSION = "sess-force-res"
 OTHER_SESSION = "sess-force-res-other"
@@ -188,8 +189,9 @@ class TestForceSpawnResurrection(unittest.TestCase):
         status: str = "ready",
         stopped: bool = False,
         stubborn_stop: bool = False,
+        workspace: str | None = None,
     ) -> MagicMock:
-        """Register a live worker thread in the 3-tuple registry.
+        """Register a live worker thread in the workspace-scoped registry.
 
         ``stopped=True`` models the report's worker: the thread is still alive
         but its stop request has already been issued (``_stop_event`` set), it
@@ -241,8 +243,14 @@ class TestForceSpawnResurrection(unittest.TestCase):
 
         t.stop.side_effect = _detach
         t.kill.side_effect = _kill
+        # The registry key carries a workspace component (LAST), and production
+        # re-derives keys as ``make_key(..., workspace_id=thread.workspace_id)``,
+        # so the double must carry the same workspace it is registered under.
+        t.workspace_id = self._current_ws if workspace is None else workspace
         with self._registry._registry_lock:
-            self._registry._worker_registry[(session, name, iid)] = t
+            self._registry._worker_registry[
+                make_key(session, name, iid, workspace_id=t.workspace_id)
+            ] = t
         return t
 
     def _spawn(
@@ -319,8 +327,14 @@ class TestForceSpawnResurrection(unittest.TestCase):
         self.assertEqual(result.get("instance_id"), fresh.instance_id)
 
         # The registry holds the new thread, not the stopped one.
-        self.assertEqual(self._registry_keys_for("w1"), [(SESSION, "w1", 1)])
-        self.assertIs(self._registered((SESSION, "w1", 1)), fresh)
+        self.assertEqual(
+            self._registry_keys_for("w1"),
+            [make_key(SESSION, "w1", 1, workspace_id=self._current_ws)],
+        )
+        self.assertIs(
+            self._registered(make_key(SESSION, "w1", 1, workspace_id=self._current_ws)),
+            fresh,
+        )
 
     # ── 2. force still restarts a RUNNING worker ───────────────────────
 
@@ -343,7 +357,8 @@ class TestForceSpawnResurrection(unittest.TestCase):
 
         self.assertEqual(len(self._created_threads), 1, self._created_threads)
         self.assertIs(
-            self._registered((SESSION, "w2", 1)), self._created_threads[0]
+            self._registered(make_key(SESSION, "w2", 1, workspace_id=self._current_ws)),
+            self._created_threads[0],
         )
 
     # ── 3. force is session-scoped ─────────────────────────────────────
@@ -362,7 +377,9 @@ class TestForceSpawnResurrection(unittest.TestCase):
         foreign.kill.assert_not_called()
         foreign.resume.assert_not_called()
         self.assertIs(
-            self._registered((OTHER_SESSION, "w3", 1)),
+            self._registered(
+                make_key(OTHER_SESSION, "w3", 1, workspace_id=self._current_ws)
+            ),
             foreign,
             "another session's worker was stopped/unregistered by force spawn",
         )
@@ -371,7 +388,10 @@ class TestForceSpawnResurrection(unittest.TestCase):
         # Both survive, each in its own session (sorted: SESSION < OTHER_SESSION).
         self.assertEqual(
             self._registry_keys_for("w3"),
-            [(SESSION, "w3", 1), (OTHER_SESSION, "w3", 1)],
+            [
+                make_key(SESSION, "w3", 1, workspace_id=self._current_ws),
+                make_key(OTHER_SESSION, "w3", 1, workspace_id=self._current_ws),
+            ],
         )
 
     # ── 4. force is workspace-scoped ───────────────────────────────────
@@ -380,13 +400,11 @@ class TestForceSpawnResurrection(unittest.TestCase):
         """What this actually pins: force is SESSION-scoped, and session
         scoping is the only thing that separates workspaces.
 
-        The registry is process-global and keyed by (session, name, instance),
-        with no workspace component; a force spawn can only sweep entries whose
-        session matches.  Because each workspace's bridge runs under its own
-        session id, workspace A's worker survives a workspace B force spawn as
-        a CONSEQUENCE of that scoping — not because anything compares workspace
-        ids.  Do not read this test as a standalone workspace-isolation
-        guarantee: two workspaces sharing one session id would share workers.
+        The registry is process-global and keyed by
+        (session, name, instance, workspace); a force spawn addresses exactly
+        the spawn key it is about to register, so an entry differing in ANY of
+        the four components — here the foreign worker's workspace — is not
+        touched, stopped or unregistered.
         """
         workspace_a_worker = self._make_worker_thread(
             "w4", 1, session=OTHER_SESSION, status="ready"
@@ -403,7 +421,9 @@ class TestForceSpawnResurrection(unittest.TestCase):
         workspace_a_worker.kill.assert_not_called()
         workspace_a_worker.resume.assert_not_called()
         self.assertIs(
-            self._registered((OTHER_SESSION, "w4", 1)),
+            self._registered(
+                make_key(OTHER_SESSION, "w4", 1, workspace_id=WORKSPACE_A)
+            ),
             workspace_a_worker,
             "workspace A's worker was stopped by a workspace B force spawn",
         )
@@ -412,7 +432,10 @@ class TestForceSpawnResurrection(unittest.TestCase):
         # Both survive, each in its own session (sorted: SESSION < OTHER_SESSION).
         self.assertEqual(
             self._registry_keys_for("w4"),
-            [(SESSION, "w4", 1), (OTHER_SESSION, "w4", 1)],
+            [
+                make_key(SESSION, "w4", 1, workspace_id=self._current_ws),
+                make_key(OTHER_SESSION, "w4", 1, workspace_id=WORKSPACE_A),
+            ],
         )
 
     # ── 5. resume() refuses a stopped thread ───────────────────────────
@@ -545,16 +568,22 @@ class TestForceSpawnResurrection(unittest.TestCase):
 
         # The stale instance is still visible and addressable: no orphan...
         self.assertIs(
-            self._registered((SESSION, "w7", 1)),
+            self._registered(make_key(SESSION, "w7", 1, workspace_id=self._current_ws)),
             stale,
             "the surviving instance was unregistered (orphaned)",
         )
-        self.assertEqual(self._registry_keys_for("w7"), [(SESSION, "w7", 1)])
+        self.assertEqual(
+            self._registry_keys_for("w7"),
+            [make_key(SESSION, "w7", 1, workspace_id=self._current_ws)],
+        )
 
         # ...and no second thread took over its key or was started.
         self.assertEqual(len(self._created_threads), 1, self._created_threads)
         self.assertIsNot(self._created_threads[0], stale)
-        self.assertIsNot(self._registered((SESSION, "w7", 1)), self._created_threads[0])
+        self.assertIsNot(
+            self._registered(make_key(SESSION, "w7", 1, workspace_id=self._current_ws)),
+            self._created_threads[0],
+        )
         self._created_threads[0].start.assert_not_called()
         self.assertFalse(result.get("spawned"), result)
 

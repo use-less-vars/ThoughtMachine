@@ -40,6 +40,7 @@ from agent.events import EventBus, EventType, create_event
 
 from tests.test_worker_sync_query_timeout_containment import (
     _FakeContainerManager,
+    _WS,
     _owned_container,
     _spawn_worker,
     _wait_until,
@@ -243,8 +244,8 @@ def test_stop_worker_with_instance_id_targets_only_that_instance(tmp_path, monke
     <name>#2 dir and fast-paths stop() only on the instance-2 thread."""
     _use_tmp_workspace(monkeypatch, tmp_path)
     with workspace_routes._registry_lock:
-        workspace_routes._worker_registry[("sess-x", "default", 1)] = t1 = MagicMock()
-        workspace_routes._worker_registry[("sess-x", "default", 2)] = t2 = MagicMock()
+        workspace_routes._worker_registry[("sess-x", "default", 1, _WS)] = t1 = MagicMock()
+        workspace_routes._worker_registry[("sess-x", "default", 2, _WS)] = t2 = MagicMock()
     _seed_worker_dir(tmp_path / "workers" / "default#2", generation=11)
     _write_json(tmp_path / "workers" / "default#2" / "status.json", {})
 
@@ -283,7 +284,7 @@ def test_pause_resume_bare_name_legacy_behavior(tmp_path, monkeypatch):
     _use_tmp_workspace(monkeypatch, tmp_path)
     _seed_worker_dir(tmp_path / "workers" / "default")
     with workspace_routes._registry_lock:
-        workspace_routes._worker_registry[("sess-x", "default", 1)] = t1 = MagicMock()
+        workspace_routes._worker_registry[("sess-x", "default", 1, _WS)] = t1 = MagicMock()
 
     resp = asyncio.run(
         workspace_routes.pause_worker(
@@ -380,8 +381,8 @@ def test_pause_scoped_to_resolved_session_never_signals_foreign_session(tmp_path
     _use_tmp_workspace(monkeypatch, tmp_path)
     _seed_worker_dir(tmp_path / "workers" / "sess-x" / "default")
     with workspace_routes._registry_lock:
-        workspace_routes._worker_registry[("sess-x", "default", 1)] = mine = MagicMock()
-        workspace_routes._worker_registry[("sess-other", "default", 1)] = foreign = MagicMock()
+        workspace_routes._worker_registry[("sess-x", "default", 1, _WS)] = mine = MagicMock()
+        workspace_routes._worker_registry[("sess-other", "default", 1, _WS)] = foreign = MagicMock()
 
     resp = asyncio.run(
         workspace_routes.pause_worker(
@@ -404,7 +405,7 @@ def test_pause_legacy_layout_still_reaches_every_session(tmp_path, monkeypatch):
     _use_tmp_workspace(monkeypatch, tmp_path)
     _seed_worker_dir(tmp_path / "workers" / "default")
     with workspace_routes._registry_lock:
-        workspace_routes._worker_registry[("sess-other", "default", 1)] = other = MagicMock()
+        workspace_routes._worker_registry[("sess-other", "default", 1, _WS)] = other = MagicMock()
 
     resp = asyncio.run(
         workspace_routes.pause_worker(
@@ -425,8 +426,8 @@ def test_pause_name_only_narrows_to_the_resolved_instance(tmp_path, monkeypatch)
     _use_tmp_workspace(monkeypatch, tmp_path)
     _seed_worker_dir(tmp_path / "workers" / "sess-x" / "default")
     with workspace_routes._registry_lock:
-        workspace_routes._worker_registry[("sess-x", "default", 1)] = i1 = MagicMock()
-        workspace_routes._worker_registry[("sess-x", "default", 2)] = i2 = MagicMock()
+        workspace_routes._worker_registry[("sess-x", "default", 1, _WS)] = i1 = MagicMock()
+        workspace_routes._worker_registry[("sess-x", "default", 2, _WS)] = i2 = MagicMock()
 
     resp = asyncio.run(
         workspace_routes.pause_worker(
@@ -447,8 +448,8 @@ def test_stop_scoped_to_resolved_session_never_signals_foreign_session(tmp_path,
     _use_tmp_workspace(monkeypatch, tmp_path)
     _seed_worker_dir(tmp_path / "workers" / "sess-x" / "default")
     with workspace_routes._registry_lock:
-        workspace_routes._worker_registry[("sess-x", "default", 1)] = mine = MagicMock()
-        workspace_routes._worker_registry[("sess-other", "default", 1)] = foreign = MagicMock()
+        workspace_routes._worker_registry[("sess-x", "default", 1, _WS)] = mine = MagicMock()
+        workspace_routes._worker_registry[("sess-other", "default", 1, _WS)] = foreign = MagicMock()
 
     resp = asyncio.run(
         workspace_routes.stop_worker(
@@ -478,8 +479,8 @@ def test_kill_scoped_to_resolved_session_never_signals_foreign_session(tmp_path,
     _use_tmp_workspace(monkeypatch, tmp_path)
     _seed_worker_dir(tmp_path / "workers" / "sess-x" / "default")
     with workspace_routes._registry_lock:
-        workspace_routes._worker_registry[("sess-x", "default", 1)] = mine = MagicMock()
-        workspace_routes._worker_registry[("sess-other", "default", 1)] = foreign = MagicMock()
+        workspace_routes._worker_registry[("sess-x", "default", 1, _WS)] = mine = MagicMock()
+        workspace_routes._worker_registry[("sess-other", "default", 1, _WS)] = foreign = MagicMock()
 
     resp = asyncio.run(
         workspace_routes.kill_worker(
@@ -507,7 +508,7 @@ def test_stop_legacy_layout_still_reaches_every_session(tmp_path, monkeypatch):
     _use_tmp_workspace(monkeypatch, tmp_path)
     _seed_worker_dir(tmp_path / "workers" / "default")
     with workspace_routes._registry_lock:
-        workspace_routes._worker_registry[("sess-other", "default", 1)] = other = MagicMock()
+        workspace_routes._worker_registry[("sess-other", "default", 1, _WS)] = other = MagicMock()
 
     resp = asyncio.run(
         workspace_routes.stop_worker(
@@ -650,7 +651,7 @@ def test_real_thread_pause_resume_and_query_envelope(tmp_path, monkeypatch):
     assert thread.is_alive(), "stop() must not terminate the worker thread"
     assert not thread._stop_event.is_set(), "stop() must not set _stop_event"
     with worker_module._registry_lock:
-        assert worker_module._worker_registry.get(("sess-7", "w1", 1)) is thread
+        assert worker_module._worker_registry.get(("sess-7", "w1", 1, _WS)) is thread
     # ...and its containers are left alone (no stop/remove on the detach path).
     assert cm.stopped == []
     assert cm.removed == []
@@ -687,7 +688,9 @@ def test_bridge_subscribes_per_instance_bus_and_stamps_events():
     label (w2#2) and forwards both the spawned event and per-bus events with
     instance_id/instance_label."""
     bus2 = EventBus()
-    register_worker_event_bus("test-session-123", "w2", bus2, instance_id=2)
+    register_worker_event_bus(
+        "test-session-123", "w2", bus2, instance_id=2, workspace_id=_WS
+    )
     received = []
     bridge = WebAgentBridge(event_callback=lambda ev: received.append(ev))
     bridge._session_id = "test-session-123"
@@ -734,7 +737,9 @@ def test_bridge_subscribes_per_instance_bus_and_stamps_events():
         ), received
     finally:
         try:
-            unregister_worker_event_bus("test-session-123", "w2", instance_id=2)
+            unregister_worker_event_bus(
+                "test-session-123", "w2", instance_id=2, workspace_id=_WS
+            )
         except Exception:
             pass
         try:
@@ -827,13 +832,13 @@ def test_bridge_pause_reaches_every_worker_of_the_session():
     paused = _fake_worker(status="paused")
     foreign = _fake_worker(status="busy", query_id="job-9", reply_queue=None)
     threads = {
-        (SESSION_T, "w1", 1): async_busy,
-        (SESSION_T, "w1", 2): sync_busy,
-        (SESSION_T, "w2", 1): idle_sticky,
-        (SESSION_T, "w3", 1): idle_plain,
-        (SESSION_T, "w4", 1): sync_spawn,
-        (SESSION_T, "w5", 1): paused,
-        ("other-session", "w9", 1): foreign,
+        (SESSION_T, "w1", 1, _WS): async_busy,
+        (SESSION_T, "w1", 2, _WS): sync_busy,
+        (SESSION_T, "w2", 1, _WS): idle_sticky,
+        (SESSION_T, "w3", 1, _WS): idle_plain,
+        (SESSION_T, "w4", 1, _WS): sync_spawn,
+        (SESSION_T, "w5", 1, _WS): paused,
+        ("other-session", "w9", 1, _WS): foreign,
     }
     for key, t in threads.items():
         _seed_worker(key, t)
@@ -878,12 +883,12 @@ def test_bridge_resume_resumes_every_session_worker_and_leaves_foreign_ones_unto
     refusing.resume.return_value = False
     foreign_paused = _fake_worker(status="paused")
     threads = {
-        (SESSION_T, "w1", 1): paused_w,
-        (SESSION_T, "w1", 2): async_busy,
-        (SESSION_T, "w2", 1): ready,
-        (SESSION_T, "w3", 1): errored,
-        (SESSION_T, "w4", 1): refusing,
-        ("other-session", "w9", 1): foreign_paused,
+        (SESSION_T, "w1", 1, _WS): paused_w,
+        (SESSION_T, "w1", 2, _WS): async_busy,
+        (SESSION_T, "w2", 1, _WS): ready,
+        (SESSION_T, "w3", 1, _WS): errored,
+        (SESSION_T, "w4", 1, _WS): refusing,
+        ("other-session", "w9", 1, _WS): foreign_paused,
     }
     for key, t in threads.items():
         _seed_worker(key, t)
@@ -932,10 +937,10 @@ def test_stop_all_stops_multiple_worker_instances(tmp_path, monkeypatch):
     session_id filter narrows the stop to that session only."""
     _use_tmp_workspace(monkeypatch, tmp_path)
     with workspace_routes._registry_lock:
-        workspace_routes._worker_registry[("sess-x", "default", 1)] = t1 = MagicMock()
-        workspace_routes._worker_registry[("sess-x", "default", 2)] = t2 = MagicMock()
-        workspace_routes._worker_registry[("sess-a", "alpha", 1)] = t3 = MagicMock()
-        workspace_routes._worker_registry[("sess-b", "beta", 1)] = t4 = MagicMock()
+        workspace_routes._worker_registry[("sess-x", "default", 1, _WS)] = t1 = MagicMock()
+        workspace_routes._worker_registry[("sess-x", "default", 2, _WS)] = t2 = MagicMock()
+        workspace_routes._worker_registry[("sess-a", "alpha", 1, _WS)] = t3 = MagicMock()
+        workspace_routes._worker_registry[("sess-b", "beta", 1, _WS)] = t4 = MagicMock()
     for sub in ("default", "default#2", "sess-a/alpha", "sess-b/beta"):
         _seed_worker_dir(tmp_path / "workers" / sub)
         _write_json(tmp_path / "workers" / sub / "status.json", {})
@@ -1007,7 +1012,7 @@ def test_stop_all_returns_per_worker_results_and_continues_on_failure(tmp_path, 
     empty list."""
     _use_tmp_workspace(monkeypatch, tmp_path)
     with workspace_routes._registry_lock:
-        workspace_routes._worker_registry[("sess-x", "good", 1)] = tg = MagicMock()
+        workspace_routes._worker_registry[("sess-x", "good", 1, _WS)] = tg = MagicMock()
     _seed_worker_dir(tmp_path / "workers" / "good")
     _write_json(tmp_path / "workers" / "good" / "status.json", {})
     _seed_worker_dir(tmp_path / "workers" / "ghost")

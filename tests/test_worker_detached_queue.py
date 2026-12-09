@@ -92,6 +92,10 @@ class _FakeStaleRegistry:
         return True
 
 
+#: Registry keys are workspace-scoped; a started WorkerThread must name its own.
+_WS = "ws-test"
+
+
 def _wait_until(predicate, timeout=10.0, interval=0.05):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -164,6 +168,7 @@ def _spawn_worker(tmp_path, monkeypatch, name="w-queue", session_id="s-queue"):
         agent_config={},
         workspace_dir=tmp_path,
         session_id=session_id,
+        workspace_id=_WS,
         max_container_count=4,
         max_token_usage=None,
         max_runtime_s=None,
@@ -176,7 +181,9 @@ def _spawn_worker(tmp_path, monkeypatch, name="w-queue", session_id="s-queue"):
     thread._agent = _FakeAgent()
     thread._last_elapsed_val = 0.0
     with worker_module._registry_lock:
-        worker_module._worker_registry[(session_id, name, 1)] = thread
+        # Seed under the key ``run()`` registers, so there is one entry, not a
+        # ghost 3-tuple beside the 4-tuple the worker registers itself under.
+        worker_module._worker_registry[(session_id, name, thread.instance_id, _WS)] = thread
     thread.start()
     assert _wait_until(lambda: thread.status == "ready"), (
         f"worker {name!r} did not reach ready "

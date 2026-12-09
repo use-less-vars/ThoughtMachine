@@ -42,6 +42,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
+# S2: the one arity normaliser / narrowing predicate for registry keys.
+from tools.workspace.worker_registry import key_matches, key_parts as _registry_key_parts
+
 #: A live in-process instance took the verb (``pause()`` answered ``True``).
 ACKNOWLEDGED = "acknowledged"
 #: Handed to the fenced command channel for a body in another OS process.
@@ -166,14 +169,16 @@ def signal_pause(
             for key, thread in list(registry.items()):
                 if not isinstance(key, tuple):  # pragma: no cover - defensive
                     continue
-                sid = key[0] if len(key) > 0 else None
-                wname = key[1] if len(key) > 1 else None
-                tid = key[2] if len(key) > 2 else 1
+                # S2: key_parts() owns the arity normalisation, key_matches()
+                # the name/instance narrowing.
+                sid, wname, tid, _key_workspace_id = _registry_key_parts(key)
+                # The session axis stays a RAW compare on purpose: key_matches()
+                # normalises it (``session_id or ""``), so an explicitly EMPTY
+                # scope would start matching None-session keys, which the bare
+                # compare never did.  ``None`` still means "do not narrow".
                 if session_id is not None and sid != session_id:
                     continue
-                if name is not None and wname != name:
-                    continue
-                if instance_id is not None and tid != instance_id:
+                if not key_matches(key, worker_name=name, instance_id=instance_id):
                     continue
                 matched.append((wname, tid, thread))
 

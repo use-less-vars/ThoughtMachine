@@ -13,7 +13,13 @@ from unittest import mock
 
 from agent.config.defaults import WORKER_TIMEOUT_SECONDS
 from tools.workspace.worker_manager import WorkerManager
+from tools.workspace.worker_registry import make_key
 from tools.workspace.worker_thread import WorkerThread
+
+# S2: registry keys are
+# ``(session_id, worker_name, instance_id, workspace_id)`` -- the workspace is
+# the fourth component and every registry write must name it.
+_WS = "ws_timeout_test"
 
 
 def _definition(**overrides):
@@ -29,7 +35,7 @@ def _definition(**overrides):
 
 
 def _thread(tmp_path, definition=None, agent_config=None, timeout_seconds=None):
-    return WorkerThread(
+    return WorkerThread(workspace_id=_WS, 
         name='test-worker',
         definition=definition or _definition(),
         agent_config=agent_config or {},
@@ -87,25 +93,32 @@ class _FakeRegistry:
     def __init__(self):
         self._workers = {}
 
-    def register_worker(self, session_id, worker_name, thread, instance_id=1, *, epoch=None):
-        self._workers[(session_id or '', worker_name, instance_id)] = thread
+    def register_worker(self, session_id, worker_name, thread, instance_id=1, *, epoch=None, workspace_id):
+        self._workers[make_key(session_id, worker_name, instance_id, workspace_id=workspace_id)] = thread
 
-    def unregister_worker(self, session_id, worker_name, instance_id=1, default=None, *, epoch=None):
-        return self._workers.pop((session_id or '', worker_name, instance_id), default)
+    def unregister_worker(self, session_id, worker_name, instance_id=1, default=None, *, epoch=None, workspace_id):
+        return self._workers.pop(
+            make_key(session_id, worker_name, instance_id, workspace_id=workspace_id), default
+        )
 
-    def get_worker(self, session_id, worker_name, instance_id=1, default=None):
-        return self._workers.get((session_id or '', worker_name, instance_id), default)
+    def get_worker(self, session_id, worker_name, instance_id=1, default=None, *, workspace_id):
+        return self._workers.get(
+            make_key(session_id, worker_name, instance_id, workspace_id=workspace_id), default
+        )
 
     def get_all_workers(self):
         return dict(self._workers)
 
     def find_workers_by_name(self, worker_name):
-        return [(key, thread) for key, thread in self._workers.items() if key[1] == worker_name]
+        # S2: keys are 4-tuples; the production method splays the session out
+        # of the key and returns ``(session_key, thread)``.
+        return [(key[0], thread) for key, thread in self._workers.items() if key[1] == worker_name]
 
 
 class _FakeThread:
     worker_name = 'w'
     instance_id = 1
+    workspace_id = _WS
     context_tag = None
     _timeout_seconds = 123
 
@@ -117,7 +130,7 @@ class TestWorkerManagerReadsSessionTimeout:
     def test_reuse_branch_propagates_thread_timeout(self):
         registry = _FakeRegistry()
         thread = _FakeThread()
-        registry.register_worker('s1', 'w', thread)
+        registry.register_worker('s1', 'w', thread, workspace_id=_WS)
         mgr = WorkerManager(registry=registry)
         with mock.patch(
             'tools.workspace.worker_manager.deliver_query_and_block',
@@ -145,7 +158,7 @@ class TestWorkerManagerReadsSessionTimeout:
     def test_explicit_timeout_wins_over_thread_timeout(self):
         registry = _FakeRegistry()
         thread = _FakeThread()
-        registry.register_worker('s1', 'w', thread)
+        registry.register_worker('s1', 'w', thread, workspace_id=_WS)
         mgr = WorkerManager(registry=registry)
         with mock.patch(
             'tools.workspace.worker_manager.deliver_query_and_block',

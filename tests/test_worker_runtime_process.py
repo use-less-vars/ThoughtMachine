@@ -16,6 +16,8 @@ what ``ProcessWorkerRuntime.dispatch_query`` reads -- the same key
 
 from __future__ import annotations
 
+_WS = "ws-test"
+
 import json
 import multiprocessing
 import os
@@ -661,7 +663,7 @@ def test_spec_from_worker_accepts_a_real_worker_thread(tmp_path):
     worker here is the real thing, built the cheapest way ``__init__`` allows:
     it lays down ``workers/<label>/`` and never starts the thread.
     """
-    worker = WorkerThread(
+    worker = WorkerThread(workspace_id=_WS, 
         name="probe-w",
         definition={},
         agent_config={"provider": "openai", "model": "gpt-4"},

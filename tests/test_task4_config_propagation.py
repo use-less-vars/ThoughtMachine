@@ -15,6 +15,8 @@ Covers:
    falling back to ``AgentConfig(api_key='')``.
 """
 
+_WS = "ws-test"
+
 import json
 import sys
 from pathlib import Path
@@ -217,7 +219,7 @@ class TestWorkerFlagForwarding:
     def test_worker_build_agent_config_preserves_flags(self, tmp_path):
         from tools.workspace.worker import WorkerThread
 
-        wt = WorkerThread(
+        wt = WorkerThread(workspace_id=_WS, 
             name="flags-w",
             definition={},
             agent_config={

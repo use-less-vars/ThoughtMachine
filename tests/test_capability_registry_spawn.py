@@ -154,7 +154,7 @@ def _worker_enabled_tools(tmp_path, definition, agent_config):
     harness' ``tools.workspace.worker.WorkerThread`` stub does not shadow it)
     and reads the config the worker would actually run with. Nothing is started.
     """
-    thread = RealWorkerThread(
+    thread = RealWorkerThread(workspace_id=WS_ID, 
         name="cap-worker",
         definition=copy.deepcopy(definition),
         agent_config=dict(agent_config),

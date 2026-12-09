@@ -127,7 +127,7 @@ def test_pause_does_not_hold_the_registry_lock(tmp_path, monkeypatch):
     registry = WorkerRegistry.get_instance()
     saved = dict(registry._worker_registry)
     registry._worker_registry.clear()
-    registry._worker_registry[("sess-1", "alpha")] = stub
+    registry._worker_registry[("sess-1", "alpha", 1, "ws-pause-deadlock")] = stub
 
     box: dict[str, object] = {}
 

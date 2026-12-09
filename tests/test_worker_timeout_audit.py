@@ -42,6 +42,8 @@ Run:  python3 -m pytest tests/test_worker_timeout_audit.py -v
       (or) python3 -m unittest tests.test_worker_timeout_audit -v
 """
 
+_WS = "ws-test"
+
 import json
 import os
 import pytest
@@ -64,6 +66,7 @@ from tools.workspace.worker import (  # noqa: E402
     _worker_registry,
     _registry_lock,
 )
+from tools.workspace.worker_registry import key_matches  # noqa: E402
 from agent.core.worker_context import WorkerContext  # noqa: E402
 from thoughtmachine.timebudget import (  # noqa: E402
     CEILING_OWNER,
@@ -98,7 +101,7 @@ def make_fake_agent(time_state_value="LOW", restriction_reason=None):
 
 
 def make_thread(workspace_dir, name="w-test", timeout=60, session_id="s1"):
-    return WorkerThread(
+    return WorkerThread(workspace_id=_WS, 
         name=name,
         definition={"system_prompt": SYS_PROMPT},
         agent_config={"model": "gpt-4o"},
@@ -204,7 +207,7 @@ class TestSpawnAutoQueryCutoff(unittest.TestCase):
                     result = tool._action_spawn([], "ws-1")
             finally:
                 with _registry_lock:
-                    _worker_registry.pop(("s1", "w-spawn", 1), None)
+                    _worker_registry.pop(("s1", "w-spawn", 1, "ws-1"), None)
 
             self.assertIn("did not respond within 600s", result["error"])
             self.assertIn("still alive", result["note"])
@@ -228,12 +231,12 @@ class TestQueryActionTimeout(unittest.TestCase):
         fake._last_elapsed.return_value = None
         fake._manual_only_pause = False  # explicit: bare MagicMock auto-creates truthy attrs
         with _registry_lock:
-            _worker_registry[("s1", "w-query", 1)] = fake
+            _worker_registry[("s1", "w-query", 1, _WS)] = fake
         try:
             result = tool._action_query([])
         finally:
             with _registry_lock:
-                _worker_registry.pop(("s1", "w-query", 1), None)
+                _worker_registry.pop(("s1", "w-query", 1, _WS), None)
 
         self.assertIn("error", result)
         self.assertIn("Worker 'w-query' did not respond within 300.0s", result["error"])
@@ -624,12 +627,12 @@ class TestStopPathCompacts(_RunSafetyPatches):
 
             tool = Worker(action="stop", worker_name="w-stop", session_id="s1")
             with _registry_lock:
-                _worker_registry[("s1", "w-stop", 1)] = thread
+                _worker_registry[("s1", "w-stop", 1, thread.workspace_id)] = thread
             try:
                 tool._action_stop([])
             finally:
                 with _registry_lock:
-                    _worker_registry.pop(("s1", "w-stop", 1), None)
+                    _worker_registry.pop(("s1", "w-stop", 1, thread.workspace_id), None)
 
             data = json.loads(
                 (thread._worker_dir / "context.json").read_text(encoding="utf-8")
@@ -933,8 +936,19 @@ class _InitialContextHelpers(_RunSafetyPatches):
                             return_value=fake_thread):
                 tool._action_spawn([], "ws-1")
         finally:
+            # S2: registry keys are 4-tuples -- ``make_key`` appends the
+            # ``workspace_id`` LAST -- so the 3-tuple literal that used to be
+            # popped here no longer named this helper's entry. The pop became a
+            # silent no-op, the MagicMock stayed registered, and the NEXT
+            # ``_action_spawn`` in this class found it as a "live" instance and
+            # took the reuse path instead of spawning (so ``_initial_context``
+            # was never set on the new fake). Sweep on the two components this
+            # helper fixes -- session and worker name -- exactly as production's
+            # own teardown does when it unregisters by name.
             with _registry_lock:
-                _worker_registry.pop(("s1", "w-str", 1), None)
+                for _key in list(_worker_registry.keys()):
+                    if key_matches(_key, session_id="s1", worker_name="w-str"):
+                        _worker_registry.pop(_key, None)
         return fake_thread
 
 
@@ -975,8 +989,18 @@ class TestPlainStringContextBecomesQuery(_InitialContextHelpers):
                     fake_thread = self._spawn_string_context(
                         Path(tmp) / "spawn", empty, assign_after_construction=True
                     )
-                # An empty/absent context must not become a query.
-                self.assertNotIn("query", fake_thread._initial_context)
+                # An empty/absent context must not become a query. Assert the
+                # TYPE first: a MagicMock answers ``__contains__`` with False,
+                # so ``assertNotIn("query", <MagicMock>)`` passed no matter what
+                # spawn set -- the assertion below could not fail while the
+                # spawn still handed over a mock instead of a mapping.
+                initial_context = fake_thread._initial_context
+                self.assertIsInstance(
+                    initial_context, dict,
+                    "spawn must hand the thread a real mapping as "
+                    f"_initial_context; got {type(initial_context).__name__}",
+                )
+                self.assertNotIn("query", initial_context)
                 # No auto-query: spawn returns immediately instead of waiting.
                 fake_thread._output_queue.get.assert_not_called()
 

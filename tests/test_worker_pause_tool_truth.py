@@ -134,6 +134,68 @@ def test_manual_only_pause_still_pauses_live_thread():
         _unregister(key)
 
 
+def test_none_scope_pause_sweeps_no_session(monkeypatch):
+    """BREACH guard: an ABSENT session scope must pause NOTHING.
+
+    ``key_matches`` reads a ``None`` session filter as "do not narrow", so a
+    None scope would pause every session's workers -- the F4 breach the old
+    bare ``key[0] != session_key`` comparison could not commit, because None
+    matched no key at all.  ``_NO_SESSION_KEY`` is patched to None to produce
+    exactly that scope (the production default is a real string).
+    """
+    from tools.workspace import worker_thread as worker_thread_module
+
+    name = "w-pause-none"
+    worker_a = _LiveWorkerDouble(name)
+    worker_b = _LiveWorkerDouble(name)
+    key_a = _register("sess-none-a", name, worker_a)
+    key_b = _register("sess-none-b", name, worker_b)
+    try:
+        monkeypatch.setattr(worker_thread_module, "_NO_SESSION_KEY", None)
+        result = Worker(action="pause", worker_query="all")._action_pause([])
+
+        assert worker_a.pause_calls == 0 and worker_b.pause_calls == 0, (
+            "BREACH: a None session scope swept other sessions' workers "
+            f"(pause calls a={worker_a.pause_calls}, b={worker_b.pause_calls})"
+        )
+        assert result["workers_paused"] == [], (
+            f"BREACH: a None scope reported paused workers {result['workers_paused']}"
+        )
+
+        # CONTROL: a real scope still pauses its own session and only that one,
+        # so "nothing paused" above cannot be a sweep that never works.
+        monkeypatch.undo()
+        Worker(
+            action="pause", worker_query="all", session_id="sess-none-a"
+        )._action_pause([])
+        assert worker_a.pause_calls == 1
+        assert worker_b.pause_calls == 0
+    finally:
+        _unregister(key_a)
+        _unregister(key_b)
+
+
+def test_live_worker_count_with_none_scope_is_zero():
+    """A None scope counts NOTHING; a real scope counts only its own workers."""
+    name = "w-count-none"
+    worker_a = _LiveWorkerDouble(name)
+    worker_b = _LiveWorkerDouble(name)
+    key_a = _register("sess-count-a", name, worker_a)
+    key_b = _register("sess-count-b", name, worker_b)
+    try:
+        tool = Worker(action="list")
+
+        assert tool._live_workers_in_session(None) == 0, (
+            "BREACH: a None session scope counted other sessions' workers"
+        )
+        # CONTROL: the same call with a real scope sees exactly that session.
+        assert tool._live_workers_in_session("sess-count-a") == 1
+        assert tool._live_workers_in_session("sess-count-b") == 1
+    finally:
+        _unregister(key_a)
+        _unregister(key_b)
+
+
 def test_plain_pause_does_not_latch_marker_on_dead_thread():
     """A plain ``all`` pause never latches the operator-owned marker."""
     session_id = "sess-plain-dead"

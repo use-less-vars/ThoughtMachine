@@ -49,6 +49,12 @@ from tools.workspace.worker_manager import (
     WorkerManager,
 )
 from tools.workspace.worker_query import deliver_query_and_block
+from tools.workspace.worker_registry import make_key
+
+
+# S2: the registry key is workspace-scoped -- every registration carries the
+# owning workspace, so the doubles below must model the same 4-tuple.
+_WS = "ws-test"
 
 
 # ---------------------------------------------------------------------------
@@ -57,21 +63,30 @@ from tools.workspace.worker_query import deliver_query_and_block
 
 
 class _FakeRegistry:
-    """Dict-backed WorkerRegistry duck-type (keys: (session, name, iid))."""
+    """Dict-backed WorkerRegistry duck-type (keys: (session, name, iid, workspace))."""
 
     # S7a: the registry API is epoch-fenced; these doubles model presence only.
+    # S2: keys are the 4-tuple built by ``make_key`` -- the workspace component
+    # is part of the identity, so a registration in another workspace is a
+    # different entry, not an overwrite.
 
     def __init__(self):
         self._workers = {}
 
-    def register_worker(self, session_id, worker_name, thread, instance_id=1, *, epoch=None):
-        self._workers[(session_id or "", worker_name, instance_id)] = thread
+    def register_worker(self, session_id, worker_name, thread, instance_id=1, *, epoch=None, workspace_id):
+        self._workers[
+            make_key(session_id, worker_name, instance_id, workspace_id=workspace_id)
+        ] = thread
 
-    def unregister_worker(self, session_id, worker_name, instance_id=1, default=None, *, epoch=None):
-        return self._workers.pop((session_id or "", worker_name, instance_id), default)
+    def unregister_worker(self, session_id, worker_name, instance_id=1, default=None, *, epoch=None, workspace_id):
+        return self._workers.pop(
+            make_key(session_id, worker_name, instance_id, workspace_id=workspace_id), default
+        )
 
-    def get_worker(self, session_id, worker_name, instance_id=1):
-        return self._workers.get((session_id or "", worker_name, instance_id))
+    def get_worker(self, session_id, worker_name, instance_id=1, *, workspace_id):
+        return self._workers.get(
+            make_key(session_id, worker_name, instance_id, workspace_id=workspace_id)
+        )
 
     def get_all_workers(self):
         return dict(self._workers)
@@ -89,10 +104,13 @@ class _FakeRegistry:
 class _FakeThread:
     """Duck-typed worker thread: no worker.py imports, no registry."""
 
-    def __init__(self, worker_name="w1", instance_id=1, context_tag=None):
+    def __init__(self, worker_name="w1", instance_id=1, context_tag=None, workspace_id=None):
         self.worker_name = worker_name
         self.instance_id = instance_id
         self.context_tag = context_tag
+        # S2: production re-keys a thread under ``thread.workspace_id``, so the
+        # double must carry the workspace it was registered in.
+        self.workspace_id = workspace_id or _WS
         self.status = "idle"
         self.alive = True
         self.busy = None
@@ -191,7 +209,10 @@ def test_sync_worker_call_never_returns_early():
     """deliver_query_and_block must block until the worker replies."""
     thread = _GateThread()
     manager = WorkerManager(registry=_FakeRegistry())
-    manager.register_worker("s1", thread.worker_name, thread, instance_id=thread.instance_id)
+    manager.register_worker(
+        "s1", thread.worker_name, thread, instance_id=thread.instance_id,
+        workspace_id=thread.workspace_id,
+    )
 
     results = {}
     finished = threading.Event()
@@ -219,7 +240,7 @@ def test_reuse_delivers_query_and_blocks():
     """request_worker with a named context_preference reuses the live worker."""
     manager = WorkerManager(registry=_FakeRegistry())
     thread = _RecordingThread(worker_name="ctxw", instance_id=1)
-    manager.register_worker("s1", "ctxw", thread, instance_id=1)
+    manager.register_worker("s1", "ctxw", thread, instance_id=1, workspace_id=thread.workspace_id)
 
     envelope = manager.request_worker(
         "s1", {"q": 2}, context_preference={"worker_name": "ctxw"}
@@ -237,7 +258,9 @@ def test_worker_manager_enforces_cap():
     manager = WorkerManager(registry=_FakeRegistry(), default_max_workers=3)
     for i in range(3):
         thread = _FakeThread(worker_name="capw", instance_id=i + 1)
-        manager.register_worker("s1", "capw", thread, instance_id=i + 1)
+        manager.register_worker(
+            "s1", "capw", thread, instance_id=i + 1, workspace_id=thread.workspace_id
+        )
 
     with pytest.raises(WorkerCapExceeded) as exc_info:
         manager.request_worker("s1", {"q": 3}, max_workers=3)
@@ -254,8 +277,8 @@ def test_worker_manager_reuses_context_worker():
     manager = WorkerManager(registry=_FakeRegistry())
     other = _RecordingThread(worker_name="ctxw", instance_id=1, context_tag="a")
     match = _RecordingThread(worker_name="ctxw", instance_id=2, context_tag="b")
-    manager.register_worker("s1", "ctxw", other, instance_id=1)
-    manager.register_worker("s1", "ctxw", match, instance_id=2)
+    manager.register_worker("s1", "ctxw", other, instance_id=1, workspace_id=other.workspace_id)
+    manager.register_worker("s1", "ctxw", match, instance_id=2, workspace_id=match.workspace_id)
 
     envelope = manager.request_worker(
         "s1",
@@ -329,8 +352,8 @@ def test_periodic_stale_check_interrupts_stuck_worker():
         instance_id=1,
         heartbeat=(datetime.now(timezone.utc) + timedelta(seconds=60)).isoformat(),
     )
-    manager.register_worker("s1", "stalew", stale, instance_id=1)
-    manager.register_worker("s1", "freshw", fresh, instance_id=1)
+    manager.register_worker("s1", "stalew", stale, instance_id=1, workspace_id=stale.workspace_id)
+    manager.register_worker("s1", "freshw", fresh, instance_id=1, workspace_id=fresh.workspace_id)
 
     checker = PeriodicStaleCheck(manager._registry, interval=0.05, stale_after=0.1)
     checker.start()

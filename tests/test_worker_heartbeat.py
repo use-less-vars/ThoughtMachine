@@ -10,6 +10,8 @@ current_context_tokens, max_context_tokens).
 Run:  python3 -m pytest tests/test_worker_heartbeat.py -q
 """
 
+_WS = "ws-test"
+
 import sys
 import tempfile
 import unittest
@@ -28,7 +30,7 @@ SYS_PROMPT = "You are a helpful worker assistant."
 
 
 def make_thread(workspace_dir, name="w-hb", timeout=60, session_id="s1"):
-    return WorkerThread(
+    return WorkerThread(workspace_id=_WS, 
         name=name,
         definition={"system_prompt": SYS_PROMPT},
         agent_config={"model": "gpt-4o"},

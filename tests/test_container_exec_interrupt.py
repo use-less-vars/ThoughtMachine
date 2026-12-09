@@ -23,6 +23,8 @@ What these tests pin:
 
 from __future__ import annotations
 
+_WS = "ws-test"
+
 import json
 import re
 import threading
@@ -567,7 +569,7 @@ def _unstarted_worker(tmp_path):
     """A REAL ``WorkerThread`` that is never ``start()``ed (house pattern)."""
     from tools.workspace.worker_thread import WorkerThread
 
-    return WorkerThread(
+    return WorkerThread(workspace_id=_WS, 
         name="test-worker-pause-binding",
         definition={"name": "test-worker-pause-binding",
                     "system_prompt": "You are a test worker."},

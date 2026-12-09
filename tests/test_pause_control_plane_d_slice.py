@@ -22,6 +22,8 @@ health, and stopping it destroys exactly the state the operator asked for
 Docker-free: containers are stubbed at the thread seam, nothing is executed.
 """
 
+_WS = "ws-test"
+
 import threading
 import time
 
@@ -64,7 +66,7 @@ def _spawn_worker(tmp_path, monkeypatch, name):
     monkeypatch.setattr(WorkerThread, "_load_context", lambda self: _FakeContext())
     monkeypatch.setattr(WorkerThread, "_save_context", lambda self: None)
     monkeypatch.setattr(WorkerThread, "_heartbeat_tick", lambda self: None)
-    thread = WorkerThread(
+    thread = WorkerThread(workspace_id=_WS, 
         name=name,
         definition={"name": name, "system_prompt": "You are a test worker."},
         agent_config={},
@@ -76,7 +78,7 @@ def _spawn_worker(tmp_path, monkeypatch, name):
         max_runtime_s=None,
     )
     with worker_module._registry_lock:
-        worker_module._worker_registry[(_SESSION, name, 1)] = thread
+        worker_module._worker_registry[(_SESSION, name, 1, _WS)] = thread
     thread.start()
     assert _wait_until(lambda: thread.status == "ready"), (
         f"worker {name!r} did not reach ready "
@@ -152,7 +154,7 @@ def test_d1_paused_query_timeout_abandons_and_never_stops(tmp_path, monkeypatch)
     assert not thread._stop_event.is_set()
     assert thread.is_alive()
     with worker_module._registry_lock:
-        assert worker_module._worker_registry.get((_SESSION, _WORKER, 1)) is thread
+        assert worker_module._worker_registry.get((_SESSION, _WORKER, 1, _WS)) is thread
 
 
 def test_d3_timeout_guard_reads_the_resolved_thread(tmp_path, monkeypatch):

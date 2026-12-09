@@ -25,6 +25,8 @@ production restriction, not a mock of it.
 
 from __future__ import annotations
 
+_WS = "ws-test"
+
 import json
 import sys
 import threading
@@ -58,7 +60,7 @@ def _unstarted_thread(tmp_path, name: str = "test-worker",
     ``run()`` loop would only add noise (it rewrites status.json and polls
     command.json on its own cadence).
     """
-    return WorkerThread(
+    return WorkerThread(workspace_id=_WS, 
         name=name,
         definition={"name": name, "system_prompt": "You are a test worker."},
         agent_config={},

@@ -18,6 +18,8 @@ Covers the runtime/template split from the live-thread side:
 All workspace filesystem access is redirected to the pytest tmp_path.
 """
 
+_WS = "ws-test"
+
 import asyncio
 import json
 import logging
@@ -206,7 +208,7 @@ def _real_thread(tmp_path, name="w-queue", instance_id=1, session_id="s1"):
     """An unstarted REAL WorkerThread — constructing one starts no thread."""
     from tools.workspace.worker import WorkerThread
 
-    return WorkerThread(
+    return WorkerThread(workspace_id=_WS, 
         name=name,
         definition={"name": name},
         agent_config={},

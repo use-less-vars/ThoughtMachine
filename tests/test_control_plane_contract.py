@@ -37,6 +37,8 @@ Run with::
 
 from __future__ import annotations
 
+_WS = "ws-test"
+
 import json
 import threading
 import time
@@ -92,7 +94,7 @@ def _unstarted_thread(tmp_path, name: str = "test-worker",
     ``_process_query_via_wlm`` monkeypatch), so no run() loop is needed and no
     reply queue is ever waited on.
     """
-    return WorkerThread(
+    return WorkerThread(workspace_id=_WS, 
         name=name,
         definition={"name": name, "system_prompt": "You are a test worker."},
         agent_config={},

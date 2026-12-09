@@ -57,6 +57,9 @@ def _pin_thread_mode(monkeypatch):
 
 SYS_PROMPT = "You are a helpful worker assistant."
 
+#: Registry keys are workspace-scoped; a started WorkerThread must name its own.
+_WS = "ws-test"
+
 
 def make_fake_agent(time_state_value="LOW", restriction_reason=None):
     """Minimal fake agent whose .state mirrors what run() resets per query."""
@@ -167,7 +170,7 @@ class TestTimeoutDetectionTruth(unittest.TestCase):
 
 class TestStatusOverrideTruth(_RunSafetyPatches):
     def _make_thread(self, tmp):
-        return WorkerThread(
+        return WorkerThread(workspace_id=_WS, 
             name="w-status",
             definition={"system_prompt": SYS_PROMPT},
             agent_config={"model": "gpt-4o"},
@@ -314,6 +317,7 @@ class TestGhostUnregisterTruth(_RunSafetyPatches):
             agent_config={"model": "gpt-4o"},
             workspace_dir=Path(tmp),
             session_id="s1",
+            workspace_id=_WS,
             timeout_seconds=60,
         )
 
@@ -341,7 +345,7 @@ class TestGhostUnregisterTruth(_RunSafetyPatches):
     def test_timeout_terminated_worker_is_unregistered(self):
         with tempfile.TemporaryDirectory() as tmp:
             thread = self._make_thread(tmp)
-            key = ("s1", "w-ghost", thread.instance_id)
+            key = ("s1", "w-ghost", thread.instance_id, _WS)
             with _registry_lock:
                 _worker_registry[key] = thread
             try:
@@ -353,7 +357,7 @@ class TestGhostUnregisterTruth(_RunSafetyPatches):
     def test_normal_termination_keeps_registry_entry(self):
         with tempfile.TemporaryDirectory() as tmp:
             thread = self._make_thread(tmp)
-            key = ("s1", "w-ghost", thread.instance_id)
+            key = ("s1", "w-ghost", thread.instance_id, _WS)
             with _registry_lock:
                 _worker_registry[key] = thread
             try:
@@ -378,7 +382,7 @@ class TestGhostUnregisterTruth(_RunSafetyPatches):
         registry = WorkerRegistry.get_instance()
         with tempfile.TemporaryDirectory() as tmp:
             thread = self._make_thread(tmp)
-            key = ("s1", "w-ghost", thread.instance_id)
+            key = ("s1", "w-ghost", thread.instance_id, _WS)
             predecessor_epoch = thread._generation
             successor_epoch = predecessor_epoch + 1
             successor = SimpleNamespace(name="successor", instance_id=thread.instance_id)

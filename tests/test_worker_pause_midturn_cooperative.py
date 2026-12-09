@@ -32,6 +32,8 @@ No Docker, no network, no live agent loop.
 
 from __future__ import annotations
 
+_WS = "ws-test"
+
 import json
 import sys
 from pathlib import Path
@@ -51,7 +53,7 @@ def _unstarted_thread(tmp_path) -> WorkerThread:
     ``_run_tool_loop`` is driven directly, so a live ``run()`` loop would only
     race the assertions by rewriting status.json on its own cadence.
     """
-    return WorkerThread(
+    return WorkerThread(workspace_id=_WS, 
         name="test-worker-pause-midturn",
         definition={"name": "test-worker-pause-midturn",
                     "system_prompt": "You are a test worker."},

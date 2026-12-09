@@ -346,16 +346,32 @@ def _on_worker_stale(worker_name: str, info: dict) -> None:
             thread = None
         if thread is None:
             with _registry_lock:
-                thread = _worker_registry.get((session_id, worker_name, instance_id or 1))
-                if thread is None:
-                    thread = _worker_registry.get((session_id, worker_name))
-                if thread is None:
-                    thread = _worker_registry.get((_NO_SESSION_KEY, worker_name))
+                # One SCAN, not a literal lookup.  A registry key needs a
+                # workspace because the key IS the address -- but a scan
+                # narrowed by ``session_id`` cannot cross workspaces, because a
+                # session id is globally unique (SessionRegistry maps a session
+                # to exactly one workspace; ``workspace_routes`` filters by
+                # ``workspace_id`` precisely because that mapping is
+                # functional).  So where the only scope available is a session
+                # id, narrowing the scan by it is sound; inventing a
+                # ``workspace_id`` here would be naming an entry we were never
+                # given.  Original intent preserved exactly: an instance-scoped
+                # match when an instance was supplied, otherwise the first name
+                # match is accepted.
+                for key, cand in list(_worker_registry.items()):
+                    if not key_matches(
+                        key, session_id=session_id, worker_name=worker_name
+                    ):
+                        continue
+                    if instance_id is not None and key_parts(key)[2] != instance_id:
+                        continue
+                    thread = cand
+                    break
         if thread is None:
             # Name-only fallback: first matching entry across sessions.
             with _registry_lock:
                 for key, cand in _worker_registry.items():
-                    if key[1] == worker_name:
+                    if key_matches(key, worker_name=worker_name):
                         thread = cand
                         break
         if thread is None:
@@ -1259,28 +1275,33 @@ def _worker_granted_tool_names(registry: Any) -> List[str]:
 # settings are never inherited.
 WORKER_DEFAULT_MAX_TOKENS: Optional[int] = None
 WORKER_DEFAULT_TRUNCATION: Optional[int] = None
-from tools.workspace.worker_registry import WorkerRegistry as _WorkerRegistry
+from tools.workspace.worker_registry import (
+    WorkerRegistry as _WorkerRegistry,
+    key_matches,
+    key_parts,
+    make_key,
+)
 
 _registry_instance = _WorkerRegistry.get_instance()
 _worker_registry = _registry_instance._worker_registry
 _registry_lock = _registry_instance._registry_lock
 _worker_event_bus_registry = _registry_instance._worker_event_bus_registry
 _bus_registry_lock = _registry_instance._bus_registry_lock
-def register_worker_event_bus(session_id: str, worker_name: str, event_bus: Any, instance_id: int = 1, *, epoch: int | None = None) -> Any:
+def register_worker_event_bus(session_id: str, worker_name: str, event_bus: Any, instance_id: int = 1, *, epoch: int | None = None, workspace_id: str) -> Any:
     """Delegate to WorkerRegistry singleton (backward compat).
 
     *epoch* is the owning incarnation's ``WorkerThread._generation``, passed
     straight through so the registry can refuse a stale (older) registration.
     """
-    return _WorkerRegistry.get_instance().register_event_bus(session_id, worker_name, event_bus, instance_id=instance_id, epoch=epoch)
+    return _WorkerRegistry.get_instance().register_event_bus(session_id, worker_name, event_bus, instance_id=instance_id, epoch=epoch, workspace_id=workspace_id)
 
-def unregister_worker_event_bus(session_id: str, worker_name: str, instance_id: int = 1, *, epoch: int | None = None) -> Any:
+def unregister_worker_event_bus(session_id: str, worker_name: str, instance_id: int = 1, *, epoch: int | None = None, workspace_id: str) -> Any:
     """Delegate to WorkerRegistry singleton (backward compat).
 
     *epoch* is the owning incarnation's ``WorkerThread._generation``, passed
     straight through so the registry can refuse a stale (older) teardown.
     """
-    return _WorkerRegistry.get_instance().unregister_event_bus(session_id, worker_name, instance_id=instance_id, epoch=epoch)
+    return _WorkerRegistry.get_instance().unregister_event_bus(session_id, worker_name, instance_id=instance_id, epoch=epoch, workspace_id=workspace_id)
 
 def _unregister_runtime_handles(entries: Any, *, epoch: int | None = None) -> None:
     """Best-effort, epoch-fenced removal of the runtime handles for *entries*.
@@ -1362,32 +1383,38 @@ def _resolve_worker_thread(
 
     with _registry_lock:
         if instance_id is not None:
-            # Exact 3-tuple lookup first, then a name+instance scan (session
-            # filter applies only when given).
-            if session_id is not None:
-                thread = _worker_registry.get((session_id, worker_name, instance_id))
-                if thread is not None:
-                    return (thread, session_id, instance_id)
+            # One SCAN, narrowed by exactly the arguments that were given -- a
+            # literal key cannot be built here, because a registry key needs a
+            # workspace (the key IS the address) and no workspace is in scope.
+            # A scan narrowed by ``session_id`` does not need one: a session id
+            # is globally unique (SessionRegistry maps a session to exactly one
+            # workspace; ``workspace_routes`` filters by ``workspace_id``
+            # precisely because that mapping is functional), so narrowing the
+            # scan by it cannot cross workspaces, while inventing a
+            # ``workspace_id`` would address an entry we cannot name.
+            # ``session_id is None`` still means "any session", exactly as
+            # ``key_matches``' ``None`` filter means.
             for key, thread in list(_worker_registry.items()):
-                wname = key[1]
-                iid = key[2] if len(key) >= 3 else 1
-                if wname == worker_name and iid == instance_id:
-                    if session_id is None or key[0] == session_id:
-                        return (thread, key[0], iid)
+                if not key_matches(
+                    key,
+                    session_id=session_id,
+                    worker_name=worker_name,
+                    instance_id=instance_id,
+                ):
+                    continue
+                _key_session, _key_name, iid, _key_workspace = key_parts(key)
+                return (thread, _key_session, iid)
             raise _WorkerAmbiguityError(
                 f"Worker '{worker_name}' instance {instance_id} is not running"
             )
         candidates = []
         for key, thread in list(_worker_registry.items()):
-            wname = key[1]
-            iid = key[2] if len(key) >= 3 else 1
-            if wname != worker_name:
+            if not key_matches(key, session_id=session_id, worker_name=worker_name):
                 continue
-            if session_id is not None and key[0] != session_id:
-                continue
+            _key_session, _key_name, iid, _key_workspace = key_parts(key)
             if not worker_is_live(thread):
                 continue
-            candidates.append((key[0], iid, thread))
+            candidates.append((_key_session, iid, thread))
     if not candidates:
         raise _WorkerAmbiguityError(f"Worker '{worker_name}' is not running")
     if len(candidates) == 1:
@@ -5986,7 +6013,14 @@ class WorkerThread(threading.Thread):
                     "stop for this instance)")
             # Create per-worker EventBus early so _publish_event below works
             self._event_bus = EventBus()
-            register_worker_event_bus(self.session_id or "", self.worker_name, self._event_bus, instance_id=self.instance_id, epoch=self._generation)
+            register_worker_event_bus(
+                self.session_id or "",
+                self.worker_name,
+                self._event_bus,
+                instance_id=self.instance_id,
+                epoch=self._generation,
+                workspace_id=self.workspace_id,
+            )
             # Attach EventLogger to this worker's per-worker bus
             try:
                 from agent.logging.event_logger import EventLogger
@@ -6860,6 +6894,7 @@ class WorkerThread(threading.Thread):
                         self.session_id or "", self.worker_name,
                         instance_id=self.instance_id,
                         epoch=getattr(self, "_generation", None),
+                        workspace_id=self.workspace_id,
                     )
                 except Exception:
                     pass
@@ -6872,7 +6907,13 @@ class WorkerThread(threading.Thread):
                     epoch=getattr(self, "_generation", None),
                 )
             try:
-                unregister_worker_event_bus(self.session_id or "", self.worker_name, instance_id=self.instance_id, epoch=getattr(self, "_generation", None))
+                unregister_worker_event_bus(
+                    self.session_id or "",
+                    self.worker_name,
+                    instance_id=self.instance_id,
+                    epoch=getattr(self, "_generation", None),
+                    workspace_id=self.workspace_id,
+                )
             except Exception:
                 pass
             if self._worker_ctx is not None:
@@ -7689,9 +7730,9 @@ def shutdown_workers(timeout: float = 5.0, *, session_id) -> None:
     """
     _WorkerRegistry.get_instance().shutdown_workers(timeout=timeout, session_id=session_id)
 
-def get_worker_event_bus(session_id: str, worker_name: str, instance_id: int = 1) -> Any:
+def get_worker_event_bus(session_id: str, worker_name: str, instance_id: int = 1, *, workspace_id: str) -> Any:
     """Delegate to WorkerRegistry singleton (backward compat)."""
-    return _WorkerRegistry.get_instance().get_event_bus(session_id, worker_name, instance_id=instance_id)
+    return _WorkerRegistry.get_instance().get_event_bus(session_id, worker_name, instance_id=instance_id, workspace_id=workspace_id)
 
 
 def get_worker_event_buses_for_session(session_id: str) -> Dict[str, Any]:
@@ -8657,10 +8698,15 @@ class Worker(ToolBase):
         from tools.workspace.worker import _registry_lock, _worker_registry
         from tools.workspace.worker_runtime import worker_is_live
         count = 0
+        # A None scope matches NOTHING: the pre-conversion bare
+        # ``sid == session_key`` matched no key, while ``key_matches`` reads a
+        # None filter as "do not narrow" -- i.e. every session. Fail closed
+        # rather than relying on a caller never passing None.
+        if session_key is None:
+            return 0
         with _registry_lock:
             for key, thread in _worker_registry.items():
-                sid = key[0]
-                if sid == session_key and worker_is_live(thread):
+                if key_matches(key, session_id=session_key) and worker_is_live(thread):
                     count += 1
         return count
 
@@ -8681,10 +8727,13 @@ class Worker(ToolBase):
             base = dict(w)
             # Merge runtime status from registry — one entry per live instance.
             with _registry_lock:
-                instances = [
-                    (key[2] if len(key) >= 3 else 1, thread)
+                # A None scope matches NOTHING (the bare ``key[0] ==
+                # session_key`` matched no key either); ``key_matches`` would
+                # read None as "do not narrow" and merge every session.
+                instances = [] if session_key is None else [
+                    (key_parts(key)[2], thread)
                     for key, thread in _worker_registry.items()
-                    if key[0] == session_key and key[1] == name
+                    if key_matches(key, session_id=session_key, worker_name=name)
                 ]
             if instances:
                 from tools.workspace.worker_runtime import runtime_handle_for
@@ -8725,10 +8774,12 @@ class Worker(ToolBase):
         for w in workers:
             name = w.get("name", "")
             with _registry_lock:
-                instances = sorted(
-                    (key[2] if len(key) >= 3 else 1, thread)
+                # A None scope matches NOTHING (see ``_action_list``): fail
+                # closed instead of letting ``key_matches`` widen to all.
+                instances = [] if session_key is None else sorted(
+                    (key_parts(key)[2], thread)
                     for key, thread in _worker_registry.items()
-                    if key[0] == session_key and key[1] == name
+                    if key_matches(key, session_id=session_key, worker_name=name)
                 )
             if not instances:
                 entries.append({
@@ -8834,7 +8885,11 @@ class Worker(ToolBase):
         return (f"{rendered}\n\n{query}" if query else rendered), context_keys, None
 
     def _release_failed_spawn_registration(
-        self, session_key: str, spawn_iid: Any, epoch: Optional[int]
+        self,
+        session_key: str,
+        spawn_iid: Any,
+        epoch: Optional[int],
+        workspace_id: str,
     ) -> None:
         """Undo the registration a spawn made before the fence refused it.
 
@@ -8858,6 +8913,7 @@ class Worker(ToolBase):
                 self.worker_name,
                 instance_id=spawn_iid,
                 epoch=epoch,
+                workspace_id=workspace_id,
             )
         except Exception:
             logger.debug(
@@ -9078,9 +9134,16 @@ class Worker(ToolBase):
                         _replaced_handle_keys = []
                         with _registry_lock:
                             for key, t in list(_worker_registry.items()):
+                                # ``sid is not None`` reproduces the bare
+                                # ``key[0] == sid`` comparison, which matched
+                                # NOTHING for a None scope.
                                 if (
-                                    key[0] == sid
-                                    and key[1] == self.worker_name
+                                    sid is not None
+                                    and key_matches(
+                                        key,
+                                        session_id=sid,
+                                        worker_name=self.worker_name,
+                                    )
                                     and t is thread
                                 ):
                                     _worker_registry.pop(key, None)
@@ -9112,8 +9175,13 @@ class Worker(ToolBase):
         with _registry_lock:
             live_same = []
             for key, t in list(_worker_registry.items()):
-                if key[0] == session_key and key[1] == self.worker_name:
-                    iid = key[2] if len(key) >= 3 else 1
+                # ``session_key is not None`` reproduces the bare
+                # ``key[0] == session_key`` filter, which matched NOTHING for a
+                # None scope; ``key_matches`` alone would widen to every session.
+                if session_key is not None and key_matches(
+                    key, session_id=session_key, worker_name=self.worker_name
+                ):
+                    iid = key_parts(key)[2]
                     if worker_is_live(t):
                         live_same.append((iid, t))
             if explicit_iid is not None:
@@ -9804,7 +9872,14 @@ class Worker(ToolBase):
         # another thread may have spawned the same worker between the early
         # check (above) and this registration point.
         with _registry_lock:
-            existing = _worker_registry.get((session_key, self.worker_name, spawn_iid))
+            # S2: the ONE 4-tuple key this spawn registers, seeds and releases
+            # under. ``ws_id`` is the workspace the thread was built for, so
+            # every leg below addresses the same registry entry instead of
+            # re-deriving a key that could drift.
+            _spawn_key = make_key(
+                session_key, self.worker_name, spawn_iid, workspace_id=ws_id
+            )
+            existing = _worker_registry.get(_spawn_key)
             # RETAINED entries are normal here (a finished worker keeps its
             # entry so it stays reportable), so ``is_alive()`` would call a
             # live process-mode predecessor dead and let the write below
@@ -9847,7 +9922,12 @@ class Worker(ToolBase):
             live_now = sum(
                 1
                 for key, t in _worker_registry.items()
-                if key[0] == session_key and worker_is_live(t)
+                # ``session_key is not None`` keeps the old bare-comparison
+                # meaning: a None scope counts NOTHING (key_matches would count
+                # every session's workers).
+                if session_key is not None
+                and key_matches(key, session_id=session_key)
+                and worker_is_live(t)
             )
             if live_now >= max_workers:
                 return {
@@ -9859,7 +9939,7 @@ class Worker(ToolBase):
                     "max_workers": max_workers,
                     "live_workers": live_now,
                 }
-            _worker_registry[(session_key, self.worker_name, spawn_iid)] = thread
+            _worker_registry[_spawn_key] = thread
             # S7a: seed the epoch record in THIS SAME critical section. Without
             # it the raw write above registers a thread with no epoch, so the
             # fenced run() teardown (CAS on the thread's own _generation) can
@@ -9876,7 +9956,6 @@ class Worker(ToolBase):
             if not isinstance(_spawn_epoch, int) or isinstance(_spawn_epoch, bool):
                 _spawn_epoch = None
             if _spawn_epoch is not None:
-                _spawn_key = (session_key, self.worker_name, spawn_iid)
                 _stored_epoch = _registry_instance._worker_epochs.get(_spawn_key)
                 if _stored_epoch is None or _stored_epoch <= _spawn_epoch:
                     _registry_instance._worker_epochs[_spawn_key] = _spawn_epoch
@@ -10010,7 +10089,10 @@ class Worker(ToolBase):
                     # stays, and stays visible and stoppable by 'reset'.
                     if isinstance(exc, StaleWorkerFence):
                         self._release_failed_spawn_registration(
-                            session_key, spawn_iid, _spawn_epoch
+                            session_key,
+                            spawn_iid,
+                            _spawn_epoch,
+                            workspace_id=ws_id,
                         )
                     # A fence, a lost runtime or a per-query timeout: each is a
                     # real answer about this worker, and none of them may
@@ -11283,10 +11365,17 @@ class Worker(ToolBase):
         paused_workers = []
         with _registry_lock:
             for key, thread in list(_worker_registry.items()):
-                if key[0] != session_key:
+                # A None scope pauses NOTHING: the pre-conversion bare
+                # ``key[0] != session_key`` skipped every key, whereas
+                # ``key_matches`` reads None as "do not narrow" and would pause
+                # every session's workers (the F4 breach). Fail closed.
+                if session_key is None:
                     continue
-                if self.worker_name is not None and key[1] != self.worker_name:
+                if not key_matches(
+                    key, session_id=session_key, worker_name=self.worker_name
+                ):
                     continue
+                _key_session, key_worker_name, key_iid, _key_workspace = key_parts(key)
                 if not want_all:
                     continue
                 alive = bool(getattr(thread, "is_alive", lambda: True)())
@@ -11303,7 +11392,7 @@ class Worker(ToolBase):
                         except Exception:
                             pass
                     log("WARNING", "tools.worker",
-                        f"pause requested for worker '{key[1]}' but its loop is not "
+                        f"pause requested for worker '{key_worker_name}' but its loop is not "
                         f"alive \u2014 operator intent recorded, loop not running")
                     continue
                 try:
@@ -11311,8 +11400,8 @@ class Worker(ToolBase):
                 except Exception:
                     pass
                 paused_workers.append({
-                    "worker_name": key[1],
-                    "instance_id": key[2] if len(key) >= 3 else 1,
+                    "worker_name": key_worker_name,
+                    "instance_id": key_iid,
                 })
         if want_main and not want_all:
             note = "Main agent paused; async workers continue."
@@ -11505,9 +11594,16 @@ class Worker(ToolBase):
                 _reset_handle_keys = []
                 with _registry_lock:
                     for key, existing_t in list(_worker_registry.items()):
+                        # ``sid is not None`` reproduces the bare
+                        # ``key[0] == sid`` comparison: a None scope matches
+                        # NOTHING, while key_matches would widen to every session.
                         if (
-                            key[0] == sid
-                            and key[1] == self.worker_name
+                            sid is not None
+                            and key_matches(
+                                key,
+                                session_id=sid,
+                                worker_name=self.worker_name,
+                            )
                             and existing_t is t
                         ):
                             _worker_registry.pop(key, None)
@@ -11586,7 +11682,9 @@ class Worker(ToolBase):
         if not thread.is_alive():
             _reset_dropped_keys = []
             with _registry_lock:
-                _reset_key = (sid, self.worker_name, iid)
+                _reset_key = make_key(
+                    sid, self.worker_name, iid, workspace_id=thread.workspace_id
+                )
                 if _worker_registry.get(_reset_key) is thread:
                     _worker_registry.pop(_reset_key, None)
                     _reset_dropped_keys.append(_reset_key)

@@ -38,6 +38,8 @@ tests/test_permissions_roundtrip.py (cancel prompts), tests/test_global_defaults
 
 from __future__ import annotations
 
+_WS = "ws-test"
+
 import json
 import logging
 import os
@@ -76,6 +78,7 @@ from tools.workspace.worker import (
     _restrictive_merge,
 )
 
+from tools.workspace.worker_registry import key_parts
 from agent.config.loader import load_config, save_config
 from agent.config.models import AgentConfig
 from agent.core.tool_executor import ToolExecutor
@@ -201,7 +204,7 @@ def _build_worker_config(
     agent_config=None,
 ):
     """Construct a WorkerThread and build its AgentConfig (transplant harness)."""
-    thread = WorkerThread(
+    thread = WorkerThread(workspace_id=_WS, 
         name="hw-worker",
         definition=definition or {},
         agent_config=agent_config
@@ -451,7 +454,7 @@ class TestMaxWorkersCap:
 
                 t.stop.side_effect = _detach
                 t.kill.side_effect = _kill
-                harness.registry._worker_registry[(session, name, 1)] = t
+                harness.registry._worker_registry[(session, name, 1, _WS)] = t
 
     def test_default_cap_refuses_sixth(self, spawn_harness):
         # The default cap is now 3, so the "sixth" spawn is really the 4th.
@@ -501,11 +504,12 @@ class TestMaxWorkersCap:
         result = _spawn_worker(spawn_harness, "w3", force=True)
         assert result.get("spawned"), f"force-replace at cap: {result}"
         with spawn_harness.registry._registry_lock:
-            live = [
-                (sid, name)
-                for (sid, name, _iid), t in spawn_harness.registry._worker_registry.items()
-                if sid == SESSION_H and t.is_alive()
-            ]
+            live = []
+            for key, t in spawn_harness.registry._worker_registry.items():
+                # S2: keys are 4-tuples; ``key_parts`` is the one splitter.
+                sid, name, _iid, _workspace_id = key_parts(key)
+                if sid == SESSION_H and t.is_alive():
+                    live.append((sid, name))
         assert len(live) == 3
 
 

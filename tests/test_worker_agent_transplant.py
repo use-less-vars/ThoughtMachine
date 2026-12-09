@@ -17,6 +17,8 @@ Run with::
 
 from __future__ import annotations
 
+_WS = "ws-test"
+
 import json
 import time
 from typing import Any, Dict, List, Optional
@@ -1199,7 +1201,7 @@ class TestWorkerConfigForwarding:
         """Build a WorkerThread instance for testing _build_agent_config()."""
         from tools.workspace.worker import WorkerThread
 
-        return WorkerThread(
+        return WorkerThread(workspace_id=_WS, 
             name="test-forwarding",
             definition={
                 "system_prompt": "Worker override prompt.",
@@ -1298,7 +1300,7 @@ class TestWorkerConfigForwarding:
         # field-validator fallback is deterministic on any machine.
         monkeypatch.setattr(_Path, "home", staticmethod(lambda: tmp_path))
 
-        wt = WorkerThread(
+        wt = WorkerThread(workspace_id=_WS, 
             name="test-custom-mode-prompt",
             definition={"system_prompt": "Worker override prompt."},
             agent_config={
@@ -1351,7 +1353,7 @@ class TestWorkerConfigForwarding:
         """
         from tools.workspace.worker import WorkerThread
 
-        wt = WorkerThread(
+        wt = WorkerThread(workspace_id=_WS, 
             name="test-wofb-worker",
             definition={"system_prompt": "Test worker."},
             agent_config={
@@ -1393,7 +1395,7 @@ class TestWorkerConfigForwarding:
         from tools.workspace.worker import WorkerThread
 
         # --- Test: explicit override ---
-        wt = WorkerThread(
+        wt = WorkerThread(workspace_id=_WS, 
             name="test-warning-threshold",
             definition={
                 "warning_threshold_tokens": 30000,
@@ -1417,7 +1419,7 @@ class TestWorkerConfigForwarding:
         )
 
         # --- Test: no override, falls back to parent config ---
-        wt2 = WorkerThread(
+        wt2 = WorkerThread(workspace_id=_WS, 
             name="test-no-warning-override",
             definition={},  # no warning_threshold_tokens
             agent_config={
@@ -1447,7 +1449,7 @@ class TestWorkerConfigForwarding:
         from tools.workspace.worker import WorkerThread
 
         # --- Test: explicit override ---
-        wt = WorkerThread(
+        wt = WorkerThread(workspace_id=_WS, 
             name="test-critical-threshold",
             definition={
                 "critical_threshold_tokens": 120000,
@@ -1471,7 +1473,7 @@ class TestWorkerConfigForwarding:
         )
 
         # --- Test: no override, falls back to parent config ---
-        wt2 = WorkerThread(
+        wt2 = WorkerThread(workspace_id=_WS, 
             name="test-no-critical-override",
             definition={},  # no critical_threshold_tokens
             agent_config={
@@ -1551,7 +1553,7 @@ class TestTokenEstimation:
         from tools.workspace.worker import WorkerThread
 
         # Build a WorkerThread with an injected _agent_config_dict
-        worker_thread = WorkerThread(
+        worker_thread = WorkerThread(workspace_id=_WS, 
             name="token-props-test",
             definition={"system_prompt": "test"},
             agent_config={
@@ -1577,7 +1579,7 @@ class TestTokenEstimation:
         from pathlib import Path
         from tools.workspace.worker import WorkerThread
 
-        thread = WorkerThread(
+        thread = WorkerThread(workspace_id=_WS, 
             name="token-model-test",
             definition={"system_prompt": "test"},
             agent_config={
@@ -1591,7 +1593,7 @@ class TestTokenEstimation:
             f"Expected 200000, got {thread.max_context_tokens}"
         )
 
-        thread2 = WorkerThread(
+        thread2 = WorkerThread(workspace_id=_WS, 
             name="token-model-test-2",
             definition={"system_prompt": "test"},
             agent_config={
@@ -1605,7 +1607,7 @@ class TestTokenEstimation:
             "max_context_tokens must follow the declared budget, not the model name"
         )
 
-        thread3 = WorkerThread(
+        thread3 = WorkerThread(workspace_id=_WS, 
             name="token-model-test-3",
             definition={"system_prompt": "test"},
             agent_config={"model": "gpt-4o", "provider": "openai"},
@@ -1635,6 +1637,11 @@ class TestSpawnContextFixes:
     separate ``action=query`` call.
     """
 
+    #: Registry keys are workspace-scoped, so every ``WorkerThread`` built in
+    #: this class must name the workspace it registers (and unregisters) its
+    #: event bus under.
+    _WS = "ws-test"
+
     def test_spawn_with_context_replaces_stale_persistence(
         self, tmp_path: Path
     ):
@@ -1662,6 +1669,7 @@ class TestSpawnContextFixes:
             session_permissions={},
             project_root=None,
             timeout_seconds=30,
+            workspace_id=self._WS,
         )
 
         # ── Arrange: write a stale context.json ──
@@ -1729,6 +1737,7 @@ class TestSpawnContextFixes:
             session_permissions={},
             project_root=None,
             timeout_seconds=30,
+            workspace_id=self._WS,
         )
 
         try:
@@ -1785,6 +1794,7 @@ class TestSpawnContextFixes:
             session_permissions={},
             project_root=None,
             timeout_seconds=30,
+            workspace_id=self._WS,
         )
 
         # ── Arrange: write a valid context.json ──

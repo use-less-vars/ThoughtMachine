@@ -592,7 +592,7 @@ def test_stop_worker_cannot_touch_other_workspace_worker(iso_server, capfd):
     name = "iso-shared-worker"
     fake = _FakeLiveWorker(name, sid_b)
     with worker_module._registry_lock:
-        worker_module._worker_registry[(sid_b, name, 1)] = fake
+        worker_module._worker_registry[(sid_b, name, 1, ws_b_id)] = fake
     try:
         # (1) WS dispatch: no worker stop/reset command exists -> unknown cmd.
         cm, pump = _open_bound_ws(client, sid_a, ws_a_id)
@@ -624,7 +624,7 @@ def test_stop_worker_cannot_touch_other_workspace_worker(iso_server, capfd):
                 f"(stop_calls={fake.stop_calls}) result={result}"
             )
             with worker_module._registry_lock:
-                assert (sid_b, name, 1) in worker_module._worker_registry, (
+                assert (sid_b, name, 1, ws_b_id) in worker_module._worker_registry, (
                     f"BREACH: workspace B's worker entry was removed by A's {action}"
                 )
 
@@ -638,7 +638,7 @@ def test_stop_worker_cannot_touch_other_workspace_worker(iso_server, capfd):
         )
     finally:
         with worker_module._registry_lock:
-            worker_module._worker_registry.pop((sid_b, name, 1), None)
+            worker_module._worker_registry.pop((sid_b, name, 1, ws_b_id), None)
 
 
 # ---------------------------------------------------------------------------
@@ -658,7 +658,7 @@ def test_close_session_cannot_kill_other_workspace_workers(iso_server, capfd):
     name = "iso-close-worker"
     fake = _FakeLiveWorker(name, sid_b)
     with worker_module._registry_lock:
-        worker_module._worker_registry[(sid_b, name, 1)] = fake
+        worker_module._worker_registry[(sid_b, name, 1, ws_b_id)] = fake
     try:
         # (1) ATTACK: an A-bound socket names B's session in close_session.
         cm, pump = _open_bound_ws(client, sid_a, ws_a_id)
@@ -679,14 +679,14 @@ def test_close_session_cannot_kill_other_workspace_workers(iso_server, capfd):
             f"(stop_calls={fake.stop_calls}, events={events!r})"
         )
         with worker_module._registry_lock:
-            assert (sid_b, name, 1) in worker_module._worker_registry, (
+            assert (sid_b, name, 1, ws_b_id) in worker_module._worker_registry, (
                 "BREACH: workspace B's worker entry was removed by A's close_session"
             )
 
         # (2) CONTROL: a B-bound socket CAN close B's session (refusal is real).
         fake_ctl = _FakeLiveWorker(name, sid_b)
         with worker_module._registry_lock:
-            worker_module._worker_registry[(sid_b, name, 1)] = fake_ctl
+            worker_module._worker_registry[(sid_b, name, 1, ws_b_id)] = fake_ctl
         cm_b, pump_b = _open_bound_ws(client, sid_b, ws_b_id)
         try:
             events_b, _cap_b = _cmd_captured(
@@ -705,7 +705,7 @@ def test_close_session_cannot_kill_other_workspace_workers(iso_server, capfd):
         )
     finally:
         with worker_module._registry_lock:
-            worker_module._worker_registry.pop((sid_b, name, 1), None)
+            worker_module._worker_registry.pop((sid_b, name, 1, ws_b_id), None)
 
 
 @pytest.mark.trust_harness
@@ -733,8 +733,8 @@ def test_a_legit_close_does_not_stop_b_workers(iso_server, capfd):
     fake_a = _FakeLiveWorker(name, sid_a)
     fake_b = _FakeLiveWorker(name, sid_b)
     with worker_module._registry_lock:
-        worker_module._worker_registry[(sid_a, name, 1)] = fake_a
-        worker_module._worker_registry[(sid_b, name, 1)] = fake_b
+        worker_module._worker_registry[(sid_a, name, 1, ws_a_id)] = fake_a
+        worker_module._worker_registry[(sid_b, name, 1, ws_b_id)] = fake_b
     try:
         # (1) LEGITIMATE close: the A-bound socket closes A's OWN session.
         cm, pump = _open_bound_ws(client, sid_a, ws_a_id)
@@ -781,13 +781,13 @@ def test_a_legit_close_does_not_stop_b_workers(iso_server, capfd):
             f"(stop_calls={fake_b.stop_calls}, events={events!r})"
         )
         with worker_module._registry_lock:
-            assert (sid_b, name, 1) in worker_module._worker_registry, (
+            assert (sid_b, name, 1, ws_b_id) in worker_module._worker_registry, (
                 "BREACH: A's own close_session removed workspace B's worker entry"
             )
     finally:
         with worker_module._registry_lock:
-            worker_module._worker_registry.pop((sid_a, name, 1), None)
-            worker_module._worker_registry.pop((sid_b, name, 1), None)
+            worker_module._worker_registry.pop((sid_a, name, 1, ws_a_id), None)
+            worker_module._worker_registry.pop((sid_b, name, 1, ws_b_id), None)
 
 
 # ---------------------------------------------------------------------------

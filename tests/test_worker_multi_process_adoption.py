@@ -100,6 +100,9 @@ NAME = "mp-adoption-worker"
 #: Session the puppet workers are spawned in (namespaces their worker dir).
 SESSION = "sess-mp-adoption"
 
+#: Registry keys are workspace-scoped; the spawned child must name its own.
+_WS = "ws-test"
+
 #: The answer a completed turn produces.
 WORK = "THE TURN'S OWN ANSWER, delivered."
 
@@ -217,6 +220,7 @@ def _build_puppet_worker(**kwargs) -> WorkerThread:
         agent_config={},
         workspace_dir=Path(kwargs["workspace_dir"]),
         session_id=kwargs["session_id"],
+        workspace_id=kwargs["workspace_id"],
         container_manager=None,
         max_container_count=4,
         max_token_usage=None,
@@ -309,6 +313,7 @@ def _spec(tmp_path, *, name: str, instance_id: int, block_on, epoch: int = 1) ->
             "instance_id": instance_id,
             "workspace_dir": str(Path(tmp_path)),
             "session_id": SESSION,
+            "workspace_id": _WS,
             "witness_path": str(_witness_path(tmp_path)),
             "block_on": block_on,
         },

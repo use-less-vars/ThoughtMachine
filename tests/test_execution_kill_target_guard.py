@@ -57,6 +57,8 @@ Run with::
 
 from __future__ import annotations
 
+_WS = "ws-test"
+
 import builtins
 import functools
 import os
@@ -124,7 +126,7 @@ class _NullStateBridge:
 
 def _unstarted_thread(tmp_path) -> WorkerThread:
     """A REAL ``WorkerThread`` on ``tmp_path`` that is never ``start()``ed."""
-    thread = WorkerThread(
+    thread = WorkerThread(workspace_id=_WS, 
         name="test-worker-kill-guard",
         definition={
             "name": "test-worker-kill-guard",

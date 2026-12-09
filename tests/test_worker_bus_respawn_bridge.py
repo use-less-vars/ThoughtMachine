@@ -56,6 +56,17 @@ def session_id():
     return f"test-session-bus-respawn-{uuid.uuid4().hex[:8]}"
 
 
+#: The workspace these buses are registered under.  An S2 registry key is
+#: ``(session_id, worker_name, instance_id, workspace_id)`` and ``make_key``
+#: REFUSES a falsy workspace, so a workspace-scoped call has to NAME one.  These
+#: tests discriminate on the session/respawn axis, not on workspace isolation,
+#: and the buses they plant never leave this process -- so every entry shares one
+#: workspace, the same shape ``tests/test_worker_registry_session_scope.py`` uses.
+#: The bridge is bound to the same id, so the WORKSPACE-SCOPED lookup is the path
+#: under test, not the session-scoped fallback.
+_WS = "ws-test"
+
+
 # ── helpers ────────────────────────────────────────────────────────────────
 
 
@@ -65,6 +76,11 @@ def _make_bridge(sid):
     received = []
     bridge = WebAgentBridge(event_callback=lambda ev: received.append(ev))
     bridge._session_id = sid
+    # A production bridge is workspace-bound (``_bind_workspace`` is the ONE
+    # authority for it); an unbound one can only reach a worker bus through the
+    # session-scoped fallback, which would leave the workspace-scoped resolver
+    # -- the path these tests exist to drive -- untested.
+    assert bridge._bind_workspace(_WS, "bootstrap") is None
     return bridge, received
 
 
@@ -108,7 +124,9 @@ def _teardown(sid, bridge, worker_name, instance_id=1):
     global/per-worker subscriptions (``bridge.unregister()`` only drops the
     bridge from the active-tab set; it does not touch the event busses)."""
     try:
-        unregister_worker_event_bus(sid, worker_name, instance_id=instance_id)
+        unregister_worker_event_bus(
+            sid, worker_name, instance_id=instance_id, workspace_id=_WS
+        )
     except Exception:
         pass
     try:
@@ -137,7 +155,9 @@ def test_respawn_after_bus_replacement_still_delivers_tool_events(session_id):
     worker_name = "respawn-worker"
     old_bus = EventBus()
     new_bus = EventBus()
-    register_worker_event_bus(session_id, worker_name, old_bus, instance_id=1)
+    register_worker_event_bus(
+        session_id, worker_name, old_bus, instance_id=1, workspace_id=_WS
+    )
     bridge, received = _make_bridge(session_id)
     try:
         # 1. First spawn binds the bridge to the old bus.
@@ -158,7 +178,9 @@ def test_respawn_after_bus_replacement_still_delivers_tool_events(session_id):
 
         # 2. Registry entry for the same key is replaced by a NEW bus
         #    (stop-and-respawn, no WORKER_COMPLETED reached the bridge).
-        register_worker_event_bus(session_id, worker_name, new_bus, instance_id=1)
+        register_worker_event_bus(
+            session_id, worker_name, new_bus, instance_id=1, workspace_id=_WS
+        )
 
         # 3. WORKER_SPAWNED is published again.
         _publish_worker_spawned(session_id, worker_name)
@@ -198,8 +220,14 @@ def test_missing_worker_bus_retries_boundedly_then_degrades_once(session_id):
     bridge, received = _make_bridge(session_id)
     attempts = []
 
-    def _missing(sid, name, instance_id=1):
-        attempts.append((sid, name, instance_id))
+    def _missing(sid, name, instance_id=1, *, workspace_id):
+        # The real ``get_worker_event_bus`` takes ``workspace_id`` keyword-only
+        # and REQUIRED, so the stub has to be able to BIND the call the bridge
+        # really makes.  A stub without it raises TypeError at the call site,
+        # the bridge swallows it and retries, and the spy then observes zero
+        # attempts -- a mock that cannot receive the signature reports "never
+        # called" for a call that was made.
+        attempts.append((sid, name, instance_id, workspace_id))
         return None
 
     try:
@@ -210,6 +238,9 @@ def test_missing_worker_bus_retries_boundedly_then_degrades_once(session_id):
             f"expected exactly 5 bounded resolution attempts, got {len(attempts)}"
         )
         assert all(a[1] == worker_name for a in attempts), attempts
+        # The stub was handed the workspace the bridge is bound to: the call
+        # really carried the S2 keyword, not a degraded positional-only shape.
+        assert all(a[3] == _WS for a in attempts), attempts
         assert f"{session_id}:{worker_name}" not in bridge._worker_bus_subs, (
             "a failed resolution must not leave a subscription entry behind"
         )
@@ -247,7 +278,9 @@ def test_stop_and_respawn_without_completion_leaves_no_dead_bus_bound(session_id
     worker_name = "stoprespawn-worker"
     first_bus = EventBus()
     second_bus = EventBus()
-    register_worker_event_bus(session_id, worker_name, first_bus, instance_id=1)
+    register_worker_event_bus(
+        session_id, worker_name, first_bus, instance_id=1, workspace_id=_WS
+    )
     bridge, received = _make_bridge(session_id)
     try:
         _publish_worker_spawned(session_id, worker_name)
@@ -256,14 +289,18 @@ def test_stop_and_respawn_without_completion_leaves_no_dead_bus_bound(session_id
 
         # Worker thread dies without publishing WORKER_COMPLETED to the bridge:
         # the registry entry just disappears (worker_thread.py ``finally`` path).
-        unregister_worker_event_bus(session_id, worker_name, instance_id=1)
+        unregister_worker_event_bus(
+            session_id, worker_name, instance_id=1, workspace_id=_WS
+        )
         assert f"{session_id}:{worker_name}" in bridge._worker_bus_subs, (
             "precondition: the bridge is expected to still hold the entry for a "
             "worker that died without a delivered WORKER_COMPLETED"
         )
 
         # Respawn: a fresh bus is registered under the same key.
-        register_worker_event_bus(session_id, worker_name, second_bus, instance_id=1)
+        register_worker_event_bus(
+            session_id, worker_name, second_bus, instance_id=1, workspace_id=_WS
+        )
         _publish_worker_spawned(session_id, worker_name)
 
         received.clear()

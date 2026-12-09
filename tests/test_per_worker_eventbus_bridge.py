@@ -5,6 +5,15 @@ from agent.events import EventBus, EventType, global_event_bus, create_event
 from tools.workspace.worker import register_worker_event_bus, get_worker_event_bus, unregister_worker_event_bus
 from web_ui.backend.bridge import WebAgentBridge
 
+#: The workspace these buses are registered under.  An S2 registry key is
+#: ``(session_id, worker_name, instance_id, workspace_id)`` and ``make_key``
+#: REFUSES a falsy workspace, so a workspace-scoped call has to NAME one.  These
+#: tests discriminate on the session/worker axis, not on workspace isolation, so
+#: every bus they plant shares one workspace -- the same shape
+#: ``tests/test_worker_registry_session_scope.py`` uses.  The bridges are bound
+#: to that id so the WORKSPACE-SCOPED lookup is exercised, not the fallback.
+_WS = "ws-test"
+
 
 def test_bridge_subscribes_to_per_worker_bus_on_spawn():
     """
@@ -21,6 +30,7 @@ def test_bridge_subscribes_to_per_worker_bus_on_spawn():
     bridge = WebAgentBridge(event_callback=event_callback)
     # Manually set session_id since we're not going through start()
     bridge._session_id = 'test-session-123'
+    bridge._bind_workspace(_WS, 'bootstrap')
 
     # Create a per-worker EventBus (simulating WorkerThread.run())
     worker_bus = EventBus()
@@ -28,10 +38,10 @@ def test_bridge_subscribes_to_per_worker_bus_on_spawn():
     session_id = 'test-session-123'
 
     # Register it (simulating register_worker_event_bus call in WorkerThread)
-    register_worker_event_bus(session_id, worker_name, worker_bus)
+    register_worker_event_bus(session_id, worker_name, worker_bus, workspace_id=_WS)
 
     # Verify we can retrieve it
-    retrieved = get_worker_event_bus(session_id, worker_name)
+    retrieved = get_worker_event_bus(session_id, worker_name, workspace_id=_WS)
     assert retrieved is worker_bus, f"Expected {worker_bus}, got {retrieved}"
 
     # Publish WORKER_SPAWNED to global_event_bus
@@ -147,8 +157,8 @@ def test_bridge_subscribes_to_per_worker_bus_on_spawn():
 
     # Registry should eventually be cleaned up by the finally block
     # (simulate what WorkerThread does)
-    unregister_worker_event_bus(session_id, worker_name)
-    assert get_worker_event_bus(session_id, worker_name) is None, (
+    unregister_worker_event_bus(session_id, worker_name, workspace_id=_WS)
+    assert get_worker_event_bus(session_id, worker_name, workspace_id=_WS) is None, (
         "Worker bus should be unregistered after cleanup"
     )
 
@@ -167,9 +177,10 @@ def _bridge_with_worker(session_id, worker_name, received):
     bridge = WebAgentBridge(event_callback=event_callback)
     # Manually set session_id since we're not going through start()
     bridge._session_id = session_id
+    bridge._bind_workspace(_WS, 'bootstrap')
 
     worker_bus = EventBus()
-    register_worker_event_bus(session_id, worker_name, worker_bus)
+    register_worker_event_bus(session_id, worker_name, worker_bus, workspace_id=_WS)
     global_event_bus.publish(create_event(
         EventType.WORKER_SPAWNED,
         data={"session_id": session_id, "worker_name": worker_name},
@@ -185,7 +196,7 @@ def _release(bridge, session_id, worker_name):
     global_event_bus.unsubscribe(EventType.WORKER_SPAWNED, bridge._on_worker_spawned)
     global_event_bus.unsubscribe(EventType.WORKER_COMPLETED, bridge._on_worker_completed)
     global_event_bus.unsubscribe(EventType.WORKER_ERROR, bridge._on_worker_error)
-    unregister_worker_event_bus(session_id, worker_name)
+    unregister_worker_event_bus(session_id, worker_name, workspace_id=_WS)
     bridge.unregister()
 
 

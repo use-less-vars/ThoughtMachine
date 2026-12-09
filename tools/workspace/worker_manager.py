@@ -67,6 +67,8 @@ from tools.workspace.worker_query import (
 )
 from tools.workspace.worker_registry import (
     WorkerRegistry,
+    key_matches,
+    key_parts,
     worker_body_is_alive as _body_is_alive,
 )
 from tools.workspace.worker_timeout import wait_for_worker_exit
@@ -327,10 +329,16 @@ class PeriodicStaleCheck(threading.Thread):
 
     @staticmethod
     def _key_parts(key: Any, thread: Any) -> Tuple[str, str, Any]:
-        """Best-effort ``(session_id, worker_name, instance_id)`` for *key*."""
-        try:
-            session_id, worker_name, instance_id = key
-        except (TypeError, ValueError):
+        """Best-effort ``(session_id, worker_name, instance_id)`` for *key*.
+
+        S2: the split itself is :func:`tools.workspace.worker_registry.key_parts`
+        -- ONE definition of the key shape, so a 4-tuple
+        ``(session, name, instance, workspace)`` splits here exactly as the
+        registry writes it. Only the thread-attribute FALLBACK for a key the
+        helper cannot read (non-tuple, hence all-``None``) stays local.
+        """
+        session_id, worker_name, instance_id, _workspace_id = key_parts(key)
+        if worker_name is None:
             session_id = getattr(thread, "session_id", "") or ""
             worker_name = getattr(thread, "worker_name", None) or "worker"
             instance_id = getattr(thread, "instance_id", 1)
@@ -340,9 +348,8 @@ class PeriodicStaleCheck(threading.Thread):
         self, key: Any, session_id: str, worker_name: str, thread: Any = None
     ) -> None:
         """Drop a killed worker's registry entry (never raises)."""
-        try:
-            instance_id = key[2]
-        except (TypeError, IndexError, KeyError):
+        _, _, instance_id, workspace_id = key_parts(key)
+        if instance_id is None:  # non-tuple key: key_parts cannot answer
             instance_id = 1
         unregister = getattr(self._registry, "unregister_worker", None)
         if not callable(unregister):
@@ -352,7 +359,9 @@ class PeriodicStaleCheck(threading.Thread):
         if _epoch is not None:
             kwargs["epoch"] = _epoch
         try:
-            unregister(session_id, worker_name, **kwargs)
+            unregister(
+                session_id, worker_name, workspace_id=workspace_id, **kwargs
+            )
         except Exception as exc:
             logger.warning(
                 "detached TTL registry cleanup failed for worker '%s': %s",
@@ -469,6 +478,8 @@ class WorkerManager:
         worker_name: str,
         thread: Any,
         instance_id: int = 1,
+        *,
+        workspace_id: str,
     ) -> None:
         """Register a worker thread under ``(session_id, worker_name, instance_id)``."""
         # S7a: tag the registration with the incarnation's epoch, so a stale incarnation cannot displace it later.
@@ -478,6 +489,7 @@ class WorkerManager:
             thread,
             instance_id=instance_id,
             epoch=getattr(thread, "_generation", None),
+            workspace_id=workspace_id,
         )
 
     def unregister_worker(
@@ -488,11 +500,17 @@ class WorkerManager:
         default: Any = None,
         *,
         epoch: int | None = None,
+        workspace_id: str,
     ) -> Any:
         """Unregister and return the thread, or *default* if absent."""
         if epoch is None:
             epoch = getattr(
-                self.get_worker(session_id, worker_name, instance_id=instance_id),
+                self.get_worker(
+                    session_id,
+                    worker_name,
+                    instance_id=instance_id,
+                    workspace_id=workspace_id,
+                ),
                 "_generation",
                 None,
             )
@@ -502,6 +520,7 @@ class WorkerManager:
             instance_id=instance_id,
             default=default,
             epoch=epoch,
+            workspace_id=workspace_id,
         )
 
     def get_worker(
@@ -509,10 +528,15 @@ class WorkerManager:
         session_id: str,
         worker_name: str,
         instance_id: int = 1,
+        *,
+        workspace_id: str,
     ) -> Any:
         """Return the registered thread for the key, or None."""
         return self._registry.get_worker(
-            session_id or "", worker_name, instance_id=instance_id
+            session_id or "",
+            worker_name,
+            instance_id=instance_id,
+            workspace_id=workspace_id,
         )
 
     def find_workers_by_name(self, worker_name: str) -> List[Tuple[str, Any]]:
@@ -527,7 +551,7 @@ class WorkerManager:
         return [
             thread
             for key, thread in self._registry.get_all_workers().items()
-            if key[0] == session_key
+            if key_matches(key, session_id=session_key)
         ]
 
     def alive_workers(self, session_id: str) -> List[Any]:
@@ -536,7 +560,7 @@ class WorkerManager:
         return [
             thread
             for key, thread in self._registry.get_all_workers().items()
-            if key[0] == session_key and self._is_alive(thread)
+            if key_matches(key, session_id=session_key) and self._is_alive(thread)
         ]
 
     def live_count(self, session_id: str) -> int:
@@ -575,7 +599,12 @@ class WorkerManager:
     # -- lifecycle operations -----------------------------------------------
 
     def stop_worker(
-        self, session_id: str, worker_name: str, instance_id: int = 1
+        self,
+        session_id: str,
+        worker_name: str,
+        instance_id: int = 1,
+        *,
+        workspace_id: str,
     ) -> Dict[str, Any]:
         """Cooperate-stop one worker; the registry entry stays (terminal state).
 
@@ -583,7 +612,9 @@ class WorkerManager:
         "instance_id": ..., "status": ...}``. ``stopped`` is True when the
         thread exited within the join budget.
         """
-        thread = self.get_worker(session_id, worker_name, instance_id)
+        thread = self.get_worker(
+            session_id, worker_name, instance_id, workspace_id=workspace_id
+        )
         if thread is None:
             return {
                 "found": False,
@@ -613,16 +644,18 @@ class WorkerManager:
         """
         results: List[Dict[str, Any]] = []
         for key, thread in list(self._registry.get_all_workers().items()):
-            if session_id is not None and key[0] != (session_id or ""):
+            # S2: session narrowing goes through key_matches, never ``key[0]``.
+            if not key_matches(key, session_id=session_id):
                 continue
             if not self._is_alive(thread) and not _body_is_alive(thread):
                 continue
-            exited = self._stop_thread(thread, key[1])
+            key_session, key_name, key_instance, _key_workspace = key_parts(key)
+            exited = self._stop_thread(thread, key_name)
             results.append(
                 {
-                    "session_id": key[0],
-                    "worker_name": key[1],
-                    "instance_id": key[2] if len(key) >= 3 else 1,
+                    "session_id": key_session,
+                    "worker_name": key_name,
+                    "instance_id": key_instance,
                     "stopped": exited,
                     "status": getattr(thread, "status", None),
                 }
@@ -636,16 +669,19 @@ class WorkerManager:
         """
         removed = 0
         for key, thread in list(self._registry.get_all_workers().items()):
-            if session_id is not None and key[0] != (session_id or ""):
+            # S2: session narrowing goes through key_matches, never ``key[0]``.
+            if not key_matches(key, session_id=session_id):
                 continue
             if self._is_alive(thread):
                 continue
+            key_session, key_name, key_instance, key_workspace = key_parts(key)
             self._registry.unregister_worker(
-                key[0],
-                key[1],
-                key[2] if len(key) >= 3 else 1,
+                key_session,
+                key_name,
+                key_instance,
                 default=None,
                 epoch=getattr(thread, "_generation", None),
+                workspace_id=key_workspace,
             )
             removed += 1
         return removed
@@ -662,21 +698,22 @@ class WorkerManager:
         """
         results: List[Dict[str, Any]] = []
         for key, thread in list(self._registry.get_all_workers().items()):
-            if key[1] != worker_name:
+            # S2: both narrowings go through key_matches, never ``key[0]``/``key[1]``.
+            if not key_matches(key, worker_name=worker_name, session_id=session_id):
                 continue
-            if session_id is not None and key[0] != (session_id or ""):
-                continue
+            key_session, key_name, key_instance, key_workspace = key_parts(key)
             self._stop_thread(thread, worker_name)
             self._registry.unregister_worker(
-                key[0],
-                key[1],
-                key[2] if len(key) >= 3 else 1,
+                key_session,
+                key_name,
+                key_instance,
                 default=None,
                 epoch=getattr(thread, "_generation", None),
+                workspace_id=key_workspace,
             )
             results.append(
                 {
-                    "session_id": key[0],
+                    "session_id": key_session,
                     "status": getattr(thread, "status", None),
                 }
             )
@@ -702,7 +739,11 @@ class WorkerManager:
             spawned_thread = spawner()
             iid = int(getattr(spawned_thread, "instance_id", 1) or 1)
             self.register_worker(
-                session_id or "", worker_name, spawned_thread, instance_id=iid
+                session_id or "",
+                worker_name,
+                spawned_thread,
+                instance_id=iid,
+                workspace_id=spawned_thread.workspace_id,
             )
         return {
             "worker_name": worker_name,
@@ -779,7 +820,13 @@ class WorkerManager:
         thread = spawner()
         name = getattr(thread, "worker_name", None) or "worker"
         iid = int(getattr(thread, "instance_id", 1) or 1)
-        self.register_worker(session_id, name, thread, instance_id=iid)
+        self.register_worker(
+            session_id,
+            name,
+            thread,
+            instance_id=iid,
+            workspace_id=thread.workspace_id,
+        )
         # No explicit timeout → propagate the thread's resolved
         # session-owned ``_timeout_seconds`` (see reuse branch above).
         _timeout = (
@@ -798,22 +845,43 @@ class WorkerManager:
         return envelope
 
     def pause_worker(
-        self, session_id: str, worker_name: str, instance_id: int = 1
+        self,
+        session_id: str,
+        worker_name: str,
+        instance_id: int = 1,
+        *,
+        workspace_id: str,
     ) -> Dict[str, Any]:
         """Pause a session worker (thin wrapper, raises WorkerControlError)."""
-        return self._control_worker("pause", session_id, worker_name, instance_id)
+        return self._control_worker(
+            "pause", session_id, worker_name, instance_id, workspace_id=workspace_id
+        )
 
     def resume_worker(
-        self, session_id: str, worker_name: str, instance_id: int = 1
+        self,
+        session_id: str,
+        worker_name: str,
+        instance_id: int = 1,
+        *,
+        workspace_id: str,
     ) -> Dict[str, Any]:
         """Resume a session worker (thin wrapper, raises WorkerControlError)."""
-        return self._control_worker("resume", session_id, worker_name, instance_id)
+        return self._control_worker(
+            "resume", session_id, worker_name, instance_id, workspace_id=workspace_id
+        )
 
     def reset_worker(
-        self, session_id: str, worker_name: str, instance_id: int = 1
+        self,
+        session_id: str,
+        worker_name: str,
+        instance_id: int = 1,
+        *,
+        workspace_id: str,
     ) -> Dict[str, Any]:
         """Reset a session worker (thin wrapper, raises WorkerControlError)."""
-        return self._control_worker("reset", session_id, worker_name, instance_id)
+        return self._control_worker(
+            "reset", session_id, worker_name, instance_id, workspace_id=workspace_id
+        )
 
     def start_stale_check(
         self,
@@ -875,7 +943,13 @@ class WorkerManager:
         return stop_watchdog(timeout=timeout)
 
     def _control_worker(
-        self, action: str, session_id: str, worker_name: str, instance_id: int = 1
+        self,
+        action: str,
+        session_id: str,
+        worker_name: str,
+        instance_id: int = 1,
+        *,
+        workspace_id: str,
     ) -> Dict[str, Any]:
         """Run a control method on a registered thread.
 
@@ -883,7 +957,12 @@ class WorkerManager:
         OPERATOR action and is therefore called ``manual_only=True`` so a later
         query cannot silently release it (only ``resume()`` does).
         """
-        thread = self.get_worker(session_id, worker_name, instance_id=instance_id)
+        thread = self.get_worker(
+            session_id,
+            worker_name,
+            instance_id=instance_id,
+            workspace_id=workspace_id,
+        )
         if thread is None:
             return {
                 "found": False,
@@ -916,7 +995,7 @@ class WorkerManager:
         """Stop and unregister every registered thread for a session."""
         self.stop_all(session_id)
         key = session_id or ""
-        for (sid, _name, _iid), _thread in list(
+        for (sid, _name, _iid, key_workspace), _thread in list(
             self._registry.get_all_workers().items()
         ):
             if sid == key:
@@ -925,6 +1004,7 @@ class WorkerManager:
                     _name,
                     instance_id=_iid,
                     epoch=getattr(_thread, "_generation", None),
+                    workspace_id=key_workspace,
                 )
 
     # -- internals ----------------------------------------------------------
