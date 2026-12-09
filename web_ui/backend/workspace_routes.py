@@ -1697,6 +1697,7 @@ class WorkerConfigUpdateBody(BaseModel):
     """
 
     config: Dict[str, Any] = {}
+    persist: bool = False
 
 
 def _resolve_worker_dir(
@@ -1731,6 +1732,113 @@ def _resolve_worker_dir(
     return None, None
 
 
+def _persist_config_patch(
+    ws_id: str, name: str, config: Dict[str, Any], *, persist: bool
+) -> Dict[str, Any]:
+    """Write the definition-comparable part of a config *patch* to ``workers.json``.
+
+    A config patch and a worker definition are not the same vocabulary: the
+    definition carries the six fields ``DEFINITION_CONFIG_FIELD_MAP`` folds
+    into a spawned agent, and nothing else.  ``provider_type``/``model``/
+    ``api_key`` have no definition field at all, so they CANNOT be persisted
+    here -- they are session-owned -- and the report says so instead of
+    implying a durability the store did not get.
+
+    Returns the ``persist_report`` the push response carries:
+
+    * ``persisted`` -- whether ``workers.json`` now holds the change;
+    * ``persisted_fields`` -- the patch fields written (in the patch's own
+      vocabulary, so ``persisted_fields`` + ``unpersisted_fields`` is exactly
+      the set the caller sent);
+    * ``unpersisted_fields`` -- patch fields this request did NOT write (all of
+      them when *persist* is False, which is the truth of a live-only push);
+    * ``durability`` -- ``persisted`` / ``partial`` / ``live_only``;
+    * ``persist_error`` -- why nothing was written, when something went wrong.
+
+    Never raises: a store that cannot take the change must not stop the live
+    push, it must be reported.
+    """
+    from agent.core.agent import DEFINITION_CONFIG_FIELD_MAP
+
+    patch_fields = dict(config or {})
+    report: Dict[str, Any] = {
+        "persisted": False,
+        "persisted_fields": [],
+        "unpersisted_fields": sorted(patch_fields),
+        "durability": "live_only",
+        "persist_error": None,
+    }
+    if not persist:
+        return report
+
+    definition_field_for = {
+        config_field: definition_field
+        for definition_field, config_field in DEFINITION_CONFIG_FIELD_MAP.items()
+    }
+    patch: Dict[str, Any] = {}
+    written_config_fields: List[str] = []
+    for config_field, value in patch_fields.items():
+        definition_field = definition_field_for.get(config_field)
+        if definition_field is None:
+            continue
+        patch[definition_field] = value
+        written_config_fields.append(config_field)
+
+    if not patch:
+        # Nothing in this patch has a durable home.  Say that; do not rewrite
+        # workers.json with no change and call it a persist.
+        return report
+
+    try:
+        raw = _load_worker_blueprints(ws_id, required=False)
+    except HTTPException as exc:
+        report["persist_error"] = f"workers.json unreadable: {exc.detail}"[:200]
+        return report
+
+    index = next(
+        (i for i, entry in enumerate(raw) if _blueprint_name(entry) == name), None
+    )
+    if index is None:
+        report["persist_error"] = (
+            f"worker '{name}' is not in workers.json, so there is no durable "
+            "copy of it to edit; create it with POST "
+            f"/workers first (persist=False, durability=live_only)"
+        )
+        return report
+
+    existing = raw[index]
+    merged = dict(existing) if isinstance(existing, dict) else {"name": existing}
+    merged.update(patch)
+    try:
+        updated = WorkerDefinition.model_validate(merged)
+    except Exception as exc:  # noqa: BLE001 - a rejected patch is reported
+        report["persist_error"] = f"{type(exc).__name__}: {exc}"[:200]
+        return report
+
+    raw[index] = updated.model_dump()
+    try:
+        path = _workspace_dir(ws_id) / "workers.json"
+        if not path.parent.exists():
+            ensure_workspace_dirs(ws_id)
+        _atomic_write_json(raw, path)
+    except Exception as exc:  # noqa: BLE001 - a failed write is reported
+        logger.warning(
+            "Worker %s: could not persist the config patch", name, exc_info=True
+        )
+        report["persist_error"] = f"write failed: {type(exc).__name__}: {exc}"[:200]
+        return report
+
+    report["persisted"] = True
+    report["persisted_fields"] = sorted(written_config_fields)
+    report["unpersisted_fields"] = sorted(
+        field for field in patch_fields if field not in written_config_fields
+    )
+    report["durability"] = (
+        "partial" if report["unpersisted_fields"] else "persisted"
+    )
+    return report
+
+
 @router.post("/{ws_id}/workers/{name}/config")
 async def update_worker_config(
     request: Request,
@@ -1740,6 +1848,14 @@ async def update_worker_config(
     instance_id: Optional[int] = Query(
         None,
         description="Target a specific worker instance (default: legacy by-name behavior)",
+    ),
+    persist: Optional[bool] = Query(
+        None,
+        description=(
+            "Also write the definition-comparable part of the patch to "
+            "workers.json (default: the body's ``persist`` flag, itself "
+            "default False)"
+        ),
     ),
 ):
     """Push a new agent config at a LIVE worker and report the runtime's verdict.
@@ -1757,13 +1873,21 @@ async def update_worker_config(
     ``requires_respawn`` tier -- the same information a caller would get from a
     capability-gapped runtime.
 
-    Persisting the definition (``PUT .../workers/{name}``) is a SEPARATE step
-    and must happen FIRST: the store is what a respawn reads, so a respawn that
-    runs before the persist brings the worker back on the old config.
+    Durability is REPORTED, never assumed.  ``workers.json`` is what a respawn
+    reads, so a push that only mutated memory silently reverted on the next
+    respawn.  ``persist`` (query, else the body's ``persist`` flag) makes this
+    call write the definition-comparable part of the patch BEFORE pushing it
+    live -- store first, then runtime -- and every response carries the
+    ``persist_report``: ``persisted``, ``persisted_fields``,
+    ``unpersisted_fields``, ``durability`` (``persisted`` / ``partial`` /
+    ``live_only``) and ``persist_error``.  A patch field with no definition
+    counterpart (``model``, ``provider_type``, ``api_key``) cannot be stored
+    here and is listed as unpersisted rather than implied to be durable.
     """
     ensure_workspace_dirs(ws_id)
     ws_dir = _workspace_dir(ws_id)
     instance_id = _query_default(instance_id)
+    persist = _query_default(persist)
 
     worker_dir, resolved_session_id = _resolve_worker_dir(ws_dir, name, instance_id)
     if worker_dir is None:
@@ -1778,6 +1902,15 @@ async def update_worker_config(
         else _worker_instance_key(worker_dir.name)[1]
     )
     config = dict(body.config or {})
+
+    # Store first, then push: a respawn racing this call must find the new
+    # definition, not the old one.  The report is merged into EVERY response
+    # below, including the failures -- a persist that succeeded before a push
+    # that did not is exactly the case a caller must not be left guessing about.
+    should_persist = body.persist if persist is None else persist
+    persist_report = _persist_config_patch(
+        ws_id, name, config, persist=should_persist
+    )
 
     handle = runtime_handle_for(resolved_session_id, name, resolved_instance_id)
     if handle is None:
@@ -1795,6 +1928,7 @@ async def update_worker_config(
                 "applied_live": False,
                 "name": name,
                 "instance_id": resolved_instance_id,
+                **persist_report,
             },
         )
 
@@ -1813,6 +1947,7 @@ async def update_worker_config(
                 "applied_live": False,
                 "name": name,
                 "instance_id": resolved_instance_id,
+                **persist_report,
             },
         )
     except Exception as exc:  # noqa: BLE001 - answered, never a 500
@@ -1832,6 +1967,7 @@ async def update_worker_config(
                 "applied_live": False,
                 "name": name,
                 "instance_id": resolved_instance_id,
+                **persist_report,
             },
         )
 
@@ -1846,6 +1982,244 @@ async def update_worker_config(
         "name": name,
         "instance_id": resolved_instance_id,
         "session_id": resolved_session_id,
+        **persist_report,
+    }
+
+
+# ── GET /api/workspace/{ws_id}/workers/{name}/config/effective ──────────────
+
+
+def _key_hint(key: Any) -> str:
+    """Mask a secret down to a tail hint, using the profile layer's rule.
+
+    Deliberately identical to ``ProviderProfile.public_dict``: one masking rule
+    for the whole system, so a hint shown by the worker panel and a hint shown
+    by the provider panel cannot describe the same key differently.  The raw
+    key never leaves this function.
+    """
+    text = key or ''
+    if not text:
+        return ''
+    return '...' + text[-4:] if len(text) >= 8 else '...'
+
+
+def _find_live_worker_thread(
+    session_id: Optional[str], name: str, instance_id: Optional[int]
+):
+    """The live WorkerThread for one worker instance, or None.
+
+    Looks the thread up by the identity a config push targets
+    (``session_id``/``name``/``instance_id``), so the thread answered about is
+    the thread a push would reach.  Falls back to a registry scan for workers
+    registered without a manager.  Never raises: an unreachable thread is
+    reported as None (the caller says "no live config"), not as a 500.
+    """
+    manager = _resolve_worker_manager()
+    if manager is None:
+        return None
+
+    try:
+        threads = manager.list_workers(session_id) or []
+    except Exception:
+        threads = []
+    for thread in threads:
+        if getattr(thread, "worker_name", None) != name:
+            continue
+        if getattr(thread, "instance_id", 1) != instance_id:
+            continue
+        return thread
+
+    try:
+        registry = getattr(manager, "_registry", None)
+        all_workers = getattr(registry, "get_all_workers", lambda: {})() or {}
+    except Exception:
+        all_workers = {}
+    for key, thread in all_workers.items():
+        parts = key_parts(key)
+        key_session, key_name, key_instance = parts[0], parts[1], parts[2]
+        if key_session != (session_id or "") or key_name != name:
+            continue
+        if (key_instance if key_instance is not None else 1) != instance_id:
+            continue
+        return thread
+    return None
+
+
+def _definition_differences(left: Any, right: Any) -> List[str]:
+    """Definition fields whose two copies differ (empty when incomparable).
+
+    Compares only the fields the spawn fold actually carries
+    (``DEFINITION_CONFIG_FIELD_MAP``) -- a difference in ``description`` is not
+    a worker running stale behaviour.  Both sides must be dicts: the raw
+    ``workers.json`` entry and the thread's in-memory ``definition`` are
+    compared raw-to-raw, because normalising one side would fill defaults the
+    other never had and invent divergence.
+    """
+    from agent.core.agent import DEFINITION_CONFIG_FIELD_MAP
+
+    if not isinstance(left, dict) or not isinstance(right, dict):
+        return []
+    return [
+        field_name
+        for field_name in DEFINITION_CONFIG_FIELD_MAP
+        if left.get(field_name) != right.get(field_name)
+    ]
+
+
+@router.get("/{ws_id}/workers/{name}/config/effective")
+async def get_worker_effective_config(
+    request: Request,
+    ws_id: str,
+    name: str,
+    session_id: Optional[str] = Query(
+        None,
+        description=(
+            "Require this owning session (404 when the worker resolves to "
+            "another one)"
+        ),
+    ),
+    instance_id: Optional[int] = Query(
+        None,
+        description="Target a specific worker instance (default: legacy by-name behavior)",
+    ),
+) -> Dict[str, Any]:
+    """What a worker is ACTUALLY running, next to what is written down.
+
+    Three sources are reported separately and never blended, because they
+    diverge independently:
+
+    * ``live`` -- the ``AgentConfig`` of the agent running right now (absent
+      when no agent exists yet), redacted: ``api_key`` is ``exclude=True`` on
+      the model and every remaining structure goes through
+      ``agent.config.audit.redact_config``, so no key, token or password can
+      leave through this route.  ``secret_fields`` is what replaces them.
+    * ``persisted`` -- the ``workers.json`` entry a respawn would read
+      (``persisted_source`` says whether it came from the file, a projected
+      template, or not at all).
+    * ``definition.in_memory`` -- the copy the live thread was BUILT from.
+      ``definition.in_memory_agrees`` false is the stale-definition signal:
+      the file was edited and this worker is still running the old one.
+
+    ``fields`` puts the per-field verdict next to the tier
+    ``config_field_tiers`` gives that field, so a divergence that only a
+    respawn can fix is visible as such instead of looking like a live change
+    the caller failed to apply.  ``agrees: null`` means the definition does not
+    declare the field: nothing to agree with, not a divergence.
+    """
+    from agent.config.audit import redact_config
+    from agent.core.agent import config_field_tiers, config_fields_agreement
+
+    ensure_workspace_dirs(ws_id)
+    ws_dir = _workspace_dir(ws_id)
+    instance_id = _query_default(instance_id)
+    requested_session_id = _query_default(session_id)
+
+    worker_dir, resolved_session_id = _resolve_worker_dir(ws_dir, name, instance_id)
+    if worker_dir is None or (
+        requested_session_id is not None and requested_session_id != resolved_session_id
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={
+                "status": "not_found",
+                "name": name,
+                "session_id": requested_session_id,
+            },
+        )
+
+    resolved_instance_id = (
+        instance_id
+        if instance_id is not None
+        else _worker_instance_key(worker_dir.name)[1]
+    )
+
+    thread = _find_live_worker_thread(resolved_session_id, name, resolved_instance_id)
+    live_config = getattr(getattr(thread, "_agent", None), "config", None)
+
+    live_payload: Optional[Dict[str, Any]] = None
+    live_error: Optional[str] = None
+    if live_config is not None:
+        try:
+            dump = live_config.model_dump(mode="json", exclude={"stop_check"})
+            live_payload = redact_config(dump)
+        except Exception as exc:  # noqa: BLE001 - report, never 500
+            logger.warning(
+                "Worker %s (instance %s): could not serialise the live config",
+                name,
+                resolved_instance_id,
+                exc_info=True,
+            )
+            live_error = f"{type(exc).__name__}: {exc}"[:200]
+
+    raw_key = getattr(live_config, "api_key", "") if live_config is not None else ""
+
+    # The persisted side: ``workers.json`` first (what an edit and a respawn
+    # act on), then the template projection, then nothing.
+    raw_definitions = _load_worker_blueprints(ws_id, required=False)
+    raw_entry = next(
+        (entry for entry in raw_definitions if _blueprint_name(entry) == name), None
+    )
+    persisted_source = "workers.json"
+    if raw_entry is None:
+        raw_entry = next(
+            (
+                entry
+                for entry in _merged_worker_blueprints(ws_id)
+                if _blueprint_name(entry) == name
+            ),
+            None,
+        )
+        persisted_source = "template" if raw_entry is not None else "absent"
+    persisted = _normalise_blueprint(raw_entry) if raw_entry is not None else {}
+
+    in_memory = getattr(thread, "definition", None)
+    comparable_definition = persisted_source == "workers.json" and in_memory is not None
+    stale_fields = (
+        _definition_differences(raw_entry, in_memory) if comparable_definition else []
+    )
+    in_memory_agrees = (not stale_fields) if comparable_definition else None
+
+    try:
+        tiers = config_field_tiers()
+    except Exception as exc:  # noqa: BLE001 - never a bare 500 with no detail
+        logger.warning("Could not classify config fields: %s", exc, exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail={"status": "error", "error": f"{type(exc).__name__}: {exc}"},
+        )
+
+    fields = config_fields_agreement(live_config, persisted)
+    for config_field, info in fields.items():
+        info["tier"] = tiers.get(config_field)
+
+    return {
+        "workspace_id": ws_id,
+        "name": name,
+        "instance_id": resolved_instance_id,
+        "session_id": resolved_session_id,
+        "live": live_payload,
+        "live_available": live_config is not None,
+        "live_error": live_error,
+        "persisted": persisted,
+        "persisted_source": persisted_source,
+        "definition": {
+            "in_memory": dict(in_memory) if isinstance(in_memory, dict) else None,
+            "in_memory_agrees": in_memory_agrees,
+            "stale_fields": stale_fields,
+        },
+        "fields": fields,
+        "diverged_fields": sorted(
+            field for field, info in fields.items() if info["agrees"] is False
+        ),
+        "matching_fields": sorted(
+            field for field, info in fields.items() if info["agrees"] is True
+        ),
+        "undeclared_fields": sorted(
+            field for field, info in fields.items() if info["agrees"] is None
+        ),
+        "secret_fields": {
+            "api_key": {"key_set": bool(raw_key), "key_hint": _key_hint(raw_key)},
+        },
     }
 
 
