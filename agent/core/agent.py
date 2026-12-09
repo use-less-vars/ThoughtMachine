@@ -22,7 +22,7 @@ import threading
 import traceback
 import uuid
 from datetime import datetime
-from typing import Optional, List, Dict, Any, TYPE_CHECKING, Generator
+from typing import Optional, List, Dict, Any, Mapping, TYPE_CHECKING, Generator
 from agent.control_ledger import record, root_here
 from agent.logging import log
 from agent.logging_helpers import dump_messages
@@ -172,6 +172,93 @@ def config_field_tiers(base_config=None) -> Dict[str, str]:
             CONFIG_TIER_REQUIRES_RESPAWN if requires else CONFIG_TIER_HOT_SWAP
         )
     return tiers
+
+
+#: ``WorkerDefinition`` field -> the ``AgentConfig`` field it becomes.
+#:
+#: A worker definition (``workers.json``) is NOT an agent config: it carries the
+#: per-worker knobs, and ``WorkerThread._build_agent_config`` folds them into the
+#: config the agent is born with.  This table is that fold, named in one place so
+#: the truth layer can compare a persisted definition against the live config
+#: without re-implementing it -- and so a definition field with no config
+#: counterpart is visibly absent from the comparison instead of being guessed at.
+#:
+#: What is deliberately NOT here, because the fold does not carry it:
+#: ``tools`` (``enabled_tools`` is resolved through the capability registry, not
+#: from the definition), ``max_tokens``/``truncation_limit`` (no ``AgentConfig``
+#: field exists), ``permission_footprint`` (its own alias) and ``description``
+#: (no runtime counterpart).
+DEFINITION_CONFIG_FIELD_MAP: Dict[str, str] = {
+    'system_prompt': 'system_prompt',
+    'temperature': 'temperature',
+    'max_turns': 'max_turns',
+    'timeout_seconds': 'timeout_seconds',
+    'warning_threshold_tokens': 'token_monitor_warning_threshold',
+    'critical_threshold_tokens': 'token_monitor_critical_threshold',
+}
+
+
+def config_fields_agreement(
+    live_config, persisted_definition: Any
+) -> Dict[str, Dict[str, Any]]:
+    """Compare the live config against the values a persisted definition declares.
+
+    Answers, per :data:`DEFINITION_CONFIG_FIELD_MAP` entry, the question a UI
+    cannot otherwise answer without guessing: *does the agent that is running
+    right now still have the value that is written down?*  A compiled worker
+    can be ahead of or behind ``workers.json`` -- a hot-swap changes the former
+    and not the latter, a definition edit the latter and not the former -- and
+    the two are never reconciled for you.
+
+    Returns a dict keyed by the LIVE ``AgentConfig`` field name (so it lines up
+    with :func:`config_field_tiers` keys), each value:
+
+    ``{'definition_field', 'live', 'persisted', 'agrees'}``
+
+    ``agrees`` is the honest three-valued answer, not a boolean:
+
+    * ``True``  -- the definition declares the field and the live value matches
+      under :func:`agent.config.models.respawn_compare_value`, i.e. under the
+      very rule that decides whether such a change would respawn;
+    * ``False`` -- the definition declares the field and the live value differs;
+    * ``None``  -- the definition does not declare the field (``None``), so
+      there is nothing to agree with.  The worker is running the config it
+      inherited or its own default; that is not a divergence and it must not be
+      reported as one.
+
+    ``live_config`` of ``None`` means no live agent exists yet: every ``live``
+    is ``None`` and every declared field reads ``agrees=False`` (the definition
+    says something that nothing is running).  Never raises.
+    """
+    from agent.config.models import respawn_compare_value
+
+    declared = persisted_definition if isinstance(persisted_definition, Mapping) else {}
+
+    result: Dict[str, Dict[str, Any]] = {}
+    for definition_field, config_field in DEFINITION_CONFIG_FIELD_MAP.items():
+        persisted = declared.get(definition_field)
+        live = (
+            getattr(live_config, config_field, None)
+            if live_config is not None
+            else None
+        )
+        if persisted is None:
+            agrees: Optional[bool] = None
+        else:
+            try:
+                agrees = (
+                    respawn_compare_value(config_field, live)
+                    == respawn_compare_value(config_field, persisted)
+                )
+            except Exception:  # noqa: BLE001 - incomparable is not agreement
+                agrees = None
+        result[config_field] = {
+            'definition_field': definition_field,
+            'live': live,
+            'persisted': persisted,
+            'agrees': agrees,
+        }
+    return result
 
 
 def _audit_config_change(old_config, new_config, restart_required: bool) -> None:
