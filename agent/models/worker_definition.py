@@ -79,6 +79,26 @@ class WorkerDefinition(BaseModel):
             'None means the worker default.'
         )
     )
+    token_limit: Optional[int] = Field(
+        default=None,
+        description=(
+            'Context token budget for this worker: the context size the '
+            'model is declared to hold. Used as ``token_limit`` in this '
+            'worker\'s AgentConfig, from which the warning (60%) and '
+            'critical (80%) token thresholds are DERIVED. None (the '
+            'default) means the value is inherited from the spawning '
+            'session (session_config.token_limit).'
+        )
+    )
+    tool_output_token_limit: Optional[int] = Field(
+        default=None,
+        description=(
+            'Maximum number of tokens kept from a single tool output. '
+            'Used as ``tool_output_token_limit`` in this worker\'s '
+            'AgentConfig. None (the default) means the value is inherited '
+            'from the spawning session (default 10000).'
+        )
+    )
     warning_threshold_tokens: Optional[int] = Field(
         default=None,
         description=(

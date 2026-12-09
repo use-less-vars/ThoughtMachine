@@ -5387,6 +5387,32 @@ class WorkerThread(threading.Thread):
         if _def_max_turns is None:
             _def_max_turns = _inherit_max_turns
         worker_cfg["max_turns"] = _def_max_turns
+        # Resolve the context budget: the worker definition wins, else the
+        # inherited value stands (the ToolExecutor forwards the parent's
+        # ``token_limit`` into this dict).  An undeclared token_limit is a
+        # strict no-op: nothing is written and nothing is dropped.
+        _def_token_limit = self.definition.get("token_limit")
+        if _def_token_limit is not None:
+            worker_cfg["token_limit"] = _def_token_limit
+            # The inherited monitor thresholds were DERIVED from the PARENT's
+            # budget (60%/80%).  Drop any the definition does not declare so
+            # AgentConfig derives them from THIS worker's budget instead:
+            # keeping them would compare the worker against numbers that
+            # belong to a different context window.
+            if self.definition.get("warning_threshold_tokens") is None:
+                worker_cfg.pop("token_monitor_warning_threshold", None)
+            if self.definition.get("critical_threshold_tokens") is None:
+                worker_cfg.pop("token_monitor_critical_threshold", None)
+        # Resolve the tool-output cap the same way: the definition wins, else
+        # the inherited value stands (the parent's cap, or AgentConfig's own
+        # default of 10000 when the parent never set one).
+        _def_tool_output_token_limit = self.definition.get(
+            "tool_output_token_limit"
+        )
+        if _def_tool_output_token_limit is not None:
+            worker_cfg["tool_output_token_limit"] = (
+                _def_tool_output_token_limit
+            )
         # Override token monitor warning threshold from worker definition
         warning_threshold = self.definition.get("warning_threshold_tokens", None)
         if warning_threshold is not None:
