@@ -9,7 +9,7 @@ expires_when: never
 
 # Operator observations
 
-Private KB. Append-only, newest at top. One line per item, tagged.
+Private KB. Append-only, new entries go at EOF, oldest first. One line per item, tagged.
 Capture rule: an operator statement that sounds like a finding, intent, preference, or recheck gets written here in the same session, or it did not happen.
 
 Tags: `[intent]` wanted feature/direction · `[finding]` observed problem · `[preference]` how the operator wants things to work · `[recheck]` verify again later · `[question]` open, no owner.
@@ -2264,3 +2264,45 @@ post-merge: **1669, 2587, 3225, 3233, 3244, 3290, 3464** (7 sites). The count
 in the ticket above (9 residual) was a bridge.py + server.py total taken
 before the merge; re-count from the tree at dispatch. Class:
 `working_agreements.md §sha-pinned-blocks-go-stale-on-correction`.
+
+## 2026-12-09 — kb_split_md --verify conflates loss, alteration and drift (blocks the approved front-matter task)
+
+**Measured fact.** `scripts/kb_split_md.py` reports exit 2 / `PROOF FAIL` for three different situations: (a) LOST — blocks or archive bytes missing; (b) ALTERED — recorded bytes changed; (c) DRIFT — bytes added to the live file after the split. Any insertion at the top (e.g. YAML front matter) shifts every live block: `assemble()` (`:445-457`) walks by index/length from `preamble_length` and ignores the per-block `offset` that `build_manifest()` (`:376-392`) records; any append produces `live file has N trailing byte(s) beyond its blocks` (`:473-477`). Measured: `_archive/personal/lessons_learned_2026-12-08.manifest.json` already exits 2 on 11215 trailing bytes purely because the live file grew — the proof is invalidated by using the log as intended.
+
+**Impact.** Readers learn to ignore `PROOF FAIL`, which is how real loss goes unnoticed; and it blocks the approved front-matter addition to `personal/bugs_and_fixes.md` + `personal/task_tracker.md`, since a 7-line YAML block at the top turns both currently-PASSING 2026-12-09 manifests into exit 2.
+
+**First idea (not implemented).** Keep 2 for LOST/ALTERED and add a distinct exit 3: `PROOF: PASS-WITH-DRIFT (archive intact; live file has N byte(s) added since the split on <date>)`, with the archive-concatenation and moved-block-hash checks still fatal. Tests pinning the current codes: `tests/test_kb_split_md.py:309, 500, 505, 517`.
+
+## 2026-12-09 — personal/ live KB files are gitignored, so the split and its front matter cannot ship
+
+**Measured fact.** `.gitignore` excludes `.thoughtmachine/knowledge/personal/` as a block (`:98`), and `:293-295` re-admit only `handoffs.md`. So `personal/bugs_and_fixes.md` and `personal/task_tracker.md` are untracked AND ignored: the split live halves, and any front matter added to them, are local-only — uncommittable, unreviewable — and every other machine keeps its own 380002 B / 208628 B monolith. Only the tracked archive halves travel (PR #634).
+
+**Same trap, already sprung.** The split commits c1799d95 / b3ac36a1: `git add` silently dropped the ignored live file — it succeeds partially on ignored paths.
+
+**First idea (not implemented).** Re-admit the two paths beside `handoffs.md` (`!.../personal/bugs_and_fixes.md`, `!.../personal/task_tracker.md`); decide whether the live halves should be tracked, since at 65336 B (bugs_and_fixes.md) and 64460 B (task_tracker.md) they are far smaller than the 192877 B archive already in git.
+
+**Standing ruling that bears on the fix above (unresolved).** `operator_observations.md:760-781` (`### hygiene/kb-gitignore-asymmetry`) records a Main ruling dated 2026-10-12 that the KB is intentionally host-local, that the audit-header tracked exception is not intended, and that "Do not confuse "KB durability" with "tracked KB files" — the latter is explicitly rejected." The re-admission idea above therefore needs Main to reaffirm or overrule it first. If the ruling still holds, the correct resolution is the opposite: keep `personal/` host-local and treat the split and any front matter as a deliberately local-only artifact, and stop expecting them to travel.
+
+## 2026-12-09 — `Worker` spawn envelope can arrive with `status: null` and trailing stream garbage
+
+**Measured, twice in one session.** A `Worker` spawn response returned complete, correct, usable `content` while `status`, `confidence` and `meta` were all `null`; in one of the two cases the content also ended with an SSE/DSML fragment (`|DSML|| parameter>`) after the real answer. Every other envelope in the same session was well-formed.
+
+**Impact.** A caller that branches on `status` sees "no status", which is indistinguishable from an unstarted or crashed dispatch; a caller that parses the tail of `content` can corrupt a perfectly good answer. Both failure shapes are silent.
+
+**First idea (not implemented).** Serialise a non-null `status` on every envelope, and close the stream so no reasoning or DSML fragment is appended after the final content.
+
+## 2026-12-09 — the two split live files start with zero baseline headroom after #634
+
+**Measured fact.** `scripts/kb_size_baseline.json` (138 entries, regenerated by #634) records `personal/bugs_and_fixes.md → 65336` and `personal/task_tracker.md → 64460`, byte-for-byte their current size. So the baseline itself leaves zero headroom: `tools/kb_size_ratchet.py` judges a baselined file on `current > ceiling` with no allowance at all (`:240-300`; `free_bytes: 16384` is only the admission limit for files that have NO baseline entry, and `_is_archived()` exempts unbaselined `_archive/` files), so the next byte appended to either file is already a violation. Neither file appears in today's list of 8 violations only because nothing has been added to them since the split.
+
+**First idea (not implemented).** When one of them next needs to grow, either re-record the ceiling in the same change or let the split trigger — not the ratchet — be what says "this file is full". Two mechanisms with different thresholds on the same file will disagree eventually.
+
+## 2026-12-09 — `wt/` is the one stale-worktree family that is not gitignored (541 MB of permanent status noise)
+
+**Measured fact.** `.gitignore` covers `.worktrees/` (`:424`) and `.tmp-wt-*/` (`:608`), and covers `.thoughtmachine/tmp/` only indirectly through the generic `tmp/` (`:29`); nothing matches `wt/`. That directory currently holds 11 stale full-tree copies / 541 MB, so every seat sees `?? wt/` in `git status` for the rest of the repo's life and has to decide again that it is not their work.
+
+**First idea (not implemented).** Add `wt/` beside `.worktrees/`, and name `.thoughtmachine/tmp/` explicitly rather than leaning on the generic `tmp/` pattern, so the ignore survives any tidying of the scratch list.
+
+## 2026-12-09 — operator ruling: front matter is deferred, not cancelled
+
+`[intent]` Infra 69, 2026-12-09: "You were right not to add front-matter because it breaks `assemble()`. We will fix `assemble()` to accept front-matter in a future PR. Do not touch the live files until then." The ticket above therefore stays open, and the constraint stands until `assemble()` accepts it: the live files must not gain front matter, and the two 2026-12-09 manifests must stay at `PROOF: PASS` in the meantime — re-run `scripts/kb_split_md.py --verify <manifest>` before and after any edit near those files.
