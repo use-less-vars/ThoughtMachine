@@ -40,6 +40,23 @@ ANTHROPIC_TRANSPORT_FLOOR_MAX_TOKENS = 4096
 
 # Models already reported as having no pricing entry, so cost reporting warns
 # once per model rather than once per response.
+#
+# Two facts decide what "no pricing entry" means here, and both are load-bearing:
+#
+# * ``provider_type`` is a PROTOCOL (see ``llm_providers/protocol_specs.PROTOCOLS``
+#   and ``derive_provider_type``), but this adapter's is literally ``anthropic``
+#   -- one string that is both the protocol and a catalogue vendor id, so
+#   ``catalogue_vendor`` does resolve for this family and the catalogue tier of
+#   ``_calculate_cost`` runs.  That is not true tree-wide: the OpenAI-compatible
+#   family carries ``openai_compatible``, which names no vendor, so tier 1 is
+#   skipped there and its deprecated ``PRICING`` table is what prices those
+#   models.
+# * the catalogue is FORWARD-DATED (it names gpt-5/gpt-6-era ids and the current
+#   Claude generations), so historical models such as the Claude 3 family are
+#   legitimately absent from it.  Absent means unpriced -- 0.0 plus one warning
+#   -- and never a substituted rate: a wrong number is worse than a missing one.
+#   The deprecated ``PRICING`` table is what keeps those old ids from collapsing
+#   to 0.0.
 _warned_unpriced_models = set()
 
 # Images already reported as unsendable through this adapter, keyed by
@@ -67,6 +84,20 @@ class AnthropicProvider(LLMProvider):
     Provider for Anthropic Claude API.
     Supports Claude 3 Opus, Sonnet, Haiku with tool use .
     """
+
+    #: DEPRECATED -- superseded by the model catalogue, kept as the second tier
+    #: of ``_calculate_cost`` so that removing it cannot LOWER a price we already
+    #: knew.  It survives because the catalogue is FORWARD-DATED (it names the
+    #: claude-*-5 era), so the Claude 3 ids below are legitimately absent from it
+    #: and tier 1 cannot price them; without this table they would report 0.0.
+    #: Note that this adapter can reach tier 1 at all only because its
+    #: ``provider_type`` happens to be the string ``anthropic`` -- which is both a
+    #: PROTOCOL and a catalogue vendor id.  That coincidence is not true of the
+    #: OpenAI-compatible family (``provider_type`` there is
+    #: ``openai_compatible``, a protocol the catalogue does not know as a vendor).
+    #: Delete this table once a profile can name its vendor explicitly -- see the
+    #: vendor-identity follow-up (plumbing provider/vendor identity from the
+    #: profile through ``ProviderConfig.provider_type``).
     PRICING = {'claude-3-opus-20240229': {'input': 15.0, 'output': 75.0}, 'claude-3-sonnet-20240229': {'input': 3.0, 'output': 15.0}, 'claude-3-haiku-20240307': {'input': 0.25, 'output': 1.25}, 'claude-3.5-sonnet-20240620': {'input': 3.0, 'output': 15.0}}
 
     def __init__(self, config: ProviderConfig):
@@ -470,24 +501,46 @@ class AnthropicProvider(LLMProvider):
             return len(text) // 4
 
     def _calculate_cost(self, response: LLMResponse) -> float:
-        """Calculate cost based on Claude pricing.
+        """Price a response in three tiers, most precise first.
 
-        A model with no pricing entry gets NO price: the cost is 0.0 (which is
-        what ``LLMProvider.track_usage`` accumulates) and the fact is reported
-        once per model.  Previously an unknown Claude model was silently billed
-        at claude-3-haiku rates -- a made-up price presented as a measurement.
+        1. **The model catalogue** -- ``cost_input_per_million`` /
+           ``cost_output_per_million`` for this exact model id under
+           ``anthropic``, the same bare-id lookup ``_max_tokens_for_request``
+           uses (so an aggregator spelling such as
+           ``anthropic/claude-haiku-4-5`` is simply not found).  Used only when
+           both numbers are published; a half price is not a price.
+        2. **The deprecated ``PRICING`` table** -- the hand-maintained rates that
+           pre-date the catalogue.  The snapshot is forward-dated, so ids such as
+           the Claude 3 family are legitimately absent from it and tier 1 cannot
+           price them; without this table their cost would collapse to 0.0.
+        3. **No price** -- warn once per model and report 0.0, which is what
+           ``LLMProvider.track_usage`` accumulates.
+
+        The ordering is deliberately lossless: the catalogue can only ADD
+        precision, never subtract a price the table already knew.
         """
         model = self.config.model
-        pricing = self.PRICING.get(model)
-        if pricing is None:
-            if model not in _warned_unpriced_models:
-                _warned_unpriced_models.add(model)
-                logger.warning(
-                    'no pricing entry for model %r; cost reporting will show 0',
-                    model,
-                )
-            return 0.0
         prompt_tokens = response.usage.get('prompt_tokens', 0)
         completion_tokens = response.usage.get('completion_tokens', 0)
-        cost = prompt_tokens * pricing['input'] / 1000000 + completion_tokens * pricing['output'] / 1000000
-        return cost
+
+        info = get_model('anthropic', model) if model else None
+        if info is not None:
+            cost_input = info.cost_input_per_million
+            cost_output = info.cost_output_per_million
+            if cost_input is not None and cost_output is not None:
+                return (prompt_tokens * cost_input + completion_tokens * cost_output) / 1000000
+
+        pricing = self.PRICING.get(model)
+        if pricing is not None:
+            return (
+                prompt_tokens * pricing['input'] / 1000000
+                + completion_tokens * pricing['output'] / 1000000
+            )
+
+        if model not in _warned_unpriced_models:
+            _warned_unpriced_models.add(model)
+            logger.warning(
+                'no pricing entry for model %r; cost reporting will show 0',
+                model,
+            )
+        return 0.0

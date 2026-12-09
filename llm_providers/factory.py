@@ -168,8 +168,14 @@ class ProviderFactory:
             timeout=config.get("timeout", 120),
             max_retries=config.get("max_retries", 3),
             extra_headers=extra_headers,
-            # None => decide from the model name (base.model_supports_images).
+            # None => ask the model catalogue, then the model name (see
+            # base.model_supports_images).
             supports_images=config.get("supports_images"),
+            # The provider_type the caller named, verbatim (alias included): it
+            # is the only vendor hint the catalogue lookups get, and they use
+            # it only when it IS a catalogue vendor id
+            # (base.catalogue_vendor).
+            provider_type=name,
             # Optional payload sink built by LLMClient from
             # provider_config['dump_payload']; None => disabled sink.
             payload_dump=config.get("payload_dump")

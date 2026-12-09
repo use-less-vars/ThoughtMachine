@@ -22,8 +22,10 @@ from .base import (
     ProviderConfig,
     LLMResponse,
     _redact_headers,
+    catalogue_vendor,
     model_supports_images,
 )
+from .model_catalogue import get_model
 from agent.config.secret import reveal_secret
 from .exceptions import ProviderError, RateLimitExceeded, AuthenticationError, TokenLimitExceededError, ProviderTimeoutError
 from agent.core.ir import CanonicalToolCall, UnsupportedContentError
@@ -51,6 +53,21 @@ logger = logging.getLogger(__name__)
 
 # Models already reported as having no pricing entry, so cost reporting warns
 # once per model rather than once per response.
+#
+# Two facts decide what "no pricing entry" means here, and both are load-bearing:
+#
+# * ``provider_type`` is a PROTOCOL, not a vendor.  The profiles in this tree
+#   carry ``openai_compatible`` / ``anthropic`` (see
+#   ``llm_providers/protocol_specs.PROTOCOLS`` and ``derive_provider_type``), and
+#   ``catalogue_vendor`` only accepts a string the catalogue already knows as a
+#   vendor id -- it will not guess.  So for the whole OpenAI-compatible family
+#   no vendor resolves, the catalogue tier of ``_calculate_cost`` is skipped, and
+#   the deprecated ``PRICING`` table is what prices those models.  Plumb real
+#   vendor identity from the profile and that table can go.
+# * the catalogue is FORWARD-DATED (it names gpt-5/gpt-6-era ids), so historical
+#   models such as ``deepseek-reasoner`` or the Claude 3 family are legitimately
+#   absent from it.  Absent means unpriced -- 0.0 plus one warning -- and never a
+#   substituted rate: a wrong number is worse than a missing one.
 _warned_unpriced_models = set()
 
 # Image ids already reported as unresolvable, so a transcript replayed on every
@@ -129,6 +146,7 @@ def build_wire_messages(
     *,
     model: str,
     supports_images: Optional[bool] = None,
+    vendor: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     """Convert canonical messages into OpenAI chat-completions wire messages.
 
@@ -165,7 +183,11 @@ def build_wire_messages(
         messages: Canonical messages.
         model: Target model, used for the capability check and the warning.
         supports_images: Configured capability override; ``None`` falls back to
-            the model-name heuristic in ``base.model_supports_images``.
+            the model catalogue, then to the model-name heuristic in
+            ``base.model_supports_images``.
+        vendor: Catalogue vendor id for *model* (the profile's ``provider_type``
+            when it is a catalogue vendor id - see ``base.catalogue_vendor``);
+            ``None`` means "vendor unknown" and the name heuristic decides.
 
     Returns:
         A new list of messages in OpenAI wire format.
@@ -179,7 +201,7 @@ def build_wire_messages(
     # A capability mismatch is degraded, never raised: this function rebuilds
     # the whole persisted transcript on every turn, so a raise here outlives the
     # paste that caused it and makes the session unusable for good.
-    accepts_images = model_supports_images(model, supports_images)
+    accepts_images = model_supports_images(model, supports_images, vendor=vendor)
 
     wire_messages: List[Dict[str, Any]] = []
     for message in messages:
@@ -259,6 +281,17 @@ class OpenAICompatibleProvider(LLMProvider):
     Provider for OpenAI-compatible APIs.
     Supports: OpenAI, DeepSeek, OpenCode/Big Pickle, Local LLMs with OpenAI interface.
     """
+
+    #: DEPRECATED -- superseded by the model catalogue, kept as the second tier
+    #: of ``_calculate_cost`` so that removing it cannot LOWER a price we already
+    #: knew.  It survives only because ``provider_type`` is a PROTOCOL
+    #: (``openai_compatible`` / ``anthropic``), not a vendor: ``catalogue_vendor``
+    #: therefore resolves nothing for this whole family and tier 1 is skipped, so
+    #: without this table every model below would report 0.0.  The snapshot is
+    #: also forward-dated, so ids such as ``deepseek-reasoner`` are legitimately
+    #: absent from it.  Delete this table once a profile can name its vendor --
+    #: see the vendor-identity follow-up (plumbing provider/vendor identity from
+    #: the profile through ``ProviderConfig.provider_type``).
     PRICING = {'gpt-4': {'input': 30.0, 'output': 60.0}, 'gpt-4-turbo': {'input': 10.0, 'output': 30.0}, 'gpt-3.5-turbo': {'input': 0.5, 'output': 1.5}, 'deepseek-reasoner': {'input': 0.14, 'output': 0.28}, 'opencode/big-pickle': {'input': 0.0, 'output': 0.0}}
 
     def __init__(self, config: ProviderConfig):
@@ -505,6 +538,12 @@ class OpenAICompatibleProvider(LLMProvider):
                     messages,
                     model=self.config.model,
                     supports_images=getattr(self.config, 'supports_images', None),
+                    # The catalogue is keyed by (vendor, model): the profile's
+                    # provider_type names the vendor when it is one, and the
+                    # name heuristic decides when it is not.
+                    vendor=catalogue_vendor(
+                        getattr(self.config, 'provider_type', None)
+                    ),
                 ),
             }
             completion_kwargs.update(kwargs)
@@ -804,6 +843,9 @@ class OpenAICompatibleProvider(LLMProvider):
                 messages,
                 model=self.config.model,
                 supports_images=getattr(self.config, 'supports_images', None),
+                vendor=catalogue_vendor(
+                    getattr(self.config, 'provider_type', None)
+                ),
             ),
         }
         completion_kwargs.update(kwargs)
@@ -1111,24 +1153,47 @@ class OpenAICompatibleProvider(LLMProvider):
             return 0
 
     def _calculate_cost(self, response: LLMResponse) -> float:
-        """Calculate cost based on model pricing.
+        """Price a response in three tiers, most precise first.
 
-        A model with no pricing entry gets NO price: the cost is 0.0 (which is
-        what ``LLMProvider.track_usage`` accumulates) and the fact is reported
-        once per model.  Previously an unknown model was silently billed at
-        gpt-3.5-turbo rates -- a made-up price presented as a measurement.
+        1. **The model catalogue** -- ``cost_input_per_million`` /
+           ``cost_output_per_million`` (already USD per million tokens) for this
+           model under this provider's vendor.  Used only when a vendor resolves
+           AND both numbers are published; a half price is not a price.
+        2. **The deprecated ``PRICING`` table** -- the hand-maintained rates that
+           pre-date the catalogue.  Tier 1 is skipped for almost every real
+           profile (see the note on ``PRICING``), so this table is what keeps a
+           known model's cost from collapsing to 0.0.
+        3. **No price** -- warn once per model and report 0.0, which is what
+           ``LLMProvider.track_usage`` accumulates.  A model nobody can price
+           costs nothing here rather than carrying an invented rate presented as
+           a measurement.
+
+        The ordering is deliberately lossless: the catalogue can only ADD
+        precision, never subtract a price the table already knew.
         """
         model = self.config.model
-        pricing = self.PRICING.get(model)
-        if pricing is None:
-            if model not in _warned_unpriced_models:
-                _warned_unpriced_models.add(model)
-                logger.warning(
-                    'no pricing entry for model %r; cost reporting will show 0',
-                    model,
-                )
-            return 0.0
         prompt_tokens = response.usage.get('prompt_tokens', 0)
         completion_tokens = response.usage.get('completion_tokens', 0)
-        cost = prompt_tokens * pricing['input'] / 1000000 + completion_tokens * pricing['output'] / 1000000
-        return cost
+
+        vendor = catalogue_vendor(getattr(self.config, 'provider_type', None))
+        info = get_model(vendor, model) if vendor and model else None
+        if info is not None:
+            cost_input = info.cost_input_per_million
+            cost_output = info.cost_output_per_million
+            if cost_input is not None and cost_output is not None:
+                return (prompt_tokens * cost_input + completion_tokens * cost_output) / 1000000
+
+        pricing = self.PRICING.get(model)
+        if pricing is not None:
+            return (
+                prompt_tokens * pricing['input'] / 1000000
+                + completion_tokens * pricing['output'] / 1000000
+            )
+
+        if model not in _warned_unpriced_models:
+            _warned_unpriced_models.add(model)
+            logger.warning(
+                'no pricing entry for model %r; cost reporting will show 0',
+                model,
+            )
+        return 0.0
