@@ -2721,6 +2721,26 @@ def _paused_reply_result(
     }
 
 
+def _paused_job_report(rec: Any) -> Any:
+    """The report a PAUSED job record already HOLDS, or ``None``.
+
+    ``"paused"`` is TERMINAL in the registry's own vocabulary
+    (``agent.config.defaults.TERMINAL_STATUSES``), but a worker that is still
+    WINDING DOWN also reports ``status == "paused"`` on its thread, so the
+    status alone cannot say whether a paused record is final. The EVIDENCE can:
+    the pause branch terminalizes the record only once the turn has concluded,
+    and ``terminalize`` stores that conclusion as ``result``. A non-``None``
+    result therefore means "the report is in" and ``None`` means "nothing has
+    been concluded yet" -- the caller must keep the pending wake-up it has
+    always had. Shared by ``_action_join`` and ``_action_job_status`` so the two
+    cannot disagree about which paused records are readable.
+    """
+
+    if not isinstance(rec, dict) or rec.get("status") != "paused":
+        return None
+    return rec.get("result")
+
+
 def _reply_terminal_status(reply: Any) -> Optional[str]:
     """The terminal job status a reply ENVELOPE claims, or ``None``.
 
@@ -11103,7 +11123,14 @@ class Worker(ToolBase):
         return submitted_envelope
 
     def _action_job_status(self, workers: list) -> dict:
-        """Read job records from the registry (non-blocking, Phase 2B)."""
+        """Read job records from the registry (non-blocking, Phase 2B).
+
+        A record whose status is terminal ``paused`` AND whose ``result`` is
+        already stored (``_paused_job_report``) exposes that report as
+        ``result``, the same discrimination ``_action_join`` applies: the report
+        a paused worker wrote must be retrievable here too. A paused record with
+        no result yet is still winding down and exposes nothing extra.
+        """
         registry = _get_worker_job_registry()
         if registry is None:
             return {"error": "Worker job registry unavailable", "worker_name": self.worker_name}
@@ -11112,7 +11139,7 @@ class Worker(ToolBase):
             rec = registry.job(job_id, session_id=self.session_id)
             if rec is None:
                 return {"worker_name": self.worker_name, "job_id": job_id, "error": "Job not found"}
-            return {
+            out = {
                 "worker_name": self.worker_name,
                 "job_id": rec.get("job_id"),
                 "status": rec.get("status"),
@@ -11122,6 +11149,10 @@ class Worker(ToolBase):
                 "has_result": rec.get("result") is not None,
                 "preview": rec.get("preview", ""),
             }
+            paused_report = _paused_job_report(rec)
+            if paused_report is not None:
+                out["result"] = paused_report
+            return out
         # NO INSTANCE FILTER. ``self.instance_id`` on this tool addresses the
         # WORKER INSTANCE the call talks to (a spawn generation), not a property
         # of the jobs asked about: filtering the enumeration by it silently
@@ -11135,8 +11166,9 @@ class Worker(ToolBase):
             "instance_id": None,
             "session_id": self.session_id,
         }
-        jobs = [
-            {
+        jobs = []
+        for r in registry.jobs(**filters):
+            row = {
                 "job_id": r.get("job_id"),
                 "status": r.get("status"),
                 "created_at": r.get("created_at"),
@@ -11145,8 +11177,10 @@ class Worker(ToolBase):
                 "has_result": r.get("result") is not None,
                 "preview": r.get("preview", ""),
             }
-            for r in registry.jobs(**filters)
-        ]
+            paused_report = _paused_job_report(r)
+            if paused_report is not None:
+                row["result"] = paused_report
+            jobs.append(row)
         return {
             "worker_name": self.worker_name,
             "jobs": jobs,
@@ -11163,7 +11197,9 @@ class Worker(ToolBase):
         budget -- the per-call request if given, else the budget pinned on the
         thread at spawn (default 60, bounded only by DECLARED_CEILING). There
         is no 300 s cap. Returns early on: job terminal state
-        (completed / timeout / error), a partial result (status ``partial_result``
+        (completed / timeout / error / a ``paused`` record that already HOLDS the
+        worker's concluded report -- carried back as ``status='paused'``, a
+        ``note`` and the ``result`` itself), a partial result (status ``partial_result``
         + preview), the worker thread pausing (``status == 'paused'``) or being
         detached (``status == 'detached'``), a kill signal (stop_event set /
         status ``killed``), or thread death. Also returns early -- WITHOUT
@@ -11172,6 +11208,11 @@ class Worker(ToolBase):
         in the registry (``status == 'interrupted'``, ``interrupted == True``).
         """
         _JOB_TERMINAL = ("completed", "timeout", "error")
+        # NOTE: "paused" is deliberately NOT in the tuple above. It is terminal
+        # in the registry's vocabulary (``agent.config.defaults.
+        # TERMINAL_STATUSES``) but the THREAD is also ``status == "paused"`` while
+        # it is still WINDING DOWN, so a pause is read as final on EVIDENCE, not
+        # on status (see the ``paused_report`` check in the poll loop).
         job_id = (self.worker_query or "").strip()
         if not job_id:
             return {
@@ -11217,7 +11258,12 @@ class Worker(ToolBase):
             status = rec.get("status") if rec is not None else None
             if status is not None:
                 last_status = status
-            if rec is not None and status in _JOB_TERMINAL:
+            # A paused record counts as terminal ONLY when it already HOLDS the
+            # worker's conclusion (``_paused_job_report``). A paused record with
+            # no result yet is a worker still winding down: it falls through to
+            # the wake-up below, unchanged.
+            paused_report = _paused_job_report(rec)
+            if rec is not None and (status in _JOB_TERMINAL or paused_report is not None):
                 out = {
                     "worker_name": self.worker_name,
                     "instance_id": iid,
@@ -11230,6 +11276,14 @@ class Worker(ToolBase):
                 }
                 if rec.get("result") is not None:
                     out["result"] = rec.get("result")
+                if paused_report is not None:
+                    # Concluded AT the pause, not at completion: say so with the
+                    # field the paused envelope already carries, so the caller
+                    # cannot mistake a partial at-pause report for a final answer.
+                    out["note"] = (
+                        "Worker is paused and this is the report it concluded with "
+                        "at the pause (not a final completion); resume to continue."
+                    )
                 return out
             if rec is not None and status == "partial" and rec.get("preview"):
                 return {
