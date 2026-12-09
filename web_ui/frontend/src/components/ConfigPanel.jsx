@@ -5,6 +5,7 @@ import SessionWorkspaceTab from './SessionWorkspaceTab';
 import PromptLibrary from './PromptLibrary';
 import useStore from '../store/useStore';
 import { apiUrl } from '../apiBase';
+import { activateProvider } from '../globalApi';
 
 // Canonical-only option lists, permissive-first; no rank map needed — some
 // canonical levels share a rank (write_on_feature_branch is a write-tier grant).
@@ -57,6 +58,10 @@ const isEqualRaw = (a, b) => {
   if (keysA.length !== keysB.length) return false;
   return keysA.every((k) => a[k] === b[k]);
 }
+
+// Stable empty array: a zustand selector must not return a fresh [] on every
+// render, or the subscription re-renders forever.
+const EMPTY_LIST = [];
 
 // Backend-canonical key → human label for the "Not global defaults" notice.
 // translate_frontend_config renames provider→provider_type and tools→enabled_tools
@@ -456,6 +461,22 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
   // normalized seed from config.session_permissions (DISPLAY ONLY).
   const permsRaw = sessionPerms?.raw ?? normalizeSessionPermissions(config?.session_permissions);
 
+  // ── Store-wide DEFAULT provider marker ─────────────────────────────
+  // providers_list carries `active_profile_id` BESIDE the list (a provider's
+  // public_dict() has no active flag); SessionTab forwards it and the store
+  // keeps it as sessionConfigs[id].defaultProviderId. It is the only source
+  // for the modal's "default" badge — nothing is inferred from the draft.
+  const storeDefaultProviderId = useStore((s) => (
+    sessionId ? (s.sessionConfigs[sessionId]?.defaultProviderId || '') : ''
+  ))
+
+  // Quarantined profiles ({id, reason}) riding beside `providers` in the same
+  // providers_list frame: they could not be loaded, so they are missing from
+  // the list above and must be surfaced instead of silently omitted.
+  const storeInvalidProfiles = useStore((s) => (
+    sessionId ? (s.sessionConfigs[sessionId]?.invalidProfiles || EMPTY_LIST) : EMPTY_LIST
+  ))
+
   // ── Derived: selected provider object ──────────────────────────────
   // Backend sends 'provider' in config_changed; fall back if 'provider_id' not set.
   // Try matching by UUID id first, then by legacy provider_type string.
@@ -465,7 +486,9 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
       if (match) return draft.provider_id;
     }
     if (draft.provider) {
-      const match = providers.find(p => p.provider_type === draft.provider);
+      // `provider` carries the PROTOCOL token, provider_type is the legacy
+      // field: match the same field the modal's Type column shows.
+      const match = providers.find(p => (p.protocol || p.provider_type) === draft.provider);
       if (match) return match.id;
     }
     return '';
@@ -507,6 +530,38 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
 
   const handleModelChange = (e) => {
     updateDraft({ ...draft, model: e.target.value })
+  }
+
+  // ── Session-scoped provider picker (ManageProvidersModal in read-only mode) ──
+  // Picking a provider for THIS session reuses the existing session mechanism:
+  // the same draft.provider_id / draft.model fields handleProviderChange writes,
+  // applied through the existing apply_config command (precedent: the tool
+  // toggles in SessionSidebar). It can never mutate provider profiles —
+  // save_provider / delete_provider belong to Global management.
+  const handleSelectProvider = (provider) => {
+    if (!provider || !provider.id) return
+    const next = {
+      ...draft,
+      provider_id: provider.id,
+      model: provider.default_model || (provider.models?.[0]) || '',
+    }
+    updateDraft(next)
+    // Same defensive strip as handleApply: the payload never carries permissions.
+    const { session_permissions, ...configPayload } = next
+    sendCommand('apply_config', { config: configPayload })
+  }
+
+  // Store-wide default provider: POST /api/providers/{id}/activate. Returns
+  // false when the backend refused so the modal can surface the failure instead
+  // of silently swallowing it.
+  const handleSetProviderDefault = async (providerId) => {
+    const result = await activateProvider(providerId)
+    if (!result) return false
+    // Activation changes no provider data, so the backend announces nothing;
+    // re-request the list, whose reply carries the sibling `active_profile_id`
+    // that seeds the store's default marker (and thus this modal's badge).
+    sendCommand('get_providers')
+    return true
   }
 
   // ── Permissions tab: raw-map edits (tab-local state only) ──────────
@@ -1418,7 +1473,12 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
           {/* Manage Providers button */}
           <div style={{ marginTop: '0.75rem' }}>
             <button
-              onClick={() => setShowManageProviders(true)}
+              onClick={() => {
+                // Pull fresh provider data on EVERY open: the store slice can be
+                // stale after a provider was added or edited in Global management.
+                sendCommand('get_providers')
+                setShowManageProviders(true)
+              }}
               style={{
                 background: '#45475a',
                 color: '#89b4fa',
@@ -1438,6 +1498,12 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
             <ManageProvidersModal
               providers={providers}
               sendCommand={sendCommand}
+              readOnly
+              activeProviderId={activeProviderId}
+              defaultProviderId={storeDefaultProviderId}
+              onSelectProvider={handleSelectProvider}
+              onSetDefault={handleSetProviderDefault}
+              invalidProfiles={storeInvalidProfiles}
               onClose={() => setShowManageProviders(false)}
               onProviderSaved={() => setProviderVersion(v => v + 1)}
             />

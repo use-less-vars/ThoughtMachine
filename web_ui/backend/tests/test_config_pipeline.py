@@ -198,9 +198,14 @@ class TestTranslateFrontendConfig:
         assert result.get("provider_type") == "anthropic"
 
     def test_translate_frontend_config_local_provider(self):
-        """Verify 'local' provider maps to provider_type='openai_compatible'."""
+        """'local' is a supported token and passes through VERBATIM.
+
+        The frontend token IS the backend token (identity, no mapping table),
+        so an alias the protocol layer accepts is not rewritten here -- the
+        alias stays in the config and is resolved at dispatch time.
+        """
         result = translate_frontend_config({"provider": "local"})
-        assert result.get("provider_type") == "openai_compatible"
+        assert result.get("provider_type") == "local"
 
     def test_translate_frontend_config_no_tools_list(self):
         """When no tools field is provided, enabled_tools should not be set."""

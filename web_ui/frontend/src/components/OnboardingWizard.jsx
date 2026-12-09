@@ -99,8 +99,10 @@ const ERROR_STYLE = { background: '#f38ba8', color: '#1e1e2e', padding: '0.4rem 
 const OK_STYLE = { background: '#a6e3a1', color: '#1e1e2e', padding: '0.4rem 0.6rem', borderRadius: '4px', fontSize: '0.8rem', marginTop: '0.75rem' }
 const ROW_STYLE = { display: 'flex', gap: '0.5rem', alignItems: 'flex-end' }
 
+// Only PROTOCOLS are offered here. 'openai' / 'local' / 'deepseek' are protocol
+// ALIASES the backend resolves, not separate choices, so they are not in the
+// picker: picking a protocol is the whole decision.
 const PROVIDER_OPTIONS = [
-  { value: 'openai', label: 'OpenAI' },
   { value: 'openai_compatible', label: 'OpenAI Compatible' },
   { value: 'anthropic', label: 'Anthropic' },
 ]
@@ -108,7 +110,6 @@ const PROVIDER_OPTIONS = [
 // Prefill for each provider type. openai_compatible has no default — the
 // user must supply a base URL (it is validated as required).
 const DEFAULT_BASE_URLS = {
-  openai: 'https://api.openai.com/v1',
   openai_compatible: '',
   anthropic: 'https://api.anthropic.com',
 }
@@ -221,9 +222,11 @@ export default function OnboardingWizard({ onFinished, sendCommand }) {
       return
     }
     setSavingProvider(true)
+    // The profile ID is NOT the protocol token: the protocol lives in
+    // provider_type, so the id stays a plain, stable profile name.
     const sent = sendCommand('save_provider', {
       provider: {
-        id: provider,
+        id: 'default',
         label: providerLabel,
         provider_type: provider,
         base_url: baseUrl.trim(),

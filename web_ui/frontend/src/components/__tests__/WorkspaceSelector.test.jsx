@@ -403,6 +403,94 @@ describe('WorkspaceSelector', () => {
     })
   })
 
+  it('keeps full management and sets the store default through the activate API', async () => {
+    const providerRoutes = [
+      ...ROUTES,
+      {
+        match: '/api/providers',
+        value: jsonOk([
+          { id: 'p1', label: 'OpenAI', provider_type: 'openai', base_url: 'https://api.openai.com/v1' },
+          { id: 'p2', label: 'Local vLLM', provider_type: 'openai_compatible', base_url: 'http://localhost:8000/v1' },
+        ]),
+      },
+      {
+        match: (url, init) =>
+          url.includes('/api/providers/p2/activate') && (init?.method || 'GET').toUpperCase() === 'POST',
+        value: jsonOk({ activated: true, provider: { id: 'p2' } }),
+      },
+    ]
+    const { fetchMock } = stubFetchByUrl(providerRoutes)
+    render(<WorkspaceSelector />)
+
+    await screen.findByRole('heading', { name: 'Alpha Workspace' })
+
+    fireEvent.click(screen.getByRole('button', { name: /Manage Providers/i }))
+
+    // Global management is unchanged: full Add / Edit / Delete stays available.
+    expect(await screen.findByRole('button', { name: /Add Provider/i })).toBeInTheDocument()
+    expect(screen.getAllByTitle('Edit provider')).toHaveLength(2)
+    expect(screen.getAllByTitle('Delete provider')).toHaveLength(2)
+
+    fireEvent.click(screen.getByTestId('set-default-p2'))
+
+    await waitFor(() => {
+      const activateCalls = fetchMock.mock.calls.filter(
+        ([input, init]) =>
+          String(input).includes('/api/providers/p2/activate') &&
+          (init?.method || 'GET').toUpperCase() === 'POST'
+      )
+      expect(activateCalls).toHaveLength(1)
+    })
+
+    // The dialog re-reads the list and now marks the new default.
+    expect(await screen.findByTestId('provider-default-badge')).toHaveTextContent('Default')
+    expect(screen.queryByTestId('set-default-p2')).toBeNull()
+  })
+
+  it('seeds the default marker from the summary without an activate round-trip', async () => {
+    const providerRoutes = [
+      ...ROUTES.map((r) =>
+        r.match === '/api/global/summary'
+          ? {
+              match: r.match,
+              value: jsonOk({
+                ...SUMMARY,
+                active_profile_id: 'p2',
+                providers: [
+                  { id: 'p1', label: 'OpenAI', provider_type: 'openai', base_url: 'https://api.openai.com/v1' },
+                  { id: 'p2', label: 'Local vLLM', provider_type: 'openai_compatible', base_url: 'http://localhost:8000/v1' },
+                ],
+              }),
+            }
+          : r
+      ),
+      {
+        match: '/api/providers',
+        value: jsonOk([
+          { id: 'p1', label: 'OpenAI', provider_type: 'openai', base_url: 'https://api.openai.com/v1' },
+          { id: 'p2', label: 'Local vLLM', provider_type: 'openai_compatible', base_url: 'http://localhost:8000/v1' },
+        ]),
+      },
+    ]
+    const { fetchMock } = stubFetchByUrl(providerRoutes)
+    render(<WorkspaceSelector />)
+
+    await screen.findByRole('heading', { name: 'Alpha Workspace' })
+
+    fireEvent.click(screen.getByRole('button', { name: /Manage Providers/i }))
+
+    // Correct on the FIRST open: the summary's active_profile_id is authoritative.
+    expect(
+      within(await screen.findByTestId('provider-row-p2')).getByTestId('provider-default-badge')
+    ).toHaveTextContent('Default')
+    expect(screen.queryByTestId('set-default-p2')).toBeNull()
+    expect(screen.getByTestId('set-default-p1')).toBeInTheDocument()
+
+    // Reading the marker never mutates the store-wide default.
+    const activateCalls = fetchMock.mock.calls.filter(([input]) => String(input).includes('/activate'))
+    expect(activateCalls).toHaveLength(0)
+  })
+
   it('alerts when the REST provider API rejects a save', async () => {
     const providerRoutes = [
       ...ROUTES,
@@ -548,6 +636,23 @@ describe('WorkspaceSelector', () => {
     expect(sent.provider.id).toBe('p-stored')
     expect(Object.prototype.hasOwnProperty.call(sent.provider, 'api_key')).toBe(false)
     expect(sent.provider).not.toHaveProperty('api_key')
+  })
+
+  it('saves a legacy-ALIAS profile without forcing a protocol change', async () => {
+    // STORED_PROVIDER carries provider_type 'openai' — a legacy alias the
+    // picker no longer lists. Round B blanked that value, which refused the
+    // save entirely: rotating a key must not demand a protocol decision first.
+    // The stored token rides through unchanged, and the backend stays the
+    // authority on what it resolves to.
+    const { fetchMock } = stubFetchByUrl(storedProviderRoutes())
+    await openStoredProviderForEdit()
+
+    expect(screen.getByLabelText('Protocol').value).toBe('openai')
+    fireEvent.click(screen.getByRole('button', { name: /^Save Changes$/ }))
+
+    await waitFor(() => expect(providerPostBodies(fetchMock).length).toBe(1))
+    const sent = JSON.parse(providerPostBodies(fetchMock)[0].body)
+    expect(sent.provider.provider_type).toBe('openai')
   })
 
   it('typing a key in this session includes it in the request', async () => {

@@ -426,6 +426,7 @@ def _config(**overrides: Any) -> SimpleNamespace:
         workspace_path="/workspace",
         worktree_root=None,
         provider_config={},
+        auth={},
     )
     values.update(overrides)
     return SimpleNamespace(**values)

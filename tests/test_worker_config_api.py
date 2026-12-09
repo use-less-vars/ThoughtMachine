@@ -46,6 +46,7 @@ def _config(**overrides: Any) -> SimpleNamespace:
         workspace_path="/workspace",
         worktree_root=None,
         provider_config={},
+        auth={},
     )
     values.update(overrides)
     return SimpleNamespace(**values)
@@ -173,6 +174,7 @@ class TestConfigFieldTiers:
         "workspace_path",
         "worktree_root",
         "provider_config",
+        "auth",
     }
 
     def test_every_field_is_classified(self):

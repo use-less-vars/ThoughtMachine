@@ -25,8 +25,9 @@ DELTAS vs the session-loaded template (all verified against current code):
     key_hint (NOT the table's id/name/models, and NOT the raw ``api_key``:
     the key is write-only and is served only as ``key_set``/``key_hint``).
     The ``session_id`` field IS present (F2
-    guard: non-null after a load).  The test seeds
-    ``$HOME/.thoughtmachine/providers.json`` BEFORE the TestClient starts
+    guard: non-null after a load), as is the sibling ``active_profile_id``
+    (the default marker: ``public_dict()`` carries no active flag).  The test
+    seeds ``$HOME/.thoughtmachine/providers.json`` BEFORE the TestClient starts
     (ProviderManager is instantiated per command, server.py:1071).
 
   * ``tools_list`` (server.py:1207-1234) — entries are {name, description}
@@ -394,18 +395,28 @@ def test_providers_list_payload_contract(contract_server):
     assert isinstance(providers, list), (
         f"providers_list.providers must be a list (got {type(providers).__name__})"
     )
-    real_keys = {"id", "label", "provider_type", "base_url", "key_set",
-                 "key_hint", "default_model", "models", "timeout"}
+    real_keys = {"id", "label", "provider_type", "protocol", "auth",
+                 "base_url", "key_set", "key_hint", "default_model",
+                 "models", "timeout"}
     if providers:
         for p in providers:
             assert isinstance(p, dict), f"each provider must be a dict (got {p!r})"
-            missing = [k for k in real_keys if k not in p]
-            assert not missing, f"provider {p.get('id')!r} missing key(s) {missing}"
+            assert set(p) == real_keys, (
+                f"provider {p.get('id')!r} keys {sorted(p)} != contract "
+                f"{sorted(real_keys)}"
+            )
     seeded = [p for p in providers if p.get("id") == "f3-provider"]
     assert seeded, f"expected seeded provider f3-provider in {providers!r}"
     assert seeded[0]["label"] == "F3 Provider"
     assert seeded[0]["default_model"] == "f3-model"
     assert seeded[0]["models"] == ["f3-model"]
+    # The default marker rides BESIDE the list, not inside an entry: no
+    # public_dict() field says which profile is active, so the id is a
+    # sibling key of the frame (seeded above as "f3-provider").
+    assert evt.get("active_profile_id") == "f3-provider", (
+        "providers_list.active_profile_id must name the store's active profile "
+        f"(got {evt.get('active_profile_id')!r})"
+    )
 
 
 @pytest.mark.trust_harness

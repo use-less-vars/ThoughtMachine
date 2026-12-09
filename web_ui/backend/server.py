@@ -88,7 +88,7 @@ Server → Client (JSON):
     open_sessions       { "type": "open_sessions",       "session_ids": ["..."] }
     session_closed      { "type": "session_closed",      "session_id": "..." }
     session_cleared     { "type": "session_cleared" }
-    providers_list      { "type": "providers_list",      "providers": [...] }
+    providers_list      { "type": "providers_list",      "providers": [...], "active_profile_id": "..."|null }
     provider_saved      { "type": "provider_saved",      "provider": {...} }
     provider_deleted    { "type": "provider_deleted",    "provider_id": "..." }
     tools_list          { "type": "tools_list",          "tools": [...] }
@@ -2952,6 +2952,14 @@ async def websocket_endpoint(ws: WebSocket, project: Optional[str] = None):
                             "type": "providers_list",
                             "session_id": provider_session_id,
                             "providers": safe_profiles,
+                            # Sibling of the list: public_dict() carries no
+                            # active flag, so the default marker comes from here.
+                            "active_profile_id": manager.active_profile_id,
+                            # Quarantined entries of the last load: {id, reason}.
+                            # They are NOT usable and are absent from the list
+                            # above, so a tab that never learns about them would
+                            # silently show an incomplete store.
+                            "invalid_profiles": manager.invalid_profiles(),
                         })
                         log('INFO', 'server.config', f"Returned {len(safe_profiles)} provider profiles")
                     except Exception as exc:
@@ -2960,51 +2968,36 @@ async def websocket_endpoint(ws: WebSocket, project: Optional[str] = None):
                             "type": "providers_list",
                             "session_id": provider_session_id,
                             "providers": [],
+                            "active_profile_id": None,
+                            "invalid_profiles": [],
                         })
 
                 elif command == "save_provider":
-                    # Save (add or update) a provider profile
-                    from agent.config.provider_profile import ProviderManager, ProviderProfile
+                    # Save (add or update) a provider profile.  Persistence,
+                    # api_key preservation, validation and the cross-tab
+                    # announcement all live in provider_ops, the same helper the
+                    # REST route uses, so the two surfaces cannot drift.
+                    from web_ui.backend import provider_ops
                     try:
-                        provider_data = msg.get('provider', {})
-                        if not provider_data.get('id'):
-                            await ws.send_json({
-                                "type": "status_message",
-                                "text": "⚠ Provider must have an id",
-                            })
-                        else:
-                            manager = ProviderManager()
-                            # Preserve existing api_key if incoming value is empty
-                            # (prevents accidental overwrite when frontend field is blank)
-                            if not provider_data.get('api_key'):
-                                existing = manager.get_profile(provider_data['id'])
-                                if existing and existing.api_key:
-                                    provider_data = dict(provider_data)
-                                    provider_data['api_key'] = existing.api_key
-                            profile = ProviderProfile(**provider_data)
-                            manager.add_profile(profile)
-                            if manager.save():
-                                # Re-read to confirm and broadcast updated list
-                                manager2 = ProviderManager()
-                                profiles = manager2.list_profiles()
-                                safe_profiles = [p.public_dict() for p in profiles]
-                                stored = manager2.get_profile(profile.id) or profile
-                                await ws.send_json({
-                                    "type": "provider_saved",
-                                    # Public view of the STORED profile — the raw
-                                    # api_key never travels back to the client.
-                                    "provider": stored.public_dict(),
-                                })
-                                await ws.send_json({
-                                    "type": "providers_list",
-                                    "providers": safe_profiles,
-                                })
-                                log('INFO', 'server.config', f"Saved provider: {provider_data.get('id')}")
-                            else:
-                                await ws.send_json({
-                                    "type": "status_message",
-                                    "text": "⚠ Failed to save provider",
-                                })
+                        saved = provider_ops.save_provider(msg.get('provider', {}))
+                        stored = saved.profile
+                        await ws.send_json({
+                            "type": "provider_saved",
+                            # Public view of the STORED profile — the raw
+                            # api_key never travels back to the client.
+                            "provider": stored.public_dict(),
+                        })
+                        await ws.send_json({
+                            "type": "providers_list",
+                            "providers": saved.providers,
+                            "active_profile_id": saved.active_profile_id,
+                        })
+                        log('INFO', 'server.config', f"Saved provider: {stored.id}")
+                    except provider_ops.ProviderOpError as exc:
+                        await ws.send_json({
+                            "type": "status_message",
+                            "text": f"⚠ {exc.message}",
+                        })
                     except Exception as exc:
                         log('ERROR', 'server.config', f"save_provider failed: {exc}")
                         await ws.send_json({
@@ -3013,37 +3006,30 @@ async def websocket_endpoint(ws: WebSocket, project: Optional[str] = None):
                         })
 
                 elif command == "delete_provider":
-                    # Delete a provider profile by id
-                    from agent.config.provider_profile import ProviderManager
+                    # Delete a provider profile by id (shared write path, so the
+                    # REST delete and this command persist and announce alike).
+                    from web_ui.backend import provider_ops
                     try:
                         provider_id = msg.get('provider_id', '')
-                        if not provider_id:
-                            await ws.send_json({
-                                "type": "status_message",
-                                "text": "⚠ Provider id is required",
-                            })
-                        else:
-                            manager = ProviderManager()
-                            if manager.delete_profile(provider_id):
-                                manager.save()
-                                # Broadcast updated list
-                                manager2 = ProviderManager()
-                                profiles = manager2.list_profiles()
-                                safe_profiles = [p.public_dict() for p in profiles]
-                                await ws.send_json({
-                                    "type": "provider_deleted",
-                                    "provider_id": provider_id,
-                                })
-                                await ws.send_json({
-                                    "type": "providers_list",
-                                    "providers": safe_profiles,
-                                })
-                                log('INFO', 'server.config', f"Deleted provider: {provider_id}")
-                            else:
-                                await ws.send_json({
-                                    "type": "status_message",
-                                    "text": f"⚠ Provider '{provider_id}' not found",
-                                })
+                        payload = provider_ops.delete_provider(provider_id)
+                        await ws.send_json({
+                            "type": "provider_deleted",
+                            "provider_id": provider_id,
+                        })
+                        await ws.send_json({
+                            "type": "providers_list",
+                            "providers": payload["providers"],
+                            # Deleting the active profile promotes another one;
+                            # keep the id beside the list so no tab keeps a
+                            # dangling default marker.
+                            "active_profile_id": payload["active_profile_id"],
+                        })
+                        log('INFO', 'server.config', f"Deleted provider: {provider_id}")
+                    except provider_ops.ProviderOpError as exc:
+                        await ws.send_json({
+                            "type": "status_message",
+                            "text": f"⚠ {exc.message}",
+                        })
                     except Exception as exc:
                         log('ERROR', 'server.config', f"delete_provider failed: {exc}")
                         await ws.send_json({

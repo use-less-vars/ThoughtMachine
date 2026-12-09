@@ -278,11 +278,16 @@ class LLMClient:
         pc = dict(getattr(config, 'provider_config', None) or {})
         timeout = _resolve_timeout_setting(pc, 'timeout', 'LLM_TIMEOUT', 120)
         max_retries = _resolve_timeout_setting(pc, 'max_retries', 'LLM_MAX_RETRIES', 3)
+        # ``auth`` is the active provider profile's wire-auth (mode/header/env-var
+        # names, never the key itself).  It is passed even when empty: the
+        # factory then falls back to the protocol's default, which is exactly
+        # the behaviour a config with no profile had before the field existed.
+        #
         # Opt-in request-payload dump: a single read of
         # provider_config['dump_payload']; falsy => the shared disabled sink,
         # which does no work at all (see payload_dump.PayloadDump.dump).
         payload_dump = PayloadDump.for_agent(config, session)
-        self.provider = ProviderFactory.create_provider(provider_type=config.provider_type, api_key=config.api_key, base_url=config.base_url, model=config.model, temperature=config.temperature, timeout=timeout, max_retries=max_retries, payload_dump=payload_dump)
+        self.provider = ProviderFactory.create_provider(provider_type=config.provider_type, api_key=config.api_key, auth=getattr(config, 'auth', None), base_url=config.base_url, model=config.model, temperature=config.temperature, timeout=timeout, max_retries=max_retries, payload_dump=payload_dump)
         self.context_builder = None
 
     def create_context_builder(self):

@@ -413,6 +413,7 @@ def test_frontend_backend_config_translation_roundtrip(env):
     fe3 = backend_to_frontend_config(
         {"provider_type": "openai_compatible", "mode": "custom", "enabled_tools": []}
     )
-    assert fe3["provider"] == "local", fe3
+    # Identity pass-through: the frontend token IS the backend protocol token.
+    assert fe3["provider"] == "openai_compatible", fe3
 
 

@@ -9,7 +9,14 @@ profiles to ``~/.thoughtmachine/providers.json``.
 Endpoints:
   GET    /api/providers                bare array of provider profiles
   POST   /api/providers                create/upsert a provider (``{"provider": {...}}``)
+  POST   /api/providers/{id}/activate  select the active provider (404 when unknown);
+                                       the echo carries ``active_profile_id``
   DELETE /api/providers/{provider_id}  delete a provider (404 when unknown)
+
+Every write goes through ``web_ui.backend.provider_ops``, the same helper the
+WebSocket commands use, so persistence, validation, ``api_key`` preservation
+and the cross-tab ``providers_list`` announcement cannot drift between the two
+surfaces.
 
 Secret values (``api_key``) are write-only: they are accepted inbound on POST
 and persisted server-side, but never echoed back.  Every response carries the
@@ -25,13 +32,14 @@ from typing import Any, Dict, List
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel
 
 from agent.config.provider_profile import (
     PROVIDERS_FILE,
     ProviderManager,
     ProviderProfile,
 )
+from web_ui.backend import provider_ops
 
 
 router = APIRouter(prefix="/api")
@@ -79,42 +87,47 @@ def list_providers():
 def upsert_provider(request: Request, payload: ProviderPayload):
     """Create or update a provider profile; 400 on invalid payloads.
 
-    Mirrors the WS ``save_provider`` semantics: an ``id`` is required, an
-    empty incoming ``api_key`` preserves the existing one (prevents
-    accidental overwrite when the frontend field is blank), and the profile
-    is validated against ``ProviderProfile`` (unknown fields rejected).
+    Mirrors the WS ``save_provider`` semantics, both routed through
+    ``provider_ops.save_provider``: an ``id`` is required, an empty incoming
+    ``api_key`` preserves the existing one (prevents accidental overwrite
+    when the frontend field is blank), the profile is validated against
+    ``ProviderProfile`` (unknown fields rejected), and every open tab is told
+    the new list.
     """
     provider_data = payload.provider if isinstance(payload.provider, dict) else {}
-    if not provider_data.get("id"):
-        return _json_error("Provider must have an id", status_code=400)
-    manager = _provider_manager()
-    existing = manager.get_profile(provider_data["id"])
-    # Preserve existing api_key if incoming value is empty.
-    if not provider_data.get("api_key") and existing and existing.api_key:
-        provider_data = dict(provider_data)
-        provider_data["api_key"] = existing.api_key
     try:
-        profile = ProviderProfile(**provider_data)
-    except ValidationError as exc:
-        return _json_error(f"Invalid provider: {exc}", status_code=400)
-    created = existing is None
-    manager.add_profile(profile)
-    if not manager.save():
-        return _json_error("Failed to save provider", status_code=500)
-    if created:
-        return {"created": True, "provider": _safe_profile(profile)}
-    return {"updated": True, "provider": _safe_profile(profile)}
+        result = provider_ops.save_provider(provider_data, store_path=PROVIDERS_STORE)
+    except provider_ops.ProviderOpError as exc:
+        return _json_error(exc.message, status_code=exc.status_code)
+    if result.created:
+        return {"created": True, "provider": _safe_profile(result.profile)}
+    return {"updated": True, "provider": _safe_profile(result.profile)}
 
 
 @router.delete("/providers/{provider_id}")
 def delete_provider(request: Request, provider_id: str):
     """Delete a provider profile; 404 when the id is unknown."""
-    provider_id = (provider_id or "").strip()
-    if not provider_id:
-        return _json_error("Provider id is required", status_code=400)
-    manager = _provider_manager()
-    if not manager.delete_profile(provider_id):
-        return _json_error(f"Provider '{provider_id}' not found", status_code=404)
-    if not manager.save():
-        return _json_error("Failed to save provider", status_code=500)
+    try:
+        provider_ops.delete_provider(provider_id, store_path=PROVIDERS_STORE)
+    except provider_ops.ProviderOpError as exc:
+        return _json_error(exc.message, status_code=exc.status_code)
     return {"deleted": True}
+
+
+@router.post("/providers/{provider_id}/activate")
+def activate_provider(provider_id: str):
+    """Make one provider profile the active one; 404 when the id is unknown.
+
+    The active profile is what ``SessionManager`` falls back to when a session
+    carries no provider of its own, so the choice is persisted through
+    ``ProviderManager.set_active_profile()``.
+    """
+    try:
+        profile = provider_ops.activate_provider(provider_id, store_path=PROVIDERS_STORE)
+    except provider_ops.ProviderOpError as exc:
+        return _json_error(exc.message, status_code=exc.status_code)
+    return {
+        "activated": True,
+        "provider": _safe_profile(profile),
+        "active_profile_id": profile.id,
+    }

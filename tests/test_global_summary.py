@@ -80,8 +80,17 @@ class _FakeWorkerManager:
 
 
 class _FakeProviderManager:
-    def __init__(self, profiles=()):
+    """Minimal stand-in for the profile store.
+
+    ``active_profile_id`` is part of the contract the summary reads (the
+    profile list entries carry no active flag, so the default travels beside
+    them), so the fake must carry it too -- without it ``_build_summary``
+    raises inside its ``try`` and silently degrades to an empty provider list.
+    """
+
+    def __init__(self, profiles=(), active_profile_id=None):
         self._profiles = list(profiles)
+        self.active_profile_id = active_profile_id
 
     def list_profiles(self):
         return self._profiles
@@ -96,6 +105,7 @@ def _patch_summary_deps(
     containers=(),
     container_warning=None,
     registry_raises=False,
+    provider_manager=None,
 ):
     """Point every summary input at fakes; returns the tmp vault path."""
     vault = tmp_path / "vault"
@@ -145,6 +155,10 @@ def _patch_summary_deps(
         "_containers_listed_for_workspace",
         lambda entry: 0,
     )
+    if provider_manager is not None:
+        monkeypatch.setattr(
+            global_routes, "ProviderManager", lambda: provider_manager
+        )
     return vault
 
 
@@ -166,6 +180,10 @@ def test_global_summary_working_and_idle_statuses(
         },
         worker_manager=_FakeWorkerManager(),
         containers=[{"id": "c1", "name": "tm-res-x", "type": "resource"}],
+        # Pinned (not read from the ambient store): the summary serves the
+        # active profile id as a sibling of the provider list, and this test
+        # asserts it is None when nothing is active.
+        provider_manager=_FakeProviderManager([]),
     )
     # ws-a allows host resources; ws-b has no config.json -> default False.
     ws_a_cfg = vault / "workspaces" / "ws-a"
@@ -180,9 +198,12 @@ def test_global_summary_working_and_idle_statuses(
     body = resp.json()
     assert set(body.keys()) == {
         "workspaces", "active_sessions", "containers_in_use",
-        "containers_listed", "providers",
+        "containers_listed", "providers", "active_profile_id",
     }
     assert "warning" not in body
+    # No provider is active in this pinned store: the key is present and null,
+    # never absent (a client reads the key unconditionally).
+    assert body["active_profile_id"] is None
 
     by_id = {w["id"]: w for w in body["workspaces"]}
     assert len(by_id) == 2
@@ -239,14 +260,16 @@ def test_global_summary_build_summary_never_raises(monkeypatch, tmp_path):
         workspace_entries=[_workspace("ws-a", root_path="/tmp/ws-a")],
         sessions={},
         worker_manager=_FakeWorkerManager(),
+        provider_manager=_FakeProviderManager([]),
     )
 
     body = global_routes._build_summary()
 
     assert set(body.keys()) == {
         "workspaces", "active_sessions", "containers_in_use",
-        "containers_listed", "providers",
+        "containers_listed", "providers", "active_profile_id",
     }
+    assert body["active_profile_id"] is None
     assert body["workspaces"][0]["status"] == "idle"
     assert body["workspaces"][0]["active_sessions_count"] == 0
     assert body["workspaces"][0]["total_sessions_count"] == 0
@@ -304,6 +327,12 @@ def test_build_summary_includes_providers(monkeypatch, tmp_path):
             "id": "p1",
             "label": "Local",
             "provider_type": "openai_compatible",
+            "protocol": "openai_compatible",
+            "auth": {
+                "mode": "bearer",
+                "header_name": "Authorization",
+                "env_var": "OPENAI_API_KEY",
+            },
             "base_url": "http://localhost:1234/v1",
             "default_model": "m1",
             "models": ["m1", "m2"],
@@ -315,6 +344,12 @@ def test_build_summary_includes_providers(monkeypatch, tmp_path):
             "id": "p2",
             "label": "Cloud",
             "provider_type": "anthropic",
+            "protocol": "anthropic",
+            "auth": {
+                "mode": "api_key_header",
+                "header_name": "x-api-key",
+                "env_var": "ANTHROPIC_API_KEY",
+            },
             "base_url": "https://api.example/v1",
             "default_model": "claude",
             "models": [],
@@ -325,4 +360,51 @@ def test_build_summary_includes_providers(monkeypatch, tmp_path):
     ]
     for entry in providers:
         assert "api_key" not in entry
+    # No profile is marked active in this store, so the sibling id is null.
+    assert body["active_profile_id"] is None
+
+
+def test_build_summary_reports_the_active_profile_id(monkeypatch, tmp_path):
+    """The active profile id travels BESIDE the provider list, not inside it."""
+    _patch_summary_deps(
+        monkeypatch,
+        tmp_path,
+        workspace_entries=[],
+        sessions={},
+        worker_manager=_FakeWorkerManager(),
+        provider_manager=_FakeProviderManager(
+            [
+                ProviderProfile(
+                    id="p1",
+                    label="Local",
+                    provider_type="openai_compatible",
+                    base_url="http://localhost:1234/v1",
+                    api_key="sk-test",
+                    default_model="m1",
+                    models=["m1"],
+                    timeout=42,
+                ),
+                ProviderProfile(
+                    id="p2",
+                    label="Cloud",
+                    provider_type="anthropic",
+                    base_url="https://api.example/v1",
+                    api_key="",
+                    default_model="claude",
+                    models=[],
+                    timeout=120,
+                ),
+            ],
+            active_profile_id="p2",
+        ),
+    )
+
+    body = global_routes._build_summary()
+
+    assert body["active_profile_id"] == "p2"
+    # Both profiles are listed; neither entry is flagged active itself.
+    assert [p["id"] for p in body["providers"]] == ["p1", "p2"]
+    for entry in body["providers"]:
+        assert "active" not in entry
+        assert "active_profile_id" not in entry
 

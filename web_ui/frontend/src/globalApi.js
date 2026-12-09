@@ -111,6 +111,21 @@ export async function saveProvider(provider) {
   }
 }
 
+// Make one provider profile the store-wide default agent provider.
+// POST /api/providers/{id}/activate echoes {activated, provider}; returns the
+// echoed payload, or null when the backend refused / is unreachable.
+export async function activateProvider(id) {
+  try {
+    const res = await fetch(API_BASE + '/api/providers/' + encodeURIComponent(id) + '/activate', {
+      method: 'POST',
+    })
+    if (!res.ok) return null
+    return await res.json()
+  } catch {
+    return null
+  }
+}
+
 export async function deleteProvider(id) {
   try {
     const res = await fetch(API_BASE + '/api/providers/' + encodeURIComponent(id), {

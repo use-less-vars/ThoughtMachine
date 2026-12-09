@@ -44,8 +44,54 @@ from agent.config.config_manager import (
 )
 from agent.config.deep_merge import deep_merge
 from agent.config.service import create_agent_config_service
+from llm_providers.protocol_specs import (
+    ALIASES as _PROVIDER_ALIASES,
+    DEFAULT_PROTOCOL as _DEFAULT_PROVIDER_TOKEN,
+    NOT_IMPLEMENTED as _PROVIDER_NOT_IMPLEMENTED,
+    PROTOCOLS as _PROVIDER_PROTOCOLS,
+)
 
 logger = logging.getLogger(__name__)
+
+# ═══════════════════════════════════════════════════════════════════════════
+#  PROVIDER_TOKEN_VOCABULARY — ONE table, BOTH directions
+# ═══════════════════════════════════════════════════════════════════════════
+
+#: The frontend ``provider`` token and the backend ``provider_type`` are THE
+#: SAME WORD, so this table maps every supported token onto ITSELF and both
+#: translation directions (:func:`translate_frontend_config` and
+#: :func:`backend_to_frontend_config`) read it.  It used to be two separate,
+#: non-inverse maps (frontend ``local`` -> backend ``openai_compatible``,
+#: backend ``openai_compatible`` -> frontend ``local``) with a silent
+#: ``-> local`` fallback, so a config could not round-trip and a typo was
+#: rewritten into a working provider instead of being reported.
+#:
+#: The vocabulary is the protocol vocabulary of ``llm_providers.protocol_specs``:
+#: the implemented protocols plus the legacy alias strings that a store or an
+#: API client may still send (aliases are resolved to a protocol further down,
+#: in the provider factory).
+PROVIDER_TOKEN_VOCABULARY: Dict[str, str] = {
+    token: token for token in (*_PROVIDER_PROTOCOLS, *_PROVIDER_ALIASES)
+}
+
+
+def provider_token_reason(token: Any) -> Optional[str]:
+    """Return ``None`` when *token* is a supported provider token.
+
+    Otherwise return the human-readable reason it cannot be used, so callers
+    can REPORT it instead of silently collapsing it onto ``local``.
+    """
+    key = token.strip().lower() if isinstance(token, str) else None
+    if key in PROVIDER_TOKEN_VOCABULARY:
+        return None
+    supported = ', '.join(sorted(PROVIDER_TOKEN_VOCABULARY))
+    if key in _PROVIDER_NOT_IMPLEMENTED:
+        return (
+            f"provider {key!r} is recognised but not implemented yet; "
+            f"supported providers: {supported}"
+        )
+    return f"unknown provider {token!r}; supported providers: {supported}"
+
 
 # ── Project-root discovery (same logic as server.py) ──────────────────────
 _project_root: str = os.path.dirname(
@@ -199,27 +245,30 @@ def translate_frontend_config(fe_config: Dict[str, Any]) -> Dict[str, Any]:
 
     Frontend sends::
 
-        provider: 'openai' | 'anthropic' | 'local'
+        provider: <any PROVIDER_TOKEN_VOCABULARY token>
         tools: [{name, enabled}, ...]
         temperature, max_turns, etc.
 
     ``AgentConfig`` expects::
 
-        provider_type: 'openai_compatible' | 'anthropic' | 'openai'
+        provider_type: the same token (identity mapping)
         enabled_tools: ['name1', 'name2', ...]
+
+    An unrecognised ``provider`` is carried over VERBATIM (an unknown token
+    must stay unknown); it is logged here and rejected downstream by
+    ``ProviderProfile`` validation rather than being rewritten into a working
+    provider.
     """
     cfg = dict(fe_config)
 
-    # Map provider names
-    provider_map = {
-        "openai": "openai",
-        "anthropic": "anthropic",
-        "local": "openai_compatible",
-        "openai_compatible": "openai_compatible",
-    }
+    # Identity map through the ONE shared table (see PROVIDER_TOKEN_VOCABULARY).
     provider = cfg.pop("provider", None)
     if provider:
-        cfg["provider_type"] = provider_map.get(provider, provider)
+        reason = provider_token_reason(provider)
+        if reason:
+            log("WARNING", "server.config",
+                f"[TRANSLATE] invalid frontend provider token kept verbatim: {reason}")
+        cfg["provider_type"] = PROVIDER_TOKEN_VOCABULARY.get(provider, provider)
 
     # Translate frontend tools list → backend enabled_tools
     tools_list = cfg.pop("tools", None)
@@ -359,14 +408,21 @@ def backend_to_frontend_config(backend: Dict[str, Any]) -> Dict[str, Any]:
     """Convert backend ``AgentConfig`` format to frontend format for WS messages."""
     cfg = dict(backend)
 
-    # Map provider_type → provider
-    provider_reverse = {
-        "openai": "openai",
-        "anthropic": "anthropic",
-        "openai_compatible": "local",
-    }
+    # Identity map through the ONE shared table (see PROVIDER_TOKEN_VOCABULARY).
+    # An unrecognised provider_type is echoed VERBATIM (never "local") so the
+    # GUI can report it instead of showing a working provider that is not the
+    # one configured.
     provider_type = cfg.pop("provider_type", None)
-    cfg["provider"] = provider_reverse.get(provider_type, "local")
+    if not provider_type:
+        # UNSET is not UNKNOWN: an absent provider_type falls back to the
+        # model's own default protocol (never to a guessed "local").
+        cfg["provider"] = _DEFAULT_PROVIDER_TOKEN
+    else:
+        reason = provider_token_reason(provider_type)
+        if reason:
+            log("WARNING", "server.config",
+                f"[BACKEND→FRONTEND] invalid provider_type kept verbatim: {reason}")
+        cfg["provider"] = PROVIDER_TOKEN_VOCABULARY.get(provider_type, provider_type)
 
     # Map enabled_tools → tools list (bidirectional with translate_frontend_config)
     if "enabled_tools" in cfg:

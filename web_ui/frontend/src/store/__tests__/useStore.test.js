@@ -409,6 +409,17 @@ describe('receiveProvidersList', () => {
     useStore.getState().receiveProvidersList('s1', [{ id: 'p1' }]);
     expect(useStore.getState().sessionConfigs.s1.providers).toEqual([{ id: 'p1' }]);
   });
+
+  it('keeps active_profile_id as the store-wide default marker', () => {
+    useStore.getState().receiveProvidersList('s1', [{ id: 'p1' }], 'p1');
+    expect(useStore.getState().sessionConfigs.s1.defaultProviderId).toBe('p1');
+  });
+
+  it('clears the default marker when the frame carries no id', () => {
+    useStore.getState().receiveProvidersList('s1', [{ id: 'p1' }], 'p1');
+    useStore.getState().receiveProvidersList('s1', [], null);
+    expect(useStore.getState().sessionConfigs.s1.defaultProviderId).toBe('');
+  });
 });
 
 // ==========================================================================
