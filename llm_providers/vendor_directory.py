@@ -55,6 +55,12 @@ A base URL only means something together with its protocol: where a vendor
 offers both a native API and an OpenAI-compatible surface (cohere, google,
 anthropic), the entry states which surface its URL belongs to.
 
+A protocol is not an inference.  Where the surface a URL belongs to was not
+established, ``protocol`` is ``None``.  ``None`` means NOT ESTABLISHED -- it
+never means "whatever adapter is closest", and a consumer must not substitute
+one for it.  Same rule as ``base_url``: absent is stated as absent, not filled
+in with the most plausible-looking candidate.
+
 Design rules
 ------------
 * Frozen dataclasses, stdlib only.
@@ -102,6 +108,11 @@ class Protocol(str, Enum):
 
     Only the two protocols the factory implements today; a new value here
     without a provider class behind it would be a lie, so the set is closed.
+
+    Membership here means *asserted*: an entry names a protocol only when it
+    was established what its URL speaks.  "Not established" is deliberately
+    not a member -- it is ``None`` on the entry, so an absent fact can never be
+    mistaken for a stated one.
     """
 
     OPENAI_COMPATIBLE = "openai_compatible"
@@ -147,8 +158,9 @@ class VendorEndpoint:
     vendor: str
     #: Human label for a UI.
     label: str
-    #: Wire protocol the URL speaks.
-    protocol: Protocol
+    #: Wire protocol the URL speaks; None means NOT ESTABLISHED (what the URL
+    #: speaks was not confirmed), never "the nearest adapter".
+    protocol: Protocol | None
     #: Endpoint class.
     endpoint_class: EndpointClass
     #: Canonical base URL; None unless ``endpoint_class is FIXED``.
@@ -173,7 +185,7 @@ class VendorEndpoint:
 def _fixed(
     vendor: str,
     label: str,
-    protocol: Protocol,
+    protocol: Protocol | None,
     base_url: str,
     key_env_vars: tuple[str, ...],
     evidence: Evidence,
@@ -197,7 +209,7 @@ def _fixed(
 def _template(
     vendor: str,
     label: str,
-    protocol: Protocol,
+    protocol: Protocol | None,
     url_template: str,
     user_supplied: tuple[str, ...],
     key_env_vars: tuple[str, ...],
@@ -224,7 +236,7 @@ def _template(
 def _unavailable(
     vendor: str,
     label: str,
-    protocol: Protocol,
+    protocol: Protocol | None,
     key_env_vars: tuple[str, ...],
     evidence: Evidence,
     verification_note: str,
@@ -426,15 +438,41 @@ DIRECTORY: tuple[VendorEndpoint, ...] = (
         ),
         docs_url="https://docs.venice.ai/api-reference/api-spec",
     ),
+    _fixed(
+        vendor="mistral",
+        label="Mistral",
+        protocol=Protocol.OPENAI_COMPATIBLE,
+        base_url="https://api.mistral.ai/v1",
+        key_env_vars=("MISTRAL_API_KEY",),
+        evidence=Evidence.VENDOR_DOCS,
+        verification_note=(
+            "Read on 2026-12-09 in Mistral's own Python SDK "
+            "(mistralai/client-python, main branch): "
+            "src/mistralai/client/sdkconfiguration.py defines SERVERS as "
+            "'https://api.mistral.ai' (global), 'https://api.eu.mistral.ai' "
+            "and 'https://api.us.mistral.ai', and get_server_details() falls "
+            "back to the global one; src/mistralai/client/chat.py declares "
+            "path='/v1/chat/completions'.  Host plus the /v1 prefix is "
+            "therefore the OpenAI-compatible base.  Read as raw files at "
+            "raw.githubusercontent.com/mistralai/client-python/main/src/"
+            "mistralai/client/{sdkconfiguration,chat}.py; the docs site "
+            "itself is client-rendered."
+        ),
+        docs_url="https://github.com/mistralai/client-python",
+    ),
     # ------------------------------------------------------------------
     # Vendors the vendored catalogue already knows an endpoint for.  Copied
     # verbatim from ``data/model_catalogue.json`` and pinned by a test that
     # compares the two, so neither side can drift silently.
+    #
+    # The snapshot records an endpoint (and env vars) but never a wire
+    # protocol, so these entries leave ``protocol`` as ``None``: copying the
+    # endpoint is evidence, guessing the surface it speaks is not.
     # ------------------------------------------------------------------
     _fixed(
         vendor="openrouter",
         label="OpenRouter",
-        protocol=Protocol.OPENAI_COMPATIBLE,
+        protocol=None,
         base_url="https://openrouter.ai/api/v1",
         key_env_vars=("OPENROUTER_API_KEY",),
         evidence=Evidence.CATALOGUE,
@@ -442,14 +480,17 @@ DIRECTORY: tuple[VendorEndpoint, ...] = (
             "Taken from the vendored catalogue (data/model_catalogue.json, "
             "models.dev snapshot), which carries this endpoint and env var.  "
             "openrouter.ai/docs is client-rendered, so the value was not "
-            "re-read at the vendor's own docs in this pass."
+            "re-read at the vendor's own docs in this pass.  Protocol not "
+            "established: the snapshot records an endpoint and an env var but "
+            "no wire protocol, and an OpenAI-shaped path is not evidence of "
+            "one, so none is claimed."
         ),
         docs_url="https://openrouter.ai/docs/api-reference/overview",
     ),
     _fixed(
         vendor="fireworks-ai",
         label="Fireworks AI",
-        protocol=Protocol.OPENAI_COMPATIBLE,
+        protocol=None,
         # Trailing slash as published by the catalogue; copied exactly so the
         # cross-check test compares like with like.
         base_url="https://api.fireworks.ai/inference/v1/",
@@ -460,7 +501,9 @@ DIRECTORY: tuple[VendorEndpoint, ...] = (
             "which carries https://api.fireworks.ai/inference/v1/ for "
             "fireworks-ai.  docs.fireworks.ai/api-reference/introduction "
             "documents the api.fireworks.ai/v1 control plane instead, so the "
-            "inference base URL itself was not re-read there."
+            "inference base URL itself was not re-read there.  Protocol not "
+            "established: the snapshot carries no wire protocol and the "
+            "inference surface was not re-read, so none is claimed."
         ),
         docs_url="https://fireworks.ai/docs/",
     ),
@@ -511,7 +554,7 @@ DIRECTORY: tuple[VendorEndpoint, ...] = (
     _unavailable(
         vendor="amazon-bedrock",
         label="Amazon Bedrock",
-        protocol=Protocol.ANTHROPIC,
+        protocol=None,
         key_env_vars=(
             "AWS_ACCESS_KEY_ID",
             "AWS_SECRET_ACCESS_KEY",
@@ -524,7 +567,9 @@ DIRECTORY: tuple[VendorEndpoint, ...] = (
             "against a region-scoped data-plane host and the inference path "
             "encodes the model id (and, for some models, a stream/invoke "
             "variant).  Not read from AWS docs in this pass -- the absence is "
-            "structural, not a missing lookup."
+            "structural, not a missing lookup.  Protocol not established: no "
+            "Bedrock request format was read in this pass, so no wire protocol "
+            "is claimed and Anthropic is not asserted as a stand-in for it."
         ),
         blocked_reason=(
             "Bedrock is called with SigV4-signed requests against a regional "
@@ -565,7 +610,7 @@ DIRECTORY: tuple[VendorEndpoint, ...] = (
     _unavailable(
         vendor="google-vertex-anthropic",
         label="Vertex AI (Anthropic)",
-        protocol=Protocol.ANTHROPIC,
+        protocol=None,
         key_env_vars=(
             "GOOGLE_VERTEX_PROJECT",
             "GOOGLE_VERTEX_LOCATION",
@@ -575,7 +620,9 @@ DIRECTORY: tuple[VendorEndpoint, ...] = (
         verification_note=(
             "Same shape as google-vertex: project- and location-scoped URLs "
             "plus OAuth2.  No URL was read in this pass; the entry claims "
-            "nothing beyond that."
+            "nothing beyond that.  Protocol not established: no page "
+            "describing Claude's request format on Vertex was read either, so "
+            "the Anthropic pairing is not asserted."
         ),
         blocked_reason=(
             "Claude on Vertex is reached through Vertex's project/location-"
@@ -592,33 +639,16 @@ DIRECTORY: tuple[VendorEndpoint, ...] = (
     # the remainder of the catalogue's 25 endpoint-less vendors.
     # ------------------------------------------------------------------
     _unavailable(
-        vendor="mistral",
-        label="Mistral",
-        protocol=Protocol.OPENAI_COMPATIBLE,
-        key_env_vars=("MISTRAL_API_KEY",),
-        evidence=Evidence.UNVERIFIED,
-        verification_note=(
-            "NOT verified.  docs.mistral.ai/api/, /getting-started/quickstart/ "
-            "and /getting-started/models/ were fetched on 2026-12-09 and are "
-            "client-rendered: no endpoint string appears in the served text.  "
-            "The obvious value was not written down from memory."
-        ),
-        blocked_reason=(
-            "Base URL could not be confirmed against Mistral's own docs in this "
-            "pass.  Ask the user for the base URL rather than defaulting."
-        ),
-        docs_url="https://docs.mistral.ai/getting-started/models/",
-    ),
-    _unavailable(
         vendor="aihubmix",
         label="AIHubMix",
-        protocol=Protocol.OPENAI_COMPATIBLE,
+        protocol=None,
         key_env_vars=("AIHUBMIX_API_KEY",),
         evidence=Evidence.UNVERIFIED,
         verification_note=(
             "NOT verified: no vendor documentation was read in this pass (the "
             "catalogue omits the endpoint and docs.aihubmix.com was not "
-            "fetched)."
+            "fetched).  Protocol not established: with no page read, no wire "
+            "protocol is claimed."
         ),
         blocked_reason=(
             "Endpoint unconfirmed.  Ask the user for the base URL; the env var "
@@ -629,7 +659,7 @@ DIRECTORY: tuple[VendorEndpoint, ...] = (
     _unavailable(
         vendor="azure-cognitive-services",
         label="Azure Cognitive Services",
-        protocol=Protocol.OPENAI_COMPATIBLE,
+        protocol=None,
         key_env_vars=(
             "AZURE_COGNITIVE_SERVICES_RESOURCE_NAME",
             "AZURE_COGNITIVE_SERVICES_API_KEY",
@@ -638,7 +668,8 @@ DIRECTORY: tuple[VendorEndpoint, ...] = (
         verification_note=(
             "NOT verified.  The endpoint is resource-scoped by nature, but no "
             "Microsoft page describing this exact host was read in this pass, "
-            "so even the template shape is left unclaimed."
+            "so even the template shape is left unclaimed.  Protocol not "
+            "established: no request format was read, so none is claimed."
         ),
         blocked_reason=(
             "Resource-scoped endpoint that was not confirmed in this pass.  Ask "
@@ -651,13 +682,15 @@ DIRECTORY: tuple[VendorEndpoint, ...] = (
     _unavailable(
         vendor="gitlab",
         label="GitLab Duo",
-        protocol=Protocol.ANTHROPIC,
+        protocol=None,
         key_env_vars=("GITLAB_TOKEN",),
         evidence=Evidence.UNVERIFIED,
         verification_note=(
             "NOT verified: GitLab Duo is reached through the user's own GitLab "
             "instance, and no vendor page giving a base URL was read in this "
-            "pass."
+            "pass.  Protocol not established: which surface a self-hosted "
+            "instance exposes was not read here, so Anthropic is not "
+            "asserted."
         ),
         blocked_reason=(
             "Instance-scoped.  Ask the user for their GitLab host and the API "
@@ -668,12 +701,17 @@ DIRECTORY: tuple[VendorEndpoint, ...] = (
     _unavailable(
         vendor="qvac",
         label="QVAC",
-        protocol=Protocol.OPENAI_COMPATIBLE,
+        protocol=None,
         key_env_vars=("QVAC_API_KEY",),
         evidence=Evidence.UNVERIFIED,
         verification_note=(
             "NOT verified: no first-party documentation exists that was read in "
-            "this pass; the catalogue only links an npm package page."
+            "this pass; the catalogue only links an npm package page.  Protocol "
+            "not established: that package's published defaults were then read "
+            "(@qvac/ai-sdk-provider 0.14.0, dist/defaults.js) and give only a "
+            "loopback runtime default, http://127.0.0.1:11435/v1 -- a local "
+            "host, not a vendor cloud base, and no stated wire protocol, so "
+            "nothing is promoted from it."
         ),
         blocked_reason=(
             "No vendor documentation located.  Ask the user for the base URL."
@@ -683,13 +721,14 @@ DIRECTORY: tuple[VendorEndpoint, ...] = (
     _unavailable(
         vendor="salad-cloud",
         label="SaladCloud AI Gateway",
-        protocol=Protocol.OPENAI_COMPATIBLE,
+        protocol=None,
         key_env_vars=("SALAD_CLOUD_API_KEY",),
         evidence=Evidence.UNVERIFIED,
         verification_note=(
             "NOT verified: docs.salad.com was not read in this pass, so no "
             "endpoint is claimed even though the gateway is probably "
-            "account-scoped."
+            "account-scoped.  Protocol not established: no page was read, so "
+            "no wire protocol is claimed."
         ),
         blocked_reason=(
             "Endpoint unconfirmed.  Ask the user for the gateway URL."
@@ -699,13 +738,14 @@ DIRECTORY: tuple[VendorEndpoint, ...] = (
     _unavailable(
         vendor="sap-ai-core",
         label="SAP AI Core",
-        protocol=Protocol.OPENAI_COMPATIBLE,
+        protocol=None,
         key_env_vars=("AICORE_SERVICE_KEY",),
         evidence=Evidence.UNVERIFIED,
         verification_note=(
             "NOT verified: SAP AI Core deployments are tenant- and "
             "deployment-scoped, and no SAP page giving a URL shape was read in "
-            "this pass."
+            "this pass.  Protocol not established: no request format was read "
+            "either, so none is claimed."
         ),
         blocked_reason=(
             "Tenant- and deployment-scoped; the URL comes from the user's AI "
@@ -716,13 +756,17 @@ DIRECTORY: tuple[VendorEndpoint, ...] = (
     _unavailable(
         vendor="vercel",
         label="Vercel AI Gateway",
-        protocol=Protocol.OPENAI_COMPATIBLE,
+        protocol=None,
         key_env_vars=("AI_GATEWAY_API_KEY",),
         evidence=Evidence.UNVERIFIED,
         verification_note=(
             "NOT verified: no Vercel documentation page was read in this pass; "
             "the catalogue links a source file inside the ai package, not a "
-            "docs page."
+            "docs page.  Protocol not established: that source file was then "
+            "read (vercel/ai, packages/gateway/src/gateway-provider.ts) and "
+            "its default is https://ai-gateway.vercel.sh/v4/ai -- the AI "
+            "SDK's own prefix, a different surface from an OpenAI base and "
+            "not re-read for a /v1 form, so nothing is promoted from it."
         ),
         blocked_reason=(
             "Endpoint unconfirmed.  Ask the user for the gateway base URL."
@@ -732,12 +776,14 @@ DIRECTORY: tuple[VendorEndpoint, ...] = (
     _unavailable(
         vendor="watsonx",
         label="watsonx.ai",
-        protocol=Protocol.OPENAI_COMPATIBLE,
+        protocol=None,
         key_env_vars=("WATSONX_AI_APIKEY", "WATSONX_AI_PROJECT_ID"),
         evidence=Evidence.UNVERIFIED,
         verification_note=(
             "NOT verified: watsonx.ai hosts embed the region and the project id, "
-            "and no IBM page describing the exact URL was read in this pass."
+            "and no IBM page describing the exact URL was read in this pass.  "
+            "Protocol not established: no request format was read, so none is "
+            "claimed."
         ),
         blocked_reason=(
             "Region- and project-scoped, and the profile also needs a project "

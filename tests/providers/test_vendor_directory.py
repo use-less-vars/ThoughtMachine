@@ -8,7 +8,10 @@ coverage:
 * no entry may be ``fixed`` without a docs URL and a verification note,
 * vendors that cannot be a single URL (azure, bedrock, vertex, cloudflare AI
   gateway) must not be ``fixed``,
-* every protocol named must be one the factory implements,
+* every protocol named must be one the factory implements, and a vendor whose
+  protocol was not established must say ``None`` rather than being handed the
+  nearest adapter -- a stand-in protocol is the same mistake as a stand-in
+  base URL, so the note has to say "protocol not established" out loud,
 * ``deepseek`` must resolve to ``DEEPSEEK_API_KEY`` (the factory's
   ``f"{TYPE}_API_KEY"`` formula currently looks for ``OPENAI_COMPATIBLE_API_KEY``),
 * every overlapping vendor must agree with the merged catalogue, and
@@ -49,6 +52,12 @@ NOT_FIXED_BY_NATURE = (
     "cloudflare-ai-gateway",
     "azure-cognitive-services",
 )
+
+#: The only vendors allowed to assert the Anthropic protocol.  Every other
+#: entry that once carried it (Bedrock's Claude models, Vertex's Claude partner
+#: models, a self-hosted GitLab) inferred it from the model family instead of
+#: reading a request format, and now says ``None``.
+ASSERTED_ANTHROPIC = frozenset({"anthropic"})
 
 _ENV_VAR_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
 _PLACEHOLDER_RE = re.compile(r"\$\{([A-Z0-9_]+)\}")
@@ -166,8 +175,36 @@ def test_protocols_are_only_the_ones_that_exist():
     implemented = {"openai_compatible", "anthropic"}
     assert {p.value for p in Protocol} == implemented
     for entry in DIRECTORY:
+        if entry.protocol is None:
+            # None is a claim too: "not established".  It must be stated in the
+            # note, not left for a consumer to mistake for an oversight.
+            assert "protocol not established" in entry.verification_note.lower(), (
+                f"{entry.vendor}: protocol is None, so its note must say the "
+                f"protocol was not established"
+            )
+            continue
         assert isinstance(entry.protocol, Protocol), entry.vendor
         assert entry.protocol.value in implemented, entry.vendor
+
+
+def test_anthropic_is_never_a_stand_in_protocol():
+    """Exactly one vendor speaks Anthropic's own protocol.
+
+    ``anthropic`` is the only entry whose surface was read at the vendor.  Any
+    other entry claiming it is guessing from the model family, which is the
+    same failure as inventing a base URL: it tells a consumer which adapter to
+    use on evidence nobody gathered.
+    """
+    claimed = {
+        entry.vendor for entry in DIRECTORY if entry.protocol is Protocol.ANTHROPIC
+    }
+    unexpected = sorted(claimed - set(ASSERTED_ANTHROPIC))
+    missing = sorted(set(ASSERTED_ANTHROPIC) - claimed)
+    assert not unexpected, (
+        f"these vendors assert the Anthropic protocol without having read it: "
+        f"{unexpected}"
+    )
+    assert not missing, f"these vendors must assert the Anthropic protocol: {missing}"
 
 
 # ---------------------------------------------------------------------------
