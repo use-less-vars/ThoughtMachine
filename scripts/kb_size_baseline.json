@@ -1,559 +1,146 @@
 {
   "files": {
-    "_archive/personal/bugs_and_fixes.md": {
-      "bytes": 192877,
-      "lines": 1121
-    },
-    "_archive/personal/lessons_learned.md": {
-      "bytes": 46602,
-      "lines": 312
-    },
-    "archive/agent_loop_analysis.md": {
-      "bytes": 111,
-      "lines": 3
-    },
-    "archive/archive_bugs_a.md": {
-      "bytes": 266182,
-      "lines": 3946
-    },
-    "archive/archive_bugs_b.md": {
-      "bytes": 86480,
-      "lines": 1309
-    },
-    "archive/archive_lessons.md": {
-      "bytes": 95866,
-      "lines": 1450
-    },
-    "archive/archive_tasks_a.md": {
-      "bytes": 103517,
-      "lines": 1939
-    },
-    "archive/archive_tasks_b.md": {
-      "bytes": 399379,
-      "lines": 2366
-    },
-    "archive/archive_tasks_c.md": {
-      "bytes": 147717,
-      "lines": 410
-    },
-    "archive/audit_s1_s2.md": {
-      "bytes": 103,
-      "lines": 3
-    },
-    "archive/audit_s3_s4.md": {
-      "bytes": 103,
-      "lines": 3
-    },
-    "archive/audit_s5.md": {
-      "bytes": 100,
-      "lines": 3
-    },
-    "archive/dead_code_audit.md": {
-      "bytes": 107,
-      "lines": 3
-    },
-    "archive/status_gen39_20261012.md": {
-      "bytes": 6243,
-      "lines": 132
-    },
-    "archive/tmp_d1_seeding_paths.md": {
-      "bytes": 4846,
-      "lines": 56
-    },
-    "archive/tmp_d5_consumers.md": {
-      "bytes": 4245,
-      "lines": 71
-    },
-    "archive/tmp_migration_recipe.md": {
-      "bytes": 6271,
-      "lines": 98
-    },
-    "archive/tmp_risk3_finding.md": {
-      "bytes": 4418,
-      "lines": 73
-    },
-    "archive/tool_categories.md": {
-      "bytes": 19137,
-      "lines": 362
-    },
-    "personal/agent_tooling_notes.md": {
-      "bytes": 3356,
-      "lines": 27
-    },
-    "personal/agent_worker_timeline.md": {
-      "bytes": 107848,
-      "lines": 776
-    },
-    "personal/architecture.md": {
-      "bytes": 87,
-      "lines": 6
-    },
-    "personal/bugs_and_fixes.md": {
-      "bytes": 354450,
-      "lines": 2380
-    },
-    "personal/bugs_and_fixes_archive_2026-11-05.md": {
-      "bytes": 235887,
-      "lines": 934
-    },
-    "personal/commit_probe.md": {
-      "bytes": 144,
-      "lines": 6
-    },
-    "personal/handoffs.md": {
-      "bytes": 76619,
-      "lines": 838
-    },
-    "personal/lessons_learned.md": {
-      "bytes": 286571,
-      "lines": 2056
-    },
-    "personal/lessons_learned_archive_2026-10-29.md": {
-      "bytes": 569256,
-      "lines": 2671
-    },
-    "personal/lessons_learned_archive_2026-11-05.md": {
-      "bytes": 86706,
-      "lines": 598
-    },
-    "personal/live_harness_findings.md": {
-      "bytes": 6804,
-      "lines": 58
-    },
-    "personal/live_tooling_problems.md": {
-      "bytes": 24975,
-      "lines": 192
-    },
-    "personal/parking_lot.md": {
-      "bytes": 154348,
-      "lines": 1105
-    },
-    "personal/redteam_clientclaim.md": {
-      "bytes": 16664,
-      "lines": 89
-    },
-    "personal/session_modes.md": {
-      "bytes": 11882,
-      "lines": 75
-    },
-    "personal/task_tracker.md": {
-      "bytes": 206406,
-      "lines": 1460
-    },
-    "personal/task_tracker_archive_2026-10-29.md": {
-      "bytes": 522853,
-      "lines": 2059
-    },
-    "personal/w2_credential_closeout.md": {
-      "bytes": 5421,
-      "lines": 40
-    },
-    "personal/wave_calibrations.md": {
-      "bytes": 1863,
-      "lines": 38
-    },
-    "personal/worker_experience_report.md": {
-      "bytes": 672,
-      "lines": 13
-    },
-    "personal/worker_notes.md": {
-      "bytes": 62420,
-      "lines": 348
-    },
-    "personal/worker_protocol.md": {
-      "bytes": 2992,
-      "lines": 36
-    },
-    "project/CI_PROCESS.md": {
-      "bytes": 12054,
-      "lines": 180
-    },
-    "project/CONTRACTS.md": {
-      "bytes": 1667,
-      "lines": 44
-    },
-    "project/DISPATCH/README.md": {
-      "bytes": 934,
-      "lines": 25
-    },
-    "project/HANDOFF.md": {
-      "bytes": 23953,
-      "lines": 155
-    },
-    "project/HANDOFF_GEN58_TO_GEN59.md": {
-      "bytes": 4864,
-      "lines": 66
-    },
-    "project/INFRA_ONBOARDING.md": {
-      "bytes": 15331,
-      "lines": 233
-    },
-    "project/KB_MAP.md": {
-      "bytes": 3601,
-      "lines": 61
-    },
-    "project/LOG.md": {
-      "bytes": 1345,
-      "lines": 34
-    },
-    "project/LORE.md": {
-      "bytes": 5194,
-      "lines": 101
-    },
-    "project/MACHINERY_NOTES.md": {
-      "bytes": 2970,
-      "lines": 17
-    },
-    "project/MAIN_ONBOARDING.md": {
-      "bytes": 16993,
-      "lines": 220
-    },
-    "project/MANDATORY_STOP.md": {
-      "bytes": 4247,
-      "lines": 58
-    },
-    "project/ORCHESTRATOR_GUIDE.md": {
-      "bytes": 18749,
-      "lines": 356
-    },
-    "project/ORIENTATION.md": {
-      "bytes": 6839,
-      "lines": 125
-    },
-    "project/PRIORITIES.md": {
-      "bytes": 141690,
-      "lines": 985
-    },
-    "project/PRIVATE/README.md": {
-      "bytes": 536,
-      "lines": 18
-    },
-    "project/READ_permission_divergence.md": {
-      "bytes": 14077,
-      "lines": 237
-    },
-    "project/RULES.md": {
-      "bytes": 3298,
-      "lines": 68
-    },
-    "project/TRASH/README.md": {
-      "bytes": 900,
-      "lines": 24
-    },
-    "project/arc_c1_container_view_split.md": {
-      "bytes": 28799,
-      "lines": 280
-    },
-    "project/arc_c2_worker_blueprint.md": {
-      "bytes": 10331,
-      "lines": 142
-    },
-    "project/architecture_audit_2026-09.md": {
-      "bytes": 142905,
-      "lines": 1089
-    },
-    "project/architecture_invariants.md": {
-      "bytes": 9698,
-      "lines": 171
-    },
-    "project/archive/status-archive-gen48-55.md": {
-      "bytes": 45223,
-      "lines": 641
-    },
-    "project/archive_arch_a.md": {
-      "bytes": 248850,
-      "lines": 3953
-    },
-    "project/archive_arch_b.md": {
-      "bytes": 121278,
-      "lines": 2161
-    },
-    "project/audits/network_mode_resolution_20260924.md": {
-      "bytes": 18734,
-      "lines": 269
-    },
-    "project/audits/network_mode_resolution_round2.md": {
-      "bytes": 18606,
-      "lines": 164
-    },
-    "project/audits/network_propagation_trace.md": {
-      "bytes": 8833,
-      "lines": 79
-    },
-    "project/audits/silent_state_divergence_20260924.md": {
-      "bytes": 26335,
-      "lines": 114
-    },
-    "project/audits/swallowed_exceptions_audit_20261106.md": {
-      "bytes": 8634,
-      "lines": 135
-    },
-    "project/battle_plan.md": {
-      "bytes": 5634,
-      "lines": 103
-    },
-    "project/brain_pour_2026-10-21.md": {
-      "bytes": 22849,
-      "lines": 365
-    },
-    "project/claim_ledger_design.md": {
-      "bytes": 9974,
-      "lines": 261
-    },
-    "project/cleanup_plan_2026-09-18.md": {
-      "bytes": 6574,
-      "lines": 83
-    },
-    "project/container_closeout_design.md": {
-      "bytes": 30341,
-      "lines": 505
-    },
-    "project/container_controls_findings.md": {
-      "bytes": 127581,
-      "lines": 655
-    },
-    "project/core.md": {
-      "bytes": 43001,
-      "lines": 544
-    },
-    "project/current_map.md": {
-      "bytes": 7771,
-      "lines": 105
-    },
-    "project/d1_permission_lifecycle_recon.md": {
-      "bytes": 5574,
-      "lines": 29
-    },
-    "project/design_config_workspace_path_display.md": {
-      "bytes": 6083,
-      "lines": 114
-    },
-    "project/design_container_envelope.md": {
-      "bytes": 3834,
-      "lines": 92
-    },
-    "project/design_container_lifecycle_and_reclamation.md": {
-      "bytes": 27521,
-      "lines": 485
-    },
-    "project/design_container_lifecycle_contract.md": {
-      "bytes": 11251,
-      "lines": 244
-    },
-    "project/design_container_trust_contract.md": {
-      "bytes": 4790,
-      "lines": 82
-    },
-    "project/design_credential_resource.md": {
-      "bytes": 8710,
-      "lines": 119
-    },
-    "project/design_intent_state_divergence_family.md": {
-      "bytes": 11414,
-      "lines": 139
-    },
-    "project/design_layers_and_truth_ownership.md": {
-      "bytes": 23894,
-      "lines": 218
-    },
-    "project/design_permission_bins_shape.md": {
-      "bytes": 22936,
-      "lines": 405
-    },
-    "project/design_permission_facts_ownership.md": {
-      "bytes": 28171,
-      "lines": 207
-    },
-    "project/design_permission_model_intent_vs_domain.md": {
-      "bytes": 4374,
-      "lines": 97
-    },
-    "project/design_resource_contract.md": {
-      "bytes": 11156,
-      "lines": 229
-    },
-    "project/design_resource_grid.md": {
-      "bytes": 9754,
-      "lines": 173
-    },
-    "project/design_workspace_page.md": {
-      "bytes": 17610,
-      "lines": 158
-    },
-    "project/development_guides.md": {
-      "bytes": 61200,
-      "lines": 737
-    },
-    "project/epoch_plan.md": {
-      "bytes": 10736,
-      "lines": 217
-    },
-    "project/fixes/defect1_state_advance_report.md": {
-      "bytes": 11246,
-      "lines": 136
-    },
-    "project/four_arc_map.md": {
-      "bytes": 2982,
-      "lines": 65
-    },
-    "project/gen30_journey.md": {
-      "bytes": 11547,
-      "lines": 143
-    },
-    "project/gui_container_panel_brief.md": {
-      "bytes": 21371,
-      "lines": 328
-    },
-    "project/gui_container_panel_design_pass.md": {
-      "bytes": 27834,
-      "lines": 277
-    },
-    "project/hall_of_fame.md": {
-      "bytes": 3103,
-      "lines": 48
-    },
-    "project/handoff-gen57-to-gen58.md": {
-      "bytes": 8017,
-      "lines": 151
-    },
-    "project/ideas_and_brainstorming.md": {
-      "bytes": 9646,
-      "lines": 173
-    },
-    "project/kb_upgrade_plan.md": {
-      "bytes": 20007,
-      "lines": 139
-    },
-    "project/lessons_learned.md": {
-      "bytes": 22490,
-      "lines": 175
-    },
-    "project/m1_design_pass.md": {
-      "bytes": 31348,
-      "lines": 526
-    },
-    "project/machine_history_and_vision.md": {
-      "bytes": 18140,
-      "lines": 297
-    },
-    "project/machine_model.md": {
-      "bytes": 9089,
-      "lines": 251
-    },
-    "project/open_items_register.md": {
-      "bytes": 63868,
-      "lines": 557
-    },
-    "project/operator-dashboard.md": {
-      "bytes": 36976,
-      "lines": 379
-    },
-    "project/operator_notes.md": {
-      "bytes": 4932,
-      "lines": 103
-    },
-    "project/operator_observations.md": {
-      "bytes": 156114,
-      "lines": 2266
-    },
-    "project/reliability_log.md": {
-      "bytes": 5247,
-      "lines": 59
-    },
-    "project/roadmap.md": {
-      "bytes": 29416,
-      "lines": 416
-    },
-    "project/run_design_pass.md": {
-      "bytes": 43334,
-      "lines": 688
-    },
-    "project/run_tombstone.md": {
-      "bytes": 3339,
-      "lines": 57
-    },
-    "project/security_architecture.md": {
-      "bytes": 23184,
-      "lines": 439
-    },
-    "project/self_description_reconciliation.md": {
-      "bytes": 11077,
-      "lines": 184
-    },
-    "project/status.md": {
-      "bytes": 42159,
-      "lines": 334
-    },
-    "project/structural_debt_register.md": {
-      "bytes": 8025,
-      "lines": 118
-    },
-    "project/subsystem_audit_template.md": {
-      "bytes": 2015,
-      "lines": 41
-    },
-    "project/system_architecture.md": {
-      "bytes": 38274,
-      "lines": 285
-    },
-    "project/test_contract_diagnosis_2026-09.md": {
-      "bytes": 9125,
-      "lines": 138
-    },
-    "project/test_protocols.md": {
-      "bytes": 4562,
-      "lines": 116
-    },
-    "project/thoughtmachine_current_state.md": {
-      "bytes": 5198,
-      "lines": 159
-    },
-    "project/three_tier_process_model.md": {
-      "bytes": 1926,
-      "lines": 41
-    },
-    "project/ui_map_corrections_2026-09-21.md": {
-      "bytes": 2009,
-      "lines": 24
-    },
-    "project/ui_sprint_overview.md": {
-      "bytes": 24103,
-      "lines": 360
-    },
-    "project/v3_blueprint.md": {
-      "bytes": 7532,
-      "lines": 89
-    },
-    "project/v3_roadmap.md": {
-      "bytes": 21657,
-      "lines": 376
-    },
-    "project/v3_vision_full.md": {
-      "bytes": 7582,
-      "lines": 219
-    },
-    "project/vault_manifest_report.md": {
-      "bytes": 31336,
-      "lines": 510
-    },
-    "project/vision_ledger.md": {
-      "bytes": 9226,
-      "lines": 97
-    },
-    "project/working_agreements.md": {
-      "bytes": 86198,
-      "lines": 850
-    },
-    "project/worktree_commit_policy_findings.md": {
-      "bytes": 25832,
-      "lines": 312
-    },
-    "tool_categories.md": {
-      "bytes": 9973,
-      "lines": 229
-    }
+    "_archive/personal/bugs_and_fixes.md": 192877,
+    "_archive/personal/lessons_learned.md": 46602,
+    "archive/agent_loop_analysis.md": 111,
+    "archive/archive_bugs_a.md": 266182,
+    "archive/archive_bugs_b.md": 86480,
+    "archive/archive_lessons.md": 95866,
+    "archive/archive_tasks_a.md": 103517,
+    "archive/archive_tasks_b.md": 399379,
+    "archive/archive_tasks_c.md": 147717,
+    "archive/audit_s1_s2.md": 103,
+    "archive/audit_s3_s4.md": 103,
+    "archive/audit_s5.md": 100,
+    "archive/dead_code_audit.md": 107,
+    "archive/status_gen39_20261012.md": 6243,
+    "archive/tmp_d1_seeding_paths.md": 4846,
+    "archive/tmp_d5_consumers.md": 4245,
+    "archive/tmp_migration_recipe.md": 6271,
+    "archive/tmp_risk3_finding.md": 4418,
+    "archive/tool_categories.md": 19137,
+    "personal/agent_tooling_notes.md": 3356,
+    "personal/agent_worker_timeline.md": 107848,
+    "personal/architecture.md": 87,
+    "personal/bugs_and_fixes.md": 65336,
+    "personal/bugs_and_fixes_archive_2026-11-05.md": 235887,
+    "personal/commit_probe.md": 144,
+    "personal/handoffs.md": 76619,
+    "personal/lessons_learned.md": 286571,
+    "personal/lessons_learned_archive_2026-10-29.md": 569256,
+    "personal/lessons_learned_archive_2026-11-05.md": 86706,
+    "personal/live_harness_findings.md": 6804,
+    "personal/live_tooling_problems.md": 24975,
+    "personal/parking_lot.md": 154348,
+    "personal/redteam_clientclaim.md": 16664,
+    "personal/session_modes.md": 11882,
+    "personal/task_tracker.md": 206406,
+    "personal/task_tracker_archive_2026-10-29.md": 522853,
+    "personal/w2_credential_closeout.md": 5421,
+    "personal/wave_calibrations.md": 1863,
+    "personal/worker_experience_report.md": 672,
+    "personal/worker_notes.md": 62420,
+    "personal/worker_protocol.md": 2992,
+    "project/CI_PROCESS.md": 12054,
+    "project/CONTRACTS.md": 1667,
+    "project/DISPATCH/README.md": 934,
+    "project/HANDOFF.md": 23953,
+    "project/HANDOFF_GEN58_TO_GEN59.md": 4864,
+    "project/INFRA_ONBOARDING.md": 15331,
+    "project/KB_MAP.md": 3601,
+    "project/LOG.md": 1345,
+    "project/LORE.md": 5194,
+    "project/MACHINERY_NOTES.md": 2970,
+    "project/MAIN_ONBOARDING.md": 16993,
+    "project/MANDATORY_STOP.md": 4247,
+    "project/ORCHESTRATOR_GUIDE.md": 18749,
+    "project/ORIENTATION.md": 6839,
+    "project/PRIORITIES.md": 141690,
+    "project/PRIVATE/README.md": 536,
+    "project/READ_permission_divergence.md": 14077,
+    "project/RULES.md": 3298,
+    "project/TRASH/README.md": 900,
+    "project/arc_c1_container_view_split.md": 28799,
+    "project/arc_c2_worker_blueprint.md": 10331,
+    "project/architecture_audit_2026-09.md": 142905,
+    "project/architecture_invariants.md": 9698,
+    "project/archive/status-archive-gen48-55.md": 45223,
+    "project/archive_arch_a.md": 248850,
+    "project/archive_arch_b.md": 121278,
+    "project/audits/network_mode_resolution_20260924.md": 18734,
+    "project/audits/network_mode_resolution_round2.md": 18606,
+    "project/audits/network_propagation_trace.md": 8833,
+    "project/audits/silent_state_divergence_20260924.md": 26335,
+    "project/audits/swallowed_exceptions_audit_20261106.md": 8634,
+    "project/battle_plan.md": 5634,
+    "project/brain_pour_2026-10-21.md": 22849,
+    "project/claim_ledger_design.md": 9974,
+    "project/cleanup_plan_2026-09-18.md": 6574,
+    "project/container_closeout_design.md": 30341,
+    "project/container_controls_findings.md": 127581,
+    "project/core.md": 43001,
+    "project/current_map.md": 7771,
+    "project/d1_permission_lifecycle_recon.md": 5574,
+    "project/design_config_workspace_path_display.md": 6083,
+    "project/design_container_envelope.md": 3834,
+    "project/design_container_lifecycle_and_reclamation.md": 27521,
+    "project/design_container_lifecycle_contract.md": 11251,
+    "project/design_container_trust_contract.md": 4790,
+    "project/design_credential_resource.md": 8710,
+    "project/design_intent_state_divergence_family.md": 11414,
+    "project/design_layers_and_truth_ownership.md": 23894,
+    "project/design_permission_bins_shape.md": 22936,
+    "project/design_permission_facts_ownership.md": 28171,
+    "project/design_permission_model_intent_vs_domain.md": 4374,
+    "project/design_resource_contract.md": 11156,
+    "project/design_resource_grid.md": 9754,
+    "project/design_workspace_page.md": 17610,
+    "project/development_guides.md": 61200,
+    "project/epoch_plan.md": 10736,
+    "project/fixes/defect1_state_advance_report.md": 11246,
+    "project/four_arc_map.md": 2982,
+    "project/gen30_journey.md": 11547,
+    "project/gui_container_panel_brief.md": 21371,
+    "project/gui_container_panel_design_pass.md": 27834,
+    "project/hall_of_fame.md": 3103,
+    "project/handoff-gen57-to-gen58.md": 8017,
+    "project/ideas_and_brainstorming.md": 9646,
+    "project/kb_upgrade_plan.md": 20007,
+    "project/lessons_learned.md": 22490,
+    "project/m1_design_pass.md": 31348,
+    "project/machine_history_and_vision.md": 18140,
+    "project/machine_model.md": 9089,
+    "project/open_items_register.md": 63868,
+    "project/operator-dashboard.md": 36976,
+    "project/operator_notes.md": 4932,
+    "project/operator_observations.md": 156114,
+    "project/reliability_log.md": 5247,
+    "project/roadmap.md": 29416,
+    "project/run_design_pass.md": 43334,
+    "project/run_tombstone.md": 3339,
+    "project/security_architecture.md": 23184,
+    "project/self_description_reconciliation.md": 11077,
+    "project/status.md": 42159,
+    "project/structural_debt_register.md": 8025,
+    "project/subsystem_audit_template.md": 2015,
+    "project/system_architecture.md": 38274,
+    "project/test_contract_diagnosis_2026-09.md": 9125,
+    "project/test_protocols.md": 4562,
+    "project/thoughtmachine_current_state.md": 5198,
+    "project/three_tier_process_model.md": 1926,
+    "project/ui_map_corrections_2026-09-21.md": 2009,
+    "project/ui_sprint_overview.md": 24103,
+    "project/v3_blueprint.md": 7532,
+    "project/v3_roadmap.md": 21657,
+    "project/v3_vision_full.md": 7582,
+    "project/vault_manifest_report.md": 31336,
+    "project/vision_ledger.md": 9226,
+    "project/working_agreements.md": 86198,
+    "project/worktree_commit_policy_findings.md": 25832,
+    "tool_categories.md": 9973
   },
   "free_bytes": 16384,
   "note": "Frozen ceilings: these are the sizes the KB had when the ratchet was installed, not targets. Growth is a finding; lowering any ceiling is always allowed.",
+  "recorded_at": null,
   "version": 1
 }

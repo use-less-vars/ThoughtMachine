@@ -1,0 +1,1304 @@
+{
+  "tool": "kb_split_md",
+  "version": "1.0.0",
+  "created_at": "2026-12-09T18:09:32+00:00",
+  "splitter": "tools.knowledge_base._kb_split_blocks",
+  "target_bytes": 65536,
+  "kb_root": "/workspace/.thoughtmachine/knowledge",
+  "target": "personal/bugs_and_fixes.md",
+  "archive": "_archive/personal/bugs_and_fixes_2026-12-09.md",
+  "backup": ".thoughtmachine/working_docs/bugs_and_fixes.md.bak-2026-12-09",
+  "original_bytes": 380002,
+  "original_sha256": "37df4486f9543c7e4b496c1106e9531ea12b29d4f2e4f98fef69111bcdff2bb4",
+  "preamble_length": 735,
+  "preamble_sha256": "038f91f10a991096f9d6e4cddb66cbbb573acc4672fd5e3cd4266db7af643315",
+  "block_count": 160,
+  "split_index": 133,
+  "kept_bytes": 64601,
+  "kept_blocks": 27,
+  "moved_bytes": 314666,
+  "moved_blocks": 133,
+  "boundary_heading": "Gen 68 session-2 (2026-11-28) — MACHINERY: the pytest reporter can be killed by a test, and the count becomes unmeasurable",
+  "blocks": [
+    {
+      "index": 0,
+      "offset": 735,
+      "length": 30,
+      "sha256": "fcda160614fc906d8d036a4234889899faac37a98220cd7fc324be18f1cc74ea",
+      "heading": "Container exec drift gate",
+      "destination": "archive"
+    },
+    {
+      "index": 1,
+      "offset": 765,
+      "length": 28,
+      "sha256": "8deabf3ef4a1287b73d2568d594449ea90a53a87b00fca7d78263d4019981d66",
+      "heading": "Diagnosed failure modes",
+      "destination": "archive"
+    },
+    {
+      "index": 2,
+      "offset": 793,
+      "length": 3734,
+      "sha256": "b7db0ba2891f0adb2d103020f17518ce3288dd8aca52d4fda26f91346a08cd55",
+      "heading": "2026-09 — Two-commit TEST/PRODUCTION contract conflict: container `user=` fallback on Windows (`dev` @ `eca5766`)",
+      "destination": "archive"
+    },
+    {
+      "index": 3,
+      "offset": 4527,
+      "length": 6281,
+      "sha256": "16336a5423d49aad2567b660939230d156fff7b10c470988d0ae76a8d2387800",
+      "heading": "READ (2026, in progress): where does the container-create path get its session grants?",
+      "destination": "archive"
+    },
+    {
+      "index": 4,
+      "offset": 10808,
+      "length": 11,
+      "sha256": "86c2369fcb743b11f3c0ee337d2261956825df2fcee13b9ed80fae79bb7a3664",
+      "heading": "Edge 2",
+      "destination": "archive"
+    },
+    {
+      "index": 5,
+      "offset": 10819,
+      "length": 2386,
+      "sha256": "f92277e264ea2facb2915594e9bfc66a556bdb4eece733c2279633ed0642dc83",
+      "heading": "Git commit branch-restriction brief: DEFECT DOES NOT REPRODUCE (verified 3 ways) — 2026-10-09",
+      "destination": "archive"
+    },
+    {
+      "index": 6,
+      "offset": 13205,
+      "length": 2922,
+      "sha256": "2c0e78ad204ae668cdef6f7d68238877c33f9f64890f0f750d067eaebbbdb40e",
+      "heading": "Suite-figure comparability: two invocations, one repo (Block 51 parent comparison)",
+      "destination": "archive"
+    },
+    {
+      "index": 7,
+      "offset": 16127,
+      "length": 4425,
+      "sha256": "403374a97a4eddd70e0fc37a0cab71b77730509c17895e59048a63cc6aa30397",
+      "heading": "Wave 1b β read-first (2026-10-12, dev @ 15deebe9) — can an operator write `intent_snapshot`?",
+      "destination": "archive"
+    },
+    {
+      "index": 8,
+      "offset": 20552,
+      "length": 2976,
+      "sha256": "0f04aed1182d1250429bff0fa9611928a12e134e1ffea4fb6cff2d55b96881b2",
+      "heading": "Container sprint close wave (branch wave/container-sprint-close, commit f719bf51)",
+      "destination": "archive"
+    },
+    {
+      "index": 9,
+      "offset": 23528,
+      "length": 4269,
+      "sha256": "b3e7363f6e78f15956f522e7fa6ccaff0c8ba27c6d1a005a38eb91e066d49693",
+      "heading": "2026-10-xx — OOM re-investigation: the vitest pool-sizing ROOT CAUSE + live measurements",
+      "destination": "archive"
+    },
+    {
+      "index": 10,
+      "offset": 27797,
+      "length": 10,
+      "sha256": "fc0d28ccbe62b461725423eeac05dcc8beb084a51d5ddb54b945e176ab079e00",
+      "heading": "Fixed",
+      "destination": "archive"
+    },
+    {
+      "index": 11,
+      "offset": 27807,
+      "length": 1855,
+      "sha256": "b39d71637958c87c2f59d16aa8599aa2c6800acb750210bde46bbdb3b531fd22",
+      "heading": "Session tabs from all workspaces piled into one strip (fixed 2026-10, branch `fix/open-sessions-workspace-bucketing`)",
+      "destination": "archive"
+    },
+    {
+      "index": 12,
+      "offset": 29662,
+      "length": 2663,
+      "sha256": "073053e80dac03673bc5b567d076af693766ec9d37199bc9b8decdf8a8637028",
+      "heading": "PaginateTool bypassed per-call authority (fixed `0c125856`)",
+      "destination": "archive"
+    },
+    {
+      "index": 13,
+      "offset": 32325,
+      "length": 2598,
+      "sha256": "64d238aee52333920785f9b954910cbedde33dd0aea484e3ddb8ac26a726880d",
+      "heading": "Addendum delivery investigation (2026-xx, branch w5/addendum-delivery)",
+      "destination": "archive"
+    },
+    {
+      "index": 14,
+      "offset": 34923,
+      "length": 22,
+      "sha256": "a3d98fdd84294144b40beef1ea4ad1486593b4a428fabeda0c18bf0a679966f1",
+      "heading": "Known flaky tests",
+      "destination": "archive"
+    },
+    {
+      "index": 15,
+      "offset": 34945,
+      "length": 1516,
+      "sha256": "0e523f536564c303cc860f7fc73ef1f6902b6e6329788936d3c816c5884eef11",
+      "heading": "Flaky: tests/test_first_run.py::test_full_first_run_lifecycle",
+      "destination": "archive"
+    },
+    {
+      "index": 16,
+      "offset": 36461,
+      "length": 3011,
+      "sha256": "9f07f7b15d34fb351142ebc8953ef7b79b2e77425e28954ce207be0260d9653b",
+      "heading": "FINDING (open, not fixed): cancel arriving between turns is silently discarded",
+      "destination": "archive"
+    },
+    {
+      "index": 17,
+      "offset": 39472,
+      "length": 1963,
+      "sha256": "a237bd86690c5b17f12a36a608cd31a026721be46358317fdce91b97b3857104",
+      "heading": "Live tooling friction, gen 57 session (measured, not guessed)",
+      "destination": "archive"
+    },
+    {
+      "index": 18,
+      "offset": 41435,
+      "length": 1597,
+      "sha256": "bea4426dbc7ad19de7126fe4cd8c303357f3d6085c57aab91c785aeb768ab3e3",
+      "heading": "CORRECTION to the `spawn(force=True)` aliasing ticket: `spawned:false` is NOT a failure signal",
+      "destination": "archive"
+    },
+    {
+      "index": 19,
+      "offset": 43032,
+      "length": 2445,
+      "sha256": "ab482aa3127833e7d84c27b9a52210a62718e9673f66a0a954240b91b40aabbb",
+      "heading": "Tooling friction observed live (S6 wave) — for the engineers",
+      "destination": "archive"
+    },
+    {
+      "index": 20,
+      "offset": 45477,
+      "length": 3087,
+      "sha256": "6c16f49f5256a1abe3a96a87418f70b44c8cb13eea122ac3da3bb9246dd5e63e",
+      "heading": "TICKET (open) — macOS symlinked-path bug: `realpath` vs `abspath` mismatch in workspace resolution",
+      "destination": "archive"
+    },
+    {
+      "index": 21,
+      "offset": 48564,
+      "length": 2367,
+      "sha256": "634c06688409d1db69f1641601c4584deb622f4f07a0135ff37b19d74940c478",
+      "heading": "TICKET (open) — `SessionConfig.from_agent_config` does not exist: silent always-failing call in bridge.py, plus one unguarded site",
+      "destination": "archive"
+    },
+    {
+      "index": 22,
+      "offset": 50931,
+      "length": 4732,
+      "sha256": "91f3a6a3042225dc1ad6036a1695488ca1370042b8d1dfa09e8e73e85b25fcd5",
+      "heading": "TICKET (record only — do NOT fix now): \"Git Tooling Friction: Silent Failures & Missing Verbs\"",
+      "destination": "archive"
+    },
+    {
+      "index": 23,
+      "offset": 55663,
+      "length": 19,
+      "sha256": "442b2fc37842a7b0a1b3a294ceec03167e3bd18a6a65168553d4ac683aab75db",
+      "heading": "bugs_and_fixes",
+      "destination": "archive"
+    },
+    {
+      "index": 24,
+      "offset": 55682,
+      "length": 26,
+      "sha256": "1cb63e84de570c57a5967c113922ee393e3bf0ca9f8cc6ef3f29e6f596ddad5f",
+      "heading": "LIVE tooling problems",
+      "destination": "archive"
+    },
+    {
+      "index": 25,
+      "offset": 55708,
+      "length": 3535,
+      "sha256": "278b1e0f9fbd5c7ff91174843c3834ae7978c87de6617c8f9b7e20b231cafcd7",
+      "heading": "Rebase-conflict resolution + three live tooling failures (gen58, S7c/W9 overlap)",
+      "destination": "archive"
+    },
+    {
+      "index": 26,
+      "offset": 59243,
+      "length": 3335,
+      "sha256": "7179d2cf859b50bec986df799ac0691752742a99b5c85c50d3407b9f2391c521",
+      "heading": "Post-fix retest: worker filesystem STILL denied (operator restarted with a fix) — 2026-11-05",
+      "destination": "archive"
+    },
+    {
+      "index": 27,
+      "offset": 62578,
+      "length": 6145,
+      "sha256": "94fcfb98c0bbb33a71414b7ecac3a40e2d6c639b7ba6cc94564a93cb9343e5b1",
+      "heading": "RESOLVED: agent + worker permission outage (gentle-wolf-72 binding) — full post-mortem — 2026-11-05",
+      "destination": "archive"
+    },
+    {
+      "index": 28,
+      "offset": 68723,
+      "length": 1443,
+      "sha256": "08ec03ac2ff3802fff0e8de131832690ee9b59993a57adb84d7d4dfbce56a104",
+      "heading": "Live tooling friction, log-spam session (agent + worker side, unresolved)",
+      "destination": "archive"
+    },
+    {
+      "index": 29,
+      "offset": 70166,
+      "length": 3454,
+      "sha256": "cedbf6e1857fe8aa3e29b7203647ddee7cebe7942149e3759dc9c2b4e0afd0b3",
+      "heading": "FORENSICS (2026-11-06) — the 30-hour window, reconstructed from git + vault event log",
+      "destination": "archive"
+    },
+    {
+      "index": 30,
+      "offset": 73620,
+      "length": 3090,
+      "sha256": "ce2781b100fd5f955ea75ef5b108806ea80121716bd5393cfef7ddd6b11da914",
+      "heading": "FIXED: worker workspace resolution inverted its own precedence on the inconclusive path (cff3911b)",
+      "destination": "archive"
+    },
+    {
+      "index": 31,
+      "offset": 76710,
+      "length": 904,
+      "sha256": "b60166d47d125c66253a56d3cb2a48c711b3a1fe033800e1ef5f1ff583a0f981",
+      "heading": "test_gate_import_order.py hardcodes the interpreter → blocks pre-commit (Gen 60)",
+      "destination": "archive"
+    },
+    {
+      "index": 32,
+      "offset": 77614,
+      "length": 1433,
+      "sha256": "4dba84928566a803d8108abc04d56287b589ebb7ea61db612aac5cd5d236741e",
+      "heading": "GitReadTool `log` silently ignores `ref` (Gen 60) — false branch-state beliefs",
+      "destination": "archive"
+    },
+    {
+      "index": 33,
+      "offset": 79047,
+      "length": 2399,
+      "sha256": "0c4819ba00a4a03ad2d265248c9dcd43e93228b00f8e5e4ceb3307317e07c54a",
+      "heading": "UNCONFIRMED P0 mechanism — `paused` can survive `kill()` (worker_thread.py), Gen 61",
+      "destination": "archive"
+    },
+    {
+      "index": 34,
+      "offset": 81446,
+      "length": 4438,
+      "sha256": "0f5add780f6c233233ddd51e47d5e065cc0c57c5caddb2cf13a848694cb7d970",
+      "heading": "DIAGNOSED (not yet fixed, no code changed): worker stays paused after a new query — exact code paths",
+      "destination": "archive"
+    },
+    {
+      "index": 35,
+      "offset": 85884,
+      "length": 1144,
+      "sha256": "9993825795c6ac1858b9ff14d9227987ee60fb0c0a9f778ec0a6cf9857e30c57",
+      "heading": "TOOLING DEFECTS FOUND LIVE THIS SESSION (for the engineer)",
+      "destination": "archive"
+    },
+    {
+      "index": 36,
+      "offset": 87028,
+      "length": 2419,
+      "sha256": "1ef4a3c71d5a48b17f6d29d6a61ff7ac3c83f6c93094ff7a70976c4e53edcbf0",
+      "heading": "Gen 61 dispatch 12 — tooling defects found while writing docs/CONTROL_PLANE.md",
+      "destination": "archive"
+    },
+    {
+      "index": 37,
+      "offset": 89447,
+      "length": 2418,
+      "sha256": "f806eca3a69f38b99a13d1827e18f4ae7bbc470eb500857d3b28315483a55b54",
+      "heading": "Gen 61 dispatch 13 — tooling defects observed live (2026-11)",
+      "destination": "archive"
+    },
+    {
+      "index": 38,
+      "offset": 91865,
+      "length": 1424,
+      "sha256": "b3dd1c7df5e991ea014feb66e40f04777f27ea99a403307f2c0f8ee73afde397",
+      "heading": "[Gen 61] TOOLING DEFECT: `git_read log` silently IGNORES the `ref` parameter",
+      "destination": "archive"
+    },
+    {
+      "index": 39,
+      "offset": 93289,
+      "length": 2140,
+      "sha256": "87f87f98409b018808e1054b2a0f9377802668cd69d7ed1ce166daeb5c25bdcf",
+      "heading": "[Gen 61] TOOLING DEFECTS (dispatch 14 session): worker_name required, duplicate instance ids, silent empty diff",
+      "destination": "archive"
+    },
+    {
+      "index": 40,
+      "offset": 95429,
+      "length": 3082,
+      "sha256": "603374d944145f04de61be95313b7505cdd52fdf15d4c000443546c6f2670153",
+      "heading": "Gen 61 dispatch 19 — tooling defects observed live (2026-xx, session 19)",
+      "destination": "archive"
+    },
+    {
+      "index": 41,
+      "offset": 98511,
+      "length": 3153,
+      "sha256": "b4be5b8376f7edc858dccaec90f9b9c95e644ce2df07293b43a61c15bc35e375",
+      "heading": "Gen 61 dispatch 19 — live tooling problems (agent-side, reproducible)",
+      "destination": "archive"
+    },
+    {
+      "index": 42,
+      "offset": 101664,
+      "length": 29,
+      "sha256": "9bd857156e883884584e1cacb5e8655b286a00488770e692343b04d841bfce9d",
+      "heading": "Worker-recon reliability",
+      "destination": "archive"
+    },
+    {
+      "index": 43,
+      "offset": 101693,
+      "length": 2535,
+      "sha256": "6cb83a101f5ed09b26df21c6c07fc7e9cba84b8aafa0156fff0ed58e8fa818f3",
+      "heading": "BUG A (real, HIGH) — a paused session displays as Idle after reload/reconnect, and Resume is then disabled",
+      "destination": "archive"
+    },
+    {
+      "index": 44,
+      "offset": 104228,
+      "length": 1028,
+      "sha256": "eab471bbe6754ab192400024c47d97c22cf7f98ab1c459da3d73c3c87bf0836a",
+      "heading": "BUG B (real, MEDIUM) — a system notice inserted mid-conversation can be silently never rendered",
+      "destination": "archive"
+    },
+    {
+      "index": 45,
+      "offset": 105256,
+      "length": 1428,
+      "sha256": "527bf92d5ab2b99812a3ee759f6aa3db5fadf9fdf502c18b2d31dea227032279",
+      "heading": "NON-BUGS (verified so nobody \"fixes\" them again)",
+      "destination": "archive"
+    },
+    {
+      "index": 46,
+      "offset": 106684,
+      "length": 2953,
+      "sha256": "c062227657f8502a3e0e50f854396617035526f4562898a645807aacc5630e0a",
+      "heading": "BUG C — a present-but-`None` `state` key silently DROPS the whole WebSocket event (found gen61, fixed)",
+      "destination": "archive"
+    },
+    {
+      "index": 47,
+      "offset": 109637,
+      "length": 3669,
+      "sha256": "85207cd0f9ca2a5dda18697855241864b0eed7a0d98ab585db028426ab6f6fd7",
+      "heading": "Gen 62 live findings — handoff generator and git tool defects (2026-xx, branch docs/gen62-rules-of-engagement @ 3c464f01)",
+      "destination": "archive"
+    },
+    {
+      "index": 48,
+      "offset": 113306,
+      "length": 1223,
+      "sha256": "7ff1e23e651917c744c5b4f3e68d55572d3d27883af84339d890228533a479c3",
+      "heading": "B7 — Worker-side summarisation silently eats the dispatch payload mid-turn (Gen 62, live)",
+      "destination": "archive"
+    },
+    {
+      "index": 49,
+      "offset": 114529,
+      "length": 385,
+      "sha256": "963ccb564c8b399326b117618aac29e0a73112a2322ab7f09325b430aa5afaa9",
+      "heading": "B8 — `gen_handoff.py` logs a line count that does not match the file it wrote",
+      "destination": "archive"
+    },
+    {
+      "index": 50,
+      "offset": 114914,
+      "length": 1938,
+      "sha256": "d7652bfb2dbd5e63a060deb575b1d5a76b40e20ee0d5ac043a6bf0e42349840b",
+      "heading": "2026-11-XX — Gen 62 — I mis-diagnosed a KNOWN env trap as a new defect (the vitest TMPDIR trap, again)",
+      "destination": "archive"
+    },
+    {
+      "index": 51,
+      "offset": 116852,
+      "length": 2309,
+      "sha256": "d59624c8277e9310efaa844004aa599899bba66688e9d4c7127f9ffdff5af710",
+      "heading": "2026-11-XX — Gen 62 — git tool surface defects observed live (for the tooling owner)",
+      "destination": "archive"
+    },
+    {
+      "index": 52,
+      "offset": 119161,
+      "length": 2285,
+      "sha256": "f14b9a79cf87b289c17e124e6619d7e6868822c2f5bcb16391d96e317f6d4900",
+      "heading": "HAZARD: host and agent share ONE working tree — a mid-flight `git switch` reverts files under the agent (gen 62)",
+      "destination": "archive"
+    },
+    {
+      "index": 53,
+      "offset": 121446,
+      "length": 2950,
+      "sha256": "e82535414df1bea31f63b617fc510dbd83c04aae3d2cf1f4a311597d60c052a0",
+      "heading": "[Gen 62] Tooling defects seen live (agent side) — 2025 session, worth fixing for the harness",
+      "destination": "archive"
+    },
+    {
+      "index": 54,
+      "offset": 124396,
+      "length": 4094,
+      "sha256": "5fdbc6fee6a9bef06d1ae21716c6cb9e431705310327e432cd2b9894705b9723",
+      "heading": "Gen 62 — worker brief destroyed twice (both fixed on `fix/gen62-worker-context-integrity`)",
+      "destination": "archive"
+    },
+    {
+      "index": 55,
+      "offset": 128490,
+      "length": 1246,
+      "sha256": "4dab8b62cfffd80bccb1f139ee88469e75bbcd60340939b706370b9b05db586c",
+      "heading": "Gen 65 — `git_read log` silently ignores `ref` (answers about HEAD instead)",
+      "destination": "archive"
+    },
+    {
+      "index": 56,
+      "offset": 129736,
+      "length": 2144,
+      "sha256": "d1d56b4ca3ca06850fe6a493825f84fac946751c69e347cbcb34f05730a7bb93",
+      "heading": "Gen 65b — three tooling gaps that cost me time on the PR #354 fix",
+      "destination": "archive"
+    },
+    {
+      "index": 57,
+      "offset": 131880,
+      "length": 3339,
+      "sha256": "5d43a89310d6746fa1520af6213134c4a95c668fc2deb7134d0659b180a405f5",
+      "heading": "Tooling gotchas — live session Gen 66 (agent-facing, cost real turns)",
+      "destination": "archive"
+    },
+    {
+      "index": 58,
+      "offset": 135219,
+      "length": 4197,
+      "sha256": "ae75d9bd10697520c3a3ce474643e6f266ae66159f9944462c00d084c9c02727",
+      "heading": "gen67 — live-session problems the agent hit (surfaced for engineers)",
+      "destination": "archive"
+    },
+    {
+      "index": 59,
+      "offset": 139416,
+      "length": 2979,
+      "sha256": "911d55cd55f4e3d624efa03b6bf57f819c4e1b749cefafe19670b7e9eef2c8fd",
+      "heading": "gen67 — worker-tool gotchas found while shipping the capability-registry doc",
+      "destination": "archive"
+    },
+    {
+      "index": 60,
+      "offset": 142395,
+      "length": 35,
+      "sha256": "c09cd559098d442771c3868acdea75803ce6d78dca035ab991ce9fa7ce2e00c3",
+      "heading": "Tooling friction observed live",
+      "destination": "archive"
+    },
+    {
+      "index": 61,
+      "offset": 142430,
+      "length": 2745,
+      "sha256": "19aa869622fccbde52a4c0a41ed92af94ed2e5d628ed9aab6143a83557b50cb8",
+      "heading": "Gen67 — live tooling friction (agent↔worker), measured this turn",
+      "destination": "archive"
+    },
+    {
+      "index": 62,
+      "offset": 145175,
+      "length": 2658,
+      "sha256": "1d3891346692a3f4992334f9d51b8c832fad733165ff3f37143fb4ff5400dc0e",
+      "heading": "Gen68 live testing — harness/tooling defects found while working (not product code)",
+      "destination": "archive"
+    },
+    {
+      "index": 63,
+      "offset": 147833,
+      "length": 1704,
+      "sha256": "c92986d2a54921074e7e6057f773d9d60cda4ad2ba4992a66b4034e0021e9f5f",
+      "heading": "Gen68 — PR-conflict work is NOT executable with the agent's git surface",
+      "destination": "archive"
+    },
+    {
+      "index": 64,
+      "offset": 149537,
+      "length": 1193,
+      "sha256": "7360ffcd8e92fd0c86e464724baf7f6ec25748feb3f97619e12fb94338a50afc",
+      "heading": "Gen68 — `host_bash` reports the wrong denying layer (live, reproducible)",
+      "destination": "archive"
+    },
+    {
+      "index": 65,
+      "offset": 150730,
+      "length": 942,
+      "sha256": "2376e668e39f68d0c9419dbe4c40c38ab083dc2ed2eb986b65132aac6a3d2ebb",
+      "heading": "2025 — gen68: dispatch pointed at a test that is green on this branch",
+      "destination": "archive"
+    },
+    {
+      "index": 66,
+      "offset": 151672,
+      "length": 2436,
+      "sha256": "face1f3c45d1cfa08ad38250ac03ac602ffe5733ab4638a75b2415c3acfccd99",
+      "heading": "2025 — gen68 overnight: worker/tooling friction that cost real time",
+      "destination": "archive"
+    },
+    {
+      "index": 67,
+      "offset": 154108,
+      "length": 3016,
+      "sha256": "5870d2c6913ef4894c53152c57fb09262494a3b1a5f6acb51ff828f1fd8b633d",
+      "heading": "2025-.. Gen68 — LIVE: \"requested 60 s, delivered 213.8 s\" is a STALE BACKEND, not a code bug",
+      "destination": "archive"
+    },
+    {
+      "index": 68,
+      "offset": 157124,
+      "length": 2250,
+      "sha256": "fa6a218bc393c20dd9add45ba6d18e6342131fd8e87e227d15a0477fe6936ec4",
+      "heading": "2025-.. Gen68 — LIVE tooling problems observed while running this dispatch",
+      "destination": "archive"
+    },
+    {
+      "index": 69,
+      "offset": 159374,
+      "length": 2675,
+      "sha256": "83e4c5ec82da36e2cc54a2038dd9ef3bcf7739603e7e7b4a69ac7e0b0708353e",
+      "heading": "2025-.. Gen68 — TimeBudget IS live (post-restart). What it declares vs what it enforces.",
+      "destination": "archive"
+    },
+    {
+      "index": 70,
+      "offset": 162049,
+      "length": 2666,
+      "sha256": "06210a5566146921acb69650e6258a15a0985bb68a04c645df98c6aa946af162",
+      "heading": "[Gen68] Four findings from the C42/C62/C63 recon round (all verified by reading source, not by trusting a report)",
+      "destination": "archive"
+    },
+    {
+      "index": 71,
+      "offset": 164715,
+      "length": 2885,
+      "sha256": "28ccb88dacb3dec2148e9796d4d6a02a62cfe75bcb63c4c78a9399e0ee2906a0",
+      "heading": "C62c — the process default was unshippable: child bootstrap fatal + spawn query executed twice (fixed on `fix/c62c-process-bootstrap`, commit `db813265`)",
+      "destination": "archive"
+    },
+    {
+      "index": 72,
+      "offset": 167600,
+      "length": 2052,
+      "sha256": "81fcb9efdf9be839b5abae4102d65bada5b18e5af03b78430b5b2a3712074d7d",
+      "heading": "2026-xx: a worker destroyed a tracked authority file and had NO way to restore it",
+      "destination": "archive"
+    },
+    {
+      "index": 73,
+      "offset": 169652,
+      "length": 2842,
+      "sha256": "030e9df1a8b82e0134d69ba55d97ce597058266cafe7a2ae4c62d3e28d7dba64",
+      "heading": "2026-xx: the git tool surface has no fetch/merge/rebase, so an agent worktree can never integrate upstream",
+      "destination": "archive"
+    },
+    {
+      "index": 74,
+      "offset": 172494,
+      "length": 4363,
+      "sha256": "cf3b9cdc561848097e55281b2c5f8e8476b03420fe19a75199be033fd5f2bc9d",
+      "heading": "Gen69 re-verification (operator: \"we hopefully fixed the stuff\") — 2 of 3 tool P0s FIXED, 2 environment defects REMAIN",
+      "destination": "archive"
+    },
+    {
+      "index": 75,
+      "offset": 176857,
+      "length": 2122,
+      "sha256": "81a37685d22f3c9965c328deff0c0f05b105644872798cd49fd7025aab5ffa2d",
+      "heading": "Live-environment problems encountered (gen65) — agent tooling, not repo bugs",
+      "destination": "archive"
+    },
+    {
+      "index": 76,
+      "offset": 178979,
+      "length": 4429,
+      "sha256": "45f3e5a0f202ab001b14a18820b24fc6e2f7426744437b93e4d22de00c97cf6b",
+      "heading": "2026-02 — worker panel drops `worker:worker_partial_result` (silent, SessionTab allow-list) — FIXED on branch `fix-ws-store` (commit 03268eba, based on dev b800cb48)",
+      "destination": "archive"
+    },
+    {
+      "index": 77,
+      "offset": 183408,
+      "length": 5672,
+      "sha256": "f78db3dc5fd2934efbb10a02956a37abccb6456350bc26f656542132eec384e5",
+      "heading": "2026-02 — Blank worker panel: FIRST runtime evidence — the failure is BACKEND-side (epoch/journal refusals, worktree skip, agent_responded AttributeError)",
+      "destination": "archive"
+    },
+    {
+      "index": 78,
+      "offset": 189080,
+      "length": 3728,
+      "sha256": "9a0192b1bfcdda935e7cbd435970252ee7cbe0c90e5d755a32610ca02c428441",
+      "heading": "Gen66 — worker bus/pause/log-flood investigation outcomes",
+      "destination": "archive"
+    },
+    {
+      "index": 79,
+      "offset": 192808,
+      "length": 3349,
+      "sha256": "e61bf9c55460d7a1654c4f5a293b0cc700617d9b6e96d6673073a526e76b2403",
+      "heading": "REFUTED (code+log, dev ee1ac54c): \"failed git worktree add kills the worker before boot\" (worker panel blank)",
+      "destination": "archive"
+    },
+    {
+      "index": 80,
+      "offset": 196157,
+      "length": 2547,
+      "sha256": "67dfbab19a7f2b97bb749f08420fb53a8eccd26d74cb946e8d5417e30b0426ef",
+      "heading": "Live tooling problems observed while running C76 (agent-side, for the engineer)",
+      "destination": "archive"
+    },
+    {
+      "index": 81,
+      "offset": 198704,
+      "length": 2770,
+      "sha256": "00ee379233a02831a1619d4bd234ad61cf9f0631c4adeed156079fb3d8c5b7cf",
+      "heading": "Live tooling/environment defects found while working C76 (orchestrator + worker)",
+      "destination": "archive"
+    },
+    {
+      "index": 82,
+      "offset": 201474,
+      "length": 1328,
+      "sha256": "ec1d554b6c12acaa8bc9e01073862c5f6d96efd948fef7d2fa1de9e334f88030",
+      "heading": "Environment facts worth not re-learning",
+      "destination": "archive"
+    },
+    {
+      "index": 83,
+      "offset": 202802,
+      "length": 524,
+      "sha256": "ea57672ee57cc555def6cbef88822288a575be8842477d6d41028e20f1c32db9",
+      "heading": "Real defect found by the burn-down (latent, currently non-failing)",
+      "destination": "archive"
+    },
+    {
+      "index": 84,
+      "offset": 203326,
+      "length": 437,
+      "sha256": "9ff4f0e6ae58c67416db3e3aeef61025ba9c651d447756c364479b38bc96df6b",
+      "heading": "Harness lesson",
+      "destination": "archive"
+    },
+    {
+      "index": 85,
+      "offset": 203763,
+      "length": 589,
+      "sha256": "4970898dab1e3ef78812cb88cb28341c31537cc22569ce4a7e5d4b7d0b9daf82",
+      "heading": "Two more environment facts",
+      "destination": "archive"
+    },
+    {
+      "index": 86,
+      "offset": 204352,
+      "length": 569,
+      "sha256": "a02dbc0d7153211163681478160903e114aa262352991186f22cf553a1509fd7",
+      "heading": "Verified-correct on the merged `c91-ci-gate` branch (50a51a57)",
+      "destination": "archive"
+    },
+    {
+      "index": 87,
+      "offset": 204921,
+      "length": 1469,
+      "sha256": "5b95ed78504e54b31bd72e3dff1ac6b5779fdbf3f022f3a8f03634befe6707df",
+      "heading": "C90 (exec reaper) — NEW EVIDENCE: it also kills compound verification commands (2026-11-17, probe build)",
+      "destination": "archive"
+    },
+    {
+      "index": 88,
+      "offset": 206390,
+      "length": 633,
+      "sha256": "9960e3fb143b57b8db191f08b784038b25f58084a61f0071ead922a4d6a874cd",
+      "heading": "Tooling defect re-confirmed (3rd reproduction): `git_write worktree_add` ignores `branch` and detaches HEAD",
+      "destination": "archive"
+    },
+    {
+      "index": 89,
+      "offset": 207023,
+      "length": 796,
+      "sha256": "319b008a22514f688070abeb3ca0445cdc7e6480cb492e5a8412d88c755bbf59",
+      "heading": "Tooling: `Worker(action=\"query\")` cannot continue a worker after a spawn (2026-11-18)",
+      "destination": "archive"
+    },
+    {
+      "index": 90,
+      "offset": 207819,
+      "length": 450,
+      "sha256": "1f5d4c07f98fcbe2f2d0fdeea9b2bb0049937c0ba6a54cad92a4f45ae08694f9",
+      "heading": "Tooling: `git_read` has no `--stat` surface",
+      "destination": "archive"
+    },
+    {
+      "index": 91,
+      "offset": 208269,
+      "length": 748,
+      "sha256": "1f5c34c443faa82050a4af9926eec7152dd963cc7b064732a29ca478a5521aaf",
+      "heading": "Container trivia that burns worker attempts",
+      "destination": "archive"
+    },
+    {
+      "index": 92,
+      "offset": 209017,
+      "length": 2011,
+      "sha256": "4db493e9b1acfe5f4c4f475478dd8f2a0fe63ba8f150c9ed9cc970ab6d3b8c73",
+      "heading": "C90 \"SIGTERM reaper\" — hypothesis FALSIFIED as stated (measured, both environments)",
+      "destination": "archive"
+    },
+    {
+      "index": 93,
+      "offset": 211028,
+      "length": 1565,
+      "sha256": "716516e224baff645297e8d0ba4cd06ea001b48c9141a39f8231c2d46ea8b44b",
+      "heading": "C90 — SECOND falsification: workload shape / output volume also does NOT reproduce a kill",
+      "destination": "archive"
+    },
+    {
+      "index": 94,
+      "offset": 212593,
+      "length": 963,
+      "sha256": "25ea759e063ccdc378e01b01e5560fa0faf6afabf98538211cae5ba04c1940ac",
+      "heading": "Workspace state correction (important)",
+      "destination": "archive"
+    },
+    {
+      "index": 95,
+      "offset": 213556,
+      "length": 2822,
+      "sha256": "9498a18536d5b4f003bb4841ee6757071cf625e0e82894c83cfa09041d93e701",
+      "heading": "LIVE PROBLEM (2026-11-18) — operator pause does not halt a running worker",
+      "destination": "archive"
+    },
+    {
+      "index": 96,
+      "offset": 216378,
+      "length": 2646,
+      "sha256": "497c475ac93a6e87752a7a3017afd3a2b00c49e9d7dedc28270e4b4b25bec582",
+      "heading": "LIVE BUG (2026-11-19): pause does not halt a worker — PARTIALLY RESOLVED BY MEASUREMENT",
+      "destination": "archive"
+    },
+    {
+      "index": 97,
+      "offset": 219024,
+      "length": 4747,
+      "sha256": "b4e8df3dd8ec4ec78d71f86e3b636c2b86ddbc0db2497b0ec52ec1978f5c7883",
+      "heading": "CORRECTION + CODE-LEVEL ROOT CAUSE (2026-11-19) — supersedes parts of the entry above. Read this one.",
+      "destination": "archive"
+    },
+    {
+      "index": 98,
+      "offset": 223771,
+      "length": 1946,
+      "sha256": "a91e515d27a4a11f9a88090a7e80563f8c7849602d647046c5f2ce71e11be4fb",
+      "heading": "Manual-pause latch is double-sourced — query path fixed (18dd4b48), three gates still read the attribute",
+      "destination": "archive"
+    },
+    {
+      "index": 99,
+      "offset": 225717,
+      "length": 394,
+      "sha256": "b826a6571565a793bb9d00008e8d51c72a1d44b8df2e9e944ad01cfbf3315221",
+      "heading": "Separate defect: post-shutdown status.json lock spam",
+      "destination": "archive"
+    },
+    {
+      "index": 100,
+      "offset": 226111,
+      "length": 2940,
+      "sha256": "2eecc93d1b4eed3a13e4e996f73e25e0a3d2b6f09bbfde564a71cdf582eb31d1",
+      "heading": "Correction: the manual-pause latch is the ATTRIBUTE, not the registry",
+      "destination": "archive"
+    },
+    {
+      "index": 101,
+      "offset": 229051,
+      "length": 1613,
+      "sha256": "e546fb5b6bd07f165585604522a85d052dcba8460d03f52bb15ef19862e1fba3",
+      "heading": "DELIVERED: `fix/pin-manual-pause-double` → PR #409 (dev), #408 closed as superseded",
+      "destination": "archive"
+    },
+    {
+      "index": 102,
+      "offset": 230664,
+      "length": 4778,
+      "sha256": "819f6aeee2c39c41c8a270aa9b7bae99af58a3a837a34d808519a4a0e143cdbb",
+      "heading": "The citation verifier is not \"forgotten\" — it is DEAD, red on its own target (34 failed citations)",
+      "destination": "archive"
+    },
+    {
+      "index": 103,
+      "offset": 235442,
+      "length": 4952,
+      "sha256": "048d2b9bca4bdd0535c424a09769056f759c1220c24fc565b5a551122a167f64",
+      "heading": "VERIFIED 2026-11-18 — `is_alive()` as the worker-presence predicate: live defects, dead code, and a measured orphan chain",
+      "destination": "archive"
+    },
+    {
+      "index": 104,
+      "offset": 240394,
+      "length": 1301,
+      "sha256": "637297662bf19b12b55c5cf707f2fb1cca6ef32ad5e2bc09128527cee1e93393",
+      "heading": "2025 — Worker spawn envelope `status`/`confidence` still null (RECURRING, 4th observation)",
+      "destination": "archive"
+    },
+    {
+      "index": 105,
+      "offset": 241695,
+      "length": 2748,
+      "sha256": "b3ffee67542d5de0da94fc381dd25e4c2a61570a42d8eb97addf211f32cd4d04",
+      "heading": "DEFECT: `CheckSystem`'s own instruments report defaults, not state (found 2026-11-20, cost one wrong diagnosis)",
+      "destination": "archive"
+    },
+    {
+      "index": 106,
+      "offset": 244443,
+      "length": 3674,
+      "sha256": "f73ac80edc40be32acd2a5157411923782229b0f968725234124c5bbf8c99d7c",
+      "heading": "REPO TOPOLOGY + three traps, measured 2026-11-21 (read this before any git work here)",
+      "destination": "archive"
+    },
+    {
+      "index": 107,
+      "offset": 248117,
+      "length": 5422,
+      "sha256": "ed0d407ae0c9d6d4fb9ed6b9445029d246a450d1ffbdf87e6a5650e3a99f7260",
+      "heading": "2026-11-21 — ### 2026-11-21 — Three measured defects: addendum clobber, p...",
+      "destination": "archive"
+    },
+    {
+      "index": 108,
+      "offset": 253539,
+      "length": 2961,
+      "sha256": "6cb74942c2932f7054136799da9a54885b566c4fa28e7e63de26b971a239bec7",
+      "heading": "2026-11-21 — CLOSED, do not reopen: the bare-repo/\"contradiction\" and the uncommitted design doc",
+      "destination": "archive"
+    },
+    {
+      "index": 109,
+      "offset": 256500,
+      "length": 5080,
+      "sha256": "888d7c434fa690fd90548f14297222d2729b169243b5be44837feeedee3e23a4",
+      "heading": "2026-11-21 — ### 2026-11-21 — FIXED (in working tree, uncommitted): paste...",
+      "destination": "archive"
+    },
+    {
+      "index": 110,
+      "offset": 261580,
+      "length": 1954,
+      "sha256": "8184a51dbaf45880d1d2ad27a28929a5b1edf63bf65a35bd921ff4b099def71f",
+      "heading": "2026-11-22 — FLAKE (diagnosed 2026-11-22, code-read by worker + partially...",
+      "destination": "archive"
+    },
+    {
+      "index": 111,
+      "offset": 263534,
+      "length": 15,
+      "sha256": "e98d692ebe24fda58a08dd6e1427f11acd0d3ce86971e0620003b18dcb784d04",
+      "heading": "2026-11-22",
+      "destination": "archive"
+    },
+    {
+      "index": 112,
+      "offset": 263549,
+      "length": 2953,
+      "sha256": "8177adc3b4193010b77cb890027da5628dcb05c2540418fc62b895605502915e",
+      "heading": "macOS advisory job: two red tests that measured nothing (diagnosed, ticket filed, fix pending)",
+      "destination": "archive"
+    },
+    {
+      "index": 113,
+      "offset": 266502,
+      "length": 4028,
+      "sha256": "63c600ca7f57ecaf50bc298e3be102fb252c0fa529c781f465c1aaef5f11966d",
+      "heading": "R9 DIAGNOSED — the staleness gate is GREEN BY CONSTRUCTION (worse than hypothesis (b))",
+      "destination": "archive"
+    },
+    {
+      "index": 114,
+      "offset": 270530,
+      "length": 4867,
+      "sha256": "9f2bfdc6e0a8cf06a06e2ed6d4025a871902bd350c238c039cdc40e2ed8ca9f4",
+      "heading": "F1 AUDIT — four surfaces state a permission the agent does not have (dev 6634d47a, NOT yet fixed)",
+      "destination": "archive"
+    },
+    {
+      "index": 115,
+      "offset": 275397,
+      "length": 2060,
+      "sha256": "bbfb9105eb60663a816452d6cc7493fa2bad2cf1fb64faa19b4fdfe59e2cdca7",
+      "heading": "Claim/dispatch race in the worker command channel (FIXED, branch `fix/command-channel-revalidation` b16b3586)",
+      "destination": "archive"
+    },
+    {
+      "index": 116,
+      "offset": 277457,
+      "length": 1554,
+      "sha256": "7fe85555b3e4bc981dfe68017a973a01e5d1f3dcb06b860413305819da6c19f8",
+      "heading": "Self-SIGTERM of the caller's process group (already fixed on dev by #441; dead branch DROPPED)",
+      "destination": "archive"
+    },
+    {
+      "index": 117,
+      "offset": 279011,
+      "length": 2161,
+      "sha256": "2975c9caed840e9922584cf7185b90144a424088bd2b7d12a58ad5b8fe48fcdf",
+      "heading": "2026-11-24 — git read surface manufactures false negatives (found independently by Agent 1 AND Agent 2)",
+      "destination": "archive"
+    },
+    {
+      "index": 118,
+      "offset": 281172,
+      "length": 2746,
+      "sha256": "3ad7ec7b7801f6f044d64b472596e04bb32062c0e04d3cae85a22c8443ebc020",
+      "heading": "2026-11-25 — 2026-11-25 — #478 CI red was TWO test-harness defects, both ...",
+      "destination": "archive"
+    },
+    {
+      "index": 119,
+      "offset": 283918,
+      "length": 3254,
+      "sha256": "bdf9976913ea5eb05caa790a5144d2edfeade172182fc5c01e983eb075ca8094",
+      "heading": "2026-11-25 — 2026-11-25 — SOLVED: the \"weird\" backend death was the machi...",
+      "destination": "archive"
+    },
+    {
+      "index": 120,
+      "offset": 287172,
+      "length": 56,
+      "sha256": "66382767a6ee2c4b3e12d931e0aee2d5c160095b8b180f690ddd8ce5cfd13603",
+      "heading": "2026-11-25 · forensics report hang + CI gate facts",
+      "destination": "archive"
+    },
+    {
+      "index": 121,
+      "offset": 287228,
+      "length": 4429,
+      "sha256": "094afaca2282f8b864d2a1d648945bda78a0388df2c053bc514f29c01c98d8a5",
+      "heading": "2026-11-25 — **Dated 2026-11-25, base sha `810be2e6` (dev), fix at `ee233...",
+      "destination": "archive"
+    },
+    {
+      "index": 122,
+      "offset": 291657,
+      "length": 2045,
+      "sha256": "6307044bd3e96b8e771866d4f273ed5698773398c48dbe4981860e92f0630eac",
+      "heading": "2026-11-26 — git_read cannot enumerate changed paths, and the truncation lies by omission",
+      "destination": "archive"
+    },
+    {
+      "index": 123,
+      "offset": 293702,
+      "length": 2040,
+      "sha256": "8a9bc817ae34bfc880bae16c0ab6e0199af918eac111ba250a30776c406e66e3",
+      "heading": "2026-11-26 — WorkingDocument silently discards content (my own handoff channel, F1 shape)",
+      "destination": "archive"
+    },
+    {
+      "index": 124,
+      "offset": 295742,
+      "length": 1975,
+      "sha256": "a8ef67276e3cc5227c5156ede5cd54db944112f34b76ea4c3916996dddefeb24",
+      "heading": "2026-11-26 — two more machinery lies found by using them",
+      "destination": "archive"
+    },
+    {
+      "index": 125,
+      "offset": 297717,
+      "length": 2714,
+      "sha256": "2de3a3dc505c8e7b9318ca33026580425de1a827621a2fba86fa2e2aca361bb2",
+      "heading": "2026-11-26 — CORRECTION to the git_read entry above, and the outcome of the tool band",
+      "destination": "archive"
+    },
+    {
+      "index": 126,
+      "offset": 300431,
+      "length": 2293,
+      "sha256": "b13e50adbb9bddc809d218733b5d206acf51beb3447f43c960a980055fbdb78b",
+      "heading": "2026-11-26 — an INFERRED finding, refuted, with two real holes found next to it",
+      "destination": "archive"
+    },
+    {
+      "index": 127,
+      "offset": 302724,
+      "length": 2586,
+      "sha256": "cf9083c520899180fe713bad2fd54745c0cbf6dfc2c64605678f634e0afc8e51",
+      "heading": "2026-11-26 — 2026-11-26 — worker dispatch dead on Windows: unguarded `soc...",
+      "destination": "archive"
+    },
+    {
+      "index": 128,
+      "offset": 305310,
+      "length": 1742,
+      "sha256": "17b8361991ae4a4f0a38b0b77bdf46b2406f4eab4a721f726cba6ae350e33a7e",
+      "heading": "2026-11-27 — **2026-11-27 — Instrument defect: `GitReadTool.rev_parse` ig...",
+      "destination": "archive"
+    },
+    {
+      "index": 129,
+      "offset": 307052,
+      "length": 2911,
+      "sha256": "1391a1c9ea0271c7c5dab5f4736915feb00db4ada9495d1370c8386a59205331",
+      "heading": "2026-11-27 — **2026-11-27 — After a server restart, EVERY `Worker` dispat...",
+      "destination": "archive"
+    },
+    {
+      "index": 130,
+      "offset": 309963,
+      "length": 1649,
+      "sha256": "4308f440f744e7cb7068d88b82907e5c21c9077adc578a44986b763b3936b77a",
+      "heading": "2026-11-27 — \"Port 8000 free: FAIL\" on every launch is a FALSE ALARM (measured, root named)",
+      "destination": "archive"
+    },
+    {
+      "index": 131,
+      "offset": 311612,
+      "length": 1006,
+      "sha256": "e991fae0cef100e012c0492ec32020416c4db6015f01d1c1db29be3f69c6a2c9",
+      "heading": "2026-11-27 — StaleWorkerFence + leaked worker panels both die on a full restart (they are process-local)",
+      "destination": "archive"
+    },
+    {
+      "index": 132,
+      "offset": 312618,
+      "length": 2783,
+      "sha256": "48a3c4c42f8fa652bfba2becb2d82b2e91e0abe642d284d86787642abbedbed8",
+      "heading": "2026-11-28 — Gen 68 s2 — four fixes with roots (branch fix/permissions-no...",
+      "destination": "archive"
+    },
+    {
+      "index": 133,
+      "offset": 315401,
+      "length": 1910,
+      "sha256": "2ed5c2d646ba1ea37b1a3f5f0a7e83c8926a9df32a590e7d0c66c69ec0c759aa",
+      "heading": "Gen 68 session-2 (2026-11-28) — MACHINERY: the pytest reporter can be killed by a test, and the count becomes unmeasurable",
+      "destination": "live"
+    },
+    {
+      "index": 134,
+      "offset": 317311,
+      "length": 1890,
+      "sha256": "af719b19e9a624646f40d575dfe51dec8ffc1bd9375412779846ee3b61672e3e",
+      "heading": "2026-11-29 — ### 2026-11-29 · every Windows CI job was red from one phant...",
+      "destination": "live"
+    },
+    {
+      "index": 135,
+      "offset": 319201,
+      "length": 3037,
+      "sha256": "14124320b0d451fccd5b3076e52e5b1dda2b5d2a4d7d24a7cd92729f5efca4d7",
+      "heading": "2026-11-30 — ### 2026-11-30 · #517 pause-wind-down RED after dev merge = ...",
+      "destination": "live"
+    },
+    {
+      "index": 136,
+      "offset": 322238,
+      "length": 1122,
+      "sha256": "fcd73ac51c38af41685d02abb7a6d211092289bb2c74d898226f4ebc1277f3dd",
+      "heading": "2026-11-30 — ### 2026-11-30 (later) · #517 wind-down collision — **VERIFI...",
+      "destination": "live"
+    },
+    {
+      "index": 137,
+      "offset": 323360,
+      "length": 1547,
+      "sha256": "c7f71165dfa6b7fdbc0a71223b66400ebd408c656b98ca61c8ec1a4d45a541fb",
+      "heading": "2026-11-30 · Agent-plane tool defects observed in Gen 69/70 (git_read family)",
+      "destination": "live"
+    },
+    {
+      "index": 138,
+      "offset": 324907,
+      "length": 2703,
+      "sha256": "ac762206244d6e03292512644377c5756f393b01a0799882d4340fc4f9d19e0b",
+      "heading": "2026-12-02 — FINDING (Gen 73, dispatch 024/025, measured — not yet in DES...",
+      "destination": "live"
+    },
+    {
+      "index": 139,
+      "offset": 327610,
+      "length": 2288,
+      "sha256": "280853ed34dcb029a864eb9de9cab7746c8cf435a2b922340d43fd057f724783",
+      "heading": "TOOLING DEFECT (unfixed, reported 2026-11-21, Gen 73): StaleWorkerFence after a killed worker",
+      "destination": "live"
+    },
+    {
+      "index": 140,
+      "offset": 329898,
+      "length": 898,
+      "sha256": "460b282ba8ff4744b644a3c323fea4a9311ba38986e048b871a454edda4a8d9a",
+      "heading": "RECOVERY for StaleWorkerFence (same session, measured)",
+      "destination": "live"
+    },
+    {
+      "index": 141,
+      "offset": 330796,
+      "length": 1625,
+      "sha256": "7b488dd0e58f7db2b5f36106c9d58c19f7695fded3ffc31884ff40f1ab04cb60",
+      "heading": "FIXED 2026-12-02 (`0361fe6f`, branch `fix/worktree-isolation`): worktree_add silently ignored `branch`",
+      "destination": "live"
+    },
+    {
+      "index": 142,
+      "offset": 332421,
+      "length": 1065,
+      "sha256": "5435a888c7ce92ecc50213b9729dfc991f1417381b48a86eb351d3ccce5e96ba",
+      "heading": "SESSION LESSON: two agents, one worktree, one HEAD",
+      "destination": "live"
+    },
+    {
+      "index": 143,
+      "offset": 333486,
+      "length": 2684,
+      "sha256": "d83daaa5c7c62c2f7211edd59a0e858008c424bdba9e73de65569adb7950c5b5",
+      "heading": "2026-12-02 — A worker's \"edits applied\" is a rumour until `git status` in the DESTINATION tree shows them (2nd occurrence, cost ~6 min + a revert)",
+      "destination": "live"
+    },
+    {
+      "index": 144,
+      "offset": 336170,
+      "length": 2115,
+      "sha256": "b89039f27d08c900893d4e5e7efbe0d92b0b74780e0e48194afb2df9c7fa60ee",
+      "heading": "2026-12-02 — CORRECTION: `git_read diff` DOES honour commit ranges. My earlier entry was measuring a stale build.",
+      "destination": "live"
+    },
+    {
+      "index": 145,
+      "offset": 338285,
+      "length": 1189,
+      "sha256": "efc1c83a6cd263d43552c865c7aca0adc4308f633bd4b6f9d3eb401e81ff7e3b",
+      "heading": "2026-12-02 — Addendum to the 2026-11-25 earlyoom post-mortem: we now know what ate the memory",
+      "destination": "live"
+    },
+    {
+      "index": 146,
+      "offset": 339474,
+      "length": 3190,
+      "sha256": "4793b05288b68293edb9baf69f360b04faa13aa9189281396248487404ca19ca",
+      "heading": "2026-12-03 — pause/stop/timeout family: measured facts before any fix",
+      "destination": "live"
+    },
+    {
+      "index": 147,
+      "offset": 342664,
+      "length": 5775,
+      "sha256": "6447629504312a86a3103e307c8e342f4e8ec313af6e100b63cc539b7fe76035",
+      "heading": "2026-12-03 — gen74 worker BODY lifecycle: three PRs, and what is still NOT verified",
+      "destination": "live"
+    },
+    {
+      "index": 148,
+      "offset": 348439,
+      "length": 3062,
+      "sha256": "75da49f6c260a4dea850d428310cc09883ae655fb012566eafa72aa09c32c465",
+      "heading": "The \"secret 120 s timeout cap\" is a stale snapshot, not a cap (measured 2026-12-04)",
+      "destination": "live"
+    },
+    {
+      "index": 149,
+      "offset": 351501,
+      "length": 1785,
+      "sha256": "014a8388dc543d04c76a87c993ec0e5d00c4f1f62bc80e5abe631325e9a2dac5",
+      "heading": "2026-12-05 · TOOLING DEFECT (agent↔worker): a worker's answer is DROPPED when its Respond payload fails schema validation",
+      "destination": "live"
+    },
+    {
+      "index": 150,
+      "offset": 353286,
+      "length": 1165,
+      "sha256": "d716351c246c8b60c8f80fb001a8639eb2b847b0d2f81f2c0bb90d1bfe3ae18b",
+      "heading": "2026-12-06 · `git_read log` advertises a `format` argument it refuses",
+      "destination": "live"
+    },
+    {
+      "index": 151,
+      "offset": 354451,
+      "length": 3946,
+      "sha256": "a6a9e0a5d9da3f62004b4e98ec616cdad13198b5dee5bd677508638ee275ea73",
+      "heading": "2026-12-06 — ### 2026-12-06 — `test_check_system_worker_bodies.py` matrix...",
+      "destination": "live"
+    },
+    {
+      "index": 152,
+      "offset": 358397,
+      "length": 2391,
+      "sha256": "cf7e6c974e4c565abe7da24b703c3ecd572dfc1eb4e385c09a9f01353004b1ed",
+      "heading": "2026-12-07 — DEFECT D1 (gen80 protocol run, Step 2, found live): a pause ...",
+      "destination": "live"
+    },
+    {
+      "index": 153,
+      "offset": 360788,
+      "length": 2264,
+      "sha256": "6a112dd69b2144b81017387b6f8a78086ed6f5202d30f35a7a0a8f75e84a38ed",
+      "heading": "D14 — pause notice sent to a WORKER is invisible to the operator (Gen 80, 2026-12-07)",
+      "destination": "live"
+    },
+    {
+      "index": 154,
+      "offset": 363052,
+      "length": 1448,
+      "sha256": "2b70389c63ca7c05406e0a87c9281f919ebac8046e739ad4c79bf09622998543",
+      "heading": "D14b — the worker panel's data -> response copy is a single unguarded line (found while fixing D14, Gen 80)",
+      "destination": "live"
+    },
+    {
+      "index": 155,
+      "offset": 364500,
+      "length": 4641,
+      "sha256": "541f2e33459eb92e4ac5cd45134baf8e94274869ec7409bbb497f8440dda6a1b",
+      "heading": "Gen 81 — timeout matrix first live receipts (2026-12-07/08), three findings",
+      "destination": "live"
+    },
+    {
+      "index": 156,
+      "offset": 369141,
+      "length": 2686,
+      "sha256": "2a53a8961bc8736b93945fdca410ba8fb7406f49484376ba349d788f3bf88503",
+      "heading": "D17 — Pause is unreachable for an async/detached worker (operator-reported, Gen 82, 2026-12-08)",
+      "destination": "live"
+    },
+    {
+      "index": 157,
+      "offset": 371827,
+      "length": 2777,
+      "sha256": "402cf3e1b12ca106b2887eb5ae0fdac9842629044ef74cd4ad1dbb7358881e44",
+      "heading": "D18 — one worker, four instruments, four different states, measured at a single instant (Gen 82, 2026-12-08)",
+      "destination": "live"
+    },
+    {
+      "index": 158,
+      "offset": 374604,
+      "length": 1690,
+      "sha256": "8c3a462cdabdd11db4dc22c09956756317130564a982475a5f69091252244aa2",
+      "heading": "D18b — `running_workers.last_heartbeat: null` while the heartbeat event fired seconds earlier (Gen 82, 2026-12-07T23:50Z)",
+      "destination": "live"
+    },
+    {
+      "index": 159,
+      "offset": 376294,
+      "length": 3708,
+      "sha256": "461182d1af4c31b81a4842ca2b674e54292738b74489b4f1c98382ddb0e68b33",
+      "heading": "2026-12-08 — F4 AGAIN, THIRD VERB — Pause is unscoped (live repro 2026-12...",
+      "destination": "live"
+    }
+  ]
+}
