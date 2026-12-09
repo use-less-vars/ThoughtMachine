@@ -99,7 +99,9 @@ def _quiesce(result) -> None:
 
 def _run_layer(test: unittest.TestCase, name: str, mode=None) -> "prove.LayerResult":
     """One layer on a throwaway workspace, with its thread joined before exit."""
-    result = prove.run_layer(name, mode, _fresh_workspace(test))
+    result = prove.run_layer(
+        name, mode, _fresh_workspace(test), workspace_id="ws-proof-test"
+    )
     test.addCleanup(_quiesce, result)
     return result
 
