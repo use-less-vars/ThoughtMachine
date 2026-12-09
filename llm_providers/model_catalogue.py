@@ -17,6 +17,11 @@ Design rules:
 * The snapshot is parsed once per process and cached.
 * Lookups are exact-match (vendor ids and model ids are the upstream keys);
   ``"anthropic"`` matches ``"anthropic"`` only, never ``"Anthropic"``.
+* Reasoning efforts are upstream data, never an inference.  ``reasoning_efforts``
+  is filled only from the effort options models.dev publishes, in the order it
+  publishes them; a reasoning model that publishes none yields ``None`` rather
+  than a default ladder, and options in a shape we cannot express as efforts
+  are reported through ``has_unmodelled_reasoning_options`` instead.
 
 Typical use::
 
@@ -37,7 +42,11 @@ from pathlib import Path
 CATALOGUE_PATH = Path(__file__).resolve().parent.parent / "data" / "model_catalogue.json"
 
 #: Snapshot layout this loader understands.
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+
+#: Oldest snapshot layout this loader still reads.  Version 1 predates the
+#: reasoning-effort fields; those simply stay ``None`` when it is loaded.
+OLDEST_SUPPORTED_SCHEMA_VERSION = 1
 
 
 @dataclass(frozen=True)
@@ -60,6 +69,17 @@ class ModelInfo:
     supports_vision: bool | None = None
     supports_tool_call: bool | None = None
     supports_reasoning: bool | None = None
+    #: Reasoning efforts models.dev publishes for this model, in upstream order
+    #: (e.g. ``("low", "medium", "high")``).  None means upstream publishes
+    #: no effort list - either it says nothing about reasoning options at all,
+    #: or reasoning is unsupported.  Never defaulted: a reasoning model with no
+    #: published efforts is ``None``, not a guessed ladder.
+    reasoning_efforts: tuple[str, ...] | None = None
+    #: True when upstream does publish reasoning options for this model but not
+    #: as efforts (budget-token ranges, toggle switches, shapes this loader does
+    #: not model).  None when upstream declares no such option - including when
+    #: an older snapshot is loaded, which did not record them at all.
+    has_unmodelled_reasoning_options: bool | None = None
     #: True when upstream marks the model deprecated, False when upstream
     #: carries a non-deprecated status (beta/alpha), None when it says nothing.
     deprecated: bool | None = None
@@ -90,9 +110,11 @@ class VendorInfo:
 class _Catalogue:
     vendors: dict[str, VendorInfo]
     models: dict[str, dict[str, ModelInfo]]
+    efforts: tuple[tuple[str, ...], ...] = ()
 
 
-_EMPTY_CATALOGUE = _Catalogue(vendors={}, models={})
+_EMPTY_CATALOGUE = _Catalogue(vendors={}, models={}, efforts=())
+
 
 #: Parsed snapshot cache. Built on first lookup, never invalidated at runtime.
 _CATALOGUE: _Catalogue | None = None
@@ -134,9 +156,41 @@ def _parse_vendor(vendor_id: str, entry: object) -> VendorInfo | None:
     )
 
 
-def _parse_model(vendor_id: str, model_id: str, entry: object) -> ModelInfo | None:
+def _parse_efforts(raw: object) -> tuple[tuple[str, ...], ...]:
+    """Read the snapshot's effort-set legend, keeping indices usable."""
+    if not isinstance(raw, list):
+        return ()
+    efforts: list[tuple[str, ...]] = []
+    for entry in raw:
+        if (
+            isinstance(entry, list)
+            and entry
+            and all(isinstance(value, str) and value for value in entry)
+        ):
+            efforts.append(tuple(entry))
+        else:
+            # Keep the position: dropping the entry would silently shift every
+            # later index onto the wrong effort list.
+            efforts.append(())
+    return tuple(efforts)
+
+
+def _parse_model(
+    vendor_id: str,
+    model_id: str,
+    entry: object,
+    efforts: tuple[tuple[str, ...], ...] = (),
+) -> ModelInfo | None:
     if not isinstance(entry, dict):
         return None
+    effort_index = entry.get("ef")
+    reasoning_efforts = None
+    if (
+        isinstance(effort_index, int)
+        and not isinstance(effort_index, bool)
+        and 0 <= effort_index < len(efforts)
+    ):
+        reasoning_efforts = efforts[effort_index] or None
     return ModelInfo(
         vendor=vendor_id,
         model=model_id,
@@ -149,18 +203,28 @@ def _parse_model(vendor_id: str, model_id: str, entry: object) -> ModelInfo | No
         supports_vision=_boolean(entry.get("vision")),
         supports_tool_call=_boolean(entry.get("tools")),
         supports_reasoning=_boolean(entry.get("reasoning")),
+        reasoning_efforts=reasoning_efforts,
+        has_unmodelled_reasoning_options=True if entry.get("rou") is True else None,
         deprecated=_boolean(entry.get("deprecated")),
         open_weights=_boolean(entry.get("open_weights")),
     )
 
 
 def _parse_catalogue(raw: object) -> _Catalogue:
-    if not isinstance(raw, dict) or raw.get("schema_version") != SCHEMA_VERSION:
+    if not isinstance(raw, dict):
+        return _EMPTY_CATALOGUE
+    schema_version = raw.get("schema_version")
+    if (
+        not isinstance(schema_version, int)
+        or isinstance(schema_version, bool)
+        or not OLDEST_SUPPORTED_SCHEMA_VERSION <= schema_version <= SCHEMA_VERSION
+    ):
         return _EMPTY_CATALOGUE
     vendors_raw = raw.get("vendors")
     if not isinstance(vendors_raw, dict):
         return _EMPTY_CATALOGUE
 
+    efforts = _parse_efforts(raw.get("effort_sets"))
     vendors: dict[str, VendorInfo] = {}
     models: dict[str, dict[str, ModelInfo]] = {}
     for vendor_id, vendor_entry in vendors_raw.items():
@@ -178,11 +242,11 @@ def _parse_catalogue(raw: object) -> _Catalogue:
         for model_id, model_entry in models_raw.items():
             if not isinstance(model_id, str):
                 continue
-            model = _parse_model(vendor_id, model_id, model_entry)
+            model = _parse_model(vendor_id, model_id, model_entry, efforts)
             if model is not None:
                 vendor_models[model_id] = model
         models[vendor_id] = vendor_models
-    return _Catalogue(vendors=vendors, models=models)
+    return _Catalogue(vendors=vendors, models=models, efforts=efforts)
 
 
 def _load() -> _Catalogue:

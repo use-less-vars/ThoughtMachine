@@ -3,17 +3,26 @@
     "dropped_both_reasons": 192,
     "dropped_by_type": {
       "embedding": 79,
-      "image": 165,
+      "image": 168,
       "reranking": 14,
       "speech": 33,
       "transcription": 44,
       "video": 67
     },
-    "dropped_non_chat_type": 210,
+    "dropped_non_chat_type": 213,
     "dropped_non_text_output": 3,
-    "models_dropped": 405,
-    "models_kept": 9628,
-    "models_upstream": 10033,
+    "models_dropped": 408,
+    "models_kept": 9647,
+    "models_upstream": 10055,
+    "models_with_effort_options": 6039,
+    "models_with_reasoning_options": 7195,
+    "models_with_unmodelled_reasoning_options": 1912,
+    "reasoning_effort_sets": 55,
+    "reasoning_option_shapes": {
+      "budget_tokens": 586,
+      "effort": 6039,
+      "toggle": 1671
+    },
     "vendors": 329,
     "vendors_without_endpoint": 25
   },
@@ -24,10 +33,12 @@
       "context": "limit.context",
       "cout": "cost.output",
       "deprecated": "status",
+      "ef": "reasoning_options[type=effort].values",
       "input_limit": "limit.input",
       "max_output": "limit.output",
       "open_weights": "open_weights",
       "reasoning": "reasoning",
+      "rou": "reasoning_options[type!=effort]",
       "tools": "tool_call",
       "vision": "attachment"
     },
@@ -49,7 +60,9 @@
     "Non-chat models are dropped when type is one of ['embedding', 'image', 'reranking', 'speech', 'transcription', 'video'] or when modalities.output exists and does not contain 'text'.",
     "Vendors with no upstream 'api' URL (cloud platforms and SDK-only vendors such as anthropic, openai, google, amazon-bedrock) carry no endpoint.",
     "Display-only upstream fields (name, description, family, release_date, ...) are omitted: the snapshot answers capability and price questions, not display questions.",
-    "Per-model snapshot keys are abbreviated because they repeat once per model; see field_map.models."
+    "Per-model snapshot keys are abbreviated because they repeat once per model; see field_map.models.",
+    "Reasoning efforts are upstream data, never an inference: 'ef' is an index into the top-level 'effort_sets' legend, which holds the distinct reasoning_options entries of type 'effort' verbatim (their 'values', in upstream order).  A model whose supports_reasoning is true but which publishes no effort entry carries no 'ef' at all -- there is no default list.",
+    "'rou': true records that upstream publishes reasoning_options for the model that this snapshot does not model as efforts (budget_tokens ranges, toggle switches, shapes not modelled).  Such options are recorded, never translated into invented effort names; absent means upstream declares no such option, so 'no reasoning options' and 'options we cannot express as efforts' stay distinguishable."
   ],
   "omitted_upstream_fields": [
     "name",
@@ -60,7 +73,6 @@
     "knowledge",
     "temperature",
     "structured_output",
-    "reasoning_options",
     "interleaved",
     "canonical_model_id",
     "experimental",
@@ -76,18 +88,18 @@
   ],
   "retrieval": {
     "content_type": "application/json",
-    "retrieved_at": "2026-12-08T19:20:00Z"
+    "retrieved_at": "2026-12-09T18:40:25Z"
   },
-  "schema_version": 1,
+  "schema_version": 2,
   "snapshot": {
-    "bytes": 1639529,
+    "bytes": 1711977,
     "encoding": "utf-8, JSON, sorted keys, compact separators, nulls omitted",
     "path": "data/model_catalogue.json",
-    "schema_version": 1,
-    "sha256": "ffd1ec3cfd41dbed48cf6edc1e95bda6d0073fe96f79083e6d48c462f6d57279"
+    "schema_version": 2,
+    "sha256": "36c0b993d0eb986bcd5efa725ae5f838c363e539f3c8fd97799e637f13c908ad"
   },
   "source": {
-    "commit": "84e51149820e52f5c17f9e4d19a9a5370a9664dc",
+    "commit": null,
     "commit_committed_at": null,
     "copyright": "Copyright (c) 2025 models.dev",
     "license": "MIT",
@@ -96,7 +108,7 @@
     "url": "https://models.dev/api.json"
   },
   "upstream_payload": {
-    "bytes": 6887118,
-    "sha256": "3544ccc381b3cca7db0c13badd1ebe0ddd69dec9903111f8c98a2731013106e8"
+    "bytes": 6905277,
+    "sha256": "8134896cbe6226b484d0833b5b0de4313fcb1d2eb489368c4fcbd8570faabf89"
   }
 }
