@@ -1,3 +1,9 @@
+---
+owner: housekeeping
+expires_when: 2027-01-01
+moved_from: measurement.md
+---
+
 # C76 measurement — suite-wide trust harness (MEASURE ONLY)
 
 Worktree: `.worktrees/c76-trust-harness` (branch c76-trust-harness, base 544bd407).

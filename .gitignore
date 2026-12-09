@@ -145,6 +145,8 @@ config_snapshot.json
 # Local working docs — not part of the repo
 docs/*
 !docs/SECURITY_BOUNDARY.md
+!docs/measurements/
+!docs/measurements/**
 !docs/GUARANTEES.md
 !docs/DESIGN_AUTHORITY_RECONCILER.md
 !docs/DISPATCH_022_MEASURED.md

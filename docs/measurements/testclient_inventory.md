@@ -1,3 +1,9 @@
+---
+owner: housekeeping
+expires_when: 2027-01-01
+moved_from: testclient_inventory.md
+---
+
 # TestClient inventory — C76 Spawn 2a (STATIC ONLY)
 
 Scope: every `TestClient(` construction in

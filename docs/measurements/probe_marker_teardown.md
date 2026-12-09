@@ -1,3 +1,9 @@
+---
+owner: housekeeping
+expires_when: 2027-01-01
+moved_from: probe_marker_teardown.md
+---
+
 # probe_marker_teardown.md — C76 trust-harness marker/teardown probe
 
 Diagnostic only. `conftest.py` was temporarily instrumented, then restored (sha `1534bcb6…`, 232 lines).

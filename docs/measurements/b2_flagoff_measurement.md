@@ -1,3 +1,9 @@
+---
+owner: housekeeping
+expires_when: 2027-01-01
+moved_from: b2_flagoff_measurement.md
+---
+
 # C76 2b-ii-b-2a — flag-OFF measurement (conftest trust harness disarmed)
 
 Worktree: `/workspace/.worktrees/c76-trust-harness` · container `c731a155fa49` (`c76-b1c-verify3c`) · python3 3.12.15 · pytest 9.2.0 · integration tests excluded.

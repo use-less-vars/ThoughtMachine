@@ -1,3 +1,9 @@
+---
+owner: housekeeping
+expires_when: 2027-01-01
+moved_from: b1a_flagoff_measurement.md
+---
+
 # b-1a — flag-off measurement of `web_ui/backend/tests/` (MEASURE ONLY)
 
 Worktree `.worktrees/c76-trust-harness`. No test, harness or shipped-code edit was kept.
