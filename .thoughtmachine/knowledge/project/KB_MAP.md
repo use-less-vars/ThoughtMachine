@@ -36,8 +36,8 @@ When a class has no home, add a row — do not create a second site.*
 | Proposals (not yet ruled) | `project/open_items_register.md` | on drafting | the proposer |
 | Session handoff | pasted, not persisted | per session | outgoing engineer |
 | Patterns / lessons | `personal/lessons_learned.md` | on repeat | Infra |
-| Bugs fixed | `personal/bugs_and_fixes.md` | on fix | whoever fixes |
-| Task history | `personal/task_tracker.md` | automatic | — |
+| Bugs fixed | [`personal/bugs_and_fixes.md`](../personal/bugs_and_fixes.md) | on fix | whoever fixes |
+| Task history | [`personal/task_tracker.md`](../personal/task_tracker.md) | automatic | — |
 | Deferred ideas | `personal/parking_lot.md` | on idea | whoever |
 | Test / CI disposition | `docs/ci/` (tracked) | per change | Infra |
 
