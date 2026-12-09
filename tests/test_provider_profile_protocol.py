@@ -250,6 +250,17 @@ def test_the_derived_protocol_survives_a_save_and_reload(store):
 # config values; timeout/max_retries are copied into provider_config;
 # model_override > explicit non-default model > profile.default_model) and NOT
 # read out of the new code, so a drift in the protocol work shows up here.
+#
+# DELIBERATE, INTENDED CHANGE: the vendor round added ONE key to this output.
+# ``resolve_config`` now always writes ``vendor`` (unconditionally, ``None``
+# included), because the profile is the only thing that says which catalogue
+# vendor its models belong to.  The value is INFERRED by the profile
+# normaliser from ``provider_type``/``protocol`` via
+# ``model_catalogue.get_vendor`` -- so ``openai``/``anthropic`` infer a real
+# vendor while an unknown one (``openai_compatible``) infers ``None``.  The
+# comparison below stays an exact ``==`` on purpose: the whole point of this
+# regression test is that the resolved dict is pinned key-for-key, so no
+# subset check is used and any future key addition must be acknowledged here.
 _BASE_CONFIG = {
     "provider_id": "p1",
     "provider_type": "openai_compatible",
@@ -272,6 +283,7 @@ _BASE_CONFIG = {
                 "provider_type": "openai_compatible",
                 "base_url": "https://example.invalid/v1",
                 "api_key": "sk-protocol-test-key",
+                "vendor": None,  # inferred: the catalogue has no such vendor
                 "model": "m1",
                 "provider_config": {"timeout": 30},
             },
@@ -287,6 +299,7 @@ _BASE_CONFIG = {
                 "provider_type": "openai",
                 "base_url": "https://stale.invalid/v1",
                 "api_key": "sk-protocol-test-key",
+                "vendor": "openai",  # inferred from the provider_type alias
                 "model": "m1",
                 "provider_config": {"timeout": 30},
             },
@@ -300,6 +313,7 @@ _BASE_CONFIG = {
                 "provider_type": "anthropic",
                 "base_url": "https://stale.invalid/v1",
                 "api_key": "sk-stale-key",
+                "vendor": "anthropic",  # inferred from provider_type
                 "model": "m1",
                 "provider_config": {"timeout": 30},
             },

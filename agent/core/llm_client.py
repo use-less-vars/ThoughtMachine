@@ -287,7 +287,11 @@ class LLMClient:
         # provider_config['dump_payload']; falsy => the shared disabled sink,
         # which does no work at all (see payload_dump.PayloadDump.dump).
         payload_dump = PayloadDump.for_agent(config, session)
-        self.provider = ProviderFactory.create_provider(provider_type=config.provider_type, api_key=config.api_key, auth=getattr(config, 'auth', None), base_url=config.base_url, model=config.model, temperature=config.temperature, timeout=timeout, max_retries=max_retries, payload_dump=payload_dump)
+        # ``vendor`` is the active profile's model-catalogue vendor (inferred by
+        # the profile when it does not state it).  ``getattr`` keeps a config
+        # object that predates the field (a test SimpleNamespace) working:
+        # absent => the provider probes provider_type, exactly as before.
+        self.provider = ProviderFactory.create_provider(provider_type=config.provider_type, api_key=config.api_key, auth=getattr(config, 'auth', None), base_url=config.base_url, model=config.model, temperature=config.temperature, timeout=timeout, max_retries=max_retries, payload_dump=payload_dump, vendor=getattr(config, 'vendor', None))
         self.context_builder = None
 
     def create_context_builder(self):

@@ -39,6 +39,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 #: Spelled out HERE on purpose: this is the spec, not a second declaration.
 EXPECTED_RESPAWN_FIELDS = {
     'provider_type',
+    'vendor',
     'model',
     'api_key',
     'base_url',
