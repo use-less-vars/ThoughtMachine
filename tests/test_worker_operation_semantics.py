@@ -1997,7 +1997,7 @@ def _idle_worker_thread(tmp_path, name, session_id):
     deterministic).  It is deliberately not registered in
     ``worker_module._worker_registry``, so there is nothing to reap either.
     """
-    return WorkerThread(
+    return WorkerThread(workspace_id=_WS, 
         name=name,
         definition={"name": name, "system_prompt": "You are a test worker."},
         agent_config={},
@@ -2171,7 +2171,7 @@ def _unstarted_thread(tmp_path, name, session_id):
     noise: it writes status.json and polls command.json on its own cadence.
     Everything else is the production object.
     """
-    return WorkerThread(
+    return WorkerThread(workspace_id=_WS, 
         name=name,
         definition={"name": name, "system_prompt": "You are a test worker."},
         agent_config={},

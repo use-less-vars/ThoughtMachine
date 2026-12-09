@@ -45,6 +45,8 @@ control plane is a plain recorder assigned to ``_process_runtime``, so
 ``_ensure_process_runtime`` returns it instead of spawning a child.
 """
 
+_WS = "ws-test"
+
 import sys
 from pathlib import Path
 
@@ -218,7 +220,7 @@ def _real_worker(tmp_path):
     either (``WorkerThread.start`` returns early for a child-hosted body).
     """
 
-    worker = WorkerThread(
+    worker = WorkerThread(workspace_id=_WS, 
         name="alpha",
         definition={},
         agent_config={"provider": "openai", "model": "gpt-4"},

@@ -8,6 +8,8 @@ integration wiring in tools/workspace/worker.py.
 
 from __future__ import annotations
 
+_WS = "ws-test"
+
 import json
 import logging
 import queue
@@ -710,7 +712,7 @@ def test_wlm_integration_real_docker(tmp_path, caplog, monkeypatch):
 
     from tools.workspace.worker import WorkerThread
 
-    thread = WorkerThread(
+    thread = WorkerThread(workspace_id=_WS, 
         name="w-wlm-int",
         definition={"system_prompt": "sys"},
         agent_config={"model": "gpt-4o", "session_config": {"use_workspace_lifecycle_manager": True}},
@@ -868,7 +870,7 @@ def test_plumbing_wlm_flag_on_end_to_end(tmp_path):
     built = _build_via_worker_tool(injected)
     assert built.get("use_workspace_lifecycle_manager") is True
 
-    thread = WorkerThread(
+    thread = WorkerThread(workspace_id=_WS, 
         name="w-plumb-on",
         definition={},
         agent_config=built,
@@ -894,7 +896,7 @@ def test_plumbing_wlm_flag_off_end_to_end(tmp_path):
     built = _build_via_worker_tool(injected)
     assert built.get("use_workspace_lifecycle_manager") is False
 
-    thread = WorkerThread(
+    thread = WorkerThread(workspace_id=_WS, 
         name="w-plumb-off",
         definition={},
         agent_config=built,

@@ -11,6 +11,8 @@ registered, and prove the command-file path is unchanged when it is not.
 
 from __future__ import annotations
 
+_WS = "ws-test"
+
 import json
 import threading
 from datetime import datetime, timezone
@@ -267,7 +269,7 @@ def _make_worker(workspace_dir, frame_sink=None):
     thread, so a per-test instance is cheap.  Same construction as
     ``tests/test_worker_budgets.py``.
     """
-    return WorkerThread(
+    return WorkerThread(workspace_id=_WS, 
         name="seam-w",
         definition={},
         agent_config={"provider": "openai", "model": "gpt-4"},
@@ -669,7 +671,7 @@ def test_the_worker_dir_is_built_from_a_str_workspace_dir(tmp_path) -> None:
     type(s) for /: 'str' and 'str'``, so the shipped process default could not
     start a worker at all.
     """
-    worker = WorkerThread(
+    worker = WorkerThread(workspace_id=_WS, 
         name="seam-str-w",
         definition={},
         agent_config={"provider": "openai", "model": "gpt-4"},

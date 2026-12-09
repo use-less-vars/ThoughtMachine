@@ -11,6 +11,8 @@ Covers
 
 from __future__ import annotations
 
+_WS = "ws-test"
+
 import json
 import logging
 import os
@@ -603,7 +605,7 @@ class TestWorker:
 
     def test_worker_thread_init(self, tmp_path: Path):
         """WorkerThread initialises with idle status and empty conversation."""
-        thread = WorkerThread(
+        thread = WorkerThread(workspace_id=_WS, 
             name="test_worker",
             definition={"system_prompt": "You are a test."},
             agent_config={},
@@ -619,7 +621,7 @@ class TestWorker:
 
     def test_worker_thread_save_and_load_context(self, tmp_path: Path):
         """WorkerThread persists and reloads context to/from disk."""
-        thread = WorkerThread(
+        thread = WorkerThread(workspace_id=_WS, 
             name="persist_test",
             definition={},
             agent_config={},
@@ -638,7 +640,7 @@ class TestWorker:
         assert context_file.exists()
 
         # Load into a fresh thread
-        thread2 = WorkerThread(
+        thread2 = WorkerThread(workspace_id=_WS, 
             name="persist_test",
             definition={},
             agent_config={},
@@ -675,7 +677,7 @@ class TestWorker:
         context_path.parent.mkdir(parents=True)
         context_path.write_text(json.dumps(ctx), encoding="utf-8")
 
-        thread = WorkerThread(
+        thread = WorkerThread(workspace_id=_WS, 
             name="resume_test",
             definition={"system_prompt": "You are a NEW assistant."},
             agent_config={},
@@ -720,7 +722,7 @@ class TestWorker:
         # deterministic (~/.thoughtmachine/custom_system_prompt.txt neutralized).
         monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path))
         assert thread.definition["system_prompt"] == "You are a NEW assistant."
-        cfg_thread = WorkerThread(
+        cfg_thread = WorkerThread(workspace_id=_WS, 
             name="resume_test",
             definition={"system_prompt": "You are a NEW assistant."},
             agent_config={
@@ -743,7 +745,7 @@ class TestWorker:
         assert cfg.system_prompt == "You are a NEW assistant."
 
         # Same guarantee under an explicit mode == 'custom' parent config
-        custom_thread = WorkerThread(
+        custom_thread = WorkerThread(workspace_id=_WS, 
             name="resume_test_custom",
             definition={"system_prompt": "You are a NEW assistant."},
             agent_config={
@@ -765,7 +767,7 @@ class TestWorker:
 
     def test_worker_thread_send_query_timeout(self, tmp_path: Path):
         """send_query raises TimeoutError when worker doesn't respond."""
-        thread = WorkerThread(
+        thread = WorkerThread(workspace_id=_WS, 
             name="timeout_test",
             definition={},
             agent_config={},
@@ -779,7 +781,7 @@ class TestWorker:
         """Stale envelopes pre-seeded in _output_queue must not satisfy a
         send_query call — with the per-caller reply channel the fresh reply
         arrives on the caller's private queue (and stale items are drained)."""
-        thread = WorkerThread(
+        thread = WorkerThread(workspace_id=_WS, 
             name="stale_test",
             definition={},
             agent_config={},
@@ -816,7 +818,7 @@ class TestWorker:
         """A reply landing after send_query timed out must never satisfy the
         next send_query call: the timeout path drains the shared output queue
         and each call owns a private reply queue."""
-        thread = WorkerThread(
+        thread = WorkerThread(workspace_id=_WS, 
             name="legacy_drain_test",
             definition={},
             agent_config={},
@@ -866,7 +868,7 @@ class TestWorker:
         """Two concurrent send_query callers each get their own reply: the
         per-caller reply queue carried in the (query_id, query, reply_q)
         input item prevents reply stealing via the shared output queue."""
-        thread = WorkerThread(
+        thread = WorkerThread(workspace_id=_WS, 
             name="overlap_test",
             definition={},
             agent_config={},
@@ -979,7 +981,7 @@ class TestWorker:
         assert ctx_path.exists()  # sanity
 
         # ── Create WorkerThread (same code path as _action_spawn) ──
-        thread = WorkerThread(
+        thread = WorkerThread(workspace_id=_WS, 
             name="resume_worker",
             definition={},
             agent_config={},
@@ -1001,7 +1003,7 @@ class TestWorker:
 
     def test_spawn_without_context_creates_fresh(self, tmp_path: Path):
         """Without a pre-existing context.json, spawn creates fresh context."""
-        thread = WorkerThread(
+        thread = WorkerThread(workspace_id=_WS, 
             name="fresh_worker",
             definition={"system_prompt": "You are fresh."},
             agent_config={},
@@ -1289,7 +1291,7 @@ class TestWorker:
         WorkerThread with ``filesystem:read`` footprint calls FileEditor
         with ``operation=write``.  ``_check_tool_permissions`` should deny it.
         """
-        thread = WorkerThread(
+        thread = WorkerThread(workspace_id=_WS, 
             name="readonly_worker",
             definition={
                 "system_prompt": "You are a test.",

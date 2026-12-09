@@ -11,6 +11,8 @@ network tool.  The definition LOAD boundary (``WorkerThread.__init__``) now
 folds the legacy form onto the canonical level.
 """
 
+_WS = "ws-test"
+
 from pathlib import Path
 
 import pytest
@@ -34,7 +36,7 @@ def make_worker_thread(
     the worker dir must be a real path (the test's own ``tmp_path``).  These
     tests only assert on the footprint/gate logic built after that point.
     """
-    return WorkerThread(
+    return WorkerThread(workspace_id=_WS, 
         name="test-worker",
         definition=definition,
         agent_config={"provider": "test-provider", "model": "test-model"},

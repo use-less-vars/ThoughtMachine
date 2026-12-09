@@ -17,6 +17,8 @@ Run with::
 
 from __future__ import annotations
 
+_WS = "ws-test"
+
 import logging
 import re
 
@@ -144,7 +146,7 @@ def test_worker_pause_executor_observes_the_same_state_object(
     from tools.workspace.worker_thread import WorkerThread
 
     # (1) the worker, built exactly like the pause precedent builds it.
-    worker = WorkerThread(
+    worker = WorkerThread(workspace_id=_WS, 
         name="test-worker-cp",
         definition={"name": "test-worker-cp", "system_prompt": "You are a test worker."},
         agent_config={},

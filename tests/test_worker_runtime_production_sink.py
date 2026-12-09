@@ -22,6 +22,8 @@ objects where they are cheap, duck-typed fakes where they are not, no sleeps.
 
 from __future__ import annotations
 
+_WS = "ws-test"
+
 from datetime import datetime
 from types import SimpleNamespace
 from typing import Any, List
@@ -51,7 +53,7 @@ def _real_worker(tmp_path) -> WorkerThread:
     Nothing runs: no thread is started, no Agent is constructed. Same recipe as
     ``test_worker_runtime_process.test_spec_from_worker_accepts_a_real_worker_thread``.
     """
-    return WorkerThread(
+    return WorkerThread(workspace_id=_WS, 
         name=WORKER,
         definition={},
         agent_config={"provider": "openai", "model": "gpt-4"},

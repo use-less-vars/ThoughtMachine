@@ -40,6 +40,8 @@ sleeps, no Docker, no network.
 
 from __future__ import annotations
 
+_WS = "ws-test"
+
 import sys
 from pathlib import Path
 
@@ -78,7 +80,7 @@ POISON_QUERY = "the poison query that must never be replayed again"
 
 def _unstarted_thread(tmp_path) -> WorkerThread:
     """A REAL ``WorkerThread`` that is never ``start()``ed."""
-    return WorkerThread(
+    return WorkerThread(workspace_id=_WS, 
         name="test-worker-adoption",
         definition={"name": "test-worker-adoption",
                     "system_prompt": "You are a test worker."},

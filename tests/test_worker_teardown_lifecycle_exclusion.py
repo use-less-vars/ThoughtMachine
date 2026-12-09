@@ -28,6 +28,8 @@ Run:  python3 -m pytest tests/test_worker_teardown_lifecycle_exclusion.py -v
 
 from __future__ import annotations
 
+_WS = "ws-test"
+
 import copy
 import sys
 from pathlib import Path
@@ -412,7 +414,7 @@ def worker_plumbing():
 
 
 def _make_thread(workspace_dir, name="w-x", session_id="s1"):
-    return WorkerThread(
+    return WorkerThread(workspace_id=_WS, 
         name=name,
         definition={"system_prompt": "You are a helpful worker assistant."},
         agent_config={"model": "gpt-4o"},

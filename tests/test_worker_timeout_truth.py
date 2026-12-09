@@ -170,7 +170,7 @@ class TestTimeoutDetectionTruth(unittest.TestCase):
 
 class TestStatusOverrideTruth(_RunSafetyPatches):
     def _make_thread(self, tmp):
-        return WorkerThread(
+        return WorkerThread(workspace_id=_WS, 
             name="w-status",
             definition={"system_prompt": SYS_PROMPT},
             agent_config={"model": "gpt-4o"},

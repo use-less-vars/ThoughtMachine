@@ -14,6 +14,8 @@ The two properties under test:
    re-created by an incarnation that derives from the handed epoch alone.
 """
 
+_WS = "ws-test"
+
 import json
 import os
 import sys
@@ -81,7 +83,7 @@ def _plant_wild_pair(thread_dir):
 
 def _thread_with_epoch(tmp_path, epoch):
     """The ONLY place the f3 harness is not reused verbatim: it hands an epoch."""
-    return f3.WorkerThread(
+    return f3.WorkerThread(workspace_id=_WS, 
         name="test-worker-adoption",
         definition={"name": "test-worker-adoption"},
         agent_config={},

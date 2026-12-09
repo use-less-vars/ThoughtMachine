@@ -298,7 +298,7 @@ def test_session_worker_timeout_propagates_to_workermanager(tmp_path):
         "permission_footprint": {},
     }
     agent_config = {"session_config": {"worker_timeout_seconds": 120}}
-    thread = WorkerThread(
+    thread = WorkerThread(workspace_id=_WS, 
         name="test-worker",
         definition=definition,
         agent_config=agent_config,

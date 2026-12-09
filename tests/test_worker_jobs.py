@@ -24,6 +24,8 @@ sleeps-as-sync, stdlib + agent.events only.
 Run:  python3 -m pytest tests/test_worker_jobs.py -q
 """
 
+_WS = "ws-test"
+
 import json
 import queue
 import sys
@@ -46,7 +48,7 @@ SYS_PROMPT = "You are a helpful worker assistant."
 
 
 def make_thread(workspace_dir, name="w-jobs", timeout=60, session_id="s1"):
-    return WorkerThread(
+    return WorkerThread(workspace_id=_WS, 
         name=name,
         definition={"system_prompt": SYS_PROMPT},
         agent_config={"model": "gpt-4o"},

@@ -27,6 +27,8 @@ Run:  python3 -m pytest tests/test_pause_reaches_sleep_tool.py -q
 
 from __future__ import annotations
 
+_WS = "ws-test"
+
 import json
 import queue
 import threading
@@ -71,7 +73,7 @@ def _real_worker(tmp_path) -> WorkerThread:
     verb -- park latch, command-channel file -- exactly as the child's control
     plane invokes it (``worker_runtime_main._handle_control`` -> ``pause()``).
     """
-    worker = WorkerThread(
+    worker = WorkerThread(workspace_id=_WS, 
         name="sleeper",
         definition={},
         agent_config={"provider": "openai", "model": "gpt-4"},

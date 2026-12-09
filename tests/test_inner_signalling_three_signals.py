@@ -24,6 +24,8 @@ documented as owning a flag named after a DIFFERENT signal.  These tests pin
 the split and the fact that a user pause still interrupts an in-flight tool.
 """
 
+_WS = "ws-test"
+
 import json
 import threading
 import time
@@ -35,7 +37,7 @@ def _unstarted_worker(tmp_path):
     """A REAL ``WorkerThread`` that is never ``start()``ed (house pattern)."""
     from tools.workspace.worker_thread import WorkerThread
 
-    return WorkerThread(
+    return WorkerThread(workspace_id=_WS, 
         name="test-worker-three-signals",
         definition={"name": "test-worker-three-signals",
                     "system_prompt": "You are a test worker."},

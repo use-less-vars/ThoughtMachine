@@ -255,7 +255,7 @@ def test_patch_threshold_reaches_fresh_worker_config(monkeypatch, tmp_path):
 
     definition = next(w for w in persisted if w["name"] == "alpha")
 
-    worker = WorkerThread(
+    worker = WorkerThread(workspace_id=WS_ID, 
         name="alpha",
         definition=definition,
         agent_config={"provider": "openai_compatible", "model": "deepseek-reasoner"},

@@ -41,6 +41,8 @@ repeat or a step backwards is a desync. All three cases are covered.
 
 from __future__ import annotations
 
+_WS = "ws-test"
+
 import json
 import struct
 import sys
@@ -1045,7 +1047,7 @@ def test_a_forgotten_mode_is_refused_by_the_constructor():
 def test_the_seam_holds_a_real_worker_thread_that_was_never_started(tmp_path):
     # The duck-typed contract the handle relies on, pinned against the REAL
     # class rather than a fake: never started, no container, no process.
-    worker = WorkerThread(
+    worker = WorkerThread(workspace_id=_WS, 
         name="w-proto",
         definition={"name": "w-proto", "system_prompt": "hi"},
         agent_config={},

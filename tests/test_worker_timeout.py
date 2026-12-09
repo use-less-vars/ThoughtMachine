@@ -35,7 +35,7 @@ def _definition(**overrides):
 
 
 def _thread(tmp_path, definition=None, agent_config=None, timeout_seconds=None):
-    return WorkerThread(
+    return WorkerThread(workspace_id=_WS, 
         name='test-worker',
         definition=definition or _definition(),
         agent_config=agent_config or {},

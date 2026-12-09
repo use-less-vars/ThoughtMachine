@@ -38,6 +38,8 @@ tests/test_permissions_roundtrip.py (cancel prompts), tests/test_global_defaults
 
 from __future__ import annotations
 
+_WS = "ws-test"
+
 import json
 import logging
 import os
@@ -202,7 +204,7 @@ def _build_worker_config(
     agent_config=None,
 ):
     """Construct a WorkerThread and build its AgentConfig (transplant harness)."""
-    thread = WorkerThread(
+    thread = WorkerThread(workspace_id=_WS, 
         name="hw-worker",
         definition=definition or {},
         agent_config=agent_config

@@ -27,6 +27,8 @@ tests/test_worker_timeout_audit.py TestSoftTimeoutEnvelope).
 Run:  python3 -m pytest tests/test_worker_container_cleanup.py -v
 """
 
+_WS = "ws-test"
+
 import json
 import sys
 import tempfile
@@ -66,7 +68,7 @@ def make_fake_agent(time_state_value="LOW", restriction_reason=None):
 
 
 def make_thread(workspace_dir, name="w-test", timeout=60, session_id="s1"):
-    return WorkerThread(
+    return WorkerThread(workspace_id=_WS, 
         name=name,
         definition={"system_prompt": SYS_PROMPT},
         agent_config={"model": "gpt-4o"},

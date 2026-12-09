@@ -23,6 +23,8 @@ Hermetic: pure config filtering plus a real but *never started* ``WorkerThread``
 
 from __future__ import annotations
 
+_WS = "ws-test"
+
 import copy
 
 import pytest
@@ -169,7 +171,7 @@ def _definition(name, tools):
 
 
 def _worker(tmp_path, definition, agent_config=None):
-    return RealWorkerThread(
+    return RealWorkerThread(workspace_id=_WS, 
         name="intersect-worker",
         definition=copy.deepcopy(definition),
         agent_config=dict(agent_config or PARENT_CFG),

@@ -29,6 +29,8 @@ Run:  python3 -m pytest tests/test_worker_pause_propagates_to_blocked_worker.py 
 
 from __future__ import annotations
 
+_WS = "ws-test"
+
 import json
 import os
 import queue
@@ -296,7 +298,7 @@ class _Handle:
 
 def _worker(tmp_path) -> WorkerThread:
     """A real ``WorkerThread`` (never started), stamped for a process body."""
-    worker = WorkerThread(
+    worker = WorkerThread(workspace_id=_WS, 
         name="alpha",
         definition={},
         agent_config={"provider": "openai", "model": "gpt-4"},

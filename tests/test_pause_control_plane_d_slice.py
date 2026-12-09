@@ -22,6 +22,8 @@ health, and stopping it destroys exactly the state the operator asked for
 Docker-free: containers are stubbed at the thread seam, nothing is executed.
 """
 
+_WS = "ws-test"
+
 import threading
 import time
 
@@ -64,7 +66,7 @@ def _spawn_worker(tmp_path, monkeypatch, name):
     monkeypatch.setattr(WorkerThread, "_load_context", lambda self: _FakeContext())
     monkeypatch.setattr(WorkerThread, "_save_context", lambda self: None)
     monkeypatch.setattr(WorkerThread, "_heartbeat_tick", lambda self: None)
-    thread = WorkerThread(
+    thread = WorkerThread(workspace_id=_WS, 
         name=name,
         definition={"name": name, "system_prompt": "You are a test worker."},
         agent_config={},

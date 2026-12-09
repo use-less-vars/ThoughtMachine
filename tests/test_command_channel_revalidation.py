@@ -25,6 +25,8 @@ ordering to be compared against and keeps behaving exactly as it does today.
 
 from __future__ import annotations
 
+_WS = "ws-test"
+
 import sys
 from pathlib import Path
 
@@ -54,7 +56,7 @@ def _thread(tmp_path, name: str = WORKER, session_id: str = SESSION) -> WorkerTh
     One lifecycle transition is driven synchronously per test; a live ``run()``
     loop would only add noise by polling the channel on its own cadence.
     """
-    return WorkerThread(
+    return WorkerThread(workspace_id=_WS, 
         name=name,
         definition={"name": name, "system_prompt": "You are a test worker."},
         agent_config={},

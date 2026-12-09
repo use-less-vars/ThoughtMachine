@@ -16,6 +16,8 @@ Contracts under test:
 No real LLM, no real Docker, no production code changes.
 """
 
+_WS = "ws-test"
+
 import json
 import sys
 import tempfile
@@ -43,7 +45,7 @@ SYS_PROMPT = "You are a helpful worker assistant."
 
 
 def make_thread(workspace_dir, name="w-test", timeout=60, session_id="s1"):
-    return WorkerThread(
+    return WorkerThread(workspace_id=_WS, 
         name=name,
         definition={"system_prompt": SYS_PROMPT},
         agent_config={"model": "gpt-4o"},

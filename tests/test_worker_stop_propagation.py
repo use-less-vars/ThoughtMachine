@@ -22,6 +22,8 @@ only assert which containers stop/remove are called with.
 Run:  python3 -m pytest tests/test_worker_stop_propagation.py -v
 """
 
+_WS = "ws-test"
+
 import sys
 import tempfile
 import threading
@@ -62,7 +64,7 @@ def make_fake_agent(time_state_value="LOW", restriction_reason=None):
 
 
 def make_thread(workspace_dir, name="w-test", timeout=60, session_id="s1"):
-    return WorkerThread(
+    return WorkerThread(workspace_id=_WS, 
         name=name,
         definition={"system_prompt": SYS_PROMPT},
         agent_config={"model": "gpt-4o"},

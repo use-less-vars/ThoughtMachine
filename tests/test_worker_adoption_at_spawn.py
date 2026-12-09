@@ -44,6 +44,8 @@ by calling ``_run_tool_loop`` directly with a scripted agent -- the same
 
 from __future__ import annotations
 
+_WS = "ws-test"
+
 import sys
 from pathlib import Path
 
@@ -82,7 +84,7 @@ NEW_QUERY = "the successor's own new work"
 
 def _unstarted_thread(tmp_path) -> WorkerThread:
     """A REAL ``WorkerThread`` that is never ``start()``ed."""
-    return WorkerThread(
+    return WorkerThread(workspace_id=_WS, 
         name="test-worker-adoption",
         definition={"name": "test-worker-adoption",
                     "system_prompt": "You are a test worker."},
