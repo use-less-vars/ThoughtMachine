@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Optional, List, Dict, Any
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from llm_providers.model_catalogue import get_vendor
 from llm_providers.protocol_specs import (
     DEFAULT_PROTOCOL,
     PROTOCOLS,
@@ -94,6 +95,14 @@ def normalise_protocol_fields(data: Dict[str, Any]) -> Dict[str, Any]:
       field existed); only ``protocol`` is filled in.
     * ``auth`` absent -> the protocol's ``default_auth``; partially present ->
       the missing fields are filled from it, the stated ones are kept.
+    * ``vendor`` (the model-catalogue vendor id) is inferred here, once, so
+      every construction agrees on it.  An explicitly declared ``vendor`` is
+      kept verbatim; otherwise ``provider_type`` (or the resolved ``protocol``
+      when no ``provider_type`` is set) is used as a vendor id **only when the
+      catalogue already knows it**.  Unknown -> ``None``, never a guess:
+      ``openai_compatible`` speaks for dozens of vendors and ``local`` for
+      none, and a guessed vendor would attach another vendor's capability
+      flags and prices to this model.
     * ``base_url`` is NOT touched.  The endpoint is data, not vocabulary, and
       an alias' ``default_endpoint`` is deliberately not written into a
       profile: doing so would change the config an existing
@@ -134,6 +143,15 @@ def normalise_protocol_fields(data: Dict[str, Any]) -> Dict[str, Any]:
         # ``openai_compatible`` would drop the endpoint the factory applies
         # for that alias.
     result['protocol'] = protocol
+
+    # Vendor inference (see the ``vendor`` bullet above).  It lives HERE, in the
+    # one normaliser every construction runs, so a profile read from disk, one
+    # posted by the GUI and one built by a test all carry the same vendor.  A
+    # falsy declared value means "not stated" and is inferred; an unknown
+    # candidate resolves to None rather than to a guessed vendor.
+    if not result.get('vendor'):
+        candidate = result.get('provider_type') or protocol
+        result['vendor'] = candidate if get_vendor(candidate) is not None else None
 
     spec = PROTOCOLS[protocol]
     default_auth = {
@@ -199,6 +217,11 @@ class ProviderProfile(BaseModel):
     label: str
     provider_type: str = 'openai_compatible'
     protocol: Optional[str] = None
+    #: Model-catalogue vendor id this profile's models belong to, inferred by
+    #: :func:`normalise_protocol_fields` when not stated.  ``None`` means the
+    #: catalogue does not know it -- callers must not borrow another vendor's
+    #: capabilities or prices.
+    vendor: Optional[str] = None
     base_url: str = ''
     api_key: str = ''
     auth: Optional[ProfileAuth] = None
@@ -251,6 +274,9 @@ class ProviderProfile(BaseModel):
             # Vocabulary only -- ``auth`` never carries the key itself, just
             # the mode/header/env-var names (all non-secret).
             'protocol': self.protocol,
+            # The catalogue vendor the profile's models are priced/capability
+            # checked under (None when the catalogue does not know it).
+            'vendor': self.vendor,
             'auth': (
                 {
                     'mode': auth.mode,
@@ -531,7 +557,8 @@ class ProviderManager:
         If *config_dict* contains a ``provider_id``, the matching profile is
         the authoritative source for ``provider_type``, ``base_url``, and
         ``api_key`` — they overwrite *config_dict* when non-empty (empty
-        profile values leave the config's values intact).
+        profile values leave the config's values intact).  ``vendor`` is
+        always taken from the profile, ``None`` included.
         ``timeout`` and ``max_retries`` (when not None) are copied into
         ``provider_config`` so LLMClient applies them.
         For ``model``, ``model_override`` (if set) takes precedence over the
@@ -569,6 +596,12 @@ class ProviderManager:
             result['base_url']       = profile.base_url
         if profile.api_key:
             result['api_key']        = profile.api_key
+        # Vendor: the profile is authoritative, because it is the only thing
+        # that says which catalogue vendor these models belong to.  Written
+        # UNCONDITIONALLY -- unlike the fields above, ``None`` is meaningful
+        # here ("the catalogue does not know this vendor"), so a stale vendor
+        # from a previous profile must be cleared rather than inherited.
+        result['vendor'] = profile.vendor
 
         # Timeout / retry settings: copy from profile into provider_config
         # so LLMClient picks them up.  Only non-None values are copied (no

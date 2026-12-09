@@ -395,7 +395,10 @@ def test_providers_list_payload_contract(contract_server):
     assert isinstance(providers, list), (
         f"providers_list.providers must be a list (got {type(providers).__name__})"
     )
-    real_keys = {"id", "label", "provider_type", "protocol", "auth",
+    # ``vendor`` is part of the contract since the vendor round: the payload
+    # carries the profile's inferred catalogue vendor (None when the catalogue
+    # does not know it), so the pinned set below is the exact key set.
+    real_keys = {"id", "label", "provider_type", "protocol", "vendor", "auth",
                  "base_url", "key_set", "key_hint", "default_model",
                  "models", "timeout"}
     if providers:

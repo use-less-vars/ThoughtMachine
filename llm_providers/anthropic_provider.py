@@ -304,7 +304,12 @@ class AnthropicProvider(LLMProvider):
         if explicit is not None:
             return explicit
         model = self.config.model
-        info = get_model('anthropic', model) if model else None
+        # The profile's inferred vendor wins, so a profile that names a
+        # different catalogue vendor is priced/capability-checked under it;
+        # ``anthropic`` stays the default, which is what this adapter always
+        # looked up.
+        vendor = getattr(self.config, 'vendor', None) or 'anthropic'
+        info = get_model(vendor, model) if model else None
         if info is not None and info.max_output:
             return info.max_output
         if model not in _warned_unknown_output_limits:
@@ -523,7 +528,10 @@ class AnthropicProvider(LLMProvider):
         prompt_tokens = response.usage.get('prompt_tokens', 0)
         completion_tokens = response.usage.get('completion_tokens', 0)
 
-        info = get_model('anthropic', model) if model else None
+        # As _max_tokens_for_request: the profile's vendor wins, ``anthropic``
+        # is the fallback this adapter has always used.
+        vendor = getattr(self.config, 'vendor', None) or 'anthropic'
+        info = get_model(vendor, model) if model else None
         if info is not None:
             cost_input = info.cost_input_per_million
             cost_output = info.cost_output_per_million

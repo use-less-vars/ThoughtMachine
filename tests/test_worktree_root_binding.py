@@ -419,6 +419,7 @@ class TestDockerCodeRunnerBinding:
 def _config(**overrides: Any) -> SimpleNamespace:
     values: Dict[str, Any] = dict(
         provider_type="openai",
+        vendor=None,
         model="gpt-4o",
         api_key="sk-test",
         base_url="https://api.example.com/v1",

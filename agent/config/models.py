@@ -121,6 +121,7 @@ RESPAWN_BLOCKING_FIELDS: Tuple[str, ...] = (
     'model',
     'api_key',
     'base_url',
+    'vendor',
     'system_prompt',
     'system_prompt_addendum',
     'workspace_path',
@@ -225,6 +226,7 @@ class AgentConfig(BaseModel):
         'model': RESTART_REQUIRED,
         'api_key': RESTART_REQUIRED,
         'base_url': RESTART_REQUIRED,
+        'vendor': RESTART_REQUIRED,
         'temperature': HOT_SWAPPABLE,
         'stop_check': RESTART_REQUIRED,
         'provider_config': RESTART_REQUIRED,
@@ -298,6 +300,12 @@ class AgentConfig(BaseModel):
     # are accepted by Pydantic validation.  Runtime validation happens
     # inside ProviderFactory.create_provider().
     provider_type: str = 'openai_compatible'
+    #: Model-catalogue vendor id this provider's models belong to, carried
+    #: from the active provider profile (which infers it, see
+    #: ``provider_profile.normalise_protocol_fields``).  ``None`` means the
+    #: catalogue does not know it, so capability/pricing lookups fall back to
+    #: their own behaviour instead of borrowing another vendor's entry.
+    vendor: Optional[str] = None
     provider_config: Dict[str, Any] = Field(default_factory=dict)
     #: How the provider presents its key on the wire (``mode``/``header_name``/
     #: ``env_var``), carried from the active provider profile.  Vocabulary
@@ -645,8 +653,8 @@ class AgentConfig(BaseModel):
 
         Uses the ``provider_id`` on this config to look up the matching profile
         via *manager* (a :class:`~agent.config.provider_profile.ProviderManager`)
-        and fills in ``provider_type``, ``base_url``, ``api_key``, and
-        ``model`` accordingly.
+        and fills in ``provider_type``, ``base_url``, ``api_key``, ``vendor``,
+        and ``model`` accordingly.
 
         The ``model_override`` field, if set, takes precedence over the
         profile's ``default_model``.  If ``model`` is explicitly set on this
@@ -675,6 +683,8 @@ class AgentConfig(BaseModel):
             updates['base_url'] = profile.base_url
         if profile.api_key:
             updates['api_key'] = profile.api_key
+        if profile.vendor:
+            updates['vendor'] = profile.vendor
 
         # Model: model_override > explicit user model > profile.default_model
         if self.model_override:
