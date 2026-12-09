@@ -8,6 +8,8 @@ from dataclasses import dataclass
 import re
 import time
 
+from .model_catalogue import get_model, get_vendor
+
 #: Replacement text for redacted header values.
 REDACTED_HEADER_VALUE = '<redacted>'
 
@@ -44,15 +46,16 @@ def _redact_headers(headers: Optional[Dict[str, str]]) -> Dict[str, str]:
         return dict(headers) if isinstance(headers, dict) else {}
 
 
-#: Model-name substrings known to accept image input.
+#: Model-name substrings that USED to be the vision authority.
 #:
-#: Only used when the provider config does not state ``supports_images``
-#: explicitly: an unknown model is assumed to be text-only, so a pasted
-#: screenshot is replaced by a placeholder instead of being sent to a model
-#: that would reject - or silently ignore - the image blocks.  Being a name
-#: heuristic it goes stale, so vendor docs are the source of truth: an
-#: unknown-but-capable model shows the placeholder until it is listed here or
-#: opted in with ``supports_images: true``.
+#: FALLBACK ONLY, awaiting removal.  ``model_supports_images`` now asks the
+#: model catalogue first; this tuple is consulted only for a model the
+#: catalogue does not know (unknown vendor, or a model id the snapshot does
+#: not carry), where a name heuristic beats sending image blocks to a model
+#: that would reject - or silently ignore - them.  Because it is a name
+#: heuristic it goes stale in both directions, so nothing new may be added
+#: here: extend the catalogue snapshot (``data/model_catalogue.json``) instead,
+#: or let the operator pin ``supports_images`` in the provider config.
 VISION_MODEL_HINTS = (
     'gpt-4o',
     'gpt-4.1',
@@ -86,15 +89,53 @@ VISION_MODEL_HINTS = (
 )
 
 
-def model_supports_images(model: Optional[str], explicit: Optional[bool] = None) -> bool:
+def catalogue_vendor(provider_type: Optional[str]) -> Optional[str]:
+    """Return the model-catalogue vendor id implied by *provider_type*, or None.
+
+    A provider profile names its wire adapter in ``provider_type``
+    (``openai``, ``deepseek``, ``anthropic``, ``openai_compatible``, ...).  The
+    catalogue has its own vendor vocabulary and the two overlap only where the
+    name really is the vendor: ``openai``/``deepseek``/``anthropic``/``google``/
+    ``groq``/``mistral`` are both.  So the rule is a probe, not a translation:
+    the string is used as a vendor id **only when the catalogue already knows
+    it**.
+
+    There is deliberately no mapping table from protocol to vendor.  One would
+    have to guess (``openai_compatible`` names a protocol spoken by dozens of
+    vendors; ``local`` names none of them), and a guessed vendor would attach
+    another vendor's capability flags and prices to this model.  ``None`` means
+    "vendor unknown": callers fall back to their own configured behaviour and
+    never borrow a catalogue entry.
+    """
+    if not provider_type or not isinstance(provider_type, str):
+        return None
+    return provider_type if get_vendor(provider_type) is not None else None
+
+
+def model_supports_images(
+    model: Optional[str],
+    explicit: Optional[bool] = None,
+    *,
+    vendor: Optional[str] = None,
+) -> bool:
     """Decide whether *model* can be sent image content.
+
+    Precedence, highest first:
+
+    1. ``explicit`` -- the user's own word, from the profile's
+       ``supports_images``.  It exists precisely so a self-hosted or opaque
+       model name can be opted in or a catalogue entry overridden.
+    2. The model catalogue's ``supports_vision`` for (``vendor``, *model*),
+       when it states one.  This is DATA, not a guess, and it is the reason
+       this function no longer has to inspect the model name.
+    3. ``VISION_MODEL_HINTS`` -- the name heuristic, kept only as a fallback
+       for a model the catalogue does not know (see that constant).
 
     Args:
         model: The provider's model identifier (may be empty/None).
-        explicit: A configured capability flag. When not None it wins over
-            any name-based guess - self-hosted deployments frequently serve a
-            vision model under a local name, and opaque names must be able to
-            opt in (or a known-vision name opt out).
+        explicit: A configured capability flag; wins over everything else.
+        vendor: The catalogue vendor id (see :func:`catalogue_vendor`).  ``None``
+            or an unknown model under it means "consult the name heuristic".
 
     Returns:
         True when images may be sent to this model.
@@ -103,6 +144,13 @@ def model_supports_images(model: Optional[str], explicit: Optional[bool] = None)
         return bool(explicit)
     if not model:
         return False
+    info = get_model(vendor, model) if vendor else None
+    if info is not None and info.supports_vision is not None:
+        return info.supports_vision
+    # FALLBACK, awaiting removal: the catalogue does not know this model, so
+    # the 26-substring name heuristic decides.  Nothing may be added to that
+    # tuple - the catalogue (or an explicit ``supports_images``) is the way to
+    # teach the app about a model.
     lowered = str(model).lower()
     return any(hint in lowered for hint in VISION_MODEL_HINTS)
 
@@ -133,16 +181,23 @@ class ProviderConfig:
     timeout: int = 120
     max_retries: int = 3
     extra_headers: Dict[str, str] = None
-    #: Whether this model accepts image input. ``None`` means "decide from the
-    #: model name" (see model_supports_images); True/False pins the answer for
-    #: self-hosted or opaque model names.
+    #: Whether this model accepts image input. ``None`` means "ask the model
+    #: catalogue, then the model name" (see model_supports_images); True/False
+    #: pins the answer for self-hosted or opaque model names.
     supports_images: Optional[bool] = None
     #: Optional request-payload sink (``payload_dump.PayloadDump``).  Never
     #: ``None`` after __post_init__: it defaults to the shared disabled sink,
     #: whose ``dump()`` returns on its first line, so leaving the dump off costs
     #: one attribute dereference per provider call and nothing else.
     payload_dump: Optional[Any] = None
-    
+    #: The profile's ``provider_type`` (protocol name or legacy alias), kept
+    #: verbatim so catalogue lookups can name a vendor: the model catalogue is
+    #: keyed by (vendor, model), and a provider profile is the only place that
+    #: says which vendor this model belongs to.  ``None`` when the provider was
+    #: built without a profile.  Never translated into a vendor id here - see
+    #: :func:`catalogue_vendor`, which refuses to guess.
+    provider_type: Optional[str] = None
+
     def __post_init__(self):
         if self.extra_headers is None:
             self.extra_headers = {}
