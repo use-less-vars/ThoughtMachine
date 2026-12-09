@@ -114,6 +114,10 @@ def _registry_teardown():
         t.join(timeout=5)
 
 
+#: Registry keys are workspace-scoped; a started WorkerThread must name its own.
+_WS = "ws-test"
+
+
 def _spawn_worker(tmp_path, monkeypatch, name, session_id, container_manager=None):
     monkeypatch.setattr(WorkerThread, "_load_context", lambda self: _FakeContext())
     monkeypatch.setattr(WorkerThread, "_save_context", lambda self: None)
@@ -124,13 +128,16 @@ def _spawn_worker(tmp_path, monkeypatch, name, session_id, container_manager=Non
         agent_config={},
         workspace_dir=tmp_path,
         session_id=session_id,
+        workspace_id=_WS,
         container_manager=container_manager,
         max_container_count=4,
         max_token_usage=None,
         max_runtime_s=None,
     )
     with worker_module._registry_lock:
-        worker_module._worker_registry[(session_id, name)] = thread
+        # Seed under the key ``run()`` registers, so there is one entry, not a
+        # ghost 2-tuple beside the 4-tuple the worker registers itself under.
+        worker_module._worker_registry[(session_id, name, thread.instance_id, _WS)] = thread
     thread.start()
     assert _wait_until(lambda: thread.status == "ready"), (
         f"worker {name!r} did not reach ready "

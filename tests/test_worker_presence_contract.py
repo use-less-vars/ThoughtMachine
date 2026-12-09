@@ -534,7 +534,7 @@ class TestNameOnlySpawnHonoursLiveProcessPredecessor(_SpawnHarness):
     """A name-only spawn must reuse a live child, never replace it."""
 
     def test_live_process_predecessor_is_not_overwritten_by_name_only_spawn(self):
-        key = (SESSION, "w1", 1)
+        key = (SESSION, "w1", 1, WORKSPACE_ID)
         incumbent = _LiveProcessPredecessor("w1")
         self._seed(key, incumbent)
         # Precondition: the supervisor-side object is NOT the body, so the old
@@ -558,7 +558,7 @@ class TestForceSpawnOverLiveProcessPredecessor(_SpawnHarness):
     """A force spawn must refuse rather than orphan a running child."""
 
     def test_force_spawn_over_live_process_predecessor_refuses(self):
-        key = (SESSION, "w1", 1)
+        key = (SESSION, "w1", 1, WORKSPACE_ID)
         incumbent = _LiveProcessPredecessor("w1")
 
         # The incumbent appears only AFTER the early checks -- i.e. in the
@@ -592,7 +592,7 @@ class TestSpawnCapCountsLiveProcessWorkers(_SpawnHarness):
         self.assertGreaterEqual(cap, 2)
 
         for i in range(1, cap):
-            self._seed((SESSION, f"w{i}", 1), _LiveProcessPredecessor(f"w{i}"))
+            self._seed((SESSION, f"w{i}", 1, WORKSPACE_ID), _LiveProcessPredecessor(f"w{i}"))
 
         # One below the cap: the spawn is NOT refused for the cap. It stops
         # later, at the workspace lookup -- proving the cap check let it past.
@@ -604,7 +604,7 @@ class TestSpawnCapCountsLiveProcessWorkers(_SpawnHarness):
 
         # At the cap: refused, with the count the caller can act on.
         self._seed(
-            (SESSION, f"w{cap}", 1), _LiveProcessPredecessor(f"w{cap}")
+            (SESSION, f"w{cap}", 1, WORKSPACE_ID), _LiveProcessPredecessor(f"w{cap}")
         )
         at_cap = self._spawn("w9", ws_id=None)
         self.assertIn("spawn limit reached", str(at_cap.get("error", "")))
