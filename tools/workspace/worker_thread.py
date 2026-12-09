@@ -3157,6 +3157,24 @@ class WorkerThread(threading.Thread):
         # (PeriodicStaleCheck).
         self._detach_requested: bool = False
         self._detached_at: Optional[float] = None
+        # ── PARK AFTER TURN ("Call Back" / keep running) ──
+        # A THIRD park flavour, and it is NOT detach(): detach() parks NOW and
+        # sets ``_turn_cancel``, so the turn in flight is ABANDONED (WRITE
+        # POINT 4).  "Park after turn" asks for the SAME parked end state --
+        # ``_park_event`` set, registered detached, status "detached",
+        # revivable only by an operator resume -- but DEFERRED to the moment
+        # the turn concludes, and it never touches ``_turn_cancel``, so the
+        # turn runs to its own conclusion and its result is made durable
+        # (``_write_exchange_report``).
+        #   ``_park_after_turn``     -- the REQUEST: set by
+        #       request_park_after_turn(), consumed when it fires, and cleared
+        #       by resume()/kill() so a superseded request can never park a
+        #       later, unrelated turn.
+        #   ``_parked_keeping_turn`` -- the FACT that the park in force was
+        #       entered this way, so run()'s park branch reports the FINISHED
+        #       job as 'completed' instead of 'paused'.
+        self._park_after_turn: bool = False
+        self._parked_keeping_turn: bool = False
         # MONOTONIC IN-PROCESS CONTROL SEQUENCE.  Bumped by every control write
         # (``pause()`` / ``resume()`` / ``detach()``) immediately BEFORE it
         # writes, and stamped into that command's payload.  ``_poll_command``
@@ -3646,6 +3664,158 @@ class WorkerThread(threading.Thread):
         # Unblock the input queue wait so the park flags are re-read.
         self._input_queue.put(_PARK_SENTINEL)
 
+    def request_park_after_turn(self) -> bool:
+        """Ask the worker to PARK once the turn in flight concludes ("Call Back").
+
+        Returns ``True`` when the request was accepted and ``False`` when it was
+        refused -- a KILLED worker cannot be parked later (the same predicate
+        :meth:`resume` refuses on), so nothing is changed.
+
+        What it deliberately does NOT do is the point of the whole mode: it
+        sets no park level and no turn-cancel token, so the turn that is
+        running keeps running to its own conclusion.  :meth:`detach` parks
+        IMMEDIATELY and sets ``_turn_cancel`` (which abandons that turn); this
+        is the keep-running spelling of the SAME parked end state, taken by
+        :meth:`_enter_park_after_turn` when the turn is over.
+        """
+        if self._stop_event.is_set() or self.status == "killed":
+            log("WARNING", "tools.worker",
+                f"Refusing park-after-turn for worker '{self.worker_name}': "
+                f"worker has been killed (status={self.status})")
+            return False
+        self._park_after_turn = True
+        log("INFO", "tools.worker",
+            f"[CONTROL_PLANE_PARK_AFTER_TURN] event=requested "
+            f"worker={self.worker_name} session_id={self.session_id} "
+            f"query_id={self._current_query_id}")
+        return True
+
+    def _enter_park_after_turn(self, reply: Optional[str] = None) -> None:
+        """Park the worker now that its turn has CONCLUDED ("Call Back").
+
+        Called from :meth:`run` the moment ``_run_tool_loop`` returns, i.e.
+        after the turn produced its OWN result.  The end state is detach()'s --
+        ``_park_event`` set, detached registration on, status ``"detached"``,
+        revivable only by an operator resume, containers preserved by the stale
+        sweep -- with ONE deliberate difference: nothing here touches
+        ``_turn_cancel``.  detach() sets it because a long-blocking tool must
+        return instead of holding the park back; this path has no turn left to
+        cancel, and setting the token would make a finished turn
+        indistinguishable from an abandoned one and leak into the next turn.
+        """
+        self._park_after_turn = False
+        self._parked_keeping_turn = True
+        self._detach_requested = True
+        self._detached_at = time.time()
+        # The PARK signal only -- never the pause level and never the
+        # interrupt (see the flag block in __init__).
+        self._park_event.set()
+        self._resume_event.clear()
+        # ORDERING INVARIANT (identical to detach()): the container manager
+        # must already know this worker is detached BEFORE ``status`` reports
+        # "detached", so no reader can observe a detached worker whose
+        # containers are still reapable.
+        self._set_detached_registration(True)
+        self.status = "detached"
+        self._write_status_file()
+        self._publish_global_event(
+            EventType.WORKER_STOPPING,
+            {"status": "detached", "reason": "park_after_turn"},
+        )
+        try:
+            self._save_context()
+        except Exception as exc:
+            log("WARNING", "tools.worker",
+                f"Context save failed while parking worker '{self.worker_name}' "
+                f"after its turn: {exc}")
+        # DURABLE RESULT: the job registry that would carry this job lives in
+        # this process's memory, and a parked worker OUTLIVES its caller's
+        # turn -- so the report on disk is the only trace left.
+        self._write_exchange_report(
+            terminal_status="detached",
+            content=reply,
+            reason="park_after_turn",
+            turn_concluded=True,
+        )
+        log("INFO", "tools.worker",
+            f"[CONTROL_PLANE_PARK_AFTER_TURN] event=applied "
+            f"worker={self.worker_name} session_id={self.session_id} "
+            f"query_id={self._current_query_id} "
+            f"turn_cancel_clear={not self._turn_cancel.is_set()}")
+
+    def _write_exchange_report(
+        self,
+        *,
+        terminal_status: str,
+        content: Optional[str] = None,
+        reason: Optional[str] = None,
+        turn_concluded: bool = False,
+    ) -> Optional[Path]:
+        """Write the durable job report to ``<workspace>/.thoughtmachine/exchange/<job_id>.md``.
+
+        Front-matter names the job (``job_id`` is the ``submit_query`` job
+        handle, i.e. this worker's query id), the worker, the workspace, the
+        session, the terminal status and why; the body is the turn's own
+        result when there is one.  A killed job is labelled ``killed`` -- a
+        reader must never mistake termination for a clean park.
+
+        ATOMIC by construction: the payload is written to a temp file IN THE
+        SAME DIRECTORY (so ``os.replace`` is a same-filesystem rename, never a
+        copy), fsync'd, and only then replaced onto the final name -- a reader
+        never sees a half-written report, and a crash leaves either the old
+        file or the complete new one.
+
+        Never raises: a report failure must not turn a park or a kill into an
+        exception.  ``None`` is returned when nothing was written.
+        """
+        try:
+            exchange_dir = Path(self.workspace_dir) / ".thoughtmachine" / "exchange"
+            exchange_dir.mkdir(parents=True, exist_ok=True)
+            job_id = str(
+                self._current_query_id
+                or f"{self.worker_name}-{int(time.time())}"
+            )
+            target = exchange_dir / f"{job_id}.md"
+            result = content if isinstance(content, str) and content.strip() else (
+                "_No result: the turn did not conclude before this worker was "
+                "terminated._"
+            )
+            front_matter = [
+                "---",
+                f"job_id: {json.dumps(job_id)}",
+                f"worker_name: {json.dumps(str(self.worker_name))}",
+                f"instance_id: {json.dumps(getattr(self, 'instance_id', None))}",
+                f"workspace_id: {json.dumps(getattr(self, 'workspace_id', None))}",
+                f"session_id: {json.dumps(str(self.session_id or ''))}",
+                f"status: {json.dumps(terminal_status)}",
+                f"reason: {json.dumps(reason or '')}",
+                f"turn_concluded: {'true' if turn_concluded else 'false'}",
+                f"created_at: {json.dumps(datetime.now(timezone.utc).isoformat())}",
+                "---",
+            ]
+            payload = "\n".join(front_matter) + "\n\n" + result.rstrip() + "\n"
+            handle_fd, tmp_name = tempfile.mkstemp(
+                dir=str(exchange_dir), prefix=f".{job_id}.", suffix=".md.tmp"
+            )
+            try:
+                with os.fdopen(handle_fd, "w", encoding="utf-8") as handle:
+                    handle.write(payload)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.replace(tmp_name, target)
+            except BaseException:
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
+                raise
+            return target
+        except Exception as exc:  # noqa: BLE001 - a report never breaks a park
+            log("WARNING", "tools.worker",
+                f"Exchange report write failed for worker '{self.worker_name}' "
+                f"job {self._current_query_id!r}: {exc}")
+            return None
+
     def kill(self, *, journal_reason: Optional[str] = None) -> None:
         """Terminate the worker: signal the run loop to exit and reclaim it.
 
@@ -3715,6 +3885,18 @@ class WorkerThread(threading.Thread):
         self._detach_requested = False
         self._detached_at = None
         self._set_detached_registration(False)
+        # ── "Call Back" bookkeeping: a KILL WINS ──
+        # A kill beats a pending OR an already-entered keep-running park: no
+        # turn will conclude now, so the durable report says 'killed' (never
+        # 'detached') and both flags die with the request.
+        if self._park_after_turn or self._parked_keeping_turn:
+            self._park_after_turn = False
+            self._parked_keeping_turn = False
+            self._write_exchange_report(
+                terminal_status="killed",
+                reason=journal_reason or "kill_requested",
+                turn_concluded=False,
+            )
         # Unblock the input queue wait
         self._input_queue.put(None)
 
@@ -4051,6 +4233,11 @@ class WorkerThread(threading.Thread):
             self._detach_requested = False
             self._detached_at = None
             self._set_detached_registration(False)
+            # "Call Back": a resume RELEASES a pending keep-running park as
+            # well.  A request that outlived its turn would park some later,
+            # unrelated turn the caller never asked to park.
+            self._park_after_turn = False
+            self._parked_keeping_turn = False
             # Reading mode: release the 'pause'-owned restriction (owner-scoped, so a
             # 'token'/'timeout'/'turn' restriction survives).  Only reached after the
             # kill guard above, so a refused resume never lifts the restriction.
@@ -5027,6 +5214,10 @@ class WorkerThread(threading.Thread):
             self._detach_requested = False
             self._detached_at = None
             self._set_detached_registration(False)
+            # "Call Back": symmetric with resume() — a channel 'resume' also
+            # releases a keep-running park request that never fired.
+            self._park_after_turn = False
+            self._parked_keeping_turn = False
             # Mirror WorkerThread.resume(): release the 'pause'-owned
             # reading-mode restriction (owner-scoped).  Duplicated rather
             # than calling self.resume() -- that returns a bool, delegates
@@ -6513,8 +6704,26 @@ class WorkerThread(threading.Thread):
                     except Exception:
                         pass
 
+                # ── PARK AFTER TURN ("Call Back"/keep running) ──
+                # The turn above produced its OWN result, so the deferred park
+                # may land now.  This placement IS the feature: entering it
+                # after _run_tool_loop returns means the work is finished, not
+                # begun -- detach() would have set _turn_cancel and thrown the
+                # turn away.  A kill that landed during the turn wins
+                # absolutely (_stop_event set -> no park; the report is
+                # written 'killed' by kill()).
+                if self._park_after_turn and not self._stop_event.is_set():
+                    self._enter_park_after_turn(reply)
+
                 # Check if worker was paused during the tool loop
                 if self._holding_park():
+                    # A keep-running park ("Call Back") CONCLUDED its turn: the
+                    # work is FINISHED, so the job and its envelope are
+                    # 'completed' -- never 'paused', which would report an
+                    # interruption that did not happen.
+                    _parked_job_status = (
+                        "completed" if self._parked_keeping_turn else "paused"
+                    )
                     # Preserve paused status — don't overwrite with "ready"
                     # PHASE 2.1a: a detach-requested park reports 'detached'.
                     self.status = "detached" if self._detach_requested else "paused"
@@ -6568,8 +6777,8 @@ class WorkerThread(threading.Thread):
                             if _registry is not None:
                                 _registry.terminalize(
                                     self._current_query_id,
-                                    status="paused",
-                                    envelope={"content": reply, "status": "paused"},
+                                    status=_parked_job_status,
+                                    envelope={"content": reply, "status": _parked_job_status},
                                     worker_name=self.worker_name,
                                     session_id=self.session_id or "",
                                     instance_id=self.instance_id,
@@ -6584,7 +6793,7 @@ class WorkerThread(threading.Thread):
                     if self._current_query_id is not None:
                         self._emit_reply(json.dumps({
                             "content": reply,
-                            "status": "paused",
+                            "status": _parked_job_status,
                             "query_id": self._current_query_id,
                         }))
                     else:
@@ -7948,6 +8157,19 @@ class Worker(ToolBase):
             "If True, stop this session's existing instance(s) of the worker "
             "before spawning a fresh one. Workers of the same name in other "
             "sessions/workspaces are not touched."
+        ),
+    )
+
+    keep_running: bool = Field(
+        default=False,
+        description=(
+            "With action='stop': keep the worker running to the end of its "
+            "CURRENT turn instead of detaching it immediately. Default False "
+            "detaches now, and detaching CANCELS the in-flight turn. With True "
+            "the worker finishes that turn and only then parks (status "
+            "'detached', revivable by an operator resume), with its result "
+            "written to <workspace>/.thoughtmachine/exchange/<job_id>.md. "
+            "Ignored by every other action."
         ),
     )
 
@@ -11468,6 +11690,13 @@ class Worker(ToolBase):
         operator-only as well (the UI kill route); this tool offers the agent
         neither ``kill`` nor ``resume``.
 
+        ``keep_running=True`` asks for the SAME parked end state WITHOUT
+        cancelling the turn in flight ("Call Back"): the worker keeps working,
+        parks itself the moment its current turn concludes, and its result is
+        written to ``.thoughtmachine/exchange/<job_id>.md``.  The envelope then
+        says the worker is still RUNNING, because it is -- nothing is detached
+        yet.
+
         First tries the current session; if not found, falls back to a
         same-session sweep for any remaining instances of the name.  A live
         worker of the same name owned by ANOTHER session is never detached:
@@ -11514,7 +11743,18 @@ class Worker(ToolBase):
                 worker_label = f"{self.worker_name} (session={sid})"
                 logger.info("Same-session stop: detaching worker '%s'", worker_label)
                 try:
-                    t.stop()
+                    if self.keep_running:
+                        # "Call Back": park when the turn concludes, do not
+                        # cancel it (see request_park_after_turn()).
+                        if not t.request_park_after_turn():
+                            detached_info.append({
+                                "session_id": sid,
+                                "status": t.status,
+                                "message": "killed; not parked",
+                            })
+                            continue
+                    else:
+                        t.stop()
                 except Exception as exc:
                     logger.exception("Error detaching worker '%s'", worker_label)
                     detached_info.append({"session_id": sid, "error": str(exc)})
@@ -11526,6 +11766,22 @@ class Worker(ToolBase):
                 t._save_context()
                 t._write_status_file()
                 detached_info.append({"session_id": sid, "status": t.status})
+
+            if self.keep_running:
+                # "Call Back" over the sweep: every instance above was only ASKED
+                # to park after its turn, so the envelope must NOT claim they are
+                # detached already.
+                return {
+                    "worker_name": self.worker_name,
+                    "status": "running",
+                    "park_after_turn": True,
+                    "message": (
+                        f"{len(detached_info)} instance(s) of worker "
+                        f"'{self.worker_name}' keep running and will park when "
+                        f"their current turn concludes."
+                    ),
+                    "detached_instances": detached_info,
+                }
 
             return {
                 "worker_name": self.worker_name,
@@ -11543,6 +11799,33 @@ class Worker(ToolBase):
                 "worker_name": self.worker_name,
                 "status": thread.status,
                 "message": f"Worker '{self.worker_name}' was not running.",
+            }
+
+        if self.keep_running:
+            # "Call Back" / keep running: the END STATE is the same park, but it
+            # is DEFERRED to the conclusion of the turn in flight instead of
+            # cancelling it (detach() sets _turn_cancel; this does not).
+            if not thread.request_park_after_turn():
+                return {
+                    "worker_name": self.worker_name,
+                    "status": thread.status,
+                    "park_after_turn": False,
+                    "message": (
+                        f"Worker '{self.worker_name}' cannot be parked after its "
+                        f"turn: it has been killed (status '{thread.status}')."
+                    ),
+                }
+            thread._write_status_file()
+            return {
+                "worker_name": self.worker_name,
+                "status": thread.status,
+                "park_after_turn": True,
+                "message": (
+                    f"Worker '{self.worker_name}' keeps running: it parks "
+                    f"('detached') the moment its current turn concludes, and its "
+                    f"result is written to "
+                    f".thoughtmachine/exchange/<job_id>.md."
+                ),
             }
 
         thread.stop()
