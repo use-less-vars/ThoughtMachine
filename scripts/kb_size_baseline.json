@@ -113,7 +113,7 @@
     "project/open_items_register.md": 63868,
     "project/operator-dashboard.md": 36976,
     "project/operator_notes.md": 4932,
-    "project/operator_observations.md": 156114,
+    "project/operator_observations.md": 164226,
     "project/reliability_log.md": 5247,
     "project/roadmap.md": 29416,
     "project/run_design_pass.md": 43334,
@@ -141,6 +141,6 @@
   },
   "free_bytes": 16384,
   "note": "Frozen ceilings: these are the sizes the KB had when the ratchet was installed, not targets. Growth is a finding; lowering any ceiling is always allowed.",
-  "recorded_at": null,
+  "recorded_at": "2026-12-09T21:04:50+00:00",
   "version": 1
 }

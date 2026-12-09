@@ -2306,3 +2306,11 @@ before the merge; re-count from the tree at dispatch. Class:
 ## 2026-12-09 — operator ruling: front matter is deferred, not cancelled
 
 `[intent]` Infra 69, 2026-12-09: "You were right not to add front-matter because it breaks `assemble()`. We will fix `assemble()` to accept front-matter in a future PR. Do not touch the live files until then." The ticket above therefore stays open, and the constraint stands until `assemble()` accepts it: the live files must not gain front matter, and the two 2026-12-09 manifests must stay at `PROOF: PASS` in the meantime — re-run `scripts/kb_split_md.py --verify <manifest>` before and after any edit near those files.
+
+## 2026-12-09 — `_archive/` is invisible to the KB graph, and the size ratchet exempts it too
+
+**Measured fact.** `tools/kb_schema.py:290` puts `_archive` in `SKIP_DIRS`, so nothing under `_archive/` is ever discovered: `_archive/personal/bugs_and_fixes_2026-12-09.md` (314666 B) and `_archive/personal/task_tracker_2026-12-09.md` (144168 B) are not KB keys at all — zero edges in and out, not orphans, unreachable by construction. `tools/kb_size_ratchet.py`'s `_is_archived()` likewise declines to judge an unbaselined `_archive/` file. The two subsystems therefore agree, silently, that archived KB content does not exist.
+
+**Impact.** Splitting — the approved remedy for the current ratchet violations (`project/kb_upgrade_plan.md` +80.6%, `personal/agent_tooling_notes.md` +180%) — moves content permanently outside both the graph and the hygiene checks. `kb_audit` can no longer see it and neither can anything built on `kb_schema`; a reader following a pointer into `_archive/` gets a substring match, not an edge. Corollary for arithmetic: no KB_MAP link can ever make an archive reachable, so orphan counts must never include archives (this is why the 98 -> 96 drop belongs to the two LIVE index files `personal/bugs_and_fixes` and `personal/task_tracker`, which KB_MAP now links, and not to the 2026-12-09 archives).
+
+**First idea (not implemented).** Give `_archive` a third status in `discover()` — indexed and findable, but excluded from orphan and staleness pressure — so archived content stays retrievable while the ratchet exemption stands.
