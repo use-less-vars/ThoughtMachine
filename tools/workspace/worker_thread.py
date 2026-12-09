@@ -5413,6 +5413,14 @@ class WorkerThread(threading.Thread):
             worker_cfg["tool_output_token_limit"] = (
                 _def_tool_output_token_limit
             )
+        # Resolve the reasoning effort: the definition wins, else the
+        # inherited value stands (the parent's ``reasoning_effort``, already
+        # forwarded in this dict).  An undeclared reasoning_effort is a strict
+        # no-op -- nothing is written, so inheritance is an exact pass-through
+        # and no capability is invented for a model that has none.
+        _def_reasoning_effort = self.definition.get("reasoning_effort")
+        if _def_reasoning_effort is not None:
+            worker_cfg["reasoning_effort"] = _def_reasoning_effort
         # Override token monitor warning threshold from worker definition
         warning_threshold = self.definition.get("warning_threshold_tokens", None)
         if warning_threshold is not None:

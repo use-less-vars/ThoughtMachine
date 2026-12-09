@@ -222,9 +222,12 @@ class TestEffectiveConfig:
         assert payload["diverged_fields"] == []
         assert payload["matching_fields"] == ["max_turns", "system_prompt", "temperature"]
         assert payload["undeclared_fields"] == [
+            "reasoning_effort",
             "timeout_seconds",
+            "token_limit",
             "token_monitor_critical_threshold",
             "token_monitor_warning_threshold",
+            "tool_output_token_limit",
         ]
 
     def test_hot_pushed_field_shows_as_diverged_from_the_definition(

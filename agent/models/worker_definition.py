@@ -99,6 +99,15 @@ class WorkerDefinition(BaseModel):
             'from the spawning session (default 10000).'
         )
     )
+    reasoning_effort: Optional[str] = Field(
+        default=None,
+        description=(
+            'Reasoning effort requested for this worker, e.g. "low", '
+            '"medium", "high". Used as ``reasoning_effort`` in this '
+            'worker\'s AgentConfig. None (the default) means the value is '
+            'inherited from the spawning session.'
+        )
+    )
     warning_threshold_tokens: Optional[int] = Field(
         default=None,
         description=(
