@@ -2052,6 +2052,9 @@ class Agent:
                     tool_calls = []
                     input_tokens = 0
                     output_tokens = 0
+                    # Prompt-cache tokens reported with this turn's usage (0 for
+                    # providers whose prompt_tokens is already cache-inclusive).
+                    reported_cache_tokens = 0
                     final_pending = False
                     halted = False
                     paused_midstream = False
@@ -2139,12 +2142,29 @@ class Agent:
                                 # are committed - keep consuming the stream.
                                 final_pending = True
                         elif isinstance(stream_event, UsageUpdate):
-                            # Provider truth replaces the estimate.
+                            # Provider truth replaces the estimate.  The provider's
+                            # input_tokens EXCLUDES the prompt cache, so the cached
+                            # prompt has to be added back: a mostly cached 460k
+                            # context otherwise reports as a few thousand tokens
+                            # and the token ladder never leaves LOW.
                             input_tokens = stream_event.input_tokens or 0
                             output_tokens = stream_event.output_tokens or 0
-                            self.state.current_conversation_tokens = input_tokens
-                            log('DEBUG', 'core.token', f'LLM prompt_tokens={input_tokens}, overwriting current_tokens (was {previous_tokens})')
-                            for token_event in self.state.update_token_state(input_tokens):
+                            cache_read_tokens = stream_event.cache_read_tokens or 0
+                            cache_creation_tokens = stream_event.cache_creation_tokens or 0
+                            reported_cache_tokens = cache_read_tokens + cache_creation_tokens
+                            prompt_total = input_tokens + reported_cache_tokens
+                            token_events = []
+                            if prompt_total > 0:
+                                self.state.current_conversation_tokens = prompt_total
+                                log('DEBUG', 'core.token', f'LLM prompt_tokens={input_tokens} (+ cache_read={cache_read_tokens}, cache_creation={cache_creation_tokens} = {prompt_total}), overwriting current_tokens (was {previous_tokens})')
+                                token_events = self.state.update_token_state(prompt_total)
+                            else:
+                                # A usage report carrying no counts must not clobber
+                                # the counter: writing 0 here disarmed the monitor
+                                # and told the ladder the context was empty.  Keep
+                                # the estimate.
+                                log('DEBUG', 'core.token', f'UsageUpdate carried no token counts - keeping current_tokens={self.state.current_conversation_tokens}')
+                            for token_event in token_events:
                                 if token_event['type'] == 'token_warning':
                                     warning_msg = Message(role='user', content='[SYSTEM NOTIFICATION] ' + token_event.get('warning_message', token_event.get('message', token_event.get('warning', ''))), is_system_notification=True, metadata={'warning_id': str(uuid.uuid4())})
                                     self._add_to_conversation(warning_msg)
@@ -2202,7 +2222,17 @@ class Agent:
                     if self.logger:
                         self.logger.log_latency('llm_call', llm_duration_ms, {'turn': turn, 'model': self.config.model, 'has_tools': bool(tools)})
                     # Token drift detection: compare pre-call estimate vs LLM-reported
-                    if previous_tokens is not None and previous_tokens > 0 and input_tokens > 0:
+                    if reported_cache_tokens > 0:
+                        # On a cached prompt these two numbers measure different
+                        # things: the provider's prompt_tokens omits the prompt
+                        # cache while the local estimator has no cache knowledge,
+                        # so a >5% gap is expected rather than drift.
+                        log('DEBUG', 'core.token', 'Token drift check skipped (cached prompt)', {
+                            'estimated': previous_tokens,
+                            'reported': input_tokens,
+                            'cache_tokens': reported_cache_tokens,
+                        })
+                    elif previous_tokens is not None and previous_tokens > 0 and input_tokens > 0:
                         drift = abs(input_tokens - previous_tokens)
                         drift_pct = (drift / input_tokens) * 100
                         if drift_pct > 5:
