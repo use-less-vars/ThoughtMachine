@@ -711,6 +711,13 @@ class WebAgentBridge:
         # next connection via _flush_worker_event_buffer() in set_event_callback().
         self._worker_event_buffer: List[Dict[str, Any]] = []
         self._worker_event_buffer_max = 100
+        #: Running count of buffered events dropped by overflow past
+        #: ``_worker_event_buffer_max``.  Overflow is the only path that still
+        #: loses a buffered event -- an unresolvable flush returns with the
+        #: buffer intact instead of dropping anything -- so this counter is
+        #: incremented in ``_buffer_worker_event`` and nowhere else.  A drop
+        #: must be countable, never silent.
+        self._worker_event_buffer_dropped = 0
         self._worker_event_buffer_lock = threading.Lock()
 
         # Spawns parked while this bridge has no session bound yet.  On the
@@ -1998,8 +2005,20 @@ class WebAgentBridge:
         """
         with self._worker_event_buffer_lock:
             self._worker_event_buffer.append(event_dict)
-            if len(self._worker_event_buffer) > self._worker_event_buffer_max:
+            dropped = 0
+            while len(self._worker_event_buffer) > self._worker_event_buffer_max:
                 self._worker_event_buffer.pop(0)
+                dropped += 1
+            if dropped:
+                # Bumped under the lock: two threads must not interleave a
+                # read-modify-write and undercount.
+                self._worker_event_buffer_dropped += dropped
+                total_dropped = self._worker_event_buffer_dropped
+        if dropped:
+            log('WARNING', 'server.bridge',
+                f'Worker event buffer overflow: dropped {dropped} oldest event(s) '
+                f'(max={self._worker_event_buffer_max}, '
+                f'total dropped={total_dropped})')
 
     def _flush_worker_event_buffer(self, key: Optional[int] = None) -> None:
         """Replay buffered worker events to the just-registered callback.
@@ -2007,16 +2026,28 @@ class WebAgentBridge:
         Only the callback identified by *key* receives the replay — already
         connected callbacks received these events live.  The buffer is cleared
         so each connection replays exactly the events it missed.
+
+        The callbacks are resolved *before* the queue is drained: if nothing
+        resolves for *key* the flush returns with the buffer intact, because
+        replaying to the next connection instead of losing these events is the
+        entire reason the buffer exists.
         """
         with self._worker_event_buffer_lock:
             if not self._worker_event_buffer:
                 return
+            if key is None:
+                cbs = list(self._forwarder._callbacks.values())
+            else:
+                cb = self._forwarder._callbacks.get(key)
+                cbs = [cb] if cb is not None else []
+            if not cbs:
+                # Resolved BEFORE the buffer is drained: with no callback to
+                # replay to this is not a loss, so the events stay queued for
+                # the next connection that does resolve one.  The queue is
+                # bounded by ``_worker_event_buffer_max``, so a permanently
+                # unresolvable key cannot grow it without limit.
+                return
             buffered, self._worker_event_buffer = self._worker_event_buffer[:], []
-        if key is None:
-            cbs = list(self._forwarder._callbacks.values())
-        else:
-            cb = self._forwarder._callbacks.get(key)
-            cbs = [cb] if cb is not None else []
         for event_dict in buffered:
             for cb in cbs:
                 try:
@@ -3113,15 +3144,13 @@ class WebAgentBridge:
             # ── everything else (user, system notifications) ──
             normalized.append(dict(msg))
 
-        # ── post-processing: inject is_system_notification for frontend ──
+        # ── post-processing: default is_system_notification for frontend ──
+        # The flag comes from the PRODUCER (``make_system_notice`` and
+        # ``agent/core/message.py``: no content-based derivation).  This loop
+        # only supplies a default, so a user typing a notice prefix stays a
+        # plain user message.
         for m in normalized:
-            if m.get("role") == "user" and isinstance(m.get("content"), str):
-                if is_system_notice_text(m["content"]):
-                    m["is_system_notification"] = True
-                else:
-                    m.setdefault("is_system_notification", False)
-            else:
-                m.setdefault("is_system_notification", False)
+            m.setdefault("is_system_notification", False)
             m.setdefault("is_final", False)
             m.setdefault("response_type", None)
 

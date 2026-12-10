@@ -1176,26 +1176,13 @@ class TestWorkspacePermissionsNotice:
         assert _notices(session) == []
 
 
-class TestSystemNoticeNormalisation:
-    """Both notice prefixes must be flagged as system notifications."""
-
-    MESSAGES = [
-        {"role": "user", "content": "[System Notice: permissions changed]"},
-        {"role": "user", "content": "[SYSTEM NOTIFICATION] legacy wording"},
-        {"role": "user", "content": "a real user message"},
-    ]
-
-    def test_bridge_normaliser_marks_both_prefixes(self):
-        from web_ui.backend.bridge import WebAgentBridge
-
-        out = WebAgentBridge._normalize_for_frontend([dict(m) for m in self.MESSAGES])
-        assert [m["is_system_notification"] for m in out] == [True, True, False]
-
-    def test_session_manager_normaliser_marks_both_prefixes(self):
-        from web_ui.backend.session_manager import SessionManager
-
-        out = SessionManager._normalize_for_frontend([dict(m) for m in self.MESSAGES])
-        assert [m["is_system_notification"] for m in out] == [True, True, False]
+# (The two content-sniffing pins that used to live here -- class
+# TestSystemNoticeNormalisation -- asserted that a message *content* starting
+# with a notice prefix was flagged as a system notification.  That is exactly
+# the content-based derivation this fix deleted: the flag is declared by the
+# producer (``make_system_notice``), never sniffed.  The new contract is pinned
+# for BOTH normaliser copies in
+# ``tests/test_bridge_normalize_for_frontend.py`` ("Core-R1" section).)
 
 
 

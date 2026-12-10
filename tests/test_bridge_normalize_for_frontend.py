@@ -303,3 +303,53 @@ def test_both_normalizers_agree_on_respond_echo_suppression(echo):
     expected = (["Let me check that first."] if echo.startswith("Let") else []) + ["later"]
     assert assistants == expected
 
+
+
+# ── Core-R1: is_system_notification is DECLARED, never sniffed ───────────────
+#
+# Both normaliser copies used to derive ``is_system_notification`` from the
+# message *content* (the ``[System Notice:`` / ``[SYSTEM NOTIFICATION]``
+# prefixes).  That is content-based derivation, which ``agent/core/message.py``
+# forbids: the producer declares the flag (``make_system_notice``) and the
+# transport must not guess it.  The sniff is deleted from both copies; the tests
+# below pin the new contract and replace the two content-sniffing pins that used
+# to live in ``web_ui/backend/tests/test_permission_routes.py``
+# (``TestSystemNoticeNormalisation``).
+
+
+@pytest.mark.parametrize("normalize", NORMALIZERS)
+@pytest.mark.parametrize("content", [
+    "[SYSTEM NOTIFICATION] legacy wording",
+    "[System Notice: permissions changed]",
+    "a real user message",
+])
+def test_undeclared_notice_prefix_is_not_flagged(normalize, content):
+    """A notice-shaped *content* is not evidence: no flag means not a notice."""
+    out = normalize([{"role": "user", "content": content}])
+    assert len(out) == 1, out
+    assert out[0]["is_system_notification"] is False, (
+        f"content {content!r} was sniffed into a system notification: {out!r}"
+    )
+
+
+@pytest.mark.parametrize("normalize", NORMALIZERS)
+def test_declared_notice_flag_is_preserved(normalize):
+    """The producer's declaration survives normalisation untouched."""
+    out = normalize([
+        {"role": "user", "content": "permissions changed",
+         "is_system_notification": True},
+    ])
+    assert out[0]["is_system_notification"] is True, out
+
+
+@pytest.mark.parametrize("normalize", NORMALIZERS)
+def test_notice_defaults_still_reach_every_row(normalize):
+    """The setdefault loop that replaced the sniff still fills all three keys."""
+    out = normalize([
+        {"role": "user", "content": "[SYSTEM NOTIFICATION] legacy wording"},
+        {"role": "assistant", "content": "acknowledged"},
+    ])
+    assert [m["is_system_notification"] for m in out] == [False, False]
+    assert [m["is_final"] for m in out] == [False, False]
+    assert [m["response_type"] for m in out] == [None, None]
+
