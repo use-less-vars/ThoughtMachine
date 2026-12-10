@@ -424,10 +424,15 @@ async function mountFirstTab() {
 }
 
 async function selectWorker(name) {
-  await waitFor(() => expect(screen.getAllByText(name).length).toBeGreaterThan(0))
-  const row = screen.getAllByText(name).find((el) => !el.closest('.worker-output-panel'))
-  expect(row).toBeTruthy()
-  fireEvent.click(row)
+  // Target a LIVE INSTANCE row: the worker list is a hierarchy, so the bare
+  // worker name also labels the definition (template) row above the instance
+  // rows, and only an instance row opens a panel.
+  const instanceRow = () =>
+    [...document.querySelectorAll('[data-testid="worker-instance-row"]')].find(
+      (el) => el.dataset.workerName === name
+    )
+  await waitFor(() => expect(instanceRow()).toBeTruthy())
+  fireEvent.click(instanceRow())
   await waitFor(() => expect(panelHeader()).toBe(`Worker: ${name}`))
 }
 
