@@ -7636,6 +7636,33 @@ class WorkerThread(threading.Thread):
         except Exception:
             pass
 
+    def _journal_health(self) -> Dict[str, Any]:
+        """The journal's health, in the shape the STATUS PAYLOAD speaks.
+
+        C111 F3 made a refused journal write visible to a log reader
+        (``_journal_degraded``, the monotone ``_journal_write_failures``
+        counter, the ``journal_degraded`` event).  An operator watching the
+        worker tray reads none of those: they read the status payload.  This
+        is the ONE helper that translates, so the payload cannot disagree with
+        the attributes it is derived from.
+
+        ``journal_degraded`` is a BOOL that is always present (False when the
+        journal is healthy) -- an absent field and a false one must not look
+        the same to a reader that has to act on it.  ``getattr`` degrades to
+        healthy/0 for a duck-typed/mocked worker, which is the safe direction
+        for a MIRROR: a missing attribute is not evidence of a refusal, and
+        the counter is monotone so a real refusal is never un-reported.
+        """
+        degraded = getattr(self, "_journal_degraded", None)
+        reason = degraded.get("reason") if isinstance(degraded, dict) else None
+        return {
+            "journal_degraded": bool(isinstance(degraded, dict) and degraded),
+            "journal_write_failures": int(
+                getattr(self, "_journal_write_failures", 0) or 0
+            ),
+            "journal_degraded_reason": reason if isinstance(reason, str) else None,
+        }
+
     def _write_status_file(self) -> None:
         """
         Write runtime status to ``status.json`` so the web API backend
@@ -7657,6 +7684,11 @@ class WorkerThread(threading.Thread):
             "started_at": self.started_at,
             "last_query_at": self.last_query_at,
             "paused_manually": bool(self._manual_only_pause),
+            # C111 F3 health, in the payload the tray and the cross-process
+            # mirror actually carry. The six inline ``worker_status`` event
+            # payloads are deliberately NOT touched here: their duplication is
+            # the real seam problem and gets its own receipt.
+            **self._journal_health(),
         }
         target = self._worker_dir / "status.json"
         target.parent.mkdir(parents=True, exist_ok=True)
