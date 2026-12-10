@@ -7,7 +7,7 @@ import subprocess
 from typing import Any, ClassVar, Literal, Optional, List, Union
 from pathlib import Path
 from pydantic import Field
-from .git_info_tool import GitReadTool, resolve_git_execution_mode
+from .git_info_tool import GitReadTool, GitSpawnError, resolve_git_execution_mode
 from thoughtmachine.git_auth_env import ASKPASS_SECRET_ENV
 from .host_resource_policy import load_workspace_config
 from agent.config.defaults import ALLOWED_GIT_PROTOCOLS
@@ -423,6 +423,24 @@ class GitWriteTool(GitReadTool):
                 return self._git_init(repo_root)
             if operation == "clone":
                 return self._git_clone(repo_root)
+            # A repo_root that does not exist must be refused BY NAME, before
+            # any git exec runs -- the same guard, and for the same reason, as
+            # GitReadTool. The container backend's spawn fails for a missing
+            # cwd (exit 127 with EMPTY stderr) and _git_run_indicates_missing_git
+            # reads a bare 127 as "the git binary is absent", so a typo'd
+            # directory would be reported as "git executable not available" --
+            # blaming the git installation for the caller's bad path. Placed
+            # after the init/clone dispatch, which legitimately targets a
+            # directory that does not exist yet.
+            if not repo_root.is_dir():
+                detail = (
+                    "does not exist"
+                    if not repo_root.exists()
+                    else "is not a directory"
+                )
+                return self._truncate_output(
+                    f"Working directory {detail}: {repo_root}"
+                )
             # Validate git repository. _git_repo_root() re-points repo_root to
             # the actual repository root (via `git rev-parse
             # --show-toplevel`) when <repo_root>/.git is absent; in container
@@ -430,6 +448,12 @@ class GitWriteTool(GitReadTool):
             # path before re-validation.
             try:
                 resolved_root = self._git_repo_root(repo_root)
+            except GitSpawnError as e:
+                # git never STARTED (a bare 127 with no output): name the spawn
+                # layer, never the binary -- the same refusal GitReadTool makes.
+                return self._truncate_output(
+                    f"git could not be started: {e}"
+                )
             except (subprocess.TimeoutExpired, TimeoutError) as e:
                 # A hung git binary is an availability failure, not a
                 # "not a repository" condition.

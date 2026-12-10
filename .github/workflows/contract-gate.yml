@@ -108,6 +108,14 @@ jobs:
       - name: "Citation check (only docs/CONTRACTS.md; the design spec is a known gap)"
         run: python scripts/verify_doc_citations.py --doc docs/CONTRACTS.md
 
+      # data/model_catalogue.json is committed data that the loader degrades
+      # over silently when it is broken, so its bytes are compared with the pin
+      # recorded beside it: a truncated, hand-edited or half-regenerated
+      # snapshot fails here instead of answering prices and context windows
+      # from the wrong file.
+      - name: "Model catalogue provenance (snapshot bytes vs the recorded pin)"
+        run: python scripts/verify_model_catalogue.py
+
       - name: "Report pytest wall time (budget 120s; install time excluded)"
         if: always()
         run: |

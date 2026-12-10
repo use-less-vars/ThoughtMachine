@@ -1014,6 +1014,185 @@ class TestHostFallbackNoWorkspaceIdGate:
 
 
 # ---------------------------------------------------------------------------
+# A working_dir that does not exist is refused BY NAME, never as a
+# missing git binary and never by running somewhere else
+# ---------------------------------------------------------------------------
+class TestMissingWorkingDirRefusal:
+    """A nonexistent working_dir must be named, not blamed on git.
+
+    Regression: in container mode the spawn fails for a missing cwd (exit 127
+    with EMPTY stderr), and ``_git_run_indicates_missing_git`` reads a bare 127
+    as "no git binary". A typo'd directory was therefore reported as
+    "git executable not available: git command failed (exit code 127): no
+    output", which blames the git installation for the caller's bad path and
+    reads as though the tool had silently run in another checkout.
+    """
+
+    @staticmethod
+    def _exit_127(repo_root, args, timeout=30):
+        """The shape a container spawn produces for a nonexistent cwd."""
+        return (127, "", "")
+
+    def test_nonexistent_working_dir_is_refused_by_name(self, tmp_path, monkeypatch):
+        missing = tmp_path / "this-dir-does-not-exist"
+        tool = _read_tool(tmp_path, operation="status", working_dir=str(missing))
+        calls = []
+        monkeypatch.setattr(
+            tool, "_run_git_raw",
+            lambda repo_root, args, timeout=30: calls.append(args)
+            or self._exit_127(repo_root, args, timeout),
+        )
+
+        result = tool.execute()
+
+        assert calls == []  # git was never asked to run in a missing cwd
+        assert "Working directory does not exist" in result
+        assert str(missing) in result
+        assert "git executable not available" not in result
+
+    def test_relative_missing_working_dir_is_refused_by_name(self, tmp_path):
+        tool = _read_tool(
+            tmp_path, operation="status", working_dir="this-dir-does-not-exist"
+        )
+
+        result = tool.execute()
+
+        assert "Working directory does not exist" in result
+        assert "this-dir-does-not-exist" in result
+        assert "git executable not available" not in result
+
+    def test_working_dir_that_is_a_file_is_refused_by_name(self, tmp_path):
+        a_file = tmp_path / "not-a-directory"
+        a_file.write_text("x", encoding="utf-8")
+        tool = _read_tool(tmp_path, operation="status", working_dir=str(a_file))
+
+        result = tool.execute()
+
+        assert "Working directory is not a directory" in result
+        assert str(a_file) in result
+
+    def test_genuine_missing_git_still_reports_unavailable(self, tmp_path, monkeypatch):
+        """The refusal must not swallow a genuinely unavailable git binary."""
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        tool = _read_tool(tmp_path, operation="status", working_dir=str(repo))
+        monkeypatch.setattr(
+            tool, "_run_git_raw",
+            lambda repo_root, args, timeout=30: (127, "", "git: not found"),
+        )
+
+        result = tool.execute()
+
+        assert "git executable not available" in result
+        assert "Working directory" not in result
+
+    def test_bare_127_with_empty_stderr_is_not_a_missing_binary(
+        self, tmp_path, monkeypatch
+    ):
+        """A spawn failure names the spawn layer, never the binary.
+
+        Exit 127 with NO output is what an exec that never reached a shell
+        reports (an unusable workdir); a shell that cannot find git always says
+        so. Treating the bare code as evidence is what produced the original
+        "git executable not available: git command failed (exit code 127): no
+        output".
+        """
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        tool = _read_tool(tmp_path, operation="status", working_dir=str(repo))
+        monkeypatch.setattr(tool, "_run_git_raw", self._exit_127)
+
+        result = tool.execute()
+
+        assert "git could not be started" in result
+        assert "exit code 127" in result
+        assert str(repo) in result
+        assert "git executable not available" not in result
+        assert "Not a git repository" not in result
+
+    @pytest.mark.parametrize(
+        "stderr",
+        [
+            "git: not found",
+            "/bin/sh: 1: git: command not found",
+            "No such file or directory",
+        ],
+    )
+    def test_missing_binary_evidence_still_names_the_binary(
+        self, tmp_path, monkeypatch, stderr
+    ):
+        """The hardening must not silence a real missing-binary report."""
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        tool = _read_tool(tmp_path, operation="status", working_dir=str(repo))
+        monkeypatch.setattr(
+            tool, "_run_git_raw",
+            lambda repo_root, args, timeout=30: (127, "", stderr),
+        )
+
+        result = tool.execute()
+
+        assert "git executable not available" in result
+        assert stderr in result
+
+
+class TestGitWriteMissingWorkingDirRefusal:
+    """The twin refusal in GitWriteTool (it shares ``_git_repo_root``)."""
+
+    def test_missing_working_dir_is_refused_by_name(self, tmp_path, monkeypatch):
+        missing = tmp_path / "this-dir-does-not-exist"
+        tool = _tool(
+            tmp_path, operation="checkout", branch="main",
+            working_dir=str(missing),
+        )
+        calls = []
+        monkeypatch.setattr(
+            tool, "_run_git_raw",
+            lambda repo_root, args, timeout=30: calls.append(args) or (127, "", ""),
+        )
+
+        result = tool.execute()
+
+        assert calls == []  # git was never asked to run in a missing cwd
+        assert "Working directory does not exist" in result
+        assert str(missing) in result
+        assert "git executable not available" not in result
+
+    def test_working_dir_that_is_a_file_is_refused_by_name(self, tmp_path):
+        a_file = tmp_path / "not-a-directory"
+        a_file.write_text("x", encoding="utf-8")
+        tool = _tool(
+            tmp_path, operation="checkout", branch="main",
+            working_dir=str(a_file),
+        )
+
+        result = tool.execute()
+
+        assert "Working directory is not a directory" in result
+        assert str(a_file) in result
+
+    def test_bare_127_with_empty_stderr_is_not_a_missing_binary(
+        self, tmp_path, monkeypatch
+    ):
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        tool = _tool(
+            tmp_path, operation="checkout", branch="main",
+            working_dir=str(repo),
+        )
+        monkeypatch.setattr(
+            tool, "_run_git_raw",
+            lambda repo_root, args, timeout=30: (127, "", ""),
+        )
+
+        result = tool.execute()
+
+        assert "git could not be started" in result
+        assert str(repo) in result
+        assert "git executable not available" not in result
+
+
+# ---------------------------------------------------------------------------
 # _git_repo_root: a missing git binary must NEVER read as "not a repository"
 # ---------------------------------------------------------------------------
 class TestGitRepoRootAvailability:

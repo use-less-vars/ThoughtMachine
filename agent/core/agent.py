@@ -198,6 +198,8 @@ DEFINITION_CONFIG_FIELD_MAP: Dict[str, str] = {
     'reasoning_effort': 'reasoning_effort',
     'warning_threshold_tokens': 'token_monitor_warning_threshold',
     'critical_threshold_tokens': 'token_monitor_critical_threshold',
+    'token_limit': 'token_limit',
+    'tool_output_token_limit': 'tool_output_token_limit',
 }
 
 
@@ -746,8 +748,10 @@ class Agent:
         self.tool_executor.state = self.state
         self._initialize_session_state()
         self._update_conversation_token_estimate()
-        # No token_limit and no explicit thresholds means monitoring is off for
-        # this agent; say so ONCE rather than silently never warning.
+        # Token monitoring is always configured now: AgentConfig's validator
+        # gives an unset session a budget (DEFAULT_TOKEN_LIMIT = 80,000) and both
+        # thresholds, so this notice can only fire for a config object that
+        # bypassed validation.  Kept as a defensive check, not a live path.
         self._warn_if_token_monitoring_disabled()
         # Mailbox pattern: pending config update to be applied at next process_query()
         self._pending_config: Optional[AgentConfig] = None
@@ -2061,6 +2065,9 @@ class Agent:
                     tool_calls = []
                     input_tokens = 0
                     output_tokens = 0
+                    # Prompt-cache tokens reported with this turn's usage (0 for
+                    # providers whose prompt_tokens is already cache-inclusive).
+                    reported_cache_tokens = 0
                     final_pending = False
                     halted = False
                     paused_midstream = False
@@ -2148,12 +2155,29 @@ class Agent:
                                 # are committed - keep consuming the stream.
                                 final_pending = True
                         elif isinstance(stream_event, UsageUpdate):
-                            # Provider truth replaces the estimate.
+                            # Provider truth replaces the estimate.  The provider's
+                            # input_tokens EXCLUDES the prompt cache, so the cached
+                            # prompt has to be added back: a mostly cached 460k
+                            # context otherwise reports as a few thousand tokens
+                            # and the token ladder never leaves LOW.
                             input_tokens = stream_event.input_tokens or 0
                             output_tokens = stream_event.output_tokens or 0
-                            self.state.current_conversation_tokens = input_tokens
-                            log('DEBUG', 'core.token', f'LLM prompt_tokens={input_tokens}, overwriting current_tokens (was {previous_tokens})')
-                            for token_event in self.state.update_token_state(input_tokens):
+                            cache_read_tokens = stream_event.cache_read_tokens or 0
+                            cache_creation_tokens = stream_event.cache_creation_tokens or 0
+                            reported_cache_tokens = cache_read_tokens + cache_creation_tokens
+                            prompt_total = input_tokens + reported_cache_tokens
+                            token_events = []
+                            if prompt_total > 0:
+                                self.state.current_conversation_tokens = prompt_total
+                                log('DEBUG', 'core.token', f'LLM prompt_tokens={input_tokens} (+ cache_read={cache_read_tokens}, cache_creation={cache_creation_tokens} = {prompt_total}), overwriting current_tokens (was {previous_tokens})')
+                                token_events = self.state.update_token_state(prompt_total)
+                            else:
+                                # A usage report carrying no counts must not clobber
+                                # the counter: writing 0 here disarmed the monitor
+                                # and told the ladder the context was empty.  Keep
+                                # the estimate.
+                                log('DEBUG', 'core.token', f'UsageUpdate carried no token counts - keeping current_tokens={self.state.current_conversation_tokens}')
+                            for token_event in token_events:
                                 if token_event['type'] == 'token_warning':
                                     warning_msg = Message(role='user', content='[SYSTEM NOTIFICATION] ' + token_event.get('warning_message', token_event.get('message', token_event.get('warning', ''))), is_system_notification=True, metadata={'warning_id': str(uuid.uuid4())})
                                     self._add_to_conversation(warning_msg)
@@ -2211,7 +2235,17 @@ class Agent:
                     if self.logger:
                         self.logger.log_latency('llm_call', llm_duration_ms, {'turn': turn, 'model': self.config.model, 'has_tools': bool(tools)})
                     # Token drift detection: compare pre-call estimate vs LLM-reported
-                    if previous_tokens is not None and previous_tokens > 0 and input_tokens > 0:
+                    if reported_cache_tokens > 0:
+                        # On a cached prompt these two numbers measure different
+                        # things: the provider's prompt_tokens omits the prompt
+                        # cache while the local estimator has no cache knowledge,
+                        # so a >5% gap is expected rather than drift.
+                        log('DEBUG', 'core.token', 'Token drift check skipped (cached prompt)', {
+                            'estimated': previous_tokens,
+                            'reported': input_tokens,
+                            'cache_tokens': reported_cache_tokens,
+                        })
+                    elif previous_tokens is not None and previous_tokens > 0 and input_tokens > 0:
                         drift = abs(input_tokens - previous_tokens)
                         drift_pct = (drift / input_tokens) * 100
                         if drift_pct > 5:
@@ -2576,7 +2610,7 @@ class Agent:
                         self.logger.log_system_resources()
                         self.logger.log_agent_end('completed', 'Assistant provided direct answer with no tool calls')
                         self.logger.close()
-                    final_event = {'type': 'agent_responded', 'response_type': 'answer', 'content': content, 'status': None, 'confidence': None, 'meta': None, 'turn': self._display_turn, 'context_length': self.state.current_conversation_tokens, 'usage': {'input': last_input_tokens, 'output': last_output_tokens, 'total_input': self.total_input_tokens, 'total_output': self.total_output_tokens}}
+                    final_event = {'type': 'agent_responded', 'response_type': 'answer', 'content': content, 'status': 'completed', 'confidence': None, 'meta': None, 'turn': self._display_turn, 'context_length': self.state.current_conversation_tokens, 'usage': {'input': last_input_tokens, 'output': last_output_tokens, 'total_input': self.total_input_tokens, 'total_output': self.total_output_tokens}}
                     if reasoning is not None:
                         final_event['reasoning'] = reasoning
                     elif tool_calls:
@@ -2596,7 +2630,7 @@ class Agent:
                     'type': 'agent_responded',
                     'response_type': 'answer',
                     'content': content,
-                    'status': None,
+                    'status': 'completed',
                     'confidence': None,
                     'meta': None,
                     'turn': self._display_turn,
@@ -2782,13 +2816,20 @@ class Agent:
         yield paused_event
         return
     def _warn_if_token_monitoring_disabled(self):
-        """Emit ONE startup notice when token monitoring is not configured.
+        """Emit ONE startup notice when token monitoring is somehow unconfigured.
 
-        The 60%/80% warning/critical thresholds are DERIVED from ``token_limit``.
-        With no ``token_limit`` and no explicit ``token_monitor_*`` threshold,
-        nothing is derived and ``update_token_state`` never leaves LOW -- the
-        agent would silently never warn about context pressure.  Say it once,
-        at startup, instead of failing silently.
+        Monitoring is DERIVED from ``token_limit``: an unset ``token_limit`` is
+        given ``DEFAULT_TOKEN_LIMIT`` (80,000), the critical (prune) point IS
+        that budget, and the warning fires ``TOKEN_LIMIT_WARNING_OFFSET``
+        (15,000) below it.  A validated ``AgentConfig`` therefore always carries
+        a budget and both thresholds, so ``update_token_state`` always has a
+        critical point to compare against -- this notice cannot fire for one.
+
+        It survives as a defensive check for a config object that reached the
+        agent without validation (``model_construct``, a stub, or a config
+        mutated after construction): there, no ``token_limit`` and no explicit
+        ``token_monitor_*`` threshold would leave ``update_token_state``
+        permanently LOW, and saying it once at startup beats failing silently.
         """
         config = getattr(self, 'config', None)
         if config is None:

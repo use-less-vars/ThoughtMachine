@@ -81,6 +81,7 @@ from agent.config.defaults import (
     WORKER_DEFAULT_TEMPERATURE,
     WORKER_TIMEOUT_SECONDS,
     WORKER_MAX_RETRIES,
+    TERMINAL_STATUSES,
 )
 
 # Control-plane ledger: imported eagerly, at module import time.  It cannot
@@ -2719,6 +2720,26 @@ def _paused_reply_result(
         "partial": _partial_evidence(thread),
         "elapsed_seconds": round(elapsed, 1) if elapsed is not None else None,
     }
+
+
+def _paused_job_report(rec: Any) -> Any:
+    """The report a PAUSED job record already HOLDS, or ``None``.
+
+    ``"paused"`` is TERMINAL in the registry's own vocabulary
+    (``agent.config.defaults.TERMINAL_STATUSES``), but a worker that is still
+    WINDING DOWN also reports ``status == "paused"`` on its thread, so the
+    status alone cannot say whether a paused record is final. The EVIDENCE can:
+    the pause branch terminalizes the record only once the turn has concluded,
+    and ``terminalize`` stores that conclusion as ``result``. A non-``None``
+    result therefore means "the report is in" and ``None`` means "nothing has
+    been concluded yet" -- the caller must keep the pending wake-up it has
+    always had. Shared by ``_action_join`` and ``_action_job_status`` so the two
+    cannot disagree about which paused records are readable.
+    """
+
+    if not isinstance(rec, dict) or rec.get("status") != "paused":
+        return None
+    return rec.get("result")
 
 
 def _reply_terminal_status(reply: Any) -> Optional[str]:
@@ -7064,6 +7085,39 @@ class WorkerThread(threading.Thread):
                     except (json.JSONDecodeError, TypeError):
                         envelope["content"] = reply
 
+                # The envelope status is a terminal claim, and every reader
+                # downstream treats a missing one by degrading toward success:
+                # JobRegistry only advances on TERMINAL_STATUSES, the
+                # _JOB_TERMINAL check skips a null status, and
+                # _reply_terminal_status() falls back to "completed". So a null
+                # here makes each reader guess, and the guesses disagree with
+                # each other. Refuse at THIS layer rather than forward a claim
+                # the producer never made: the attempt has already ended (the
+                # timeout override above and the error merge just above are the
+                # only two ways it can end abnormally), so "completed" is the
+                # status this path can evidence.
+                if envelope.get("status") is None:
+                    logger.warning(
+                        "worker.envelope: refusing to publish a null reply status "
+                        "for a finished attempt (worker=%s, timeout_triggered=%s); "
+                        "publishing 'completed', the status this attempt evidences",
+                        self.worker_name,
+                        self._timeout_triggered,
+                    )
+                    envelope["status"] = "completed"
+                elif envelope.get("status") not in TERMINAL_STATUSES:
+                    # A real producer claim that is not terminal. It is not this
+                    # layer's to rewrite, and it is not silently acceptable
+                    # either: name it so the producer is the thing that gets
+                    # fixed.
+                    logger.warning(
+                        "worker.envelope: reply status %r is not terminal for a "
+                        "finished attempt (worker=%s); forwarding the producer's "
+                        "claim unchanged",
+                        envelope.get("status"),
+                        self.worker_name,
+                    )
+
                 if envelope.get("status") in ("stopped", "paused", "error", "timeout", "max_turns", "max_turns_reached"):
                     self._publish_global_event(EventType.WORKER_PARTIAL_RESULT, {
                         "status": envelope.get("status"),
@@ -7590,6 +7644,33 @@ class WorkerThread(threading.Thread):
         except Exception:
             pass
 
+    def _journal_health(self) -> Dict[str, Any]:
+        """The journal's health, in the shape the STATUS PAYLOAD speaks.
+
+        C111 F3 made a refused journal write visible to a log reader
+        (``_journal_degraded``, the monotone ``_journal_write_failures``
+        counter, the ``journal_degraded`` event).  An operator watching the
+        worker tray reads none of those: they read the status payload.  This
+        is the ONE helper that translates, so the payload cannot disagree with
+        the attributes it is derived from.
+
+        ``journal_degraded`` is a BOOL that is always present (False when the
+        journal is healthy) -- an absent field and a false one must not look
+        the same to a reader that has to act on it.  ``getattr`` degrades to
+        healthy/0 for a duck-typed/mocked worker, which is the safe direction
+        for a MIRROR: a missing attribute is not evidence of a refusal, and
+        the counter is monotone so a real refusal is never un-reported.
+        """
+        degraded = getattr(self, "_journal_degraded", None)
+        reason = degraded.get("reason") if isinstance(degraded, dict) else None
+        return {
+            "journal_degraded": bool(isinstance(degraded, dict) and degraded),
+            "journal_write_failures": int(
+                getattr(self, "_journal_write_failures", 0) or 0
+            ),
+            "journal_degraded_reason": reason if isinstance(reason, str) else None,
+        }
+
     def _write_status_file(self) -> None:
         """
         Write runtime status to ``status.json`` so the web API backend
@@ -7611,6 +7692,11 @@ class WorkerThread(threading.Thread):
             "started_at": self.started_at,
             "last_query_at": self.last_query_at,
             "paused_manually": bool(self._manual_only_pause),
+            # C111 F3 health, in the payload the tray and the cross-process
+            # mirror actually carry. The six inline ``worker_status`` event
+            # payloads are deliberately NOT touched here: their duplication is
+            # the real seam problem and gets its own receipt.
+            **self._journal_health(),
         }
         target = self._worker_dir / "status.json"
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -11359,7 +11445,14 @@ class Worker(ToolBase):
         return submitted_envelope
 
     def _action_job_status(self, workers: list) -> dict:
-        """Read job records from the registry (non-blocking, Phase 2B)."""
+        """Read job records from the registry (non-blocking, Phase 2B).
+
+        A record whose status is terminal ``paused`` AND whose ``result`` is
+        already stored (``_paused_job_report``) exposes that report as
+        ``result``, the same discrimination ``_action_join`` applies: the report
+        a paused worker wrote must be retrievable here too. A paused record with
+        no result yet is still winding down and exposes nothing extra.
+        """
         registry = _get_worker_job_registry()
         if registry is None:
             return {"error": "Worker job registry unavailable", "worker_name": self.worker_name}
@@ -11368,7 +11461,7 @@ class Worker(ToolBase):
             rec = registry.job(job_id, session_id=self.session_id)
             if rec is None:
                 return {"worker_name": self.worker_name, "job_id": job_id, "error": "Job not found"}
-            return {
+            out = {
                 "worker_name": self.worker_name,
                 "job_id": rec.get("job_id"),
                 "status": rec.get("status"),
@@ -11378,6 +11471,10 @@ class Worker(ToolBase):
                 "has_result": rec.get("result") is not None,
                 "preview": rec.get("preview", ""),
             }
+            paused_report = _paused_job_report(rec)
+            if paused_report is not None:
+                out["result"] = paused_report
+            return out
         # NO INSTANCE FILTER. ``self.instance_id`` on this tool addresses the
         # WORKER INSTANCE the call talks to (a spawn generation), not a property
         # of the jobs asked about: filtering the enumeration by it silently
@@ -11391,8 +11488,9 @@ class Worker(ToolBase):
             "instance_id": None,
             "session_id": self.session_id,
         }
-        jobs = [
-            {
+        jobs = []
+        for r in registry.jobs(**filters):
+            row = {
                 "job_id": r.get("job_id"),
                 "status": r.get("status"),
                 "created_at": r.get("created_at"),
@@ -11401,8 +11499,10 @@ class Worker(ToolBase):
                 "has_result": r.get("result") is not None,
                 "preview": r.get("preview", ""),
             }
-            for r in registry.jobs(**filters)
-        ]
+            paused_report = _paused_job_report(r)
+            if paused_report is not None:
+                row["result"] = paused_report
+            jobs.append(row)
         return {
             "worker_name": self.worker_name,
             "jobs": jobs,
@@ -11419,7 +11519,9 @@ class Worker(ToolBase):
         budget -- the per-call request if given, else the budget pinned on the
         thread at spawn (default 60, bounded only by DECLARED_CEILING). There
         is no 300 s cap. Returns early on: job terminal state
-        (completed / timeout / error), a partial result (status ``partial_result``
+        (completed / timeout / error / a ``paused`` record that already HOLDS the
+        worker's concluded report -- carried back as ``status='paused'``, a
+        ``note`` and the ``result`` itself), a partial result (status ``partial_result``
         + preview), the worker thread pausing (``status == 'paused'``) or being
         detached (``status == 'detached'``), a kill signal (stop_event set /
         status ``killed``), or thread death. Also returns early -- WITHOUT
@@ -11428,6 +11530,11 @@ class Worker(ToolBase):
         in the registry (``status == 'interrupted'``, ``interrupted == True``).
         """
         _JOB_TERMINAL = ("completed", "timeout", "error")
+        # NOTE: "paused" is deliberately NOT in the tuple above. It is terminal
+        # in the registry's vocabulary (``agent.config.defaults.
+        # TERMINAL_STATUSES``) but the THREAD is also ``status == "paused"`` while
+        # it is still WINDING DOWN, so a pause is read as final on EVIDENCE, not
+        # on status (see the ``paused_report`` check in the poll loop).
         job_id = (self.worker_query or "").strip()
         if not job_id:
             return {
@@ -11473,7 +11580,12 @@ class Worker(ToolBase):
             status = rec.get("status") if rec is not None else None
             if status is not None:
                 last_status = status
-            if rec is not None and status in _JOB_TERMINAL:
+            # A paused record counts as terminal ONLY when it already HOLDS the
+            # worker's conclusion (``_paused_job_report``). A paused record with
+            # no result yet is a worker still winding down: it falls through to
+            # the wake-up below, unchanged.
+            paused_report = _paused_job_report(rec)
+            if rec is not None and (status in _JOB_TERMINAL or paused_report is not None):
                 out = {
                     "worker_name": self.worker_name,
                     "instance_id": iid,
@@ -11486,6 +11598,14 @@ class Worker(ToolBase):
                 }
                 if rec.get("result") is not None:
                     out["result"] = rec.get("result")
+                if paused_report is not None:
+                    # Concluded AT the pause, not at completion: say so with the
+                    # field the paused envelope already carries, so the caller
+                    # cannot mistake a partial at-pause report for a final answer.
+                    out["note"] = (
+                        "Worker is paused and this is the report it concluded with "
+                        "at the pause (not a final completion); resume to continue."
+                    )
                 return out
             if rec is not None and status == "partial" and rec.get("preview"):
                 return {
@@ -11804,16 +11924,50 @@ class Worker(ToolBase):
             if self.keep_running:
                 # "Call Back" over the sweep: every instance above was only ASKED
                 # to park after its turn, so the envelope must NOT claim they are
-                # detached already.
+                # detached already -- and it must not claim a park it never got.
+                # In this mode an entry is a BOOKED park only when it took the
+                # bookkeeping tail below; a refusal carries "message" and a
+                # failure carries "error", so those two keys are exactly the
+                # not-parked markers.  "detached_instances" keeps one entry per
+                # instance either way: the envelope shrinks its CLAIM, not the
+                # record.
+                not_parked = [
+                    info
+                    for info in detached_info
+                    if "error" in info or "message" in info
+                ]
+                parked = len(detached_info) - len(not_parked)
+                if not parked:
+                    # Nothing is coming back: do not report a running worker and
+                    # do not ask the agent to wait for a call back that will
+                    # never arrive.
+                    return {
+                        "worker_name": self.worker_name,
+                        "status": "stopped",
+                        "park_after_turn": False,
+                        "not_parked": len(not_parked),
+                        "message": (
+                            f"0 of {len(detached_info)} instance(s) of worker "
+                            f"'{self.worker_name}' could be parked; none of them "
+                            f"keep running."
+                        ),
+                        "detached_instances": detached_info,
+                    }
+                message = (
+                    f"{parked} instance(s) of worker '{self.worker_name}' keep "
+                    f"running and will park when their current turn concludes."
+                )
+                if not_parked:
+                    message += (
+                        f" {len(not_parked)} instance(s) could NOT be parked and "
+                        f"will never call back (see detached_instances)."
+                    )
                 return {
                     "worker_name": self.worker_name,
                     "status": "running",
                     "park_after_turn": True,
-                    "message": (
-                        f"{len(detached_info)} instance(s) of worker "
-                        f"'{self.worker_name}' keep running and will park when "
-                        f"their current turn concludes."
-                    ),
+                    "not_parked": len(not_parked),
+                    "message": message,
                     "detached_instances": detached_info,
                 }
 

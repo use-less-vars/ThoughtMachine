@@ -84,10 +84,20 @@ class ToolCallComplete:
 
 @dataclass(frozen=True)
 class UsageUpdate:
-    """The provider reported authoritative token counts."""
+    """The provider reported authoritative token counts.
+
+    ``input_tokens`` is the UNCACHED prompt -- the provider's own
+    ``input_tokens``, which excludes the prompt cache (prompt caching).
+    ``cache_read_tokens`` and ``cache_creation_tokens`` are that cached prompt:
+    Anthropic reports it separately, so ``input_tokens`` alone is not the size
+    of what occupies the context window.  Readers that size the conversation
+    must use ``input_tokens + cache_read_tokens + cache_creation_tokens``.
+    """
 
     input_tokens: int
     output_tokens: int
+    cache_read_tokens: int = 0
+    cache_creation_tokens: int = 0
 
 
 @dataclass(frozen=True)

@@ -82,12 +82,15 @@ class WorkerDefinition(BaseModel):
     token_limit: Optional[int] = Field(
         default=None,
         description=(
-            'Context token budget for this worker: the context size the '
-            'model is declared to hold. Used as ``token_limit`` in this '
-            'worker\'s AgentConfig, from which the warning (60%) and '
-            'critical (80%) token thresholds are DERIVED. None (the '
-            'default) means the value is inherited from the spawning '
-            'session (session_config.token_limit).'
+            'Context token budget for this worker: how much the USER wants '
+            'to spend on context per call -- NOT the model\'s physical '
+            'context window. Used as ``token_limit`` in this worker\'s '
+            'AgentConfig, from which the critical (prune) threshold (the '
+            'budget itself) and the warning threshold (15,000 tokens below '
+            'it) are DERIVED. None (the default) means the value is '
+            'inherited from the spawning session '
+            '(session_config.token_limit); when neither declares one, '
+            'AgentConfig applies DEFAULT_TOKEN_LIMIT (80,000).'
         )
     )
     tool_output_token_limit: Optional[int] = Field(
@@ -114,9 +117,9 @@ class WorkerDefinition(BaseModel):
             'Token count threshold for warning state. '
             'Used as ``token_monitor_warning_threshold`` in this '
             'worker\'s AgentConfig. None (the default) means the value is '
-            'DERIVED from the worker\'s ``token_limit`` budget (60%); when '
-            'no token_limit is configured nothing is derived and token '
-            'monitoring is disabled. An explicit value here always wins.'
+            'DERIVED from the worker\'s ``token_limit`` budget as '
+            'token_limit - 15,000 (an inherited default budget of 80,000 '
+            'warns at 65,000). An explicit value here always wins.'
         )
     )
     critical_threshold_tokens: Optional[int] = Field(
@@ -125,8 +128,7 @@ class WorkerDefinition(BaseModel):
             'Token count threshold for critical warning. '
             'Used as ``token_monitor_critical_threshold`` in this '
             'worker\'s AgentConfig. None (the default) means the value is '
-            'DERIVED from the worker\'s ``token_limit`` budget (80%); when '
-            'no token_limit is configured nothing is derived and token '
-            'monitoring is disabled. An explicit value here always wins.'
+            'DERIVED from the worker\'s ``token_limit`` budget -- the budget '
+            'itself. An explicit value here always wins.'
         )
     )

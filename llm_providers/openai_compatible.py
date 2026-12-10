@@ -984,6 +984,12 @@ class OpenAICompatibleProvider(LLMProvider):
                     async for chunk in stream:
                         usage = getattr(chunk, 'usage', None)
                         if usage is not None:
+                            # This protocol's `prompt_tokens` is ALREADY
+                            # cache-inclusive (cached reads are subtracted out
+                            # of it, if the provider reports them at all), so the
+                            # cache fields are deliberately left at 0 here: they
+                            # are only a separate line item on Anthropic's wire
+                            # format.  Filling them would double count.
                             yield UsageUpdate(input_tokens=getattr(usage, 'prompt_tokens', 0) or 0, output_tokens=getattr(usage, 'completion_tokens', 0) or 0)
                         choices = getattr(chunk, 'choices', None) or []
                         if not choices:
