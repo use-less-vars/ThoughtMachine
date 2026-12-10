@@ -485,7 +485,19 @@ class AnthropicProvider(LLMProvider):
                 tool_calls.append({'id': cb_id, 'type': 'function', 'function': {'name': name, 'arguments': arguments}})
         usage = {}
         if hasattr(raw_response, 'usage'):
-            usage = {'prompt_tokens': raw_response.usage.input_tokens, 'completion_tokens': raw_response.usage.output_tokens, 'total_tokens': raw_response.usage.input_tokens + raw_response.usage.output_tokens}
+            # 'prompt_tokens' stays the UNCACHED prompt: cost pricing reads this
+            # key (base.track_usage -> _calculate_cost) and cache reads are
+            # billed at a different rate, so folding them in would mis-price
+            # every cached turn.  The cached prompt is carried in its own keys
+            # for the token monitor; getattr defaults are required because the
+            # SDK may report neither field (and test doubles omit them).
+            usage = {
+                'prompt_tokens': raw_response.usage.input_tokens,
+                'completion_tokens': raw_response.usage.output_tokens,
+                'total_tokens': raw_response.usage.input_tokens + raw_response.usage.output_tokens,
+                'cache_read_input_tokens': getattr(raw_response.usage, 'cache_read_input_tokens', 0) or 0,
+                'cache_creation_input_tokens': getattr(raw_response.usage, 'cache_creation_input_tokens', 0) or 0,
+            }
         return LLMResponse(content=content, reasoning=reasoning if reasoning else None, tool_calls=tool_calls if tool_calls else None, usage=usage, raw_response=raw_response, provider='anthropic', model=self.config.model, latency_ms=latency)
 
     def count_tokens(self, messages: List[Dict], tools: Optional[List]=None) -> int:
