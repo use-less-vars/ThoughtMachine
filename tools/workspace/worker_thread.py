@@ -81,6 +81,7 @@ from agent.config.defaults import (
     WORKER_DEFAULT_TEMPERATURE,
     WORKER_TIMEOUT_SECONDS,
     WORKER_MAX_RETRIES,
+    TERMINAL_STATUSES,
 )
 
 # Control-plane ledger: imported eagerly, at module import time.  It cannot
@@ -7055,6 +7056,39 @@ class WorkerThread(threading.Thread):
                                 envelope["content"] = reply
                     except (json.JSONDecodeError, TypeError):
                         envelope["content"] = reply
+
+                # The envelope status is a terminal claim, and every reader
+                # downstream treats a missing one by degrading toward success:
+                # JobRegistry only advances on TERMINAL_STATUSES, the
+                # _JOB_TERMINAL check skips a null status, and
+                # _reply_terminal_status() falls back to "completed". So a null
+                # here makes each reader guess, and the guesses disagree with
+                # each other. Refuse at THIS layer rather than forward a claim
+                # the producer never made: the attempt has already ended (the
+                # timeout override above and the error merge just above are the
+                # only two ways it can end abnormally), so "completed" is the
+                # status this path can evidence.
+                if envelope.get("status") is None:
+                    logger.warning(
+                        "worker.envelope: refusing to publish a null reply status "
+                        "for a finished attempt (worker=%s, timeout_triggered=%s); "
+                        "publishing 'completed', the status this attempt evidences",
+                        self.worker_name,
+                        self._timeout_triggered,
+                    )
+                    envelope["status"] = "completed"
+                elif envelope.get("status") not in TERMINAL_STATUSES:
+                    # A real producer claim that is not terminal. It is not this
+                    # layer's to rewrite, and it is not silently acceptable
+                    # either: name it so the producer is the thing that gets
+                    # fixed.
+                    logger.warning(
+                        "worker.envelope: reply status %r is not terminal for a "
+                        "finished attempt (worker=%s); forwarding the producer's "
+                        "claim unchanged",
+                        envelope.get("status"),
+                        self.worker_name,
+                    )
 
                 if envelope.get("status") in ("stopped", "paused", "error", "timeout", "max_turns", "max_turns_reached"):
                     self._publish_global_event(EventType.WORKER_PARTIAL_RESULT, {
