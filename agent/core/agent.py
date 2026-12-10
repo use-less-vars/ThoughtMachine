@@ -2036,6 +2036,16 @@ class Agent:
                     chat_kwargs = {'temperature': self.runtime_params.temperature}
                     if self.runtime_params.top_p is not None:
                         chat_kwargs['top_p'] = self.runtime_params.top_p
+                    # Reasoning effort is HOT_SWAPPABLE, so it is read from
+                    # self.config here, per request: _hot_swap updates
+                    # self.config but not llm_client.config, and a stale copy
+                    # would silently keep sending the previous effort.  The
+                    # adapter decides whether this model can take it (see
+                    # reasoning_effort_applicability); the turn loop only
+                    # states the intent.
+                    reasoning_effort = getattr(self.config, 'reasoning_effort', None)
+                    if reasoning_effort:
+                        chat_kwargs['reasoning_effort'] = reasoning_effort
                     # ── Agent messages diagnostic ──────────────────────────────────
                     log('DEBUG', 'core.agent', f"[AGENT MESSAGES BEFORE API] turn={turn} len(messages)={len(messages)} "
                         f"roles={[m.get('role') for m in messages[-5:]]} "
