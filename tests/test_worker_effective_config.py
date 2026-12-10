@@ -62,7 +62,7 @@ def _run(coro):
 
 
 #: A ``workers.json`` entry as the spawn fold reads it -- the five required
-#: ``WorkerDefinition`` fields plus two of the six compared knobs.
+#: ``WorkerDefinition`` fields plus two of the eight compared knobs.
 _DEFINITION: Dict[str, Any] = {
     "name": "analyst",
     "description": "analyst worker",
@@ -217,14 +217,19 @@ class TestEffectiveConfig:
         # The thread was built from exactly what is written down.
         assert payload["definition"]["in_memory_agrees"] is True
         assert payload["definition"]["stale_fields"] == []
-        # Live == persisted, so nothing diverges and the six map fields that the
-        # definition does not declare are 'undeclared', never 'diverged'.
+        # Live == persisted, so nothing diverges and the eight map fields that
+        # the definition does not declare are 'undeclared', never 'diverged'.
         assert payload["diverged_fields"] == []
         assert payload["matching_fields"] == ["max_turns", "system_prompt", "temperature"]
+        # ``_DEFINITION`` writes down no token limits and their
+        # ``WorkerDefinition`` default is ``None``, so both are undeclared:
+        # the pair is mapped, but the store has nothing to compare.
         assert payload["undeclared_fields"] == [
             "timeout_seconds",
+            "token_limit",
             "token_monitor_critical_threshold",
             "token_monitor_warning_threshold",
+            "tool_output_token_limit",
         ]
 
     def test_hot_pushed_field_shows_as_diverged_from_the_definition(

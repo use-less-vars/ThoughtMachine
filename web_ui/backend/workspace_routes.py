@@ -1738,7 +1738,7 @@ def _persist_config_patch(
     """Write the definition-comparable part of a config *patch* to ``workers.json``.
 
     A config patch and a worker definition are not the same vocabulary: the
-    definition carries the six fields ``DEFINITION_CONFIG_FIELD_MAP`` folds
+    definition carries the eight fields ``DEFINITION_CONFIG_FIELD_MAP`` folds
     into a spawned agent, and nothing else.  ``provider_type``/``model``/
     ``api_key`` have no definition field at all, so they CANNOT be persisted
     here -- they are session-owned -- and the report says so instead of
