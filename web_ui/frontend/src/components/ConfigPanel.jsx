@@ -182,9 +182,11 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
     // in the disk-pure session endpoint (/api/session/{id}/permissions) and the
     // draft / apply_config payload must never carry them again.
 
-    // Token thresholds are BACKEND truth: the agent derives them as 60% / 80%
-    // of the model's own context window and may legitimately have no explicit
-    // value. null means "absent — derived by the backend", never a constant.
+    // Token thresholds are BACKEND truth: the agent derives them from the
+    // session's token_limit (critical = the budget itself, warning = the budget
+    // - 15,000), and token_limit itself defaults to 80,000 when nothing is
+    // declared. The backend may legitimately report no explicit value; null
+    // means "absent — derived by the backend", never a constant.
     token_monitor_warning_threshold: cfg?.token_monitor_warning_threshold ?? null,
     token_monitor_critical_threshold: cfg?.token_monitor_critical_threshold ?? null,
     workspace_path: cfg?.workspace_path ?? '',
@@ -1401,11 +1403,12 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
             <input
               type="number" min="0"
               value={draft.token_monitor_critical_threshold ?? ''}
-              placeholder="derived by backend (80% of the context window)"
+              placeholder="default 80000"
               onChange={(e) => {
                 // Edit ONLY the critical value. The warning threshold is its own
-                // field (backend-derived as 60% of the context window) and must
-                // never be recomputed from this one by subtraction.
+                // field (backend default 65000: 15000 below the critical
+                // threshold) and must never be recomputed from this one by
+                // subtraction.
                 const raw = e.target.value;
                 const parsed = parseInt(raw, 10);
                 updateDraft({
@@ -1419,7 +1422,7 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
               Warning threshold:{' '}
               {draft.token_monitor_warning_threshold != null
                 ? draft.token_monitor_warning_threshold
-                : 'derived by backend (60% of the context window)'}
+                : 'default 65000 (15000 below the critical threshold)'}
             </div>
           </div>
         </div>
