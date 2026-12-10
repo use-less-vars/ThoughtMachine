@@ -557,14 +557,20 @@ def _thread(config):
     )
 
 
-def _effective(route_module, config):
-    """Run the effective route with *config* live (``None`` = no live agent)."""
+def _effective(route_module, monkeypatch, config):
+    """Run the effective route with *config* live (``None`` = no live agent).
+
+    The manager is installed through ``monkeypatch`` so the module accessor is
+    restored at teardown.  A bare ``route_module._resolve_worker_manager = ...``
+    outlives this file and makes every later test in the session resolve the
+    manager invented here instead of the one it patched in itself.
+    """
     threads = [] if config is None else [_thread(config)]
     manager = SimpleNamespace(
         list_workers=lambda session_id=None: list(threads),
         _registry=SimpleNamespace(get_all_workers=lambda: {}),
     )
-    route_module._resolve_worker_manager = lambda: manager
+    monkeypatch.setattr(route_module, '_resolve_worker_manager', lambda: manager)
     return asyncio.run(
         route_module.get_worker_effective_config(
             request=None,
@@ -577,8 +583,8 @@ def _effective(route_module, config):
 
 
 class TestEffectiveConfigPayload:
-    def test_an_applicable_effort_is_reported_as_such(self, route_module):
-        payload = _effective(route_module, _agent_config())
+    def test_an_applicable_effort_is_reported_as_such(self, route_module, monkeypatch):
+        payload = _effective(route_module, monkeypatch, _agent_config())
         applicability = payload['fields']['reasoning_effort']['applicability']
         assert applicability['kind'] == REASONING_EFFORT_APPLICABLE
         assert applicability['applicable'] is True
@@ -586,16 +592,16 @@ class TestEffectiveConfigPayload:
         assert applicability['vendor'] == 'openai'
         assert applicability['model'] == APPLICABLE_MODEL
 
-    def test_an_inert_effort_is_reported_inert_with_a_reason(self, route_module):
-        payload = _effective(route_module, _agent_config(model=NO_REASONING_MODEL))
+    def test_an_inert_effort_is_reported_inert_with_a_reason(self, route_module, monkeypatch):
+        payload = _effective(route_module, monkeypatch, _agent_config(model=NO_REASONING_MODEL))
         applicability = payload['fields']['reasoning_effort']['applicability']
         assert applicability['kind'] == REASONING_EFFORT_NO_REASONING
         assert applicability['inert'] is True
         assert applicability['reason']
         assert NO_REASONING_MODEL in applicability['reason']
 
-    def test_the_rest_of_the_field_report_is_untouched(self, route_module):
-        payload = _effective(route_module, _agent_config())
+    def test_the_rest_of_the_field_report_is_untouched(self, route_module, monkeypatch):
+        payload = _effective(route_module, monkeypatch, _agent_config())
         field = payload['fields']['reasoning_effort']
         assert set(field) == {
             'definition_field', 'live', 'persisted', 'agrees', 'tier', 'applicability'
@@ -605,17 +611,17 @@ class TestEffectiveConfigPayload:
         assert field['agrees'] is True
 
     def test_no_live_agent_means_no_verdict_rather_than_an_invented_model(
-        self, route_module
+        self, route_module, monkeypatch
     ):
-        payload = _effective(route_module, None)
+        payload = _effective(route_module, monkeypatch, None)
         field = payload['fields']['reasoning_effort']
         assert payload['live_available'] is False
         # ``WorkerDefinition`` carries the effort but not the model: the
         # question has no answer yet, and ``None`` says so.
         assert field['applicability'] is None
 
-    def test_no_effort_configured_is_reported_as_not_requested(self, route_module):
-        payload = _effective(route_module, _agent_config(reasoning_effort=None))
+    def test_no_effort_configured_is_reported_as_not_requested(self, route_module, monkeypatch):
+        payload = _effective(route_module, monkeypatch, _agent_config(reasoning_effort=None))
         applicability = payload['fields']['reasoning_effort']['applicability']
         assert applicability['kind'] == REASONING_EFFORT_NOT_REQUESTED
         assert applicability['inert'] is False
