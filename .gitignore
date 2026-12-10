@@ -610,3 +610,19 @@ web_ui/frontend/.dist-build-stamp
 .thoughtmachine/pr-*.md
 
 !.thoughtmachine/working_docs/AUDIT_*.md
+
+# Machine-state design record (branch docs/gen70-hardening-and-machine-state):
+# `docs/*` above is a catch-all, so the negation is required or the file is
+# never versioned, never committed, and vanishes on the next clone -- while the
+# slices it specifies are cited by the work that follows it. Tier deliberately
+# not asserted here: the sibling `!docs/...` lines all say "public tier", and
+# that is a ruling, not a housekeeping decision.
+!docs/design-machine-state-2026-12-10.md
+
+# Security ticket (branch docs/gen70-hardening-and-machine-state): the git-info
+# validator's finding record. `docs/*` above is a catch-all, so the negation is
+# required or the ticket is never versioned, never committed, and vanishes on
+# the next clone -- while the validator code it names survives. Tier
+# deliberately not asserted here: the sibling `!docs/...` lines all say "public
+# tier", and that is a ruling, not a housekeeping decision.
+!docs/security-ticket-git-info-validator.md
