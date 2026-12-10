@@ -2254,6 +2254,23 @@ async def get_config_tiers(request: Request, ws_id: str):
         "tier_values": list(CONFIG_TIERS),
     }
 
+
+# ── GET /api/workspace/{ws_id}/vendors ─────────────────────────────────────────
+
+
+@router.get("/{ws_id}/vendors")
+async def get_vendors(request: Request, ws_id: str):
+    """Merged directory + catalogue vendor list for the picker.
+
+    A directory row wins over a catalogue row carrying the same id.  This is
+    read-only: ``ensure_workspace_dirs`` is deliberately not called, so listing
+    vendors cannot create a workspace directory as a side effect.
+    """
+    from llm_providers.vendor_picker import as_row, vendors
+
+    rows = [as_row(row) for row in vendors()]
+    return {"workspace_id": ws_id, "vendors": rows, "count": len(rows)}
+
 # ── Worker directory resolution for the pause / resume verbs ───────────────
 
 
