@@ -596,6 +596,8 @@ web_ui/frontend/.dist-build-stamp
 # System prompt spec (branch docs/kb-kinds): how the prompt must be written. Public
 # tier, ships with the repo; `docs/*` above is a catch-all, so this line is required.
 !docs/DESIGN_SYSTEM_PROMPT.md
+!docs/audit-core-injection-2026-12-09.md
+!docs/audit-nervous-system-2026-12-09.md
 
 # --- agent scratch families (2026-12-05) -------------------------------
 # The closed scratch list above (.scratch/, .tmp-test/, *.tmp) covers the
