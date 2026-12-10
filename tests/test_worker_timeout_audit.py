@@ -885,7 +885,11 @@ class TestTimeoutDoesNotPoisonNextQuery(_RunSafetyPatches):
             raw2 = thread._output_queue.get_nowait()
             env2 = json.loads(raw2)
             self.assertEqual(env2["content"], "reply-2")
-            self.assertIsNone(env2["status"])
+            # A finished, non-timeout attempt must EVIDENCE its terminal status: a null
+            # made the envelope claim nothing while downstream readers degraded it
+            # inconsistently (JobRegistry skips a null, _reply_terminal_status invents
+            # "completed"), so assert the evidenced status exactly, not null.
+            self.assertEqual(env2["status"], "completed")
             self.assertIs(env2["telemetry"]["timeout_triggered"], False)
             self.assertEqual(thread._last_completed_query, "query-2")
 
