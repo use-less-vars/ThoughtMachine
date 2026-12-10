@@ -217,18 +217,54 @@ class GitUnavailableError(FileNotFoundError):
     """
 
 
-def _git_run_indicates_missing_git(exit_code: int, stderr: Optional[str]) -> bool:
-    """True when a failed ``git`` run looks like a missing git executable.
+class GitSpawnError(RuntimeError):
+    """``git`` never started: the exec failed before the binary could run.
 
-    Distinguishes "git could not be found" (a POSIX shell exits 127, or the
-    runtime prints a "command not found"-style message) from "git ran and this
-    is not a repository" (e.g. exit 128 with "fatal: not a git repository"), so
-    the two failure modes are never reported with the same message.
+    Raised when a run fails with a POSIX 127 but produces NO diagnostic output
+    at all. A shell that cannot find ``git`` says so ("git: not found"), so a
+    bare 127 is not evidence about the binary -- it is what an exec that never
+    reached a shell reports (a working directory that does not exist in the
+    execution environment, a container that vanished). Reporting it as "git
+    executable not available" blamed the installation for the caller's path.
+
+    Deliberately NOT a ``GitUnavailableError``: the message prefix for that one
+    ("git executable not available: ...") is exactly the misattribution this
+    class exists to prevent. Both tool preambles catch it before it can be
+    mistaken for a repository or an installation problem.
     """
-    if exit_code == 127:
-        return True
+
+
+def _git_run_indicates_missing_git(exit_code: int, stderr: Optional[str]) -> bool:
+    """True when a failed ``git`` run CARRIES EVIDENCE of a missing executable.
+
+    Distinguishes "git could not be found" from "git ran and this is not a
+    repository" (e.g. exit 128 with "fatal: not a git repository") and from
+    "git never started" (a bare 127 with empty stderr, see
+    ``_git_run_indicates_spawn_failure``), so the three failure modes are never
+    reported with the same message.
+
+    The exit CODE alone is not evidence: 127 is also what a failed spawn
+    reports, so only the stderr text decides. ``exit_code`` is kept in the
+    signature because every caller has it and a code-blind rule must stay
+    visibly code-blind.
+    """
     text = (stderr or "").strip().lower()
-    return "command not found" in text or "not found" in text
+    return (
+        "not found" in text
+        or "command not found" in text
+        or "no such file or directory" in text
+    )
+
+
+def _git_run_indicates_spawn_failure(exit_code: int, stderr: Optional[str]) -> bool:
+    """True when git never started: a bare 127 with NO diagnostic output.
+
+    Sibling of ``_git_run_indicates_missing_git``, reached only when that
+    predicate found no evidence. An exec that fails before a shell runs emits
+    127 with empty stdio, which says nothing about the binary: the layer that
+    failed is the spawn (usually an unusable ``workdir``).
+    """
+    return exit_code == 127 and not (stderr or "").strip()
 
 
 def _migrate_legacy_git_execution_mode(agent_config: Optional[dict]) -> None:
@@ -958,6 +994,25 @@ class GitReadTool(ToolBase):
             except ValueError as e:
                 return self._truncate_output(f"Error: {e}")
 
+            # A repo_root that does not exist must be refused BY NAME, before
+            # any git exec runs. Otherwise the container backend's spawn fails
+            # for the missing cwd (exit 127 with EMPTY stderr), and
+            # _git_run_indicates_missing_git reads a bare 127 as "the git
+            # binary is absent" -- so a typo'd directory was reported as
+            # "git executable not available: git command failed (exit code
+            # 127): no output", blaming the git installation for a bad path and
+            # reading as though the tool had silently run in another checkout
+            # (the workspace root). Never fall back: name the directory.
+            if not repo_root.is_dir():
+                detail = (
+                    "does not exist"
+                    if not repo_root.exists()
+                    else "is not a directory"
+                )
+                return self._truncate_output(
+                    f"Working directory {detail}: {repo_root}"
+                )
+
             # Validate git repository. _git_repo_root() re-points repo_root to
             # the actual repository root (via `git rev-parse
             # --show-toplevel`) when <repo_root>/.git is absent; in container
@@ -965,6 +1020,13 @@ class GitReadTool(ToolBase):
             # path before re-validation.
             try:
                 resolved_root = self._git_repo_root(repo_root)
+            except GitSpawnError as e:
+                # git never STARTED (a bare 127 with no output): name the spawn
+                # layer, never the binary -- the binary may be perfectly fine
+                # and the working directory may be the problem.
+                return self._truncate_output(
+                    f"git could not be started: {e}"
+                )
             except GitUnavailableError as e:
                 # The git binary is missing / could not be spawned: an
                 # availability failure, NOT a "not a repository" condition.
@@ -1630,6 +1692,14 @@ class GitReadTool(ToolBase):
                 raise GitUnavailableError(
                     f"git command failed (exit code {exit_code}): "
                     f"{(stderr or '').strip() or 'no output'}"
+                )
+            if _git_run_indicates_spawn_failure(exit_code, stderr):
+                # 127 with no output: the exec failed before git ran. This is
+                # the spawn layer (an unusable workdir in the execution
+                # environment), never a missing binary.
+                raise GitSpawnError(
+                    f"git could not be started (exit code {exit_code}, no "
+                    f"diagnostic output) in working directory {repo_root}"
                 )
             return None
         if self._use_container_mode():
