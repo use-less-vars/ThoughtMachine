@@ -195,6 +195,8 @@ DEFINITION_CONFIG_FIELD_MAP: Dict[str, str] = {
     'timeout_seconds': 'timeout_seconds',
     'warning_threshold_tokens': 'token_monitor_warning_threshold',
     'critical_threshold_tokens': 'token_monitor_critical_threshold',
+    'token_limit': 'token_limit',
+    'tool_output_token_limit': 'tool_output_token_limit',
 }
 
 
