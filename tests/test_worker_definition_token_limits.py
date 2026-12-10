@@ -263,11 +263,10 @@ def test_templates_still_validate_and_declare_no_token_limits(
     assert definition.tool_output_token_limit is None
 
 
-# ── Chunk 1 seam: the definition→config field map ───────────────────────────
-# ``DEFINITION_CONFIG_FIELD_MAP`` lives in ``agent/core/agent.py`` and is NOT
-# part of this change: it is delivered by chunk 1, which has not landed in this
-# worktree yet.  Adding the two entries here would collide with that chunk on
-# merge, so this test states the requirement and skips until the map exists.
+# ── The definition→config field map ─────────────────────────────────────────
+# ``DEFINITION_CONFIG_FIELD_MAP`` lives in ``agent/core/agent.py``.  The map
+# landed with chunk 1; chunk 3b added its token-limit and reasoning-effort
+# entries, so the assertion below runs for real instead of skipping.
 
 
 def _definition_config_field_map() -> Optional[Dict[str, str]]:
@@ -281,14 +280,10 @@ def _definition_config_field_map() -> Optional[Dict[str, str]]:
 
 def test_definition_config_field_map_covers_the_token_limits() -> None:
     field_map = _definition_config_field_map()
-    if field_map is None:
-        pytest.skip(
-            "DEFINITION_CONFIG_FIELD_MAP is absent from agent/core/agent.py in "
-            "this worktree: the map is chunk 1 and has not merged here yet. "
-            "After chunk 1 lands, add 'token_limit': 'token_limit' and "
-            "'tool_output_token_limit': 'tool_output_token_limit' to it; this "
-            "test then requires both keys (see the chunk-2 hand-off notes)."
-        )
+    assert field_map is not None, (
+        "DEFINITION_CONFIG_FIELD_MAP is absent from agent/core/agent.py"
+    )
 
     assert field_map["token_limit"] == "token_limit"
     assert field_map["tool_output_token_limit"] == "tool_output_token_limit"
+    assert field_map["reasoning_effort"] == "reasoning_effort"

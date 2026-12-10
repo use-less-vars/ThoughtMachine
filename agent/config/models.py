@@ -251,6 +251,7 @@ class AgentConfig(BaseModel):
         'system_prompt': RESTART_REQUIRED,
         'system_prompt_addendum': RESTART_REQUIRED,
         'token_limit': HOT_SWAPPABLE,
+        'reasoning_effort': HOT_SWAPPABLE,
         'token_monitor_warning_threshold': HOT_SWAPPABLE,
         'token_monitor_critical_threshold': HOT_SWAPPABLE,
         'turn_monitor_enabled': HOT_SWAPPABLE,
@@ -351,6 +352,7 @@ class AgentConfig(BaseModel):
     mode: str = Field(default="agent", description='Session mode: "agent", "engineer", or "custom". Determines the default system prompt used when no explicit system prompt is provided.')
     system_prompt: Optional[str] = None
     token_limit: Optional[int] = Field(default=None, gt=0, description='Context budget in tokens: how much the USER wants to spend on context per call (must be a positive integer). None (the default) = no preference expressed, so the session gets DEFAULT_TOKEN_LIMIT (80,000) -- the machine\'s own working window, never the model\'s physical context window. The critical (prune) point is the budget itself and the warning fires TOKEN_LIMIT_WARNING_OFFSET (15,000) below it, unless token_monitor_warning_threshold / token_monitor_critical_threshold are set explicitly.')
+    reasoning_effort: Optional[str] = Field(default=None, description='Reasoning effort requested for this agent (e.g. "low"/"medium"/"high"). Declared INTENT, not a capability claim: it is stored even when the model does not advertise effort support, and the mismatch is reported in the effective-config payload rather than guessed at or silently dropped. None (the default) means no effort is requested and nothing is sent on the wire. A per-request parameter, so changing it mid-session does not respawn.')
     token_monitor_warning_threshold: Optional[int] = Field(default=None, description='Token count threshold for warning state. None = derived from token_limit as token_limit - TOKEN_LIMIT_WARNING_OFFSET (15,000); an explicit value always wins.')
     token_monitor_critical_threshold: Optional[int] = Field(default=None, description='Token count threshold for critical warning state. None = derived from token_limit (the budget itself); an explicit value always wins.')
     turn_monitor_enabled: bool = Field(default=True, description='Enable automatic turn limit warnings')

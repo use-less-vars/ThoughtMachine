@@ -332,6 +332,24 @@ class AnthropicProvider(LLMProvider):
         start_time = time.time()
         try:
             system_msg, anthropic_messages = self._serialize_messages(messages)
+            # reasoning_effort is never sent by this adapter.  The Messages API
+            # has no effort label: extended reasoning is opted into with a
+            # ``thinking`` block that carries a ``budget_tokens`` integer, and
+            # this repo has no per-model mapping from low/medium/high to a token
+            # budget.  Inventing one would be a guess with real money attached
+            # (thinking tokens are billed), so the value is popped here instead:
+            # it keeps an unknown parameter out of the request body (a 400) and
+            # the log line says the setting is doing nothing.
+            reasoning_effort = kwargs.pop('reasoning_effort', None)
+            if reasoning_effort:
+                log(
+                    'INFO',
+                    'llm.anthropic',
+                    f'reasoning_effort {reasoning_effort!r} not sent: Anthropic '
+                    f'takes an extended-reasoning token budget, not an effort '
+                    f'label, and no budget is derived for model '
+                    f'{self.config.model!r}.',
+                )
             api_kwargs = {'model': self.config.model, 'messages': anthropic_messages, 'max_tokens': self._max_tokens_for_request(kwargs.get('max_tokens')), 'temperature': kwargs.get('temperature', self.config.temperature), **kwargs}
             if system_msg:
                 api_kwargs['system'] = system_msg

@@ -136,6 +136,19 @@
       "description": "Maximum number of tokens kept from a single tool output. Used as ``tool_output_token_limit`` in this worker's AgentConfig. None (the default) means the value is inherited from the spawning session (default 10000).",
       "title": "Tool Output Token Limit"
     },
+    "reasoning_effort": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Reasoning effort requested for this worker, e.g. \"low\", \"medium\", \"high\". Used as ``reasoning_effort`` in this worker's AgentConfig. None (the default) means the value is inherited from the spawning session.",
+      "title": "Reasoning Effort"
+    },
     "warning_threshold_tokens": {
       "anyOf": [
         {

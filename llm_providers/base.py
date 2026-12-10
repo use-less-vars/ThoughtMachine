@@ -3,7 +3,7 @@ Abstract base classes for LLM providers.
 Implements the Adapter pattern for provider abstraction.
 """
 from abc import ABC, abstractmethod
-from typing import Dict, List, Any, Optional
+from typing import Dict, List, Any, Optional, Tuple
 from dataclasses import dataclass
 import re
 import time
@@ -153,6 +153,244 @@ def model_supports_images(
     # teach the app about a model.
     lowered = str(model).lower()
     return any(hint in lowered for hint in VISION_MODEL_HINTS)
+
+
+#: Outcome kinds of :func:`reasoning_effort_applicability`.
+#:
+#: ``not_requested``        - nothing configured, nothing to send.
+#: ``applicable``           - the catalogue advertises exactly this effort.
+#: ``not_advertised``       - the model reasons, but not with this effort.
+#: ``reasons_but_unmodelled`` - the model reasons, the accepted effort
+#:                              vocabulary is not in the catalogue.
+#: ``no_catalogue_entry``   - the vendor or model is unknown, so the answer
+#:                              is unknown.
+#: ``no_reasoning``         - the catalogue states the model cannot reason.
+REASONING_EFFORT_NOT_REQUESTED = 'not_requested'
+REASONING_EFFORT_APPLICABLE = 'applicable'
+REASONING_EFFORT_NOT_ADVERTISED = 'not_advertised'
+REASONING_EFFORT_UNMODELLED = 'reasons_but_unmodelled'
+REASONING_EFFORT_UNKNOWN = 'no_catalogue_entry'
+REASONING_EFFORT_NO_REASONING = 'no_reasoning'
+
+#: Kinds for which the parameter goes on the wire: ONLY ``applicable``, i.e.
+#: only when the catalogue positively advertises this exact effort for this
+#: model.
+#:
+#: ``no_catalogue_entry`` is deliberately EXCLUDED even though it is the common
+#: case for self-hosted and brand-new models.  "We do not know" is not "it
+#: advertises support": sending an unsupported parameter is a vendor 400 that
+#: fails the user's whole request, while withholding it makes one setting inert
+#: -- visibly, with a reason, in the effective-config payload.  The fix for a
+#: model we cannot confirm is better catalogue coverage (``vendor`` is populated
+#: by the picker and inferred from legacy provider strings), not a guess at the
+#: wire.
+_SEND_KINDS = (REASONING_EFFORT_APPLICABLE,)
+
+#: Kinds decided by a catalogue entry (as opposed to unknown/not requested).
+_CATALOGUE_BACKED_KINDS = (
+    REASONING_EFFORT_APPLICABLE,
+    REASONING_EFFORT_NOT_ADVERTISED,
+    REASONING_EFFORT_UNMODELLED,
+    REASONING_EFFORT_NO_REASONING,
+)
+
+
+@dataclass(frozen=True)
+class ReasoningEffortApplicability:
+    """Verdict of :func:`reasoning_effort_applicability`.
+
+    Frozen because it is a pure answer about (effort, model) that callers
+    report and act on; nothing downstream may rewrite a verdict.
+
+    Attributes:
+        effort: The configured effort as given (``None``/empty means none).
+        kind: One of the ``REASONING_EFFORT_*`` kind constants.
+        model: The model id the verdict was computed for.
+        vendor: The catalogue vendor id used, or ``None`` when unknown.
+        advertised_efforts: The efforts the catalogue advertises for the
+            model, in catalogue order; empty when it advertises none or the
+            model is unknown.
+        reason: One-sentence, user-facing explanation of the verdict.
+    """
+
+    effort: Optional[str]
+    kind: str
+    model: Optional[str] = None
+    vendor: Optional[str] = None
+    advertised_efforts: Tuple[str, ...] = ()
+    reason: str = ''
+
+    @property
+    def send(self) -> bool:
+        """Whether ``reasoning_effort`` may be put on the wire."""
+        return self.kind in _SEND_KINDS
+
+    @property
+    def applicable(self) -> bool:
+        """Whether the catalogue advertises this exact effort for the model."""
+        return self.kind == REASONING_EFFORT_APPLICABLE
+
+    @property
+    def inert(self) -> bool:
+        """Whether an effort was configured but will not be sent.
+
+        False when nothing was configured: there is no setting in play to be
+        inert.
+        """
+        if self.kind == REASONING_EFFORT_NOT_REQUESTED:
+            return False
+        return not self.send
+
+    @property
+    def catalogue_backed(self) -> bool:
+        """Whether the verdict rests on a catalogue entry (not on ignorance)."""
+        return self.kind in _CATALOGUE_BACKED_KINDS
+
+    def as_dict(self) -> Dict[str, Any]:
+        """Return a JSON-serialisable form, for status/effective-config APIs."""
+        return {
+            'effort': self.effort,
+            'kind': self.kind,
+            'send': self.send,
+            'applicable': self.applicable,
+            'inert': self.inert,
+            'catalogue_backed': self.catalogue_backed,
+            'model': self.model,
+            'vendor': self.vendor,
+            'advertised_efforts': list(self.advertised_efforts),
+            'reason': self.reason,
+        }
+
+
+def reasoning_effort_applicability(
+    effort: Optional[str],
+    model: Optional[str],
+    *,
+    vendor: Optional[str] = None,
+    provider_type: Optional[str] = None,
+) -> ReasoningEffortApplicability:
+    """Decide whether a configured reasoning effort can be sent to *model*.
+
+    This is the single place that answers the question; providers ask it
+    instead of inventing their own rules, and the effective-config API asks it
+    to tell the operator whether the setting is doing anything.
+
+    The catalogue is DATA, so the decision is a lookup, never a guess:
+
+    1. No ``effort`` at all -> ``not_requested`` (nothing to send).
+    2. The catalogue does not know the vendor or the model ->
+       ``no_catalogue_entry``: the effort cannot be confirmed, so it is NOT
+       sent (see :data:`_SEND_KINDS`).  The reason names the uncertainty
+       rather than a refusal.
+    3. The effort is in ``reasoning_efforts`` -> ``applicable``.
+    4. The catalogue says the model cannot reason -> ``no_reasoning``.
+    5. The model reasons but the catalogue does not enumerate the efforts
+       (``has_unmodelled_reasoning_options``, or no ``reasoning_efforts``
+       listed at all) -> ``reasons_but_unmodelled``: the model may well honour
+       the effort, but there is no data mapping our effort vocabulary to its
+       wire form, so sending would be a guess.
+    6. The catalogue enumerates efforts and this is not one of them ->
+       ``not_advertised``.
+
+    Only kinds whose :attr:`ReasoningEffortApplicability.send` is True may be
+    put on the wire; the rest are inert for this model and the verdict's
+    ``reason`` says why.
+
+    Args:
+        effort: The configured effort (e.g. ``'high'``), or ``None``/empty.
+        model: The provider's model identifier.
+        vendor: The catalogue vendor id (see :func:`catalogue_vendor`).
+        provider_type: The provider profile's adapter name, used to resolve
+            ``vendor`` when that is not given.
+
+    Returns:
+        A :class:`ReasoningEffortApplicability` verdict.  Never raises.
+    """
+    vendor = vendor or catalogue_vendor(provider_type)
+    effort_text = effort.strip() if isinstance(effort, str) else None
+    if not effort_text:
+        return ReasoningEffortApplicability(
+            effort=effort if isinstance(effort, str) else None,
+            kind=REASONING_EFFORT_NOT_REQUESTED,
+            model=model,
+            vendor=vendor,
+            reason='no reasoning effort configured',
+        )
+
+    info = get_model(vendor, model) if (vendor and model) else None
+    if info is None:
+        if vendor:
+            unknown = f'the model catalogue has no entry for {vendor}/{model}'
+        else:
+            unknown = (
+                'the model catalogue cannot tell which vendor this model '
+                'belongs to'
+            )
+        return ReasoningEffortApplicability(
+            effort=effort_text,
+            kind=REASONING_EFFORT_UNKNOWN,
+            model=model,
+            vendor=vendor,
+            reason=(
+                f"{unknown}, so it could not be confirmed that reasoning "
+                f"effort '{effort_text}' is supported, and it is not sent"
+            ),
+        )
+
+    advertised: Tuple[str, ...] = tuple(info.reasoning_efforts or ())
+    label = f'{info.vendor}/{info.model}'
+
+    if effort_text in advertised:
+        return ReasoningEffortApplicability(
+            effort=effort_text,
+            kind=REASONING_EFFORT_APPLICABLE,
+            model=model,
+            vendor=vendor,
+            advertised_efforts=advertised,
+            reason=(
+                f"{label} advertises reasoning effort '{effort_text}'"
+            ),
+        )
+
+    if info.supports_reasoning is False:
+        return ReasoningEffortApplicability(
+            effort=effort_text,
+            kind=REASONING_EFFORT_NO_REASONING,
+            model=model,
+            vendor=vendor,
+            advertised_efforts=advertised,
+            reason=(
+                f'{label} does not support reasoning, so reasoning effort '
+                f"'{effort_text}' has no effect"
+            ),
+        )
+
+    if info.has_unmodelled_reasoning_options or not advertised:
+        return ReasoningEffortApplicability(
+            effort=effort_text,
+            kind=REASONING_EFFORT_UNMODELLED,
+            model=model,
+            vendor=vendor,
+            advertised_efforts=advertised,
+            reason=(
+                f'{label} reasons, but the catalogue does not model which '
+                f"reasoning efforts it accepts, so '{effort_text}' is not "
+                'sent'
+            ),
+        )
+
+    return ReasoningEffortApplicability(
+        effort=effort_text,
+        kind=REASONING_EFFORT_NOT_ADVERTISED,
+        model=model,
+        vendor=vendor,
+        advertised_efforts=advertised,
+        reason=(
+            f"{label} advertises reasoning efforts "
+            f"{list(advertised)}, not '{effort_text}', so it is not sent"
+        ),
+    )
+
 
 @dataclass
 class LLMResponse:

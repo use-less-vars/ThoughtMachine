@@ -24,6 +24,7 @@ from .base import (
     _redact_headers,
     catalogue_vendor,
     model_supports_images,
+    reasoning_effort_applicability,
 )
 from .model_catalogue import get_model
 from agent.config.secret import reveal_secret
@@ -550,6 +551,26 @@ class OpenAICompatibleProvider(LLMProvider):
                 ),
             }
             completion_kwargs.update(kwargs)
+            # reasoning_effort is OUR parameter, not the SDK's: it goes back into
+            # the body only when the model catalogue says this model takes that
+            # effort.  Popping it unconditionally first is what keeps an inert
+            # setting off the wire (an unsupported value is a 400, not a
+            # degradation), and the reason is logged so the operator can see the
+            # setting is doing nothing.
+            reasoning_effort = completion_kwargs.pop('reasoning_effort', None)
+            if reasoning_effort is not None:
+                effort_verdict = reasoning_effort_applicability(
+                    reasoning_effort,
+                    self.config.model,
+                    vendor=(
+                        getattr(self.config, 'vendor', None)
+                        or catalogue_vendor(getattr(self.config, 'provider_type', None))
+                    ),
+                )
+                if effort_verdict.send:
+                    completion_kwargs['reasoning_effort'] = reasoning_effort
+                else:
+                    log('INFO', 'llm.openai', f'reasoning_effort not sent: {effort_verdict.reason}')
             if 'temperature' not in completion_kwargs:
                 completion_kwargs['temperature'] = self.config.temperature
             if 'top_p' not in completion_kwargs and getattr(self.config, 'top_p', None) is not None:
@@ -855,6 +876,22 @@ class OpenAICompatibleProvider(LLMProvider):
             ),
         }
         completion_kwargs.update(kwargs)
+        # Same handling as chat_completion: reasoning_effort leaves kwargs, and
+        # only a verdict that allows it puts it back in the streamed body.
+        reasoning_effort = completion_kwargs.pop('reasoning_effort', None)
+        if reasoning_effort is not None:
+            effort_verdict = reasoning_effort_applicability(
+                reasoning_effort,
+                self.config.model,
+                vendor=(
+                    getattr(self.config, 'vendor', None)
+                    or catalogue_vendor(getattr(self.config, 'provider_type', None))
+                ),
+            )
+            if effort_verdict.send:
+                completion_kwargs['reasoning_effort'] = reasoning_effort
+            else:
+                log('INFO', 'llm.openai', f'reasoning_effort not sent: {effort_verdict.reason}')
         if 'temperature' not in completion_kwargs:
             completion_kwargs['temperature'] = self.config.temperature
         if 'top_p' not in completion_kwargs and getattr(self.config, 'top_p', None) is not None:

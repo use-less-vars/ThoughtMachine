@@ -2066,6 +2066,37 @@ def _definition_differences(left: Any, right: Any) -> List[str]:
     ]
 
 
+def _reasoning_effort_applicability(live_config: Any) -> Optional[Dict[str, Any]]:
+    """Whether the live ``reasoning_effort`` can be sent to the live model.
+
+    The question only has an answer under a live config: ``WorkerDefinition``
+    carries the effort but not the model, so without a running agent there is
+    no (effort, model) pair to judge.  ``None`` says exactly that, rather than
+    inventing a model and answering about the wrong one.
+
+    Never raises: an unplaceable vendor/model is a verdict, and a broken lookup
+    must not turn a report route into a 500.
+    """
+    if live_config is None:
+        return None
+    try:
+        from llm_providers.base import reasoning_effort_applicability
+
+        return reasoning_effort_applicability(
+            getattr(live_config, "reasoning_effort", None),
+            getattr(live_config, "model", None),
+            vendor=getattr(live_config, "vendor", None),
+            provider_type=getattr(live_config, "provider_type", None),
+        ).as_dict()
+    except Exception as exc:  # noqa: BLE001 - report, never 500
+        logger.warning(
+            "Could not classify reasoning_effort applicability: %s",
+            exc,
+            exc_info=True,
+        )
+        return None
+
+
 @router.get("/{ws_id}/workers/{name}/config/effective")
 async def get_worker_effective_config(
     request: Request,
@@ -2191,6 +2222,15 @@ async def get_worker_effective_config(
     fields = config_fields_agreement(live_config, persisted)
     for config_field, info in fields.items():
         info["tier"] = tiers.get(config_field)
+
+    # ``reasoning_effort`` is the one config field whose EFFECT depends on
+    # another value (the model), so it carries one extra key: the verdict on
+    # whether the effort is doing anything.  Inert-with-a-reason is the point --
+    # a model that does not reason would otherwise accept the setting silently.
+    if "reasoning_effort" in fields:
+        fields["reasoning_effort"]["applicability"] = (
+            _reasoning_effort_applicability(live_config)
+        )
 
     return {
         "workspace_id": ws_id,

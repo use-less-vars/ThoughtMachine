@@ -225,6 +225,7 @@ class TestEffectiveConfig:
         # ``WorkerDefinition`` default is ``None``, so both are undeclared:
         # the pair is mapped, but the store has nothing to compare.
         assert payload["undeclared_fields"] == [
+            "reasoning_effort",
             "timeout_seconds",
             "token_limit",
             "token_monitor_critical_threshold",
