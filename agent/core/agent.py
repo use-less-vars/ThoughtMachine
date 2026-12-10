@@ -745,8 +745,10 @@ class Agent:
         self.tool_executor.state = self.state
         self._initialize_session_state()
         self._update_conversation_token_estimate()
-        # No token_limit and no explicit thresholds means monitoring is off for
-        # this agent; say so ONCE rather than silently never warning.
+        # Token monitoring is always configured now: AgentConfig's validator
+        # gives an unset session a budget (DEFAULT_TOKEN_LIMIT = 80,000) and both
+        # thresholds, so this notice can only fire for a config object that
+        # bypassed validation.  Kept as a defensive check, not a live path.
         self._warn_if_token_monitoring_disabled()
         # Mailbox pattern: pending config update to be applied at next process_query()
         self._pending_config: Optional[AgentConfig] = None
@@ -2771,13 +2773,20 @@ class Agent:
         yield paused_event
         return
     def _warn_if_token_monitoring_disabled(self):
-        """Emit ONE startup notice when token monitoring is not configured.
+        """Emit ONE startup notice when token monitoring is somehow unconfigured.
 
-        The 60%/80% warning/critical thresholds are DERIVED from ``token_limit``.
-        With no ``token_limit`` and no explicit ``token_monitor_*`` threshold,
-        nothing is derived and ``update_token_state`` never leaves LOW -- the
-        agent would silently never warn about context pressure.  Say it once,
-        at startup, instead of failing silently.
+        Monitoring is DERIVED from ``token_limit``: an unset ``token_limit`` is
+        given ``DEFAULT_TOKEN_LIMIT`` (80,000), the critical (prune) point IS
+        that budget, and the warning fires ``TOKEN_LIMIT_WARNING_OFFSET``
+        (15,000) below it.  A validated ``AgentConfig`` therefore always carries
+        a budget and both thresholds, so ``update_token_state`` always has a
+        critical point to compare against -- this notice cannot fire for one.
+
+        It survives as a defensive check for a config object that reached the
+        agent without validation (``model_construct``, a stub, or a config
+        mutated after construction): there, no ``token_limit`` and no explicit
+        ``token_monitor_*`` threshold would leave ``update_token_state``
+        permanently LOW, and saying it once at startup beats failing silently.
         """
         config = getattr(self, 'config', None)
         if config is None:

@@ -205,7 +205,7 @@ describe('Permissions tab', () => {
 // ==========================================================================
 describe('token monitor thresholds', () => {
   const criticalInput = () =>
-    screen.getByPlaceholderText('derived by backend (80% of the context window)');
+    screen.getByPlaceholderText('default 80000');
 
   it('renders the configured critical value and reports the warning threshold', () => {
     renderPanel({
@@ -224,7 +224,7 @@ describe('token monitor thresholds', () => {
     renderPanel();
     fireEvent.click(screen.getByRole('button', { name: 'General' }));
     expect(criticalInput().value).toBe('');
-    expect(screen.getByTestId('warning-threshold-hint').textContent).toContain('derived by backend');
+    expect(screen.getByTestId('warning-threshold-hint').textContent).toContain('default 65000');
   });
 
   it('sends only the edited critical threshold and never derives the warning one', () => {

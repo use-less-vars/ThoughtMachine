@@ -174,19 +174,23 @@ class SessionConfig(BaseModel):
     token_limit: Optional[int] = Field(
         default=None,
         gt=0,
-        description='Token budget for this session (the model\'s context window). '
-                    'The warning/critical thresholds derive from it at 60%/80%. '
-                    'None = no budget declared, so nothing is derived.',
+        description='Token budget for this session: how much the USER wants to spend '
+                    'on context per call -- NOT the model\'s physical context window. '
+                    'The critical (prune) threshold is the budget itself and the '
+                    'warning fires 15,000 tokens below it. None = no preference '
+                    'expressed, so AgentConfig applies DEFAULT_TOKEN_LIMIT (80,000).',
     )
     token_monitor_warning_threshold: Optional[int] = Field(
         default=None,
         ge=0,
-        description='Token count threshold for warning state (None = derived from token_limit, 60%).',
+        description='Token count threshold for warning state (None = derived from '
+                    'token_limit as token_limit - 15,000).',
     )
     token_monitor_critical_threshold: Optional[int] = Field(
         default=None,
         ge=0,
-        description='Token count threshold for critical state (None = derived from token_limit, 80%).',
+        description='Token count threshold for critical state (None = derived from '
+                    'token_limit: the budget itself).',
     )
     provider_id: Optional[str] = Field(
         default=None,
@@ -368,9 +372,12 @@ class SessionConfig(BaseModel):
         }
 
         # Token budget + thresholds: the session's own ``token_limit`` is carried
-        # through as the budget AgentConfig derives 60%/80% from; an explicit
-        # session threshold always wins over that derivation.  When the session
-        # sets neither, both keys are left ABSENT so nothing is invented here.
+        # through as the budget AgentConfig ladders from -- critical = the budget
+        # itself, warning = the budget - 15,000; an explicit session threshold
+        # always wins over that derivation.  When the session sets neither, both
+        # keys are left ABSENT so nothing is invented here: AgentConfig then
+        # applies DEFAULT_TOKEN_LIMIT (80,000), this machine's own working window
+        # -- never the model's physical context window.
         # (The old ``or 65000`` here meant every session silently carried an
         # absolute number unrelated to the model it was talking to.)
         if self.token_limit is not None:

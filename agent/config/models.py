@@ -82,10 +82,26 @@ HOT_SWAPPABLE = "hot_swappable"
 SESSION_IDENTITY = "session_identity"
 GLOBAL_STATIC = "global_static"
 
-#: Where the token-monitor ladder sits inside a declared ``token_limit``:
-#: a warning at 60% of the budget and the critical (prune) point at 80%.
-TOKEN_LIMIT_WARNING_RATIO = 0.60
-TOKEN_LIMIT_CRITICAL_RATIO = 0.80
+#: The context budget a session gets when it expresses NO preference: 80,000
+#: tokens.
+#:
+#: This is HOW MUCH THE USER WANTS TO SPEND per call, not what the model can
+#: hold, and it is deliberately independent of any model's physical context
+#: window.  A small working window is a design choice -- 400k of context
+#: cannot be summarised into a good summary, so the machine keeps the window
+#: small, lets workers plough through it on noisy tasks and relies on pruning
+#: plus a dense knowledge base.  This machine was built on 80k and worked well
+#: on it for a long time.  A model's physical window may VALIDATE a number (a
+#: user must not ask for more than exists); it must never SET one.
+DEFAULT_TOKEN_LIMIT = 80_000
+
+#: Where the warning sits inside a declared ``token_limit``: this many tokens
+#: BELOW it.  The critical (prune) point IS the budget itself, so a session
+#: declaring 200,000 warns at 185,000 and goes critical at 200,000.
+#: An ABSOLUTE offset, never a fraction of the budget: a ratio makes the
+#: warning point move whenever the budget moves, which is not what a warning
+#: about "15,000 tokens left before pruning" means.
+TOKEN_LIMIT_WARNING_OFFSET = 15_000
 
 
 #: The ONE declaration of which ``AgentConfig`` fields force a process respawn
@@ -334,9 +350,9 @@ class AgentConfig(BaseModel):
     stop_check: Optional[Callable[[], bool]] = Field(default=None, description='Runtime stop-check callback. Called periodically during agent execution to check if processing should be aborted. Return True to signal stop. Not serialised to/from JSON config.')
     mode: str = Field(default="agent", description='Session mode: "agent", "engineer", or "custom". Determines the default system prompt used when no explicit system prompt is provided.')
     system_prompt: Optional[str] = None
-    token_limit: Optional[int] = Field(default=None, gt=0, description='Context budget in tokens: the context size the USER declares for this agent (must be a positive integer). Warning fires at 60% and critical at 80% of it unless token_monitor_warning_threshold / token_monitor_critical_threshold are set explicitly. None (the default) = no budget declared: nothing is derived, token monitoring is disabled, and the effective context limit is reported as unknown (None) rather than a guessed number.')
-    token_monitor_warning_threshold: Optional[int] = Field(default=None, description='Token count threshold for warning state. None = derived from token_limit (60%) when a token_limit is set, and None (monitoring disabled) when no token_limit is set; an explicit value always wins.')
-    token_monitor_critical_threshold: Optional[int] = Field(default=None, description='Token count threshold for critical warning state. None = derived from token_limit (80%) when a token_limit is set, and None (monitoring disabled) when no token_limit is set; an explicit value always wins.')
+    token_limit: Optional[int] = Field(default=None, gt=0, description='Context budget in tokens: how much the USER wants to spend on context per call (must be a positive integer). None (the default) = no preference expressed, so the session gets DEFAULT_TOKEN_LIMIT (80,000) -- the machine\'s own working window, never the model\'s physical context window. The critical (prune) point is the budget itself and the warning fires TOKEN_LIMIT_WARNING_OFFSET (15,000) below it, unless token_monitor_warning_threshold / token_monitor_critical_threshold are set explicitly.')
+    token_monitor_warning_threshold: Optional[int] = Field(default=None, description='Token count threshold for warning state. None = derived from token_limit as token_limit - TOKEN_LIMIT_WARNING_OFFSET (15,000); an explicit value always wins.')
+    token_monitor_critical_threshold: Optional[int] = Field(default=None, description='Token count threshold for critical warning state. None = derived from token_limit (the budget itself); an explicit value always wins.')
     turn_monitor_enabled: bool = Field(default=True, description='Enable automatic turn limit warnings')
 
     enable_logging: bool = Field(default=True, description='Enable agent logging')
@@ -553,41 +569,38 @@ class AgentConfig(BaseModel):
 
     @model_validator(mode='after')
     def derive_token_monitor_thresholds(self):
-        """Fill unset token thresholds from the declared ``token_limit``.
+        """Give an unset session the default budget and fill its thresholds.
 
-        ``token_limit`` is the budget the USER declares for this agent: what
-        the model can actually hold.  The thresholds are 60% / 80% of it, so
-        the warning and the critical/prune points scale with the declared
-        budget instead of carrying an absolute number that was right for one
-        model and wrong for every other (65000/80000 were applied to models
-        with 32k windows and to models with 200k windows alike, and the
-        wrong guess cost a truncated turn).
+        ``token_limit`` is HOW MUCH THE USER WANTS TO SPEND on context per
+        call -- not what the model can physically hold.  A session that
+        expresses no preference gets :data:`DEFAULT_TOKEN_LIMIT` (80,000):
+        this machine's own working window, deliberately independent of the
+        model's physical context window.  Nothing here consults a model's
+        window; the catalogue's ``context_window`` may validate a number a
+        user asked for, it never sets one.
 
-        With NO ``token_limit`` the thresholds stay ``None``: there is no
-        budget to derive from and this config will not invent one -- the
-        table of guessed model windows this used to read is gone.  ``None``
-        thresholds mean token monitoring is disabled (``agent/core/state.py``
-        treats them as "no ladder" instead of comparing against a number
-        nobody declared), and the agent logs how to enable it.
+        The ladder is ABSOLUTE inside the budget: the critical (prune) point
+        IS the budget and the warning fires
+        :data:`TOKEN_LIMIT_WARNING_OFFSET` (15,000) below it.  A session
+        declaring 200,000 therefore warns at 185,000 and goes critical at
+        200,000, and an unset session behaves exactly like one declaring
+        80,000: critical 80,000, warning 65,000.
 
         An explicit user/worker/session value always wins -- derivation only
         fills a value nobody set.
         """
-        if (self.token_monitor_warning_threshold is not None
-                and self.token_monitor_critical_threshold is not None):
-            return self
+        if self.token_limit is None:
+            object.__setattr__(self, 'token_limit', DEFAULT_TOKEN_LIMIT)
         limit = self.token_limit
-        if limit is None:
-            return self
         if self.token_monitor_warning_threshold is None:
             object.__setattr__(
                 self, 'token_monitor_warning_threshold',
-                max(1, int(limit * TOKEN_LIMIT_WARNING_RATIO)),
+                max(1, limit - TOKEN_LIMIT_WARNING_OFFSET),
             )
         if self.token_monitor_critical_threshold is None:
             object.__setattr__(
                 self, 'token_monitor_critical_threshold',
-                max(1, int(limit * TOKEN_LIMIT_CRITICAL_RATIO)),
+                max(1, limit),
             )
         return self
 

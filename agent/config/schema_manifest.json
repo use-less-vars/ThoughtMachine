@@ -362,7 +362,7 @@
           "type": "int",
           "required": false,
           "min": 1,
-          "description": "Token budget for the conversation (agent/core/state.py, agent/config/models.py). The warning/critical thresholds derive from it at 60%/80% unless set explicitly. Absent means no budget is declared, so nothing is derived and token monitoring is disabled."
+          "description": "Token budget for the conversation (agent/config/models.py AgentConfig.token_limit; agent/core/state.py consumes it). The critical (prune) threshold IS the budget and the warning threshold is the budget minus 15,000 (TOKEN_LIMIT_WARNING_OFFSET), unless token_monitor_* is set explicitly, in which case the explicit value wins. Absent means no preference is expressed: AgentConfig then applies DEFAULT_TOKEN_LIMIT (80,000), this machine's own working window, never a model's physical context window. Absent never disables monitoring."
         },
         "token_monitor_warning_threshold": {
           "type": "int",
@@ -905,7 +905,7 @@
           "type": "int",
           "required": false,
           "min": 1,
-          "description": "Token budget for the conversation. The warning/critical thresholds derive from it at 60%/80% unless set explicitly. Absent means no budget is declared, so nothing is derived and token monitoring is disabled."
+          "description": "Token budget for the conversation (SessionConfig.token_limit, carried to AgentConfig). The critical (prune) threshold IS the budget and the warning threshold is the budget minus 15,000 (TOKEN_LIMIT_WARNING_OFFSET), unless token_monitor_* is set explicitly, in which case the explicit value wins. Absent means no preference is expressed: AgentConfig then applies DEFAULT_TOKEN_LIMIT (80,000). Absent never disables monitoring."
         },
         "token_monitor_warning_threshold": {
           "type": "int",

@@ -73,11 +73,11 @@ def test_definition_token_limit_reaches_agent_config(tmp_path: Path) -> None:
 def test_definition_token_limit_drives_the_monitor_thresholds(
     tmp_path: Path,
 ) -> None:
-    """A declared budget derives 60% / 80% -- no absolute numbers survive."""
+    """A declared budget derives the ladder: 15,000 below, and the budget."""
     cfg = _build(tmp_path, {"token_limit": 20000}, {})
 
-    assert cfg.token_monitor_warning_threshold == 12000
-    assert cfg.token_monitor_critical_threshold == 16000
+    assert cfg.token_monitor_warning_threshold == 5000
+    assert cfg.token_monitor_critical_threshold == 20000
 
 
 def test_definition_tool_output_token_limit_reaches_agent_config(
@@ -109,8 +109,8 @@ def test_definition_budget_rederives_thresholds_inherited_from_the_parent(
     )
 
     assert cfg.token_limit == 200000
-    assert cfg.token_monitor_warning_threshold == 120000
-    assert cfg.token_monitor_critical_threshold == 160000
+    assert cfg.token_monitor_warning_threshold == 185000
+    assert cfg.token_monitor_critical_threshold == 200000
 
 
 def test_definition_explicit_thresholds_still_win_over_derivation(
@@ -144,8 +144,8 @@ def test_undeclared_token_limit_inherits_the_parent_budget_exactly(
     cfg = _build(tmp_path, {}, {"token_limit": 100000})
 
     assert cfg.token_limit == 100000
-    assert cfg.token_monitor_warning_threshold == 60000
-    assert cfg.token_monitor_critical_threshold == 80000
+    assert cfg.token_monitor_warning_threshold == 85000
+    assert cfg.token_monitor_critical_threshold == 100000
 
 
 def test_undeclared_token_limit_keeps_the_parent_thresholds_exactly(
@@ -166,15 +166,15 @@ def test_undeclared_token_limit_keeps_the_parent_thresholds_exactly(
     assert cfg.token_monitor_critical_threshold == 81000
 
 
-def test_undeclared_token_limit_with_no_parent_budget_stays_unset(
+def test_undeclared_token_limit_with_no_parent_budget_gets_the_default(
     tmp_path: Path,
 ) -> None:
-    """No budget anywhere: nothing is invented (monitoring stays disabled)."""
+    """No budget anywhere: the machine's own 80,000 / 65,000 ladder applies."""
     cfg = _build(tmp_path, {}, {})
 
-    assert cfg.token_limit is None
-    assert cfg.token_monitor_warning_threshold is None
-    assert cfg.token_monitor_critical_threshold is None
+    assert cfg.token_limit == 80000
+    assert cfg.token_monitor_warning_threshold == 65000
+    assert cfg.token_monitor_critical_threshold == 80000
 
 
 def test_undeclared_tool_output_token_limit_inherits_the_parent_cap(
