@@ -276,6 +276,43 @@ function queuedQueryCount(w, ids) {
   return typeof n === 'number' && Number.isFinite(n) && n > 0 ? n : ids.length;
 }
 
+// ── Helper: latest DISPATCH of one instance (read-only hierarchy) ────────────
+// `/workers/active` reports NO dispatch identity and NO dispatch terminality:
+// the only dispatch-shaped fields are `queued_query_ids` / `queued_query_count`
+// — the queries the thread has ACCEPTED but not yet dequeued, FIFO order
+// (web_ui/backend/workspace_routes.py:_worker_queued_queries). So the latest
+// accepted dispatch is the LAST id of that deque, and `queued` is the only
+// state this payload can honestly name for it.
+function latestDispatch(w) {
+  const ids = queuedQueryIds(w);
+  if (ids.length === 0) return null;
+  return {
+    query_id: ids[ids.length - 1],
+    state: 'queued',
+    queued_count: queuedQueryCount(w, ids),
+  };
+}
+
+// ── Helper: spawn age of one instance, RELATIVE ─────────────────────────────
+// `/workers/active` carries `elapsed` (seconds since the thread started; None
+// when the start timestamp is missing) and never an absolute started_at, so
+// "spawned at" is expressed as an age. Missing elapsed is said in words rather
+// than rendered as a blank/NaN/undefined cell.
+function spawnAge(elapsed) {
+  const d = formatDuration(elapsed);
+  return d ? `spawned ${d} ago` : 'spawned at unknown time';
+}
+
+// ── Helper: SOURCE of a worker definition ──────────────────────────────────
+// Definitions come from the workspace's workers.json through
+// `GET /api/workspace/{ws_id}/workers` (already loaded into `definitions`).
+// `definitions === null` means "not read yet" — a distinct state from "absent"
+// and it says so instead of claiming the definition does not exist.
+function definitionSource(name, definitions) {
+  if (definitions === null || definitions === undefined) return 'reading workers.json…';
+  return definitions[name] ? 'workers.json' : 'not in workers.json';
+}
+
 // ── Status dot ─────────────────────────────────────────────────────────────
 function WorkerDot({ status }) {
   const color = STATUS_DOT_COLORS[status] || '#585b70';
@@ -1346,6 +1383,26 @@ export default function WorkerManagementPanel({
     );
   }
 
+  // ── Hierarchy grouping (READ-ONLY) ───────────────────────────────────────
+  // docs/DESIGN_WORKERS.md:32,34 — the definition's identity is a plain
+  // `name`; every live instance carries `(worker_name, instance_id, …)`.
+  // Grouping is therefore by `worker_name`: one template row per name, its
+  // live instances nested under it. `workers` order (worker_name, instance_id
+  // — backend sort, workspace_routes.py:_collect_active_workers) is preserved.
+  const workerGroups = (() => {
+    const order = [];
+    const byName = new Map();
+    workers.forEach((w) => {
+      const name = w.name || '';
+      if (!byName.has(name)) {
+        byName.set(name, []);
+        order.push(name);
+      }
+      byName.get(name).push(w);
+    });
+    return order.map((name) => ({ name, instances: byName.get(name) }));
+  })();
+
   return (
     <>
       {/* ── Action buttons ────────────────────────────────────────────── */}
@@ -1437,15 +1494,65 @@ export default function WorkerManagementPanel({
             <span style={{ flex: 1, minWidth: 0 }}>Description</span>
             <span style={{ flex: '0 0 60px', textAlign: 'center' }}>Tools</span>
             <span style={{ flex: '0 0 150px', textAlign: 'center' }}>Status</span>
+            <span style={{ flex: '0 0 150px', textAlign: 'center' }}>Spawned</span>
             <span style={{ flex: '0 0 92px', textAlign: 'center' }}>Queue</span>
             <span style={{ flex: '0 0 80px', textAlign: 'right' }}>Actions</span>
           </div>
 
-          {/* Rows */}
-          {workers.map((w, i) => {
+          {/* Rows — a HIERARCHY, not a flat list: one DEFINITION (template)
+              row per worker name, then one row per LIVE INSTANCE under it.
+              Read-only surface: neither row kind adds a verb or a button. */}
+          {workerGroups.map((group) => (
+            <React.Fragment key={`template-${group.name}`}>
+              <div
+                data-testid="worker-template-row"
+                data-worker-name={group.name}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '0.4rem',
+                  padding: '0.3rem 0.5rem',
+                  background: '#181825',
+                  borderBottom: '1px solid #45475a',
+                  fontSize: '0.8rem',
+                  color: '#cdd6f4',
+                }}
+              >
+                <span style={{ width: 8, flexShrink: 0 }} />
+                <span
+                  data-testid="worker-template-name"
+                  style={{
+                    flex: '0 0 130px',
+                    fontWeight: 600,
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    minWidth: 0,
+                  }}
+                  title={`${group.name} — worker definition`}
+                >
+                  {group.name}
+                </span>
+                {/* The definition's SOURCE is its own node, not glued onto the
+                    name: the name is the definition's identity and must read as
+                    exactly its name, so neither element's text depends on the
+                    other's presence. */}
+                <span
+                  data-testid="worker-template-source"
+                  style={{ color: '#6c7086', fontSize: '0.72rem', whiteSpace: 'nowrap' }}
+                  title={`definition source for ${group.name}`}
+                >
+                  {definitionSource(group.name, definitions)}
+                </span>
+                <span style={{ color: '#6c7086', fontSize: '0.72rem', whiteSpace: 'nowrap' }}>
+                  {group.instances.length} live {group.instances.length === 1 ? 'instance' : 'instances'}
+                </span>
+              </div>
+              {group.instances.map((w, i) => {
             const isRunning = canStop(w.runtime_status);
             const queuedIds = queuedQueryIds(w);
             const queuedCount = queuedQueryCount(w, queuedIds);
+            const dispatch = latestDispatch(w);
             const toolsList = Array.isArray(w.tools) ? w.tools : [];
             const perms = w.permission_footprint || {};
             const instKey = workerInstanceKey(w);
@@ -1466,6 +1573,9 @@ export default function WorkerManagementPanel({
             return (
               <div
                 key={w.name ? instKey : i}
+                data-testid="worker-instance-row"
+                data-worker-name={w.name}
+                data-instance-id={w.instance_id}
                 style={{
                   display: 'flex',
                   alignItems: 'center',
@@ -1473,7 +1583,7 @@ export default function WorkerManagementPanel({
                   padding: '0.45rem 0.5rem',
                   fontSize: '0.85rem',
                   color: '#cdd6f4',
-                  borderBottom: i < workers.length - 1 ? '1px solid #45475a' : 'none',
+                  borderBottom: i < group.instances.length - 1 ? '1px solid #45475a' : 'none',
                   cursor: 'pointer',
                   borderRadius: '0',
                   transition: 'background 0.15s',
@@ -1803,6 +1913,57 @@ export default function WorkerManagementPanel({
                   )}
                 </div>
 
+                {/* Spawned-at + latest-dispatch badge — THIS instance's own
+                    detail. Both read only fields the payload actually carries
+                    (see spawnAge/latestDispatch above): no absolute started_at
+                    and no dispatch terminality exist here, so neither is
+                    invented. An instance with no accepted dispatch renders the
+                    spawn age alone — no badge, no placeholder text. */}
+                <div
+                  data-testid="worker-instance-detail"
+                  data-instance-id={w.instance_id}
+                  style={{
+                    flex: '0 0 150px',
+                    textAlign: 'center',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: '0.25rem',
+                    fontSize: '0.68rem',
+                    color: '#6c7086',
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                  }}
+                >
+                  <span data-testid="worker-instance-spawned" title={`Uptime ${formatDuration(w.elapsed) || 'unknown'}`}>
+                    {spawnAge(w.elapsed)}
+                  </span>
+                  {dispatch && (
+                    <span
+                      data-testid="worker-dispatch-badge"
+                      data-dispatch-id={dispatch.query_id}
+                      data-dispatch-state={dispatch.state}
+                      title={
+                        `latest dispatch ${dispatch.query_id}: ${dispatch.state}` +
+                        (dispatch.queued_count > 1
+                          ? ` (${dispatch.queued_count} dispatches accepted, none dequeued yet)`
+                          : ' (accepted, not yet dequeued)')
+                      }
+                      style={{
+                        background: '#89b4fa',
+                        color: '#1e1e2e',
+                        borderRadius: '3px',
+                        padding: '0.1rem 0.3rem',
+                        fontSize: '0.6rem',
+                        fontWeight: 600,
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {dispatch.state}
+                    </span>
+                  )}
+                </div>
+
                 {/* Queue: queued_query_count / queued_query_ids (FIFO order) */}
                 <div
                   style={{
@@ -1876,7 +2037,9 @@ export default function WorkerManagementPanel({
                 </div>
               </div>
             );
-          })}
+              })}
+            </React.Fragment>
+          ))}
         </div>
       )}
 
