@@ -3862,10 +3862,11 @@ class WebAgentBridge:
           (:func:`deliver_completion_notices`), which is the only place a
           background completion is ever announced.
 
-        Called when the bridge binds to a session and at the top of
-        :meth:`continue_session`.  Returns the combined outcomes; a failure of
-        the completion projection is logged and never costs the queued notices
-        their delivery.
+        Called at the TURN BOUNDARY, at the top of :meth:`continue_session` and
+        immediately before the next turn's query is read -- its only call site in
+        production code (tests call it directly).  Returns the combined outcomes;
+        a failure of the completion projection is logged and never costs the
+        queued notices their delivery.
         """
         if not isinstance(self._session_id, str) or not self._session_id.strip():
             return []
