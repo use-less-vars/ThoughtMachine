@@ -10,8 +10,10 @@
  * Contract under test:
  *   - the running list is fed ONLY by GET /api/workspace/{ws}/workers/active
  *     (with ?session_id= when a session is given) — never a bare /workers GET
- *   - templates come ONLY from the GLOBAL /api/workspace/templates endpoint
- *     into the "From Template" creation modal; no template rows in the list
+ *   - OBSERVE-ONLY live view: this panel renders NO worker-creation control.
+ *     The "+ New Worker" / "From Template" buttons are gone, and the template
+ *     picker is intentionally unreachable, so its template-list rendering and
+ *     interaction are not covered here (only the on-mount global fetch is).
  *   - rows render normalized instance data (labels, runtime status, elapsed,
  *     tools count, ctx tokens, heartbeat info, pause/resume/stop actions)
  *   - exact empty-state copy
@@ -147,10 +149,13 @@ describe('WorkerManagementPanel — active instances', () => {
     const { fetchMock } = renderPanel({ workers: [] })
 
     expect(
-      await screen.findByText('No workers configured. Create one now, or start from a template.')
+      await screen.findByText(
+        'No workers configured. Use the session prompt to spawn a worker, or configure a template in the Workspace Config.'
+      )
     ).toBeInTheDocument()
-    expect(screen.getAllByRole('button', { name: '+ New Worker' })).toHaveLength(2)
-    expect(screen.getAllByRole('button', { name: 'From Template' })).toHaveLength(2)
+    // Absence receipt: the live view is observe-only. No creation control may reappear here.
+    expect(screen.queryAllByRole('button', { name: '+ New Worker' })).toHaveLength(0)
+    expect(screen.queryAllByRole('button', { name: 'From Template' })).toHaveLength(0)
     expect(fetchMock).toHaveBeenCalledWith(`${ACTIVE_URL}?session_id=${SESSION_ID}`)
   })
 
@@ -286,36 +291,22 @@ describe('WorkerManagementPanel — active instances', () => {
     expect(screen.getByTitle('Time since last query').textContent).toBe('just now')
   })
 
-  it('From Template opens the creation modal fed by the GLOBAL templates endpoint', async () => {
-    const templates = [{ name: 'tmpl-a', description: 'Template A', tools: ['bash'] }]
-    const fetchMock = stubFetchByUrl({
-      [ACTIVE_URL]: jsonOk([]),
-      [TEMPLATES_URL]: jsonOk(templates),
-    })
-    render(
-      <WorkerManagementPanel
-        workspaceId={WORKSPACE_ID}
-        sessionId={SESSION_ID}
-        onSelectWorker={vi.fn()}
-        selectedWorker={null}
-        isActive
-      />
-    )
-
-    await screen.findByText('No workers configured. Create one now, or start from a template.')
-    fireEvent.click(screen.getAllByRole('button', { name: 'From Template' })[0])
-
-    expect(await screen.findByText('New Worker from Template')).toBeInTheDocument()
-    expect(screen.getByText('tmpl-a')).toBeInTheDocument()
-
-    // Templates only ever come from the global endpoint — never workspace-scoped.
-    const templateCalls = fetchMock.mock.calls
-      .map(([u]) => String(u))
-      .filter((u) => u.includes('templates'))
-    expect(templateCalls.length).toBeGreaterThan(0)
-    expect(templateCalls.every((u) => u === TEMPLATES_URL)).toBe(true)
-
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
-    expect(screen.queryByText('New Worker from Template')).not.toBeInTheDocument()
-  })
+  // ── DECLARED COVERAGE LOSS ─────────────────────────────────────────────
+  // The former test — 'From Template opens the creation modal fed by the
+  // GLOBAL templates endpoint' — is DELETED together with its subject: the
+  // live view is observe-only, so no reachable control can open the template
+  // picker any more and its mount is intentionally unreachable. That test used
+  // to assert that
+  //
+  //   - the picker is fed ONLY by the GLOBAL /api/workspace/templates endpoint
+  //     (never a workspace-scoped templates route),
+  //   - one row is rendered per returned template (its name visible in the
+  //     creation modal),
+  //   - Cancel closes the modal ('New Worker from Template' disappears).
+  //
+  // Those three behaviours are now UNCOVERED in this file. They stay uncovered
+  // until the Workspace Config view exists and owns worker creation / template
+  // management; that coverage must be re-established there, not here. No
+  // production code was bent to make this deletion pass — the path simply has
+  // no reachable UI trigger left.
 })

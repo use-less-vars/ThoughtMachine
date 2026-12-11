@@ -357,16 +357,10 @@ function PermissionPill({ name, value }) {
 }
 
 // ── Empty state ────────────────────────────────────────────────────────────
-function EmptyState({ message, onNew, onFromTemplate }) {
+function EmptyState({ message }) {
   return (
     <div style={{ textAlign: 'center', padding: '1.5rem 0', color: '#6c7086' }}>
       <div style={{ fontSize: '0.85rem', marginBottom: '0.75rem' }}>{message}</div>
-      <div style={{ display: 'flex', gap: '0.5rem', justifyContent: 'center' }}>
-        <button style={btnPrimary} onClick={onNew}>+ New Worker</button>
-        {onFromTemplate && (
-          <button style={btnGhost} onClick={onFromTemplate}>From Template</button>
-        )}
-      </div>
     </div>
   );
 }
@@ -1407,25 +1401,6 @@ export default function WorkerManagementPanel({
     <>
       {/* ── Action buttons ────────────────────────────────────────────── */}
       <div style={{ display: 'flex', gap: '0.4rem', marginBottom: '0.5rem' }}>
-        <button
-          style={btnPrimary}
-          onClick={() => {
-            setEditingWorker(null);
-            setIsCreateFromTemplate(false);
-            setShowForm(true);
-          }}
-        >
-          + New Worker
-        </button>
-        <button
-          style={btnGhost}
-          onClick={() => {
-            fetchTemplates();
-            setShowTemplatePicker(true);
-          }}
-        >
-          From Template
-        </button>
         <button style={btnDanger} onClick={() => setShowStopAllConfirm(true)}>
           Stop All Workers
         </button>
@@ -1454,16 +1429,7 @@ export default function WorkerManagementPanel({
           </div>
         ) : (
         <EmptyState
-          message="No workers configured. Create one now, or start from a template."
-          onNew={() => {
-            setEditingWorker(null);
-            setIsCreateFromTemplate(false);
-            setShowForm(true);
-          }}
-          onFromTemplate={() => {
-            fetchTemplates();
-            setShowTemplatePicker(true);
-          }}
+          message="No workers configured. Use the session prompt to spawn a worker, or configure a template in the Workspace Config."
         />
         )
       ) : (
@@ -2197,7 +2163,9 @@ export default function WorkerManagementPanel({
         />
       )}
 
-      {/* Template picker */}
+      {/* Intentionally unreachable: the live view is observe-only. Creation lives in the
+          Workspace Config view; wiring a setter here would put creation back in the live
+          panel. */}
       {showTemplatePicker && (
         <TemplatePicker
           templates={templates}
