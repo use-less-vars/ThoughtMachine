@@ -186,6 +186,7 @@ from tools.workspace.notice_delivery import (
     DELIVERED as _NOTICE_DELIVERED,
     NoticeOutcome,
     NoticeUndeliverable,
+    deliver_completion_notices,
     deliver_system_notice,
     drain_notices,
 )
@@ -3850,20 +3851,42 @@ class WebAgentBridge:
         )
 
     def drain_pending_notices(self):
-        """Deliver every notice queued for this session -- the next turn's step.
+        """Deliver this session's notices -- the next turn's first step.
+
+        Two things are delivered, at ONE boundary and before the next turn's
+        query is read:
+
+        * every notice queued while no bridge could append it
+          (:func:`drain_notices`), and
+        * ONE notice naming the worker jobs that finished since the last turn
+          (:func:`deliver_completion_notices`), which is the only place a
+          background completion is ever announced.
 
         Called when the bridge binds to a session and at the top of
-        :meth:`continue_session`, so a notice queued while no bridge could
-        append it is in the transcript BEFORE the next turn's query is read.
+        :meth:`continue_session`.  Returns the combined outcomes; a failure of
+        the completion projection is logged and never costs the queued notices
+        their delivery.
         """
         if not isinstance(self._session_id, str) or not self._session_id.strip():
             return []
-        return drain_notices(
+        outcomes = drain_notices(
             self._session_id,
             workspace_id=self._workspace_id,
             deliver=self.append_system_notice,
             actor='operator',
         )
+        try:
+            outcomes = list(outcomes) + deliver_completion_notices(
+                self._session_id,
+                workspace_id=self._workspace_id,
+                deliver=self.append_system_notice,
+                actor='worker',
+            )
+        except Exception as exc:
+            log('ERROR', 'server.bridge',
+                f'drain_pending_notices: completion projection failed for '
+                f'session {self._session_id}: {type(exc).__name__}: {exc}')
+        return outcomes
 
     def _on_controller_event(self, event: Dict[str, Any]) -> None:
         """
