@@ -68,6 +68,8 @@ class WorkerJobRegistry:
         self._lock = threading.RLock()
         self._jobs: dict = {}
         self._subscribed = False
+        # Completions recorded by complete() that no reader has consumed yet.
+        self._completions_unread = 0
 
     # -- subscription --------------------------------------------------
 
@@ -292,6 +294,7 @@ class WorkerJobRegistry:
             )
             job["completed_at"] = _now_iso()
             job["updated_at"] = job["completed_at"]
+            self._completions_unread += 1
             return copy.deepcopy(job)
 
     # -- reads ---------------------------------------------------------
@@ -348,6 +351,18 @@ class WorkerJobRegistry:
                         continue
                 out.append(copy.deepcopy(job))
             return out
+
+    def completions_unread(self) -> int:
+        """Completions recorded by ``complete()`` since the last clear."""
+        with self._lock:
+            return self._completions_unread
+
+    def clear_completions_unread(self) -> int:
+        """Reset the unread-completion counter; returns the previous value."""
+        with self._lock:
+            unread = self._completions_unread
+            self._completions_unread = 0
+            return unread
 
     # -- internals -----------------------------------------------------
 

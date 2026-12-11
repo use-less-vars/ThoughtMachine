@@ -11470,6 +11470,7 @@ class Worker(ToolBase):
                 "completed_at": rec.get("completed_at"),
                 "has_result": rec.get("result") is not None,
                 "preview": rec.get("preview", ""),
+                "unread_completions": registry.completions_unread(),
             }
             paused_report = _paused_job_report(rec)
             if paused_report is not None:
@@ -11507,6 +11508,7 @@ class Worker(ToolBase):
             "worker_name": self.worker_name,
             "jobs": jobs,
             "count": len(jobs),
+            "unread_completions": registry.completions_unread(),
             "filters": filters,
         }
 
