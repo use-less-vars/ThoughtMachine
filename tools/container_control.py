@@ -247,7 +247,7 @@ class ContainerStartTool(_ContainerControlBase):
     )
     mem_limit: str = Field(
         default=DEFAULT_MEM_LIMIT,
-        description=f"Memory limit (e.g., '512m', '1g') (default: {DEFAULT_MEM_LIMIT})"
+        description=f"Memory limit (e.g., '2g', '4g') (default: {DEFAULT_MEM_LIMIT})"
     )
     cpu_quota: int = Field(
         default=DEFAULT_CPU_QUOTA,

@@ -639,3 +639,4 @@ web_ui/frontend/.dist-build-stamp
 # versioned, never committed, and vanishes on the next clone -- while the panel code
 # that depends on it survives.
 !docs/spec-workers-active-payload.md
+!docs/anchor-verification-2026-12-11.md
