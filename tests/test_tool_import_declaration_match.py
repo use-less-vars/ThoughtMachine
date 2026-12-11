@@ -31,6 +31,10 @@ Rules pinned here
    scan actually finds imports.
 5. The exception list may contain neither duplicates nor entries that no longer
    exist on disk (a stale allowlist is how these guards rot).
+6. :data:`SCAN_ROOTS` equals the declaration parsed out of
+   :data:`PARALLEL_SCAN_ROOTS_OWNER`, compared against this module's own
+   live tuple (parsing our own copy would be circular), because two
+   copies of one truth drift silently.
 
 All four import forms are detected -- ``import subprocess``,
 ``import subprocess as X``, ``from subprocess import ...`` and a
@@ -67,6 +71,16 @@ SCAN_ROOTS = (
     "tools",
     "web_ui",
 )
+
+#: The OTHER guard that declares its own copy of :data:`SCAN_ROOTS`.  One truth
+#: with two copies drifts silently, and the drift only ever damages in one
+#: direction: the NARROWER copy decides which files are never opened, so a root
+#: added here and forgotten there leaves a spawning module unscanned while both
+#: guards still pass.  ``test_scan_roots_matches_the_other_guard_that_declares_it``
+#: parses that declaration and compares it against this module's own live
+#: ``SCAN_ROOTS`` (parsing our own copy would be circular), never by
+#: importing the other guard.
+PARALLEL_SCAN_ROOTS_OWNER = "tests/test_host_port_kill_switch.py"
 
 
 # ---------------------------------------------------------------------------
@@ -445,6 +459,60 @@ def _missing_entries(discovered: list[str], expected: tuple[str, ...]) -> str:
     return "\n\n".join(lines)
 
 
+def _scan_roots_declared_in(path: Path) -> tuple[str, ...]:
+    """The ``SCAN_ROOTS`` tuple *path* declares, read by parsing the file.
+
+    Only top-level statements are inspected: a same-named local inside a helper
+    is not the declaration under comparison.  The declaration read here is
+    compared against this module's own live ``SCAN_ROOTS`` (parsing our own
+    copy would be circular), and importing the other guard instead would
+    drag its collection-time behaviour in here and hide the drift behind a
+    shared object instead of exposing it.
+
+    A missing or non-literal declaration raises instead of returning ``()``: a
+    pin that quietly degraded to comparing two empty tuples would read green
+    forever, so a rename has to fail loudly.
+    """
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    for statement in tree.body:
+        if isinstance(statement, ast.Assign):
+            targets: list[ast.expr] = list(statement.targets)
+        elif isinstance(statement, ast.AnnAssign):
+            targets = [statement.target]
+        else:
+            continue
+        declares = any(
+            isinstance(target, ast.Name) and target.id == "SCAN_ROOTS"
+            for target in targets
+        )
+        if not declares:
+            continue
+        try:
+            value = ast.literal_eval(statement.value)
+        except (ValueError, TypeError) as exc:
+            raise AssertionError(
+                f"{path} declares SCAN_ROOTS as something that is not a "
+                f"literal ({exc}).  The declaration is compared with ours "
+                "as a parsed value, so it has to stay a plain literal."
+            ) from exc
+        if not isinstance(value, tuple):
+            raise AssertionError(
+                f"{path} declares SCAN_ROOTS as a {type(value).__name__}, "
+                "not a tuple.  A list of the same roots compares equal to "
+                "our tuple, so the pin would read green while the "
+                "declaration had changed shape -- keep it a tuple literal."
+            )
+        return value
+
+    raise AssertionError(
+        f"{path} declares no top-level SCAN_ROOTS assignment.  The SCAN_ROOTS "
+        "pin in tests/test_tool_import_declaration_match.py is anchored to "
+        "that declaration, so a rename must fail here rather than silently "
+        "stop comparing anything -- put the name back, or update "
+        "PARALLEL_SCAN_ROOTS_OWNER and this helper together."
+    )
+
+
 # ---------------------------------------------------------------------------
 # 1. only the chokepoint may import subprocess unconditionally
 # ---------------------------------------------------------------------------
@@ -763,5 +831,127 @@ def test_every_registered_tool_source_is_scanned_by_this_guard():
         + "\n  Fix: move the tool's module under one of the scanned roots, or "
         "add its root to SCAN_ROOTS in tests/test_tool_import_declaration_match.py "
         "(and keep PINNED_IMPORTERS in step)."
+    )
+
+
+# ---------------------------------------------------------------------------
+# 8. the other guard's copy of SCAN_ROOTS has to say the same thing
+# ---------------------------------------------------------------------------
+
+
+def test_scan_roots_matches_the_other_guard_that_declares_it():
+    """The two copies of :data:`SCAN_ROOTS` must be the same tuple, in order.
+
+    Ordered rather than merely equal as sets: both declarations claim
+    alphabetical order in their comments, and the order is what makes a diff
+    between the two files readable.  Entries that exist on only one side are
+    named separately from a pure ordering difference, because the two failures
+    have opposite fixes -- reconcile the membership, or reconcile the order.
+
+    This is a consistency pin between the two copies, not a coverage pin: a
+    root deleted from BOTH files would still pass, so it cannot be the only
+    guard on the scanned surface.
+    """
+    other = _scan_roots_declared_in(REPO_ROOT / PARALLEL_SCAN_ROOTS_OWNER)
+
+    only_here = [root for root in SCAN_ROOTS if root not in other]
+    only_there = [root for root in other if root not in SCAN_ROOTS]
+
+    assert other == SCAN_ROOTS, (
+        "tests/test_tool_import_declaration_match.py and "
+        f"{PARALLEL_SCAN_ROOTS_OWNER} disagree about which directories are "
+        "scanned for a host-process surface.\n"
+        f"  here  SCAN_ROOTS = {SCAN_ROOTS}\n"
+        f"  there SCAN_ROOTS = {other}\n"
+        f"  only here:  {only_here or 'none'}\n"
+        f"  only there: {only_there or 'none'}\n"
+        "  (both 'only' lists empty means the members agree and only the ORDER "
+        "differs)\n"
+        "  Fix: make the two declarations identical.  A directory scanned by "
+        "one guard and not the other is exactly the hole that copying the "
+        "tuple twice is supposed to make visible."
+    )
+
+
+def test_the_scan_roots_pin_can_actually_fail(tmp_path):
+    """Prove the comparison above can fail, and that it fails loudly.
+
+    A pin that cannot fail is decoration.  Two negatives are exercised here
+    against throwaway files in ``tmp_path``: a declaration that diverges from
+    :data:`SCAN_ROOTS` must read back as different (with the offending entries
+    named), and a file with no declaration at all must raise rather than hand
+    back an empty tuple that compares equal to nothing.
+    """
+    diverged = tmp_path / "diverged.py"
+    dropped = SCAN_ROOTS[0]
+    added = "not_a_scanned_root"
+    diverged.write_text(
+        "SCAN_ROOTS = (\n"
+        + "".join(f"    {root!r},\n" for root in SCAN_ROOTS[1:])
+        + f"    {added!r},\n"
+        + ")\n",
+        encoding="utf-8",
+    )
+
+    other = _scan_roots_declared_in(diverged)
+    assert other != SCAN_ROOTS, (
+        "the helper read "
+        f"{other!r} back from a deliberately divergent declaration -- it is "
+        "not reading the declaration at all, so the pin in "
+        "test_scan_roots_matches_the_other_guard_that_declares_it is vacuous."
+    )
+    assert dropped not in other and added in other, (
+        "the divergent declaration was not read as written: "
+        f"dropped {dropped!r}, added {added!r}, read back {other!r}."
+    )
+
+    silent = tmp_path / "silent.py"
+    silent.write_text("ROOTS = ('renamed')\n", encoding="utf-8")
+    failures: list[str] = []
+    try:
+        _scan_roots_declared_in(silent)
+    except AssertionError as failure:
+        failures.append(str(failure))
+    assert failures, (
+        "a file with no SCAN_ROOTS declaration was read without complaint, so "
+        "renaming the constant in the other guard would silently disable this "
+        "pin instead of failing."
+    )
+    assert "SCAN_ROOTS" in failures[0] and silent.name in failures[0], (
+        "the missing-declaration failure must name both the file and the "
+        f"constant it looked for; it said: {failures[0]}"
+    )
+
+    computed = tmp_path / "computed.py"
+    computed.write_text("SCAN_ROOTS = tuple(['agent'])\n", encoding="utf-8")
+    failures = []
+    try:
+        _scan_roots_declared_in(computed)
+    except AssertionError as failure:
+        failures.append(str(failure))
+    assert failures, (
+        "a non-literal SCAN_ROOTS declaration was accepted, so a computed "
+        "tuple could drift out from under this pin without it noticing."
+    )
+    assert "not a literal" in failures[0] and computed.name in failures[0], (
+        "the non-literal failure must say the value is not a literal and "
+        f"name the file; it said: {failures[0]}"
+    )
+
+    listed = tmp_path / "listed.py"
+    listed.write_text("SCAN_ROOTS = ['agent', 'tools']\n", encoding="utf-8")
+    failures = []
+    try:
+        _scan_roots_declared_in(listed)
+    except AssertionError as failure:
+        failures.append(str(failure))
+    assert failures, (
+        "a list SCAN_ROOTS declaration was accepted: it compares equal to "
+        "our tuple, so the pin would read green while the declaration had "
+        "changed shape."
+    )
+    assert "list" in failures[0] and listed.name in failures[0], (
+        "the non-tuple failure must name the type it found and the file; "
+        f"it said: {failures[0]}"
     )
 
