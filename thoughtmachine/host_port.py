@@ -40,8 +40,10 @@ Audit trail
 -----------
 One JSONL file, ``host_port_audit.jsonl``, written under the first of: the
 explicit ``audit_dir`` argument, ``$HOST_PORT_AUDIT_DIR``, the vault log root.
-Auditing **never raises**: an unwritable or unresolvable audit location costs
-the audit line, never the call.
+Auditing **fails closed** -- *no log, no action*: an unresolvable or unwritable
+audit location refuses the call (``PermissionError``) and nothing is executed.
+If the POST line cannot be written after the command ran, the call raises
+:class:`HostAuditUnavailable` saying so rather than returning a silent result.
 """
 
 from __future__ import annotations
@@ -63,6 +65,7 @@ from thoughtmachine.vault import vault_root
 __all__ = [
     "AUTHORIZED_VALUES",
     "CREDENTIAL_SHAPED",
+    "HostAuditUnavailable",
     "HostRunHandle",
     "HostRunResult",
     "host_run",
@@ -227,6 +230,16 @@ def _workspace_root(config: Mapping) -> Optional[str]:
         return None
 
 
+class HostAuditUnavailable(RuntimeError):
+    """A host call that cannot be audited must not run unnoticed.
+
+    Raised by :func:`_write_audit` when no audit destination resolves or the
+    line cannot be written.  Before the command runs it is converted to
+    ``PermissionError`` (the call is refused); after the command ran it is
+    re-raised with the fact that the command had already run.
+    """
+
+
 def _audit_path(audit_dir: Any) -> Optional[Path]:
     """Resolve the audit file path, or ``None`` when auditing is unavailable."""
     directory: Optional[Path] = None
@@ -254,16 +267,58 @@ def _audit_path(audit_dir: Any) -> Optional[Path]:
 
 
 def _write_audit(audit_dir: Any, record: Dict[str, Any]) -> None:
-    """Append one JSON line to the audit trail.  Never raises."""
+    """Append one JSON line to the audit trail.  Raises :class:`HostAuditUnavailable`.
+
+    Fail-closed contract ("no log, no action"): both failure modes raise
+    instead of being swallowed --
+
+    * no audit destination resolves at all, or
+    * the destination resolves but the line cannot be written.
+
+    What that means is the caller's decision: before the command runs the
+    failure refuses the call (:func:`_write_audit_or_refuse`); after the
+    command ran it is re-raised naming the result that could not be recorded
+    (:func:`_write_audit_after_run`).
+    """
+    event = record.get("event")
+    subject = record.get("argv", record.get("reason", ""))
+    path = _audit_path(audit_dir)
+    if path is None:
+        raise HostAuditUnavailable(
+            f"cannot audit the {event!r} host call for {subject!r}: no audit "
+            "destination resolved (pass audit_dir, set "
+            f"${AUDIT_DIR_ENV}, or configure a vault log root)"
+        )
     try:
-        path = _audit_path(audit_dir)
-        if path is None:
-            return
         path.parent.mkdir(parents=True, exist_ok=True)
         with open(path, "a", encoding="utf-8") as handle:
             handle.write(json.dumps(record, default=str) + "\n")
-    except Exception:  # pragma: no cover - auditing is best-effort by contract
-        return
+    except Exception as exc:
+        raise HostAuditUnavailable(
+            f"cannot write the {event!r} audit line for {subject!r} to "
+            f"{str(path)!r}: {type(exc).__name__}: {exc}"
+        ) from exc
+
+
+def _write_audit_or_refuse(audit_dir: Any, record: Dict[str, Any]) -> None:
+    """PRE-spawn audit write: nothing has run yet, so no log means no action."""
+    try:
+        _write_audit(audit_dir, record)
+    except HostAuditUnavailable as exc:
+        raise PermissionError(str(exc)) from exc
+
+
+def _write_audit_after_run(audit_dir: Any, record: Dict[str, Any]) -> None:
+    """POST-run audit write: the command ran, so the failure has to say so."""
+    try:
+        _write_audit(audit_dir, record)
+    except HostAuditUnavailable as exc:
+        raise HostAuditUnavailable(
+            f"{exc} -- but the command HAD ALREADY RUN "
+            f"(exit_code={record.get('exit_code')!r}, "
+            f"duration_ms={record.get('duration_ms')!r}, "
+            f"argv={record.get('argv')!r})"
+        ) from exc
 
 
 def _argv_preview(command: Any, shell: bool) -> Optional[List[str]]:
@@ -299,7 +354,12 @@ def _refuse(
     }
     if argv is not None:
         record["argv"] = argv
-    _write_audit(audit_dir, record)
+    try:
+        _write_audit(audit_dir, record)
+    except HostAuditUnavailable as exc:
+        raise PermissionError(
+            f"{reason} (refusal could not be audited: {exc})"
+        ) from exc
     raise PermissionError(reason)
 
 
@@ -775,7 +835,7 @@ def host_run(
 
     # ── permitted: audit PRE, execute, audit POST ─────────────────────────
     started = time.monotonic()
-    _write_audit(
+    _write_audit_or_refuse(
         audit_dir,
         {
             "timestamp": _timestamp(),
@@ -826,7 +886,7 @@ def host_run(
         exit_code = proc.returncode
         duration_ms = int((time.monotonic() - started) * 1000)
 
-    _write_audit(
+    _write_audit_after_run(
         audit_dir,
         {
             "timestamp": _timestamp(),
