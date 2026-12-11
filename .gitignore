@@ -631,5 +631,13 @@ web_ui/frontend/.dist-build-stamp
 # deliberately not asserted here: the sibling `!docs/...` lines all say "public
 # tier", and that is a ruling, not a housekeeping decision.
 !docs/security-ticket-git-info-validator.md
+
+# Worker-panel payload spec (branch feat/worker-hierarchy-panel, Gen 70): the field
+# contract for GET .../workers/active -- the chokepoint that makes the hierarchy
+# panel's claims measurable. Public tier, ships with the repo. The `docs/*` rule above
+# is a catch-all, so this negation is required: without it the document is never
+# versioned, never committed, and vanishes on the next clone -- while the panel code
+# that depends on it survives.
+!docs/spec-workers-active-payload.md
 !docs/signalling-state-2026-12-11.md
 !docs/gen70-dispatch-triage-2026-12-11.md
