@@ -31,7 +31,7 @@ const TABS = [
 ]
 
 const HOST_ENABLE_WARNING =
-  'This allows resources to run on the host. Only enable for trusted, supervised workspaces.'
+  'This lets resources run directly on your host machine, outside the workspace container. Host git is fundamentally unsafe: an agent using the host git binary can rewrite history, force-push, or delete branches in any repository your account can reach, and no container boundary applies. Container execution is recommended for all normal work. Enable this only for trusted, supervised workspaces.'
 
 // Inline styles for visuals the stylesheet does not define (CSS files are out
 // of scope this pass): the success message and the per-tool chips.

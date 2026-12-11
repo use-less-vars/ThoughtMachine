@@ -22,7 +22,7 @@ const POSTURE_SAFE =
 const POSTURE_HOST =
   'Host resources allowed. This workspace is suitable only for trusted, supervised work.'
 const HOST_ENABLE_WARNING =
-  'This allows resources to run on the host. Only enable for trusted, supervised workspaces.'
+  'This lets resources run directly on your host machine, outside the workspace container. Host git is fundamentally unsafe: an agent using the host git binary can rewrite history, force-push, or delete branches in any repository your account can reach, and no container boundary applies. Container execution is recommended for all normal work. Enable this only for trusted, supervised workspaces.'
 
 function jsonOk(data, status = 200) {
   return { ok: true, status, json: async () => data, text: async () => JSON.stringify(data) }
@@ -269,7 +269,14 @@ describe('WorkspaceDetailPage', () => {
 
     fireEvent.click(toggle)
     expect(screen.getByText('Enable host resource execution?')).toBeInTheDocument()
-    expect(screen.getByText(HOST_ENABLE_WARNING)).toBeInTheDocument()
+    const warningText = screen.getByText(HOST_ENABLE_WARNING)
+    expect(warningText).toBeInTheDocument()
+    // Pin the SUBSTANCE of the warning, not just its self-consistency:
+    // getByText(HOST_ENABLE_WARNING) alone only proves the component rendered a
+    // string this test file already contains. These two fail if the warning is
+    // ever softened back into reassurance.
+    expect(warningText).toHaveTextContent(/host git is fundamentally unsafe/i)
+    expect(warningText).toHaveTextContent(/container execution is recommended/i)
 
     fireEvent.click(screen.getByRole('button', { name: 'Confirm' }))
     expect(screen.queryByText('Enable host resource execution?')).toBeNull()
