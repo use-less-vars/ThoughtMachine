@@ -630,6 +630,87 @@ def test_host_port_kill_switch_agrees_with_host_resource_policy(
 
 
 # ---------------------------------------------------------------------------
+# 17b: the kill switch is honoured at the MOMENT OF USE, not read once
+# ---------------------------------------------------------------------------
+
+
+def test_kill_switch_is_re_read_on_each_call_when_revoked(permitted):
+    """Revoking ``allow_host_resources`` must deny the very NEXT call.
+
+    This is the moment-of-use receipt the parametrised agreement test above
+    cannot give: that test writes the config once, before the only call it
+    makes, so a reader that remembered its answer would still pass it. Here
+    two calls go through the same sandbox with the config flipped in between.
+
+    Protects: the operator kill switch is a live control, not a startup
+    setting. A memoised ``_workspace_config`` (for example
+    ``functools.lru_cache`` on the reader in ``thoughtmachine/host_port.py``)
+    would make the second call succeed and this test fail -- that is exactly
+    the regression it exists to catch. Each step is also checked against
+    ``workspace_allows_host_resources`` so the port and the policy reader
+    cannot diverge silently.
+    """
+
+    def port_verdict():
+        """The port's verdict for one call, in the idiom used above."""
+        try:
+            return permitted.run(_noop()).ok
+        except PermissionError:
+            return False
+
+    # Step 1: enabled in config, so the call is permitted.
+    permitted.set_config(
+        {"allow_host_resources": True, "root": str(permitted.ws_root)}
+    )
+    policy_verdict = workspace_allows_host_resources(permitted.workspace_id)
+    assert policy_verdict is True
+    assert port_verdict() is True
+
+    # Step 2: the operator pulls the switch; the same sandbox must now refuse.
+    permitted.set_config(
+        {"allow_host_resources": False, "root": str(permitted.ws_root)}
+    )
+    policy_verdict = workspace_allows_host_resources(permitted.workspace_id)
+    assert policy_verdict is False
+    assert port_verdict() is False
+    assert "allow_host_resources" in _expect_refusal(permitted)
+
+
+def test_kill_switch_is_re_read_on_each_call_when_granted(permitted):
+    """Granting ``allow_host_resources`` must permit the very NEXT call.
+
+    The mirror of the revocation case: a reader that had cached the *denial*
+    (an ``lru_cache`` populated by the earlier refused call) would be
+    invisible to a test that only ever revokes. Same sandbox, two calls,
+    config flipped in between, with the port verdict compared against
+    ``workspace_allows_host_resources`` at each step.
+    """
+
+    def port_verdict():
+        """The port's verdict for one call, in the idiom used above."""
+        try:
+            return permitted.run(_noop()).ok
+        except PermissionError:
+            return False
+
+    # Step 1: disabled in config, so the call is refused.
+    permitted.set_config(
+        {"allow_host_resources": False, "root": str(permitted.ws_root)}
+    )
+    policy_verdict = workspace_allows_host_resources(permitted.workspace_id)
+    assert policy_verdict is False
+    assert port_verdict() is False
+
+    # Step 2: the operator grants it; the same sandbox must now permit.
+    permitted.set_config(
+        {"allow_host_resources": True, "root": str(permitted.ws_root)}
+    )
+    policy_verdict = workspace_allows_host_resources(permitted.workspace_id)
+    assert policy_verdict is True
+    assert port_verdict() is True
+
+
+# ---------------------------------------------------------------------------
 # 18: a refused call is audited before the PermissionError escapes
 # ---------------------------------------------------------------------------
 
