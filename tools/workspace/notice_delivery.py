@@ -66,6 +66,11 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from agent.control_ledger import record, root_here
 
+# The worker job registry is where finished jobs leave their result; the
+# projection at the bottom of this module reads it.  Top-level import: the
+# registry imports nothing from here, so there is no cycle.
+from tools.workspace.job_registry import _get_worker_job_registry
+
 logger = logging.getLogger(__name__)
 
 #: A live session holds the row; the agent's next turn reads it.
@@ -548,3 +553,323 @@ def drain_notices(
             )
         )
     return outcomes
+
+
+# ---------------------------------------------------------------------------
+# SLICE 3: worker completions projected into ONE notice per turn
+# ---------------------------------------------------------------------------
+# The registry (``tools/workspace/job_registry.py``) records every finish, but
+# nobody reads it: a background worker that ends while the user is away writes
+# its result into a log the agent never looks at.  The projection below is what
+# turns "N unreported completions" into ONE advisory row in the transcript, at
+# the turn boundary, alongside the queued notices the bridge already drains.
+#
+# Exactly-once at the NOTICE level: a per-session cursor remembers the highest
+# completion ``seq`` already projected, and it moves only when the notice
+# reached a fate that keeps it (``delivered`` or ``queued``).  A refused
+# projection leaves the cursor where it was, so the same completions are
+# offered again on the next turn instead of vanishing.
+
+#: The notice kind for a projected set of worker-job completions.
+COMPLETION_NOTICE_KIND = "worker_completed"
+
+#: How many completions one notice names before it summarises the rest.
+COMPLETION_MAX_LISTED = 10
+
+#: Highest completion ``seq`` already projected, per session key.  Guarded by
+#: :data:`_pending_lock` -- the same lock the notice queue uses, so a cursor
+#: read/modify/write cannot interleave with a drain.
+_completion_cursors: Dict[str, int] = {}
+
+#: Highest UNATTRIBUTED completion ``seq`` already reported in each session's
+#: log, per session key.  LOG-ONLY STATE, NEVER DELIVERY STATE: it exists so
+#: the "N job(s) carry no session id" line is written once per completion
+#: instead of once per turn forever (an unattributed entry sits above every
+#: session's cursor permanently, so a plain ``if unattributed:`` would repeat).
+#: Nothing here may influence the projection, the notice body or
+#: :data:`_completion_cursors` -- it decides whether a log line is written and
+#: nothing else.  Guarded by :data:`_pending_lock`.
+_unattributed_reported: Dict[str, int] = {}
+
+
+def _compose_completion_text(entries: List[dict], max_listed: Any) -> str:
+    """Render the completion entries as the body of ONE system notice.
+
+    Plain prose, one line per completion, followed by where to read the actual
+    results.  The notice is ADVISORY: it names what finished, never the result
+    itself -- the result stays in the registry, which is the only place it can
+    be read without loss.
+    """
+    try:
+        limit = int(max_listed)
+    except (TypeError, ValueError):
+        limit = COMPLETION_MAX_LISTED
+    listed = entries[: limit] if limit >= 0 else []
+    lines = [
+        f"{len(entries)} worker job(s) reached a terminal state since your "
+        f"last turn:"
+    ]
+    for entry in listed:
+        worker = entry.get("worker_name") or "worker"
+        status = entry.get("status") or "terminal"
+        completed_at = entry.get("completed_at") or "unknown time"
+        line = f"- {worker} ({status}) at {completed_at}"
+        instance_id = entry.get("instance_id")
+        if _real_str(instance_id):
+            line += f", instance {instance_id}"
+        lines.append(line)
+    hidden = len(entries) - len(listed)
+    if hidden > 0:
+        lines.append(f"- and {hidden} more")
+    lines.append(
+        "Read their results with the Worker tool (job_status / check) before "
+        "planning -- the job ids are in the worker job registry."
+    )
+    return "\n".join(lines)
+
+
+def completions_cursor(session_id: Any) -> int:
+    """Return the highest completion ``seq`` already projected for a session.
+
+    ``0`` means "nothing projected yet", which is also what an unusable
+    ``session_id`` answers -- a non-string session has no cursor to read.
+    """
+    if not _real_str(session_id):
+        return 0
+    with _pending_lock:
+        return _completion_cursors.get(str(session_id), 0)
+
+
+def reset_completions_cursor(session_id: Any) -> None:
+    """Forget a session's completion cursor, and its log watermark with it.
+
+    TESTS ONLY: production code must never rewind a cursor, because that is
+    exactly the duplicate-notice it exists to prevent.  The watermark is
+    cleared alongside it so a test starts from a silent log as well as from
+    an unprojected registry; clearing it cannot change a delivery decision.
+    """
+    if not _real_str(session_id):
+        return
+    with _pending_lock:
+        _completion_cursors.pop(str(session_id), None)
+        _unattributed_reported.pop(str(session_id), None)
+
+
+def reset_unattributed_report(session_id: Any) -> None:
+    """Forget which unattributed completions a session has already been told about.
+
+    TESTS ONLY, LOG-ONLY: this map never feeds a delivery decision, so
+    clearing it changes what is written to the log and nothing else.
+    """
+    if not _real_str(session_id):
+        return
+    with _pending_lock:
+        _unattributed_reported.pop(str(session_id), None)
+
+
+def deliver_completion_notices(
+    session_id: Any,
+    *,
+    workspace_id: Any = None,
+    registry: Any = None,
+    deliver: Optional[Callable[[str, str], Any]] = None,
+    actor: Any = "worker",
+    max_listed: Any = COMPLETION_MAX_LISTED,
+) -> List[NoticeOutcome]:
+    """Project this session's unreported worker completions into ONE notice.
+
+    The turn boundary's second job: :func:`drain_notices` empties the notice
+    queue, this reads the worker job registry and announces what finished
+    while nobody was listening.  One call, at most one notice.
+
+    THE ATTRIBUTION RULE (a contract, not a heuristic)
+    --------------------------------------------------
+    A notice announces ONLY the completions that carry THIS session's id.  A
+    completion with no session id, or with another session's id, is never
+    projected -- not into this session's transcript and not into any other's.
+    The registry's own per-session read is fail-safe ("never deny what cannot
+    be attributed") and keeps unattributed entries: that rule is right for a
+    READ and wrong for a PUSH.  A notice actively interrupts somebody's
+    conversation, so one session's work must never be announced in another
+    session's turn, and an unattributed job must not be announced to whoever
+    happens to take the next turn.
+
+    Tightening it loses nothing: the unattributed records come from the
+    synchronous/blocking paths, where the result was already returned inline to
+    the caller that awaited it, and every completion -- attributed or not --
+    stays readable through the ``job_status`` surface and the slice-1 unread
+    counter.
+
+    Args:
+        session_id: The session whose turn is starting.  Unusable (non-string,
+            blank) answers ``[]``: there is no cursor to key on.
+        workspace_id: Owning workspace, for the ledger line.
+        registry: The worker job registry to read.  Defaults to the process
+            singleton (``job_registry._get_worker_job_registry``).
+        deliver: The sink, exactly as :func:`deliver_system_notice` takes it.
+            ``None`` means "nothing can append now" and the notice is queued
+            for a later turn.
+        actor: Who triggered the notice, for the ledger.
+        max_listed: How many completions the body names before "and N more".
+
+    Returns:
+        ``[]`` when there was nothing to say (no side effect at all), else a
+        one-element list holding the :class:`NoticeOutcome` of the projection.
+
+    Exactly-once: the cursor advances to the highest projected ``seq`` ONLY
+    when the outcome is :data:`DELIVERED` or :data:`QUEUED` -- both keep the
+    text (in the transcript, or in the queue that the next drain empties), so
+    the same completions are never announced twice.  A :data:`REFUSED`
+    projection, or an exception escaping the delivery path, leaves the cursor
+    untouched and the completions stay pending for the next turn.
+
+    Residual gap (unchanged by this slice): :func:`drain_notices` pops the
+    queue BEFORE calling the sink, so a crash in that window loses a QUEUED
+    notice.  This projection does not widen that window and does not fix it.
+
+    The registry log is in-process memory only: a backend restart forgets the
+    completions AND the cursors together, so this cannot promise durability.
+    That is slice 4's problem, not this function's.
+    """
+    if not _real_str(session_id):
+        return []
+    session_key = str(session_id)
+
+    if registry is None:
+        try:
+            registry = _get_worker_job_registry()
+        except Exception as exc:  # noqa: BLE001 - a missing registry must not break the turn
+            logger.error(
+                "%s: no worker job registry to read completions from for "
+                "session=%s (%s: %s) -- the agent will NOT be told what "
+                "finished",
+                REFUSAL_MARKER,
+                session_key,
+                type(exc).__name__,
+                exc,
+            )
+            return []
+
+    cursor = completions_cursor(session_key)
+    try:
+        # The WHOLE log, then an explicit partition here.  ``session_id=...``
+        # would hand the choice to the registry's fail-safe read rule, which
+        # keeps unattributed entries -- see THE ATTRIBUTION RULE above.
+        all_entries = registry.completions_since(cursor, session_id=None)
+    except Exception as exc:  # noqa: BLE001 - reading the log is advisory
+        logger.error(
+            "%s: cannot read worker completions for session=%s (%s: %s) -- the "
+            "agent will NOT be told what finished this turn",
+            REFUSAL_MARKER,
+            session_key,
+            type(exc).__name__,
+            exc,
+        )
+        return []
+
+    all_entries = [entry for entry in (all_entries or []) if isinstance(entry, dict)]
+    mine = [
+        entry
+        for entry in all_entries
+        if (entry.get("session_id") or "") == session_key
+    ]
+    unattributed = [
+        entry for entry in all_entries if not (entry.get("session_id") or "")
+    ]
+    foreign = len(all_entries) - len(mine) - len(unattributed)
+
+    # LOG GUARD ONLY -- not delivery state.  An unattributed entry is never
+    # covered by any session's cursor, so it sits above the cursor forever and
+    # this line would repeat on every turn.  Report each one once per session,
+    # then stay quiet; the projection below does not read this watermark.
+    with _pending_lock:
+        reported_seq = _unattributed_reported.get(session_key, 0)
+    unreported = [
+        entry for entry in unattributed if int(entry.get("seq") or 0) > reported_seq
+    ]
+    if unreported:
+        logger.info(
+            "worker completions: %d NEW terminal job(s) carry no session id, so "
+            "they are NOT projected into any session's transcript -- they stay "
+            "readable through job_status",
+            len(unreported),
+        )
+        with _pending_lock:
+            _unattributed_reported[session_key] = max(
+                _unattributed_reported.get(session_key, 0),
+                max(int(entry.get("seq") or 0) for entry in unreported),
+            )
+    if foreign:
+        logger.debug(
+            "worker completions: %d terminal job(s) after cursor=%d belong to "
+            "another session -- not announced here",
+            foreign,
+            cursor,
+        )
+
+    if not mine:
+        logger.debug(
+            "worker completions: nothing attributable to session=%s "
+            "(cursor=%d, mine=0, unattributed=%d, foreign=%d)",
+            session_key,
+            cursor,
+            len(unattributed),
+            foreign,
+        )
+        return []
+
+    entries = mine
+
+    text = _compose_completion_text(entries, max_listed)
+    try:
+        outcome = deliver_system_notice(
+            session_id=session_key,
+            text=text,
+            kind=COMPLETION_NOTICE_KIND,
+            workspace_id=workspace_id,
+            deliver=deliver,
+            actor=actor,
+        )
+    except Exception as exc:  # noqa: BLE001 - the turn must survive a broken sink
+        logger.error(
+            "%s: completion projection for session=%s raised %s: %s -- the "
+            "cursor stays at %d, so the %d completion(s) are offered again on "
+            "the next turn",
+            REFUSAL_MARKER,
+            session_key,
+            type(exc).__name__,
+            exc,
+            cursor,
+            len(entries),
+        )
+        return []
+
+    if outcome.status in (DELIVERED, QUEUED):
+        highest = max(int(entry.get("seq") or 0) for entry in entries)
+        with _pending_lock:
+            _completion_cursors[session_key] = max(
+                _completion_cursors.get(session_key, 0), highest
+            )
+        logger.info(
+            "worker completions: projected %d terminal job(s) for session=%s "
+            "as ONE %s notice (%s, cursor %d -> %d)",
+            len(entries),
+            session_key,
+            COMPLETION_NOTICE_KIND,
+            outcome.status,
+            cursor,
+            _completion_cursors[session_key],
+        )
+        return [outcome]
+
+    logger.error(
+        "%s: completion notice for session=%s was REFUSED (%s) -- the cursor "
+        "stays at %d, so the %d completion(s) are offered again on the next "
+        "turn",
+        REFUSAL_MARKER,
+        session_key,
+        outcome.detail,
+        cursor,
+        len(entries),
+    )
+    return [outcome]
