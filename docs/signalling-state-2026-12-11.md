@@ -1,5 +1,5 @@
 measured: 2026-12-11
-base: dev 793ad882
+base: dev 84ccf593 (#650 merged); the measurements were taken on the tree at 793ad882 - the only difference is tests/test_host_port.py, +81 lines, which no verdict here depends on
 method: static read, no test execution
 
 # Signalling state — worker completion, 2026-12-11

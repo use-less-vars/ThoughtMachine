@@ -1,7 +1,7 @@
 # Gen 70 dispatches: what is already true, measured 2026-12-11
 
 - measured: 2026-12-11
-- base: dev 793ad882
+- base: dev 84ccf593 (#650 merged); the measurements were taken on the tree at 793ad882 - the only difference is tests/test_host_port.py, +81 lines, which no verdict here depends on
 - method: static read of the tree (grep + awk line ranges); no test suite was run; every verdict carries a file:line read on that date
 
 ## The answer in six lines
