@@ -20,7 +20,6 @@ from typing import Any, Dict, List, Optional, Tuple
 from agent.config.session_config import SessionConfig
 from agent.config.provider_profile import ProviderManager
 from agent.config.audit import log_config_audit
-from agent.core.message import is_system_notice_text
 from agent.logging import log
 from session.addendum import addendum_rev, reconcile_addendum_with_stored
 from session.models import Session, normalize_addendum
@@ -826,15 +825,13 @@ class SessionManager:
             # ── everything else (user, system notifications) ──
             normalized.append(dict(msg))
 
-        # ── post-processing: inject is_system_notification for frontend ──
+        # ── post-processing: default is_system_notification for frontend ──
+        # The flag comes from the PRODUCER (``make_system_notice`` and
+        # ``agent/core/message.py``: no content-based derivation).  This loop
+        # only supplies a default, so a user typing a notice prefix stays a
+        # plain user message.
         for m in normalized:
-            if m.get("role") == "user" and isinstance(m.get("content"), str):
-                if is_system_notice_text(m["content"]):
-                    m["is_system_notification"] = True
-                else:
-                    m.setdefault("is_system_notification", False)
-            else:
-                m.setdefault("is_system_notification", False)
+            m.setdefault("is_system_notification", False)
             m.setdefault("is_final", False)
             m.setdefault("response_type", None)
 
