@@ -161,11 +161,13 @@ Everything before step 9 is a refusal or a raise, never a silent widening.
 9. **argv must be well-formed.** `_build_argv` normalises the command and raises
    `TypeError` on an insane `shell`/`command` pair.
 
-Refusals raise `PermissionError` with the reason as the message, and write one audit line
-each (section 9). They do not return a typed result -- the earlier design sketch in this
-document proposed one, and the shipped code chose an exception so that a refusal cannot be
-mistaken for a result by a caller that forgets to check. A permitted call proceeds to
-audit-PRE, spawn, audit-POST.
+Refusals raise `PermissionError` with the reason as the message, and are audited on a
+best-effort basis: one `refused` line when an audit destination resolves, nothing when it
+does not (section 9.1). They do not return a typed result -- the earlier design sketch in
+this document proposed one, and the shipped code chose an exception so that a refusal
+cannot be mistaken for a result by a caller that forgets to check. A permitted call
+proceeds to audit-PRE, spawn, audit-POST when a destination resolves; with none it is
+executed unrecorded (section 9.1), because a missing destination never fails a call.
 
 ## 4. The grain is a category name
 

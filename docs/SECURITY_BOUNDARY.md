@@ -16,22 +16,25 @@ disk at that moment, not from what a session was told when it started.
 **1. The container envelope.** Pinned by test, not by intent:
 `tests/test_container_create_spec.py:252-268` asserts `network_mode == "none"`,
 `cap_drop == ["ALL"]`, `security_opt == ["no-new-privileges:true"]`, `read_only is True`,
-`mounts == []`; `:275-279` asserts `mem_limit == "512m"`. A weaker recipe presented at exec
+`mounts == []`; `:259`, `:275-284` assert `mem_limit == DEFAULT_MEM_LIMIT`, the free-use cap `"2g"` (`512m` is now only the git-resource ceiling and the visual-render cap, `agent/config/defaults.py:151`, `:158`). A weaker recipe presented at exec
 time is denied rather than downgraded: exit 126, empty stdout, `exec_calls == []`
 (`tests/test_container_exec_hardening_drift.py:197-247`). What was asked for and what was
 recorded are both checked (`tests/test_container_record_hook.py:416-423`).
 
-**2. The gate is per call, from disk.** `agent/core/tool_executor.py:757-790` reads the
+**2. The gate is per call, from disk.** `agent/core/tool_executor.py:815`, `:829` read the
 authority for the tool being executed from the filesystem on each call and delegates to
-`security/security_gate.py:1221-1240`. There is no cached permission set that a session
+`security/security_gate.py:1133`, whose disk read is `:1072` (invoked `:1220`, fail-closed at `:1223-1241`). There is no cached permission set that a session
 carries forward.
 
-**3. The kill switch is absolute.** `agent/core/tool_executor.py:389-407` refuses all
-execution once the stop signal is set. Pinned by
-`tests/test_tool_executor.py:1127` (`test_real_stop_still_refuses_respond`), whose own
+**3. The kill switch is absolute for a real stop.** `agent/core/tool_executor.py:417-418`
+re-reads the stop signal before each batch of tool calls, `:433` refuses the batch once the
+signal is set, and `:445-455` records a skipped result for every remaining call. The single
+exemption is the paused notice -- one named tool may ride a `'PAUSED'` signal (`:419-432`),
+matched by value and never by truthiness, so a real stop (`True`) is never exempt. Pinned by
+`tests/test_tool_executor.py:1126` (`test_real_stop_still_refuses_respond`), whose own
 comment at `:1139` reads: "The kill switch is absolute: nothing terminal ran."
 
-**4. Git runs inside the container.** `tests/security/test_git_execution_mode.py:36-37,
+**4. Git runs inside the container when the execution catalog says so.** `tests/security/test_git_execution_mode.py:36-37,
 :46-53, :55-61, :118-129` pins the decision; `tests/test_git_write_tool.py:254-277,
 :283-309` pins that there is **no silent host fallback** (it raises "containerized git
 execution unavailable" instead). Caveat, stated because it is a real gap in the proof:
@@ -90,6 +93,5 @@ by a gate. Treat any claim that the class of lesson 1 is mechanically closed as 
 ## How to falsify this document
 
 Break any one of these and this document is wrong: delete a field assertion from
-`tests/test_container_create_spec.py`; make `tool_executor.py:757-790` read a cached set
-instead of disk; set the kill switch without the refusal at `:389-407` firing; or find a
+`tests/test_container_create_spec.py`; make `tool_executor.py:815` or `:829` read a cached set instead of disk; set the kill switch without the refusal at `:433` firing; or find a
 code path where git falls back to the host without raising.
