@@ -631,3 +631,5 @@ web_ui/frontend/.dist-build-stamp
 # deliberately not asserted here: the sibling `!docs/...` lines all say "public
 # tier", and that is a ruling, not a housekeeping decision.
 !docs/security-ticket-git-info-validator.md
+!docs/signalling-state-2026-12-11.md
+!docs/gen70-dispatch-triage-2026-12-11.md
