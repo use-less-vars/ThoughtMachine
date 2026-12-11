@@ -6,13 +6,14 @@ for architecture notes, development guides, roadmaps, bug tracking, lessons
 learned, and task management.
 """
 
+import ast
 import json
 import logging
 import os
 import threading
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Literal, ClassVar, List, Dict, Optional, Tuple
+from typing import Literal, ClassVar, List, Dict, Optional, Tuple, get_args
 
 import re as _re
 
@@ -74,6 +75,78 @@ _KB_ARCHIVE_DEFAULT_DAYS = 30
 _KB_REPORT_CAP = 20            # detail lines listed per report section
 _KB_LIFETIME_WINDOW_DAYS = 30  # `Lifetime:` horizon applied to `expires_when`
 _KB_STALENESS_CAUSE_CAP = 5    # distinct causes listed per `Problems:` aggregate
+
+# --- permission category per `mode` -----------------------------------------
+# One table for the whole tool: `get_required_categories` reads it, and the
+# import-time check at the bottom of this module refuses to load a table that
+# has drifted from the `mode` Literal.
+#
+# `status`, `summary` and `health` map to an EMPTY list on purpose: empty means
+# "no category required", NOT "unknown". An unknown mode is the fail-closed
+# branch inside `get_required_categories`, which returns the WRITE category and
+# never `[]`.
+_MODE_PERMISSION_CATEGORIES: dict[str, list[str]] = {
+    "read": ["filesystem:read"],
+    "search": ["filesystem:read"],
+    "list": ["filesystem:read"],
+    "append": ["filesystem:write"],
+    "update": ["filesystem:write"],
+    "create_domain": ["filesystem:write"],
+    "archive": ["filesystem:write"],
+    "report_friction": ["filesystem:write"],
+    "status": [],
+    "summary": [],
+    "health": [],
+}
+
+
+def _declared_kb_modes() -> Tuple[str, ...]:
+    """Members of the ``mode`` Literal declared on ``KnowledgeBaseTool``.
+
+    Primary source is the pydantic v2 field annotation (``typing.get_args`` on
+    ``model_fields["mode"].annotation``); the class source is parsed with
+    :mod:`ast` only when that yields nothing. Neither path imports another
+    module nor spawns anything.
+    """
+    tool_cls = globals().get("KnowledgeBaseTool")
+    field = getattr(tool_cls, "model_fields", {}).get("mode") if tool_cls else None
+    members = get_args(getattr(field, "annotation", None))
+    if members:
+        return tuple(str(member) for member in members)
+
+    tree = ast.parse(Path(__file__).read_text(encoding="utf-8"))
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.AnnAssign)
+                and isinstance(node.target, ast.Name)
+                and node.target.id == "mode"):
+            annotation = node.annotation
+            if not isinstance(annotation, ast.Subscript):
+                continue
+            elements = (annotation.slice.elts
+                        if isinstance(annotation.slice, ast.Tuple)
+                        else [annotation.slice])
+            found = tuple(element.value for element in elements
+                          if isinstance(element, ast.Constant)
+                          and isinstance(element.value, str))
+            if found:
+                return found
+    return ()
+
+
+def _assert_mode_table_matches_literal() -> None:
+    """Fail the import when the table and the ``mode`` Literal disagree."""
+    declared = set(_declared_kb_modes())
+    assert declared, (
+        "tools/knowledge_base.py: could not read the `mode` Literal from "
+        "KnowledgeBaseTool.model_fields or from the class source"
+    )
+    missing = sorted(declared - set(_MODE_PERMISSION_CATEGORIES))
+    extra = sorted(set(_MODE_PERMISSION_CATEGORIES) - declared)
+    assert not missing and not extra, (
+        "tools/knowledge_base.py: _MODE_PERMISSION_CATEGORIES is out of step "
+        f"with the KnowledgeBaseTool.mode Literal -- missing modes: {missing!r}; "
+        f"modes not in the Literal: {extra!r}"
+    )
 
 
 def _kb_split_blocks(content: str) -> Tuple[str, List[Tuple[str, str]]]:
@@ -359,18 +432,24 @@ class KnowledgeBaseTool(ToolBase):
     def get_required_categories(cls, params: dict | None = None) -> list[str]:
         """Return the permission categories required for each KB operation.
 
-        Read-only operations (read, search, list) require ``filesystem:read``;
-        write operations (append, update, create_domain, archive, report_friction)
-        require ``filesystem:write``.
-        Other modes (status, summary) require no special permissions.
+        The mode -> category table is :data:`_MODE_PERMISSION_CATEGORIES`:
+        ``read``/``search``/``list`` require ``filesystem:read``;
+        ``append``/``update``/``create_domain``/``archive``/``report_friction``
+        require ``filesystem:write``; ``status``/``summary``/``health`` require
+        no category at all.
+
+        FAIL-CLOSED: a mode that is not in the table -- including a missing or
+        empty ``mode``, and ``params=None`` -- is treated as a WRITE and returns
+        ``["filesystem:write"]``. Returning ``[]`` there would grant every
+        operation, and raising would surface at dispatch time
+        (``agent/core/tool_executor.py`` calls this before the tool runs), so
+        the stricter category is the only safe answer. Each call returns a
+        fresh list, so a caller can never mutate the shared table.
         """
-        if params:
-            mode = params.get("mode", "")
-            if mode in ("read", "search", "list"):
-                return ["filesystem:read"]
-            if mode in ("append", "update", "create_domain", "archive", "report_friction"):
-                return ["filesystem:write"]
-        return []
+        categories = _MODE_PERMISSION_CATEGORIES.get((params or {}).get("mode", ""))
+        if categories is None:
+            return ["filesystem:write"]
+        return list(categories)
 
     tool: Literal["KnowledgeBase"] = "KnowledgeBase"
 
@@ -2127,4 +2206,11 @@ class KnowledgeBaseTool(ToolBase):
 
         _render(tree, 0)
         return "\n".join(lines)
+
+
+
+# The `mode` Literal is a field annotation on `KnowledgeBaseTool`, so the
+# table <- Literal consistency check can only run once that class exists; it
+# still runs at import time, and refuses to load a drifted table.
+_assert_mode_table_matches_literal()
 
