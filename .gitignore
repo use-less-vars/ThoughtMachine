@@ -596,6 +596,11 @@ web_ui/frontend/.dist-build-stamp
 # System prompt spec (branch docs/kb-kinds): how the prompt must be written. Public
 # tier, ships with the repo; `docs/*` above is a catch-all, so this line is required.
 !docs/DESIGN_SYSTEM_PROMPT.md
+# Threat-model audit 2026-12-10 (branch docs/threat-model-audit): the operator-facing
+# four-fears audit. `docs/*` above is a catch-all, so without this negation the file is
+# never versioned, never committed, and vanishes on the next clone -- while the
+# referencing artifacts survive and point at nothing.
+!docs/threat-model-audit-2026-12-10.md
 
 # --- agent scratch families (2026-12-05) -------------------------------
 # The closed scratch list above (.scratch/, .tmp-test/, *.tmp) covers the
