@@ -105,6 +105,9 @@ WORKER_STALE_KILL_TIMEOUT_S = 15
 # ── tools/workspace/job_registry.py ──────────────────────────────────────────
 # Maximum number of job records kept (bounded; oldest evicted when full).
 JOB_REGISTRY_MAX_JOBS = 200
+# Completion-log entries kept by the registry (bounded; the oldest entry is
+# evicted when full and each eviction is counted as declared loss).
+COMPLETION_LOG_CAP = 256
 # Preview cap for completed-job results (full envelope stored separately).
 PREVIEW_CAP = 8000
 # Preview cap for partial/error/timeout snippets.
