@@ -697,3 +697,71 @@ def test_doctor_exception_stays_off_the_tool_path():
         "ALLOWED_EXCEPTIONS and PINNED_IMPORTERS entries -- do NOT re-word the "
         "exception comment so the import can stay."
     )
+
+
+# ---------------------------------------------------------------------------
+# 7. the receipt: every registered tool's source is inside the scanned roots
+# ---------------------------------------------------------------------------
+
+
+def test_every_registered_tool_source_is_scanned_by_this_guard():
+    """No registered tool may be implemented outside :data:`SCAN_ROOTS`.
+
+    THE REST OF THIS MODULE IS PURE AST; THIS TEST IMPORTS ``tools`` ON PURPOSE.
+    :data:`SCAN_ROOTS` is a directory tuple, and no amount of parsing this
+    file's own source can tell whether a tool's implementation file sits inside
+    one of those directories -- only the registry knows where each class was
+    defined.  The import is function-local so the module itself still pulls in
+    no tool package at collection time.
+
+    Without this receipt a tool whose source lives outside the eight roots (the
+    five top-level ``*.py`` files at the repository root are such a place, and
+    ``start_windows.py`` there imports ``subprocess``) would be registered and
+    executed while the scan above never opened its file -- and every other
+    assertion in this module would still pass.
+    """
+    import inspect
+
+    import tools
+
+    failures = tools.get_import_failures()
+    assert failures == [], (
+        "tools.get_import_failures() is non-empty: the registry is silently "
+        f"degraded ({failures!r}).\n"
+        "  ``tools/__init__.py`` wraps each tool import in try/except ImportError "
+        "and keeps going, so a swallowed error makes TOOL_CLASSES SMALLER than "
+        "the source tree -- and this receipt would then pass over a tool set "
+        "that is missing exactly the tool that failed to import. Fix the import "
+        "first; do not relax this assertion."
+    )
+
+    registered = list(tools.iter_tool_classes())
+    assert registered, (
+        "tools.iter_tool_classes() returned nothing, so this receipt would "
+        "vacuously pass. Either the registry is broken or tools/__init__.py "
+        "no longer populates TOOL_CLASSES."
+    )
+
+    offenders: list[str] = []
+    for tool_cls in registered:
+        source = inspect.getsourcefile(tool_cls)
+        if source is None:  # pragma: no cover - builtins / C extensions
+            offenders.append(f"{tool_cls.__name__} (no source file)")
+            continue
+        try:
+            rel = Path(source).resolve().relative_to(REPO_ROOT).as_posix()
+        except ValueError:  # outside the repository entirely
+            rel = Path(source).as_posix()
+        first_segment = Path(rel).parts[0] if Path(rel).parts else ""
+        if first_segment not in SCAN_ROOTS:
+            offenders.append(f"{tool_cls.__name__} -> {rel}")
+
+    assert not offenders, (
+        "registered tools are implemented outside the directories this guard "
+        f"scans {SCAN_ROOTS}, so their source is never parsed here:\n  "
+        + "\n  ".join(sorted(offenders))
+        + "\n  Fix: move the tool's module under one of the scanned roots, or "
+        "add its root to SCAN_ROOTS in tests/test_tool_import_declaration_match.py "
+        "(and keep PINNED_IMPORTERS in step)."
+    )
+
