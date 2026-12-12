@@ -107,9 +107,10 @@ def get_workspace_capabilities(workspace_id: str) -> WorkspaceCapabilities:
     file does not exist or cannot be parsed.
 
     Fail-policy: this is the unknown-*I/O* direction — a missing or unparsable
-    config is treated as the most restrictive profile (fail-closed).  It is the
-    counterpart of the fail-OPEN rule for an unknown ceiling *value* (see
-    :func:`apply_workspace_ceiling`).
+    config is treated as the most restrictive profile (fail-closed).  The
+    unknown ceiling-*value* direction fails CLOSED too, at grain scope: the
+    offending grain is DENIED, and an unknown ceiling *resource* key denies the
+    whole effective set (see :func:`apply_workspace_ceiling`).
     """
     caps = load_workspace_capabilities(workspace_id)
     if caps is None:
@@ -257,9 +258,11 @@ _WORKSPACE_RESOURCE_MAP: Dict[str, str] = {
 #: host_bash -- see security/resource_catalog.py) plus the legacy alias
 #: ``docker`` (kept recognised -- normalised onto ``container`` by
 #: _WORKSPACE_RESOURCE_MAP so legacy disk ceilings never fail open).
-#: A ceiling key outside this set is an unknown resource: it is logged and
-#: ignored (fail-open), so forward-compatible workspace maps never break
-#: session resolution.
+#: A ceiling key outside this set is an unknown resource: the ceiling cannot
+#: be evaluated, so the key is logged at ERROR and EVERY grain of the
+#: effective set is denied (fail-closed).  Silently dropping such a ceiling
+#: would leave the session value standing unclamped -- a control that cannot
+#: do its job must refuse, never degrade into a weaker one.
 _WORKSPACE_CEILING_KEYS = frozenset(RESOURCE_CATALOG) | {
     "docker",
 }
@@ -319,7 +322,10 @@ def apply_workspace_ceiling(
     fail-CLOSED — it is logged and the resource is denied outright (``banned``,
     or ``False`` for the boolean ``container`` grain), so a typo in a security
     ceiling can never silently mean "no restriction".  An unknown *resource*
-    key is a different policy and stays fail-OPEN (see below).  An unreadable
+    key is fail-CLOSED at a BROADER scope: the ceiling cannot be evaluated
+    for that key, so no grain can be shown to be within the ceiling and the
+    WHOLE effective set is denied (``banned`` on every level axis, ``False``
+    for ``container``), logged at ERROR naming the key.  An unreadable
     or missing on-disk configuration is fail-CLOSED — it resolves to the most
     restrictive profile (handled by the disk read in
     :func:`get_effective_permissions`).
@@ -349,9 +355,13 @@ def apply_workspace_ceiling(
           where that level is legal for the resource, and treated as an
           unknown value (fail-closed) where it is not.
         * An unknown ceiling *resource* -- a key outside ``RESOURCE_CATALOG``
-          and the legacy workspace alias ``docker`` -- is logged and ignored
-          (fail-open) -- the session value stands, so a workspace map written
-          by a newer build never breaks session resolution.
+          and the legacy workspace alias ``docker`` -- makes the ceiling
+          uninterpretable: the WHOLE effective set is denied (``banned`` on
+          every level axis, ``False`` for ``container``) and the refusal is
+          logged at ERROR naming the key.  A ceiling that cannot be evaluated
+          must refuse; it may never leave session values standing unclamped.
+          This is the *resource-key* direction: it denies MORE than the
+          level-vocabulary direction above (which denies one grain).
         * ``docker`` is a legacy alias for ``container``: it is normalised
           onto ``container`` by ``_WORKSPACE_RESOURCE_MAP`` before ranking,
           so a docker ceiling of ``write`` (or ``full``/``True``) allows the
@@ -382,13 +392,21 @@ def apply_workspace_ceiling(
     result = dict(session_permissions)
     for resource, ceiling in workspace_permissions.items():
         if resource not in _WORKSPACE_CEILING_KEYS:
-            logger.warning(
-                "ignoring workspace ceiling for unknown resource %r "
-                "(not a catalog resource or legacy workspace grain); "
-                "fail-open: no ceiling applied",
+            # A ceiling key we cannot interpret means the ceiling itself cannot
+            # be EVALUATED, so no grain can be shown to be within it: REFUSE
+            # the whole permission set for this workspace instead of leaving
+            # session values standing unclamped.  Same move as
+            # ``_DISK_FAIL_CLOSED_SESSION`` -- an unreadable source yields a
+            # deny-everything floor, never an open one.  The deny is spelled
+            # per axis (``banned`` / ``False``) by ``_denied_value``.
+            logger.error(
+                "workspace ceiling key %r is not a recognised ceiling "
+                "resource (not a catalog resource or legacy workspace "
+                "grain); the ceiling cannot be evaluated, so EVERY grain is "
+                "DENIED (fail-closed)",
                 resource,
             )
-            continue
+            return {name: _denied_value(value) for name, value in result.items()}
         key = _WORKSPACE_RESOURCE_MAP.get(resource)
         if key is None:
             # A recognised ceiling resource with no session-side mapping: the
@@ -412,10 +430,11 @@ def apply_workspace_ceiling(
         # is NOT part of _WORKSPACE_CEILING_LEVELS ('allow' is not a generic
         # ceiling level there, and 'ask' means something else).  It must be
         # intercepted before the generic rank normalisation below, or a
-        # host_bash 'allow' ceiling would hit the unknown-level fail-open
-        # path and never cap the session value.  Legacy ceiling values like
-        # 'read'/'write' are not part of the host_bash vocabulary and are
-        # treated as unknown (warn + fail-open).
+        # host_bash 'allow' ceiling would hit the unknown-level fail-CLOSED
+        # path and be DENIED ('banned') instead of capping the session value.
+        # Legacy ceiling values like 'read'/'write' are not part of the
+        # host_bash vocabulary and are treated as unknown (warn + deny the
+        # grain).
         if key == "host_bash":
             _HOST_BASH_RANKS = {"banned": 0.0, "ask": 1.0, "allow": 2.0}
             if isinstance(ceiling, bool):
@@ -1195,8 +1214,10 @@ def get_effective_permissions(
         direction of the module fail-policy -- the session resolves to a
         deny-all profile (every category ``banned`` / ``False``) and the
         ceiling to a deny-all ceiling, so the merged result is the all-denied
-        shape rather than an accidental grant.  (Contrast an unknown ceiling
-        *value*, which is fail-OPEN; see :func:`apply_workspace_ceiling`.)
+        shape rather than an accidental grant.  (An unknown ceiling *value*
+        fails CLOSED as well — the offending grain is DENIED — and an unknown
+        ceiling *resource* key denies the whole effective set; see
+        :func:`apply_workspace_ceiling`.)
 
     Absent-grant rule:
         ``SessionPermissions`` carries safe pydantic defaults (filesystem
