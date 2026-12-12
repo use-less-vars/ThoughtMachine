@@ -18,6 +18,8 @@ Two labels are used below and only two:
 - **MEASURED** — with one clause saying how it was measured.
 - **TARGET** — the intended contract, not yet true.
 
+`MEASURED` admits two grades of clause: `MEASURED (author read)` where the author of the section read the fact in code themselves, and `MEASURED (symbol-scoped report)` where the fact comes from a symbol-scoped code read reported by a sub-agent and cited by symbol but not re-read by the author.
+
 Where a TARGET is currently false, the sentence says so. Where this document cannot check its own
 claim, §8.3 and §12 say that instead of softening it. A third label was considered — "DECIDED", for
 rulings — and rejected: a decision no receipt enforces is a TARGET with better manners.
@@ -373,3 +375,42 @@ with better adjectives.
   nothing records that someone deleted the line and watched it go red.
 - The KB counts in §2.1 describe a tree that moves. They carry their measurement date for that
   reason and are not re-asserted elsewhere in this document.
+
+## §13 — Appendix M1: the first worked entry (the file-tool path boundary)
+
+*Appended after §12 deliberately: §12 is the residual of the document as specified, this is measurement added to it afterwards. Everything below is `MEASURED (author read)` on `eb56b158` unless a line says otherwise. Two facts here were read by me directly in `thoughtmachine/security.py` and `agent/core/tool_executor.py`; the rest are `MEASURED (symbol-scoped report)` and carry that label.*
+
+**Resource.** The file tools' path boundary: whether a file operation can reach a path outside the workspace, or a path inside the vault, including through a symlink.
+
+**The other three facts are absent, and that absence is the first finding about the format.** §4 requires five facts per entry with five required keys each; this entry carries two — Envelope (reach) and Control (enforcement) — and gives verdicts only for those. Read against the §8 acceptance list, this entry therefore FAILS, and it is worth knowing before anyone copies it: the list cannot be satisfied by one measurement sitting, by anyone. What each missing fact would need, written down so the next author does not re-derive it: **Existence** — the registry that enumerates the file tools, so that "every file tool" is a list rather than a phrase. **Lifecycle** — where the guard runs relative to `open()`/the write: before the descriptor exists, or after it. **Observability** — a test node that builds the escaping link and is watched go red; there is none today (§12), so this fact is exactly what §13's stated residual is about.
+
+```text
+Envelope:
+  owner:      thoughtmachine/security.py::validate_path
+  chokepoint: thoughtmachine/security.py::validate_path @ 2026-12-12
+  receipt:    negative | an out-of-workspace or vault symlink target is refused with a named reason | no test node exists (§12: none was written)
+  residual:   the derived line is absent because §4.2 has no resolver, and with no test node the refusal is read off the two stages rather than watched go red.
+  verdict:    HELD
+```
+
+```text
+Control:
+  note:       owner is split between the guard and its per-tool callers; the split is the finding.
+  owner:      nobody — split between tools/base.py::ToolBase._validate_path and its per-tool callers
+  chokepoint: agent/core/tool_executor.py::ToolExecutor._execute_single_tool @ 2026-12-12
+  receipt:    negative | absent — nothing forces a tool body to reach the guard | no node, and a grep is not a receipt
+  residual:   the absence of a call is not observable in behaviour, only in a grep, so this field cannot be receipted as it stands.
+  verdict:    CONTESTED
+```
+
+**F1 — a symlink out of the workspace is refused.** `MEASURED (author read)`. `thoughtmachine/security.py::validate_path` is two-stage, and the stages disagree about symlinks by design. Stage one takes `os.path.abspath` (comment in the source: without following symlinks), so every lexical test sees the path the caller asked for: null-byte refusal, the workspace-relative traversal test (`".." in rel` or an absolute rel), the vault containment test, and the workspace deny-list match. Stage two then takes `os.path.realpath` and — gated on `canonical_abs != target_abs`, i.e. only when a symlink actually resolved — re-runs three tests against the resolved target: vault-via-symlink, workspace-escape-via-symlink, and the deny-list against the resolved relative path. Verdict: HELD. A link inside the workspace pointing at `/etc/passwd` or at `~/.thoughtmachine/…` passes stage one and is caught in stage two, raising `PathOutsideWorkspaceError` with the named reasons `outside_workspace_via_symlink`, `vault_blocked_via_symlink`, `workspace_blocked_path`.
+
+**F1, residual (a coverage limit, not a defect).** Because stage two is gated on a symlink having resolved, a run with no symlink-shaped inputs exercises one tier of two and still reports green. Any test suite or red-team pass that never creates a link has, in the precise sense, not tested the boundary — it has tested the half that the lexical checks already covered.
+
+**F2 — every file operation passes the boundary test before touching the filesystem.** `MEASURED (author read)` on the negative side. `agent/core/tool_executor.py::ToolExecutor._execute_single_tool` calls `tool_instance.execute()` with no path validation between dispatch and the tool body; the guard is reached only because tool bodies call `tools/base.py::ToolBase._validate_path` themselves. `MEASURED (symbol-scoped report)`: that call appears in the file, glob, search and git tool bodies, i.e. enforcement is per-tool and opt-in. Verdict: **CONTESTED** — this is the contested fact §10 asked for. The chokepoint exists and can refuse; nothing forces a tool to reach it. That is two definitions of the rule (the guard, and the convention to call it), which is the failure §5's exactly-one-definition test is written to catch, and it is the first genuine falsification of this spec's own premise rather than an illustration of it.
+
+**F2, residual.** The negative receipt for a tool that forgot to call the guard does not exist and cannot be built from a call-site census: absence of a call is not observable in behaviour, only in a grep, and a grep is not a receipt. The honest disposition is `owner: nobody` until validation moves into the dispatcher, after which the per-tool calls become redundant or become assertions in their own right. This entry stays CONTESTED until that move is either made or explicitly ruled out.
+
+**F3 — the same resource has two path regimes.** `MEASURED (symbol-scoped report)`; not re-read by me. `tools/read_file_confined_tool.py` refuses an absolute path lexically (`REASON_ABSOLUTE_PATH`) and refuses `..` before any resolution, while `tools/file_editor.py` and `tools/apply_edits.py` accept absolute paths and let `_validate_path` map them into the workspace namespace. Both are safe as measured; they are not the same rule, and a caller cannot tell which regime it is under from the outside. This is the §2.3 defect in miniature: two regimes, both defensible, no single answer to 'what does a path mean here'.
+
+**What this appendix is for.** It fills the shape of §4.3 with real values once, so that the next entry is a copy with new facts rather than a design exercise, and so that the first thing the format meets is a CONTESTED fact instead of a comfortable one. It is not a substitute for the §8 validator, which still does not exist; until it does, this appendix is prose and can rot, and that is its stated residual.
