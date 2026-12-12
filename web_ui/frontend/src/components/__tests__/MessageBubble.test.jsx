@@ -182,3 +182,88 @@ describe('paused draft', () => {
   })
 })
 
+
+// ==========================================================================
+// 6. Notice severity scale — one red (security), everything else grey
+// ==========================================================================
+// The colours themselves live in styles.css (.message-severity-*); what the
+// component must guarantee is that EVERY notice bubble lands on the scale, at
+// exactly one rung, and that only a permission change reaches 'danger'.
+const SEVERITY_CLASSES = [
+  'message-severity-danger',
+  'message-severity-warning',
+  'message-severity-info',
+]
+
+function severityClassesOf(bubble) {
+  return SEVERITY_CLASSES.filter((cls) => bubble.classList.contains(cls))
+}
+
+describe('notice severity scale', () => {
+  it('a permission change is the one alarming (danger) notice', () => {
+    const { bubble } = renderBubble({
+      role: 'user',
+      content: '[System Notice: Tools were granted for this session.]',
+      is_system_notification: true,
+      metadata: { warning_id: 'w-1', system_notice: true, kind: 'permissions_changed' },
+    })
+    expect(bubble.classList.contains('message-system-notice')).toBe(true)
+    expect(severityClassesOf(bubble)).toEqual(['message-severity-danger'])
+  })
+
+  it('an untagged token warning is grey (warning), never red', () => {
+    const { bubble } = renderBubble({
+      role: 'user',
+      content: '[SYSTEM NOTIFICATION] **Token usage warning: Conversation is nearing context window limits** (1,234 tokens).',
+      is_system_notification: true,
+    })
+    expect(bubble.classList.contains('message-system-as-user')).toBe(true)
+    expect(severityClassesOf(bubble)).toEqual(['message-severity-warning'])
+  })
+
+  it('lifecycle chatter is the quiet rung (info)', () => {
+    const { bubble } = renderBubble({
+      role: 'user',
+      content: '[System Notice: You were stopped by the user.]',
+      is_system_notification: true,
+      metadata: { warning_id: 'w-2', system_notice: true, kind: 'stop_notice' },
+    })
+    expect(bubble.classList.contains('message-system-notice')).toBe(true)
+    expect(severityClassesOf(bubble)).toEqual(['message-severity-info'])
+  })
+
+  it('an unrecognised kind falls to info, not danger', () => {
+    const { bubble } = renderBubble({
+      role: 'user',
+      content: '[System Notice: something happened]',
+      is_system_notification: true,
+      metadata: { warning_id: 'w-3', system_notice: true, kind: 'brand_new_kind' },
+    })
+    expect(severityClassesOf(bubble)).toEqual(['message-severity-info'])
+  })
+
+  it('a plain system row (no metadata.system_notice) is on the scale too', () => {
+    const { bubble } = renderBubble({ role: 'system', content: 'Token usage has returned to safe levels.' })
+    expect(severityClassesOf(bubble)).toEqual(['message-severity-info'])
+  })
+
+  it('an ordinary message never joins the scale', () => {
+    const assistant = renderBubble({ role: 'assistant', content: 'plain answer' })
+    expect(severityClassesOf(assistant.bubble)).toEqual([])
+    const user = renderBubble({ role: 'user', content: 'my question' })
+    expect(severityClassesOf(user.bubble)).toEqual([])
+  })
+
+  it('keeps the ephemeral modifier independent of the severity rung', () => {
+    const { bubble } = renderBubble({
+      role: 'user',
+      content: '[System Notice: You were stopped by the user.]',
+      is_system_notification: true,
+      client_only: true,
+      metadata: { warning_id: 'w-4', system_notice: true, kind: 'stop_notice' },
+    })
+    expect(bubble.classList.contains('message-ephemeral')).toBe(true)
+    expect(severityClassesOf(bubble)).toEqual(['message-severity-info'])
+  })
+})
+
