@@ -423,3 +423,102 @@ def test_request_stop_without_request_halt_returns_false(bridge, monkeypatch):
     assert any("request_halt" in str(m) for m in warnings), (
         f"no WARNING about the missing turn-level stop: {events!r}"
     )
+
+
+class _StubAgent:
+    """Replays fixed events from ``process_query``: one turn, no real agent.
+
+    ``on_event(index)`` runs just BEFORE event ``index`` is yielded, so a pause
+    landing from another thread mid-turn is simulated deterministically: the
+    loop has already mapped the earlier events and the flag is set at the moment
+    it asks the generator for the next one.
+    """
+
+    def __init__(self, events, on_event=None):
+        self._events = events
+        self._on_event = on_event
+        self.calls = []
+
+    def process_query(self, query, images=None):
+        self.calls.append((query, images))
+        for index, event in enumerate(self._events):
+            if self._on_event is not None:
+                self._on_event(index)
+            yield event
+
+
+def _drive_one_turn(bridge, forwarder, on_event):
+    """Run exactly ONE real turn of ``_run_loop``; return its broadcasts.
+
+    No ``_running = False`` short-circuit: a query is queued, the stub agent
+    replays two ``turn`` events, and ``on_event`` owns both the pause and the
+    loop exit, so the turn's own ``finally`` still synthesizes its terminal.
+    """
+    bridge._forwarder = forwarder
+    controller = _FakeController(busy=False)
+    controller.is_running = False        # read by the session_stop log line
+    bridge._controller = controller
+    bridge._agent = _StubAgent(
+        [{"type": "turn", "turn": 1}, {"type": "turn", "turn": 1}],
+        on_event=on_event,
+    )
+    bridge._paused_event.clear()
+    bridge._stop_event.clear()
+    bridge._running = True
+    bridge._query_queue.put("hello")
+    bridge._run_loop()
+    return forwarder.broadcasts
+
+
+def test_pause_break_names_its_stop_reason(bridge):
+    """The mid-turn pause break must name 'paused' for the turn's terminal.
+
+    ``_run_loop`` breaks out of the stream once the pause level is set, and the
+    turn's ``finally`` then emits its own synthetic ``session_stop``.  The break
+    PRE-EMPTS the agent's terminal, which would have carried
+    ``stop_reason='paused'``, so the reason has to be recorded at the break: left
+    unset it defaults to 'completed' and the client paints a parked, resumable
+    session as finished (IDLE).
+    """
+    forwarder = _RecordingForwarder()
+
+    def on_event(index):
+        if index == 1:
+            bridge._paused_event.set()   # pause lands mid-turn, between events
+            bridge._running = False      # this is the only turn we drive
+
+    broadcasts = _drive_one_turn(bridge, forwarder, on_event)
+
+    stops = [b[2] for b in broadcasts if b[1] == "state_changed"]
+    assert stops, f"the turn synthesized no terminal frame: {broadcasts!r}"
+    assert stops[-1]["stop_reason"] == "paused", (
+        "the pause break left the turn's reason unset, so the synthetic "
+        f"terminal reported 'completed': {broadcasts!r}"
+    )
+    assert [s["state"] for s in stops] == ["PAUSED"], (
+        f"a paused turn must settle on PAUSED, never IDLE: {broadcasts!r}"
+    )
+    assert stops[-1]["is_running"] is False
+    assert [b for b in broadcasts if b[1] == "thread_finished"], (
+        f"thread_finished must still fire: {broadcasts!r}"
+    )
+
+
+def test_turn_end_without_pause_still_reports_completed(bridge):
+    """Control: a turn that merely runs out of events keeps 'completed' -> IDLE."""
+    forwarder = _RecordingForwarder()
+
+    def on_event(index):
+        if index == 1:
+            bridge._running = False      # this is the only turn we drive
+
+    broadcasts = _drive_one_turn(bridge, forwarder, on_event)
+
+    stops = [b[2] for b in broadcasts if b[1] == "state_changed"]
+    assert stops[0]["stop_reason"] == "completed", (
+        f"an unpaused turn end must still report 'completed': {broadcasts!r}"
+    )
+    assert [s["state"] for s in stops] == ["IDLE", "IDLE"], (
+        "the synthesized terminal and the loop exit both settle IDLE: "
+        f"{broadcasts!r}"
+    )

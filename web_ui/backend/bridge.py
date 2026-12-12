@@ -4336,6 +4336,14 @@ class WebAgentBridge:
 
                         # Check pause after each event
                         if self._paused_event.is_set():
+                            # This break PRE-EMPTS the agent's own terminal
+                            # session_stop, which would have carried stop_reason
+                            # 'paused'.  Name the reason here, where the decision
+                            # is made: the synthetic terminal emitted by this
+                            # turn's `finally` otherwise defaults to 'completed',
+                            # and the client paints a resumable parked session as
+                            # finished (IDLE).
+                            turn_stop_reason = 'paused'
                             break
 
                         # If the agent yielded a stop_reason, break
