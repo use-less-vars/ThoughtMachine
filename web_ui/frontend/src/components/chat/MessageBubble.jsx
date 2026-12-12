@@ -758,7 +758,21 @@ const MessageBubble = React.memo(
     // conversation replace, previews once the paste registry matches them), so
     // an un-compared field would leave the bubble permanently image-less.
     prev.msg.images === next.msg.images &&
-    prev.msg.localImagePreviews === next.msg.localImagePreviews
+    prev.msg.localImagePreviews === next.msg.localImagePreviews &&
+    // Metadata is compared through the PRIMITIVES it contributes to the DOM,
+    // never by object identity: callers rebuild the message object (metadata
+    // included) on every store update, so `prev.msg.metadata ===
+    // next.msg.metadata` would be false on almost every render and the memo
+    // would re-render every bubble in the transcript. Only two rendered values
+    // read metadata -- the bubble family (metadata.system_notice, i.e.
+    // isSystemNotice above) and the severity rung (metadata.kind, via
+    // noticeSeverityClass) -- so exactly those two resolved values are
+    // compared. A metadata-only change (a notice re-tagged, or a kind that
+    // escalates info -> warning/danger) must re-render, or the bubble keeps
+    // its old class forever.
+    !!(prev.msg.metadata && prev.msg.metadata.system_notice === true)
+      === !!(next.msg.metadata && next.msg.metadata.system_notice === true) &&
+    noticeSeverityClass(prev.msg) === noticeSeverityClass(next.msg)
 )
 
 export {

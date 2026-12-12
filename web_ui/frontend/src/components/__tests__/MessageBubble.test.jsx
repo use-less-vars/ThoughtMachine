@@ -267,3 +267,66 @@ describe('notice severity scale', () => {
   })
 })
 
+
+// ==========================================================================
+// 7. React.memo comparator — metadata-backed classes must re-render
+// ==========================================================================
+// The bubble root carries TWO class values that are derived from msg.metadata
+// rather than from a compared field: the bubble family (metadata.system_notice
+// → .message-system-notice vs .message-system-as-user) and the severity rung
+// (metadata.kind → .message-severity-*). Callers hand the bubble a freshly
+// built message object on every store update, so a message whose CONTENT and
+// every other compared field are identical but whose metadata was retagged must
+// still re-render — otherwise the class (and the colour it selects) freezes at
+// whatever the first render resolved.
+describe('memo comparator — metadata-derived classes', () => {
+  const NOTICE_TEXT = '[System Notice: Tools were granted for this session.]'
+
+  function noticeMsg(kind) {
+    return {
+      role: 'user',
+      content: NOTICE_TEXT,
+      is_system_notification: true,
+      metadata: { warning_id: 'w-9', system_notice: true, kind },
+    }
+  }
+
+  it('re-renders when a metadata kind change moves the severity rung', () => {
+    const { container, rerender } = render(
+      <MessageBubble msg={noticeMsg('permissions_changed')} index={0} />
+    )
+    expect(severityClassesOf(container.querySelector('.message')))
+      .toEqual(['message-severity-danger'])
+
+    // Same instance, same index, same content — ONLY metadata.kind differs.
+    rerender(<MessageBubble msg={noticeMsg('pause_nudge')} index={0} />)
+
+    expect(severityClassesOf(container.querySelector('.message')))
+      .toEqual(['message-severity-info'])
+  })
+
+  it('re-renders when metadata starts marking the row as an enclosed notice', () => {
+    const unmarked = {
+      role: 'user',
+      content: NOTICE_TEXT,
+      is_system_notification: true,
+    }
+    const { container, rerender } = render(<MessageBubble msg={unmarked} index={0} />)
+    expect(container.querySelector('.message').classList.contains('message-system-as-user'))
+      .toBe(true)
+
+    // Again: content and every other compared field are unchanged; the row is
+    // only now tagged metadata.system_notice === true.
+    rerender(
+      <MessageBubble
+        msg={{ ...unmarked, metadata: { warning_id: 'w-9', system_notice: true, kind: 'pause_nudge' } }}
+        index={0}
+      />
+    )
+
+    const bubble = container.querySelector('.message')
+    expect(bubble.classList.contains('message-system-notice')).toBe(true)
+    expect(bubble.classList.contains('message-system-as-user')).toBe(false)
+  })
+})
+
