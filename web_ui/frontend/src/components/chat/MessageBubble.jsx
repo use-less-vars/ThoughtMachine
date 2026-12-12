@@ -21,6 +21,7 @@ import remarkGfm from 'remark-gfm'
  * and a Respond report. See components/chat/CodeBlock.jsx. The two icons are
  * shared so the answer-level footer action uses the same glyph set. */
 import { markdownComponents, CopyIcon, CheckIcon } from './CodeBlock'
+import PermissionsNotice from './PermissionsNotice'
 import { copyText } from '../../utils/clipboard'
 
 /* ── Copy-to-clipboard button ──
@@ -449,9 +450,19 @@ function stripSystemNoticeWrapper(text) {
   return text
 }
 
-/* Muted system-notice paragraph; exposes the unstripped text on hover. */
-function SystemNoticeText({ content }) {
+/* Muted system-notice paragraph; exposes the unstripped text on hover.
+ *
+ * ONE notice carries a payload instead of a sentence: a permissions change
+ * (metadata.kind === 'permissions_changed') embeds the effective grant map as
+ * compact JSON, which is model-facing and reads as machine noise to the
+ * operator. That kind — and ONLY that kind, never "the text contains a brace"
+ * — is handed to PermissionsNotice, which re-renders the map as chips. Every
+ * other notice keeps this paragraph verbatim. */
+function SystemNoticeText({ content, metadata }) {
   const text = stripSystemNoticeWrapper(content)
+  if (metadata && metadata.kind === 'permissions_changed') {
+    return <PermissionsNotice text={text} metadata={metadata} />
+  }
   return (
     <p className="system-text" title={text === content ? undefined : content}>
       {text}
@@ -633,7 +644,7 @@ function MessageContent({ msg, sessionId }) {
     case 'tool_result':
       return <TruncatableContent text={msg.content} />
     case 'system':
-      return <SystemNoticeText content={msg.content} />
+      return <SystemNoticeText content={msg.content} metadata={msg.metadata} />
     case 'paused_draft':
       /* A resumable partial: the user watched this text stream in, but the
          answer was never finished, so it must read as PROVISIONAL (the muted
@@ -645,9 +656,9 @@ function MessageContent({ msg, sessionId }) {
       if (msg.is_system_notification) {
         /* Token warnings use the same muted style as other system notifications */
         if (msg.content && (msg.content.toLowerCase().includes('token') || msg.content.includes('⚠️'))) {
-          return <SystemNoticeText content={msg.content} />
+          return <SystemNoticeText content={msg.content} metadata={msg.metadata} />
         }
-        return <SystemNoticeText content={msg.content} />
+        return <SystemNoticeText content={msg.content} metadata={msg.metadata} />
       }
       return (
         <>

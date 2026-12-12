@@ -3,11 +3,14 @@
 // UI displays. Mirrors the backend session permission vocabulary
 // (thoughtmachine/security.py PERMISSION_SCHEMA / SessionPermissions —
 //  and security/security_gate.py _LEVEL_MAP).
-// Consumers: ConfigPanel (permission <option> sets), SessionWorkspaceTab
-// and WorkerManagementPanel (effective-permission pills).
+// Consumers: SessionSidebar (effective-permission words), SessionWorkspaceTab and
+// WorkerManagementPanel (effective-permission pills), and the transcript's
+// permissions-changed notice (chat/PermissionsNotice.jsx). ConfigPanel does NOT
+// import this module: it keeps its own <option> sets and its own
+// normalizeSessionPermissions() copy.
 
 // Session resources are the ONLY keys a session may store / the ConfigPanel may
-// PUT: git, filesystem, container, network, mcp, host_bash, credential, visual
+// PUT: git, filesystem, container, network, mcp, host_bash, ci, credential, visual
 // (mirrors the backend session-permission store). Legacy frontend resources
 // (system, execution) and gate grains (git_read, git_write) are NOT session
 // resources.
@@ -18,6 +21,10 @@ export const SESSION_RESOURCE_VOCAB = {
   network: ['banned', 'ask', 'write', 'outbound'],
   mcp: ['banned', 'connect', 'full'],
   host_bash: ['banned', 'ask', 'allow'],
+  // The ninth grain the gate emits. Same two levels as the backend catalog:
+  // security/resource_catalog.py RESOURCE_CATALOG['ci'] == ['banned', 'read']
+  // (and the ceiling whitelist WORKSPACE_CEILING_VOCAB['ci']).
+  ci: ['banned', 'read'],
   credential: ['banned', 'read', 'use'],
   visual: ['banned', 'ask', 'view'],
 };
@@ -46,8 +53,12 @@ export const PILL_COLORS = {
   full: { bg: '#a6e3a1', fg: '#1e1e2e', label: 'Full' },
   write: { bg: '#a6e3a1', fg: '#1e1e2e', label: 'Write' },
   write_on_feature_branch: { bg: '#a6e3a1', fg: '#1e1e2e', label: 'Feature Branch' },
+  outbound: { bg: '#a6e3a1', fg: '#1e1e2e', label: 'Outbound' },
+  allow: { bg: '#a6e3a1', fg: '#1e1e2e', label: 'Allowed' },
+  use: { bg: '#a6e3a1', fg: '#1e1e2e', label: 'Use' },
   read: { bg: '#89b4fa', fg: '#1e1e2e', label: 'Read' },
   view: { bg: '#89b4fa', fg: '#1e1e2e', label: 'View' },
+  connect: { bg: '#89b4fa', fg: '#1e1e2e', label: 'Connect' },
   ask: { bg: '#f9e2af', fg: '#1e1e2e', label: 'Ask' },
   banned: { bg: '#f38ba8', fg: '#1e1e2e', label: 'Banned' },
   true: { bg: '#a6e3a1', fg: '#1e1e2e', label: 'Enabled' },
