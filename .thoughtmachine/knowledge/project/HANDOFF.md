@@ -20,7 +20,7 @@ bbe67b25 docs(ticket): file merge-gate-is-rulesets-not-classic-protection (C93 f
 2. `docs/CONTROL_PLANE.md` -- the pause/stop/timeout contract. Doctrine. - sha256:3ecd6a73af659c1daf21c541ec0a5f1edd3dd2c1187028bbe2e7f6ae5402d0e1
 3. `.thoughtmachine/knowledge/project/MANDATORY_STOP.md` -- the read-on-entry rules; none of them are optional. - sha256:482f583baaf3a35282aa82580f47f372b553b45b02305c5bb4c097503c4ae8f6
 4. `.thoughtmachine/knowledge/project/architecture_invariants.md` -- the invariants a design must not re-derive. - sha256:91be65314147b7edd9c70d259ec7175e0ee425555ed34adbcfe37c130ce9b6b4
-5. `docs/ARCHITECTURE_MACHINE_MODEL.md` -- what runs where, and what stops it. - sha256:042d4f47e3a5187e1cae3fb4ae73164ac27c07dddf761ff0ef0c7a1cb8f0acf4
+5. `docs/ARCHITECTURE_MACHINE_MODEL.md` -- what runs where, and what stops it. - sha256:41a481550aaa664f1e3f95985187ec72dae973faa964c65a8f9eeaf1d6bfd9b4
 6. `.thoughtmachine/knowledge/project/machine_history_and_vision.md` -- the incidents behind the rules, and what they are for. - sha256:62de622398bc40071fb737a3d930f78a396540bc05e6a99f600e97b7f1dd5e91
 7. `.thoughtmachine/knowledge/project/vision_ledger.md` -- the five standing commitments (V1-V5). - sha256:26ef756d183c8e10b2a6ef22aa7b9a9f96f9eabb18c0f9d844cb126c9542bf2f
 8. `.thoughtmachine/knowledge/project/ORCHESTRATOR_GUIDE.md` -- how to run workers without believing the brief. - sha256:8ff02cb0b0f5d1cdb11f4bd89cd46362308c2336187013abd1b751b6a9ef8496
