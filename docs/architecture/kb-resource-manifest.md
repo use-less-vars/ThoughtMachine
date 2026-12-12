@@ -158,6 +158,7 @@ owner: <symbol address of the site whose answer is authoritative>
 last_verified: YYYY-MM-DD
 verified_against: [<path whose change would invalidate this entry>]
 expires_when: YYYY-MM-DD | never
+sandbox_tier: container | host-sandboxed | host-trusted      # entry-level, required (§4.4)
 ---
 
 Existence:
@@ -200,6 +201,20 @@ Observability:
 What the picture shows that the prose did not: `chokepoint` carries two values, an address and a
 derived line; `receipt` carries three, a kind, a decision-or-effect claim and a destination node; and
 a fact with no chokepoint still appears, with a verdict, rather than being dropped (§8.3).
+
+### 4.4 The placement field: `sandbox_tier` is required, and `host` never means unsandboxed
+
+Every entry carries one **entry-level** field, not a per-fact one, because a resource has one placement:
+
+```text
+sandbox_tier: container | host-sandboxed | host-trusted     # required; absence is invalid
+```
+
+The vocabulary is closed, and closing it is the point. `container` — arbitrary code executes in a disposable image, so the filesystem it sees is not the host's. `host-sandboxed` — the process runs on the host because it needs something only the host has (a GPU, a serial TTY, a live application's socket), but it is caged: on Linux by bubblewrap namespaces plus seccomp, on macOS by seatbelt, so that it sees the workspace and the named device and not `~/.ssh` or the vault. `host-trusted` — it runs on the host with no cage at all. Only the third tier shares the host's credentials, so an entry that records it has recorded a decision rather than an accident.
+
+Two rules follow, both fail-closed. First: `host` is a placement, never a tier — an entry may not infer "unsandboxed" from it, because the caged and uncaged cases are exactly what the field exists to separate, and the caging work arrives *after* V3 (bubblewrap/seatbelt wrappers for host-placed resources). Second: the field is required on every entry, including containerised ones, where the correct value is `container`; an absent field is invalid and a value outside the three is invalid, for the same reason the KB's mode→permission table refuses to load when a mode is unmapped — a table with a hole is a table that grants.
+
+What the field buys, stated as its own limit: it records which tier a resource *claims*. It cannot check that the cage exists — that is Envelope's `chokepoint` and Control's `receipt`, and a `host-sandboxed` entry with no bubblewrap/seatbelt chokepoint in its Envelope is a claim with nothing behind it. The field exists to make that gap visible instead of silent.
 
 ## 5. The chokepoint field, operationally
 
@@ -299,6 +314,9 @@ line.
 - [ ] `verdict` outside the audit's §0.2 vocabulary
 - [ ] a fact carrying a `chokepoint` and no `receipt` — must yield UNPROVEN, not omission
 - [ ] an entry that omits one of the five fact names
+- [ ] `sandbox_tier` absent
+- [ ] `sandbox_tier` outside `container` / `host-sandboxed` / `host-trusted`
+- [ ] an entry that records `host` as if it were a tier, or infers the tier from placement instead of stating it
 
 Every item is an assertion, not a review habit. That distinction is the whole difference between a
 validator and a style guide.
@@ -391,6 +409,7 @@ Envelope:
   receipt:    negative | an out-of-workspace or vault symlink target is refused with a named reason | no test node exists (§12: none was written)
   residual:   the derived line is absent because §4.2 has no resolver, and with no test node the refusal is read off the two stages rather than watched go red.
   verdict:    HELD
+  sandbox_tier: host-trusted   # entry-level (§4.4): the file tools run in the host Python process, unjailed
 ```
 
 ```text
@@ -410,6 +429,8 @@ Control:
 **F2 — every file operation passes the boundary test before touching the filesystem.** `MEASURED (author read)` on the negative side. `agent/core/tool_executor.py::ToolExecutor._execute_single_tool` calls `tool_instance.execute()` with no path validation between dispatch and the tool body; the guard is reached only because tool bodies call `tools/base.py::ToolBase._validate_path` themselves. `MEASURED (symbol-scoped report)`: that call appears in the file, glob, search and git tool bodies, i.e. enforcement is per-tool and opt-in. Verdict: **CONTESTED** — this is the contested fact §10 asked for. The chokepoint exists and can refuse; nothing forces a tool to reach it. That is two definitions of the rule (the guard, and the convention to call it), which is the failure §5's exactly-one-definition test is written to catch, and it is the first genuine falsification of this spec's own premise rather than an illustration of it.
 
 **F2, residual.** The negative receipt for a tool that forgot to call the guard does not exist and cannot be built from a call-site census: absence of a call is not observable in behaviour, only in a grep, and a grep is not a receipt. The honest disposition is `owner: nobody` until validation moves into the dispatcher, after which the per-tool calls become redundant or become assertions in their own right. This entry stays CONTESTED until that move is either made or explicitly ruled out.
+
+**F2, and the tier that raises its stakes.** `sandbox_tier: host-trusted`. `MEASURED (author read)`: the file tools run inside the host Python process, so there is no namespace, seccomp profile or jail between a tool body and `~/.ssh`, the vault, or the rest of the host. That is why the contested fact above is not a style complaint: on a containerised resource an unguarded write lands in a disposable filesystem, while here `validate_path` is the only thing standing between a tool body and the host. When a host-placed resource does get a bubblewrap or seatbelt wrapper, its entry records `host-sandboxed` and the guard's burden narrows — the field exists so that narrowing is written down rather than assumed, and so that an entry which forgets it is red rather than comfortable.
 
 **F3 — the same resource has two path regimes.** `MEASURED (symbol-scoped report)`; not re-read by me. `tools/read_file_confined_tool.py` refuses an absolute path lexically (`REASON_ABSOLUTE_PATH`) and refuses `..` before any resolution, while `tools/file_editor.py` and `tools/apply_edits.py` accept absolute paths and let `_validate_path` map them into the workspace namespace. Both are safe as measured; they are not the same rule, and a caller cannot tell which regime it is under from the outside. This is the §2.3 defect in miniature: two regimes, both defensible, no single answer to 'what does a path mean here'.
 
