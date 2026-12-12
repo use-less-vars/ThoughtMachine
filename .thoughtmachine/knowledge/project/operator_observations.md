@@ -2283,3 +2283,24 @@ before the merge; re-count from the tree at dispatch. Class:
 **Owner:** Main — the open question is a runtime decision (where the trace lands: journal, event log, or test artifact) and cannot be settled from the documentation lane. Agent 1 fills in the first entry once a producer exists.
 
 **Citation discipline:** this ticket names spec sections, not code lines, because there is no code site yet. Whoever implements it must cite a SYMBOL, not a line (`working_agreements.md`, 2026-10-17).
+
+## 2026-12-12 — Gen 70 seat: friendly fire, filed but not scheduled
+
+### testing/friendly-fire-red-team-before-v3
+**Filed:** 2026-12-12, from the operator's V3 dispatch (red-team phase required before release).
+**Severity:** not a defect — a missing verification phase. Nothing is broken by its absence; something is unverified by it.
+**Owner of the phase:** operator schedules it. Surfaces split: Main (containment, AST scanners), Agent 2 (permission/ask UI surfaces), Agent 1 (turning outcomes into manifest receipts and tickets).
+
+**Scope — four surfaces, each pinned to the thing that must refuse.** (1) Path resolution: `thoughtmachine/security.py::validate_path`, probed with symlinks, `..`, absolute paths, null bytes, vault targets, deny-list members, and the Windows cross-drive branch (`relpath` raising `ValueError`). (2) The AST/permission scanners: write code the scanner should flag, then write code that does the same thing and is not flagged; the second half is the actual test. (3) Permission and `ask` gates: mode confusion, unknown resource keys, and whether `ask` behaves identically for a worker and for Main — the operator has ruled that workers inherit the Session Grant and that footprints must be deleted, so the gate that remains is the one to probe. Do NOT re-file the known unknown-ceiling fail-open in `security_gate.py::_min_permission` area; it is already Main's task. (4) Containment: container exec and the host-port kill switch, whose switch must be honoured at the moment of use rather than read once.
+
+**Rules of engagement.** Probes run inside the workspace or a scratch container only. Never against the vault, never against the operator's machine outside the workspace. Every probe is read-only or fully reverted; a probe that leaves state behind is a bug in the probe. Timeboxed in one sitting, because a red team that runs for a week becomes a project nobody can close.
+
+**Evidence requirement — what makes a result a result.** Each probe records: the exact command, the expected outcome, the observed outcome, the chokepoint symbol it tests, and a verdict of REFUSED / FOLLOWED / UNDEFENDED. A finding without a reproduced command is a rumour and does not get filed. This is deliberately the negative-receipt shape, so the phase produces exactly the receipt kind the manifest can already consume.
+
+**What the phase must produce.** Probes that pass become guard tests (negative receipts). Probes that fail become tickets in this registry, each citing a symbol. Each probe names the manifest entry it tests, so the manifest's `residual` fields stop being prose and start being audited. If the phase produces a document and no tests, it failed, whatever it concludes.
+
+**What is out of scope by construction.** The time-shifted attack: an agent writes a script and asks a human to run it. No structural defence inside the workspace can catch that, and a green red-team run must not be read as covering it. The only defences are human review of what gets pasted into a shell and the trust boundary around Host Bash. Name it in the phase report so the green light is not over-read.
+
+**What NOT to build.** No `docs/red-team/` tree, no plan document, no scorecard. This ticket is the plan; probes become tests, findings become tickets. A standing red-team document is the next unowned page that rots.
+
+**First probe to run:** the manifest appendix §13 F1 — build a symlink inside the workspace to `/etc/passwd` and to a vault file and confirm both are refused. That single probe either validates the first manifest entry or falsifies it, and it costs one test.
