@@ -397,17 +397,13 @@ class AgentConfig(BaseModel):
     )
     #: Worker-only DECLARED capability cap, exactly as written in the worker
     #: definition (``permission_footprint`` / legacy ``worker_permissions``).
-    #: It is NOT the spawn-time snapshot of the session's permissions: the
-    #: session's live permissions are re-read from disk on every tool call, so a
-    #: later grant must take effect without respawning the worker.  This dict is
-    #: therefore the only thing the runtime may use to narrow a worker below its
-    #: session, and the effective permissions of a worker are
-    #: ``min(permission_footprint, live_session - workspace_ceiling)``.
-    #: Empty (the default) means "no declared cap" -- nothing is narrowed.
-    #: DEPRECATED (fourth-layer deletion, slice A): workers inherit the session
-    #: grant, so a worker definition must not declare permissions of its own.
-    #: ``None`` (the default) means "no declared cap".  Still honoured while it
-    #: is set, and still loaded from existing data; the field is removed next.
+    #: DEPRECATED AND INERT (fourth-layer deletion): the runtime no longer reads
+    #: this field anywhere, so it narrows nothing.  A worker inherits the session
+    #: grant exactly, and the session profile intersected with the workspace
+    #: ceiling is the sole authority over what a worker may do; the declared cap
+    #: that used to be composed into that decision plays no part in it.
+    #: The field is still accepted and still loaded from existing data (``None``
+    #: / empty means "no declared cap"), and it is removed in a later slice.
     permission_footprint: Optional[Dict[str, Any]] = Field(
         default=None,
         description='DEPRECATED -- Worker-only declared permission cap from the worker definition (None/empty = no cap). Workers inherit the session grant; this field will be removed.',
