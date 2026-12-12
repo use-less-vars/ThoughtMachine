@@ -14,6 +14,9 @@ constructs a real ``ContainerManager``. Covers:
 - the live-occupant guard: a RUNNING container is only removable by the session
   that created it (an absent stamp fails closed); a stopped container is
   removable by any session in the workspace
+- the removability PREDICATE is shared: what ``ContainerStatusTool`` publishes
+  in ``removal_blocked_by`` / ``removable_by_session`` and what this tool does
+  agree row by row, because both ask ``_removal_refusal``
 - idempotent NotFound -> "removed"
 - error results and RuntimeError failures are returned, never raised
 - ``container_id_or_name`` is required
@@ -28,7 +31,7 @@ from pydantic import ValidationError
 from agent.config.defaults import WORKSPACE_ID_LABEL
 from thoughtmachine.container_record.hook import CREATED_BY_LABEL
 from tools import TOOL_CLASSES
-from tools.container_control import ContainerRemoveTool
+from tools.container_control import ContainerRemoveTool, ContainerStatusTool
 import tools.container_control as container_control
 
 
@@ -479,3 +482,95 @@ class TestContainerRemoveToolLiveOccupant:
 
         assert result["status"] == "removed"
         manager.remove.assert_called_once_with("abc123", keep_record=False)
+
+
+# ---------------------------------------------------------------------------
+# One predicate, two callers: the description and the removal must agree
+# ---------------------------------------------------------------------------
+
+#: ``(lifecycle_class, live status, creator stamp, session id, block code)``.
+#: ``code is None`` means "this session may remove it".
+AGREEMENT_CASES = [
+    # The ALLOW-list: both classes may be removed freely when not live.
+    ("ephemeral", "exited", None, "sess-a", None),
+    ("persistent", "exited", None, "sess-a", None),
+    # Live, but provably OURS.
+    ("ephemeral", "running", "agent:session:sess-a", "sess-a", None),
+    # Live and provably SOMEBODY ELSE'S.
+    ("ephemeral", "running", "agent:session:sess-b", "sess-a",
+     container_control.REMOVAL_BLOCKED_LIVE_OCCUPANT),
+    # Live with no stamp: occupancy unverifiable, so not a pass.
+    ("persistent", "running", None, "sess-a",
+     container_control.REMOVAL_BLOCKED_UNVERIFIABLE_OCCUPANCY),
+    # Live and no session id to compare the stamp against.
+    ("ephemeral", "running", "agent:session:sess-a", None,
+     container_control.REMOVAL_BLOCKED_UNVERIFIABLE_OCCUPANCY),
+    # Classes the ALLOW-list omits, and a class that cannot be read at all.
+    ("resource", "exited", None, "sess-a", "lifecycle_class:resource"),
+    ("service", "exited", None, "sess-a", "lifecycle_class:service"),
+    (None, "exited", None, "sess-a", "lifecycle_class:unclassified"),
+]
+
+
+class TestRemovalPredicateAgreement:
+    """``removable_by_session`` is a VERDICT, and it must match the act.
+
+    Both tools ask ``_removal_refusal``, so the description cannot advertise a
+    removal the remover would refuse -- and a refusal cannot hide behind a
+    cheerful description either. These tests pin that agreement row by row:
+    the SAME manager mock drives both tools over the same container, and the
+    described verdict is checked against the action the remover actually takes.
+    """
+
+    @staticmethod
+    def _shared_manager(lifecycle_class, container_status, created_by):
+        """A manager mock both tools can be driven on, for one container."""
+        manager = _manager(
+            lifecycle_class=lifecycle_class,
+            remove_result={"status": "removed", "container_id": "abc123"},
+            status=container_status,
+            created_by=created_by,
+        )
+        # ContainerStatusTool reads these two: a non-"missing" status payload
+        # (so the description is produced) and a JSON-serializable (absent)
+        # unmet-session reason.
+        manager.status.return_value = {
+            "container_id": "abc123",
+            "name": "tm-x",
+            "status": "running",
+            "uptime_seconds": 12,
+            "memory_usage_bytes": 1024,
+        }
+        manager.unavailable_reason.return_value = None
+        return manager
+
+    @pytest.mark.parametrize(
+        "lifecycle_class,container_status,created_by,session_id,code",
+        AGREEMENT_CASES,
+    )
+    def test_describe_and_remove_agree(
+        self, lifecycle_class, container_status, created_by, session_id, code
+    ):
+        manager = self._shared_manager(lifecycle_class, container_status, created_by)
+        kwargs = {} if session_id is None else {"session_id": session_id}
+
+        status_tool = ContainerStatusTool(container_id="abc123", **kwargs)
+        with patch.object(ContainerStatusTool, "_make_manager", return_value=manager):
+            described = _parse(status_tool.execute())
+        assert described["success"] is True
+        assert described["removal_blocked_by"] == code
+
+        remove_tool = ContainerRemoveTool(container_id_or_name="abc123", **kwargs)
+        with patch.object(ContainerRemoveTool, "_make_manager", return_value=manager):
+            removed = _parse(remove_tool.execute())
+
+        if code is None:
+            assert described["removable_by_session"] is True
+            assert described["grain_required_for_remove"] == "container:true"
+            assert removed["status"] == "removed"
+        else:
+            # Never True when a removal is blocked; an UNVERIFIABLE block is
+            # ``null`` ("cannot be established from here"), never a pass.
+            assert described["removable_by_session"] is not True
+            assert described["grain_required_for_remove"] is None
+            assert removed["status"] == "refused"
