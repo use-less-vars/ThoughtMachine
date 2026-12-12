@@ -26,7 +26,7 @@ from thoughtmachine.workspace_registry import (
 from thoughtmachine.validation import validate_single_path_segment
 
 # Minimal validation for template workers (avoids circular import via agent.__init__)
-_REQUIRED_WORKER_FIELDS = {"name", "description", "system_prompt", "tools", "permission_footprint"}
+_REQUIRED_WORKER_FIELDS = {"name", "description", "system_prompt", "tools"}
 
 
 def _validate_worker_dict(data: dict) -> dict | None:
@@ -37,8 +37,13 @@ def _validate_worker_dict(data: dict) -> dict | None:
         return None
     if not isinstance(data.get("tools"), list):
         return None
-    if not isinstance(data.get("permission_footprint"), dict):
-        return None
+    # ``permission_footprint`` (Python name) / ``worker_permissions`` (on-disk
+    # name) is DEPRECATED -- workers inherit the session grant -- so it is no
+    # longer required.  It is still accepted when present, and must still be a
+    # mapping then.
+    for key in ("permission_footprint", "worker_permissions"):
+        if key in data and not isinstance(data[key], dict):
+            return None
     return data
 
 # ── Default user data directory ───────────────────────────────────────────────
@@ -583,7 +588,6 @@ def _build_default_workers() -> list[dict]:
                 "Do not ask the user for clarification — the main agent already understood the request."
             ),
             "tools": [],
-            "permission_footprint": {},
         })
 
     return result

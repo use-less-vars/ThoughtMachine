@@ -8,9 +8,43 @@ can be spawned as a background agent. Optional fields default to
 
 from __future__ import annotations
 
-from typing import Optional
+import logging
+from typing import Any, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+
+#: The single definition of the ``permission_footprint`` deprecation message.
+_PERMISSION_FOOTPRINT_DEPRECATION = (
+    "Worker definition field 'permission_footprint' (on-disk alias "
+    "'worker_permissions')=%r is DEPRECATED and will be removed: workers "
+    "inherit the session grant, so a worker definition must not declare "
+    "permissions of its own.  The declared value is still honoured for now."
+)
+
+_logger = logging.getLogger(__name__)
+
+
+def warn_permission_footprint_deprecated(data: Any, *keys: str) -> None:
+    """Log the one deprecation warning for a load that SUPPLIED the field.
+
+    Presence is decided on the RAW input, never on the resolved value: the
+    field now defaults to an empty dict, so a value test cannot tell a
+    defaulted ``{}`` from an explicitly supplied ``{}`` and would warn on every
+    worker in the system forever -- noise that trains people to ignore it.  An
+    explicitly supplied empty footprint IS a declaration and warns; a ``null``
+    is the serialised form of "not declared" and does not.
+
+    Every model that still tolerates the deprecated field routes through this
+    helper, once per load (never once per key), so both the message and the
+    presence rule have exactly one definition.
+    """
+    if not isinstance(data, dict):
+        return
+    for key in keys:
+        if key in data and data[key] is not None:
+            _logger.warning(_PERMISSION_FOOTPRINT_DEPRECATION, data[key])
+            return
 
 
 class WorkerDefinition(BaseModel):
@@ -38,11 +72,15 @@ class WorkerDefinition(BaseModel):
     tools: list[str] = Field(
         description="List of tool names this worker is allowed to call."
     )
-    permission_footprint: dict[str, str] = Field(
+    permission_footprint: Optional[dict[str, str]] = Field(
+        default_factory=dict,
         alias="worker_permissions",
         description=(
-            'Permission categories required by this worker, e.g. '
-            '``{"filesystem": "read"}``.'
+            'DEPRECATED -- will be removed.  The permission categories this '
+            'worker was allowed to use, e.g. ``{"filesystem": "read"}``.  '
+            'Workers inherit the session grant, so a worker definition must '
+            'not declare permissions of its own; the value is still honoured '
+            'for now so that existing data keeps loading.'
         )
     )
     timeout_seconds: Optional[int] = Field(
@@ -132,3 +170,18 @@ class WorkerDefinition(BaseModel):
             'itself. An explicit value here always wins.'
         )
     )
+
+    @model_validator(mode='before')
+    @classmethod
+    def _deprecate_permission_footprint(cls, data: Any) -> Any:
+        """Warn once when the RAW input still SUPPLIES the deprecated field.
+
+        ``permission_footprint`` is the Python name, ``worker_permissions`` the
+        on-disk alias; whichever is present, the load is tolerated (the value
+        is kept on the model) and exactly one deprecation warning is logged.
+        The defaulted empty dict is not a declaration, so it logs nothing.
+        """
+        warn_permission_footprint_deprecated(
+            data, 'permission_footprint', 'worker_permissions'
+        )
+        return data

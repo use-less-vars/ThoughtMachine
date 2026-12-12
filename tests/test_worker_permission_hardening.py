@@ -530,10 +530,20 @@ class TestWorkerDefinitionSchema:
             "permission_footprint": {"filesystem": "read"},
         }
 
-    def test_required_fields_include_worker_permissions(self, valid_kwargs):
+    def test_required_fields_no_longer_include_worker_permissions(self, valid_kwargs):
+        """``worker_permissions`` is no longer required -- the layer is going.
+
+        INVERTED, not weakened: this test used to assert the opposite.  The
+        field was required so every worker declared its own permissions; the
+        fourth permission layer is being DELETED, so workers inherit the
+        session grant and a worker definition must not declare permissions of
+        its own.  ``worker_permissions`` is deprecated and will disappear --
+        until then it stays an optional property so existing data loads.
+        """
         schema = WorkerDefinition.model_json_schema()
         required = set(schema.get("required", []))
-        assert {"name", "description", "system_prompt", "tools", "worker_permissions"} <= required
+        assert {"name", "description", "system_prompt", "tools"} <= required
+        assert "worker_permissions" not in required
         assert "timeout_seconds" not in required
         assert "temperature" not in required
 
