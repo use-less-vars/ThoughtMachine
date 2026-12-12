@@ -9,7 +9,7 @@ expires_when: never
 
 # Operator observations
 
-Private KB. Append-only, newest at top. One line per item, tagged.
+Private KB. Append-only, newest at bottom. One line per item, tagged.
 Capture rule: an operator statement that sounds like a finding, intent, preference, or recheck gets written here in the same session, or it did not happen.
 
 Tags: `[intent]` wanted feature/direction · `[finding]` observed problem · `[preference]` how the operator wants things to work · `[recheck]` verify again later · `[question]` open, no owner.
@@ -2264,3 +2264,22 @@ post-merge: **1669, 2587, 3225, 3233, 3244, 3290, 3464** (7 sites). The count
 in the ticket above (9 residual) was a bridge.py + server.py total taken
 before the merge; re-count from the tree at dispatch. Class:
 `working_agreements.md §sha-pinned-blocks-go-stale-on-correction`.
+
+## 2026-12-12 — Gen 70 seat: a receipt kind with no producer
+
+### hygiene/mutation-receipt-has-no-producer
+**Filed:** 2026-12-12, from the manifest spec (`docs/architecture/kb-resource-manifest.md` §6, commit `d2d3a71b`).
+**Severity:** LOW — nothing breaks today; one declared field cannot be filled.
+**Blocks:** nothing now. Blocks the second receipt kind of the manifest spec when the first entries are written.
+
+**Measured** (by reading the tree while writing that spec, not inferred): §6 names three receipt kinds for a manifest entry — `existence`, `mutation`, `negative`. `existence` has a home (a test that imports the thing and asserts it is there). `negative` has a home (the guard tests, including everything on `chore/kb-fail-closed-modes`). `mutation` has none: nothing in the tree records the fact "this accepted change arrived through the chokepoint and its effect is observable". There is no artifact to point a `mutation` receipt at, so the kind is declared and uninstantiable — the same failure the manifest exists to fix, reproduced inside the manifest.
+
+**Why it matters.** `negative` receipts prove that the refusals we thought of do refuse. They cannot prove the chokepoint is the only way through, because a bypass nobody wrote a test for is exactly what a negative test cannot see. `mutation` evidence is the one receipt kind that could catch "the write happened and it did not go through the guard". Without it, "the chokepoint can refuse" (§5) is testable while "the chokepoint is the only path" stays a claim.
+
+**What a receipt would need, minimally:** pre-state, post-state, and an identifier of the chokepoint that performed the transition — emitted by the code path itself, at runtime. Note what that implies: it is an observability artifact (journal line, trace, machine-written fixture), not prose. Naming a `docs/` file as its home would create the next unowned page that rots, which is the failure the housekeeping lane exists to stop.
+
+**What NOT to build for this.** No docs folder, no KB file, no hand-written JSON skeleton "holding" mutation evidence. No schema before there is a producer. Keep `mutation` declared in the spec with zero instances; a spec that admits an uninstantiable field is more honest than one that silently drops it.
+
+**Owner:** Main — the open question is a runtime decision (where the trace lands: journal, event log, or test artifact) and cannot be settled from the documentation lane. Agent 1 fills in the first entry once a producer exists.
+
+**Citation discipline:** this ticket names spec sections, not code lines, because there is no code site yet. Whoever implements it must cite a SYMBOL, not a line (`working_agreements.md`, 2026-10-17).
