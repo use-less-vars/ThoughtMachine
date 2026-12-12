@@ -67,8 +67,12 @@ def test_refuses_foreign_workspace_container():
 def test_ownership_refusal_precedes_the_lifecycle_class_refusals():
     """The ownership layer runs FIRST, so the reason says which layer fired.
 
-    A foreign PERSISTENT container must be refused for OWNERSHIP: if the class
-    branch ran first the operator-only message would replace the truth.
+    A foreign PERSISTENT container must be refused for OWNERSHIP. Order
+    matters: ``persistent`` is ON the class allow-list, so a class-first order
+    would have had nothing to refuse here and the container of ANOTHER
+    workspace would have been deleted. The reason must also carry no
+    operator-only wording -- that vocabulary is gone from this path, where the
+    class check is an allow-list of ``ephemeral``/``persistent``.
     """
     manager = _manager(
         "ws-a", {WORKSPACE_ID_LABEL: "ws-b"}, lifecycle_class="persistent"

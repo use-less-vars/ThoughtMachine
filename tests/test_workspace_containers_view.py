@@ -42,9 +42,10 @@ Pinned contract (from the C.1 brief + recon, dev=bf7fb9f):
   ``ephemeral`` and ``persistent``: ``resource`` (operator-managed outside this
   surface), ``service`` (no producers yet), and an unknown / blank class.
   Ephemeral and ``persistent`` records ARE removable through this route: a
-  persistent container is workspace property and the operator is its only
-  authorized actor (the agent-side tool refuses the same class -- commit 1 of
-  the interim rule).  The record delete is idempotent:
+  persistent container is workspace property, so the operator is not its sole
+  remover -- the agent-side tool admits the SAME two classes (plus its own
+  workspace-ownership and live-occupant guards).  The record delete is
+  idempotent:
   ``ContainerManager.remove`` already reaps the bound record, so the route must
   not turn a successful removal into a 503 when the record is gone by the time
   it looks.
@@ -555,10 +556,12 @@ def test_action_remove_persistent_identity_is_attribution_only(vault,
     assumes a gate that was never there and "fixes" the route into refusing a
     name it was never told to check.
 
-    The operator-only property of ``persistent`` records still holds, but by
-    surface separation rather than by a caller-name check: agent sessions
-    cannot reach this surface at all, and the agent's own remove path
-    (``ContainerRemoveTool``) refuses ``persistent`` containers outright.
+    Nor does any OTHER property make this route operator-only: an agent
+    session can remove a ``persistent`` container through its own path
+    (``ContainerRemoveTool``), which applies the same ``ephemeral`` /
+    ``persistent`` allow-list plus a workspace-ownership and a live-occupant
+    check. The two surfaces agree on what is removable; neither asks who the
+    actor is by name.
     """
     _seed(vault, record_id="rec-p", name="c-p", docker_id="docker-p",
           lifecycle_class="persistent")

@@ -614,9 +614,25 @@ class ContainerStatusTool(_ContainerControlBase):
     then names the layer) or ``null`` (not verifiable from here: the container
     is gone, its state is unreadable, no session id was injected, or it is live
     and its owner cannot be established). ``null`` is never a pass: the remove
-    tool refuses those. ``grain_required_for_remove`` is derived from the
-    verdict — ``"container:true"`` only when this session may remove the
-    container, ``null`` otherwise.
+    tool refuses those. ``removable_by_session`` is the AUTHORITATIVE field;
+    every other removability key here is derived from it.
+
+    ``grain_required_for_remove`` is ``"container:true"`` only when this
+    session may remove the container, and ``null`` otherwise. ``null`` means
+    NO SESSION GRAIN CAN AUTHORISE THIS REMOVAL — it does NOT mean "no
+    permission needed". Either the container is refused for a reason no
+    envelope lifts (its lifecycle class is not on the ``ephemeral`` /
+    ``persistent`` allow-list, or it is live and this session cannot be shown
+    to be its creator), or removability could not be established from here.
+    There is no per-class grain table: ``persistent`` is removable by a session
+    in the owning workspace like ``ephemeral`` is (a RUNNING one only by the
+    session that created it), and ``resource`` / ``service`` / unclassified
+    containers are refused for a class no grant changes. Read
+    ``removable_by_session`` (and ``removal_blocked_by`` for the reason).
+
+    The verdict comes from the SAME predicate ``ContainerRemoveTool`` refuses
+    with, so this description cannot promise a removal the remover would
+    reject.
 
     Returns JSON with structure:
     {
