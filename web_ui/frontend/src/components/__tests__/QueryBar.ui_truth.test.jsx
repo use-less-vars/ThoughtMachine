@@ -178,6 +178,16 @@ describe('QueryBar UI truth (D9)', () => {
     expect(queryButtons().textContent).not.toContain('▶ Run');
   });
 
+  /* FIXME(dead-hub-relay): this block and the one below it write the store
+     directly (`setTabIsRunning`) because the hub is not mounted here -- and in
+     production that write has exactly one caller, the hub relay at
+     App.jsx:560-586, which is unreachable: no backend `state_changed` frame
+     carries a `session_id` (EventForwarder.broadcast takes it as an unused
+     `_session_id`; see docs/ticket-dead-hub-relay-state-changed.md). The frame
+     these tests feed is the REALISTIC anonymous shape, not the impossible one,
+     so they are left enabled: they pin QueryBar's own contract for the case
+     where the slice is written, which resolution (b) of that ticket would
+     revive. Nothing in production writes it today. */
   it('a busy controller (is_running true) withdraws Run', async () => {
     renderTab({ sessionId: 'sess-1' });
     const ws = await connectWs();
