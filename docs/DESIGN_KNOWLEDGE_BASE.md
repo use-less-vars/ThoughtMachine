@@ -341,6 +341,11 @@ Consequences, all measured on 2026-12-12:
 - The list is not checkable. No test goes red when a document names a path that is
   ignored or missing, so both failure modes above are found by reading, not by the
   gate.
+- The pattern has been carried a long way: `.gitignore` holds 125 `!docs/...`
+  negation lines, one per shipping docs file. The size ceilings are likewise a
+  shrug rather than a limit — `project/PRIORITIES.md` is pinned at 141690 bytes and
+  `project/operator_observations.md` at 156114. Lowering them is deferred with the
+  rest of this section (operator ruling: after the Mac campaign).
 
 Direction if this is ever fixed: invert the default for the two directories that
 are genuinely public, and enumerate what is EXCLUDED instead. An exclusion list of
