@@ -679,6 +679,46 @@ body {
   border-radius: var(--radius);
 }
 
+/* Payload of a 'permissions_changed' system notice (chat/PermissionsNotice.jsx):
+ * the notice's prose may precede one chip per permission grain, replacing the
+ * compact JSON map the backend embeds for the MODEL (see that file's header).
+ * Chip COLOURS are deliberately not here — they come from
+ * data/permissionVocab PILL_COLORS via an inline style, the same map the
+ * permission pills use, so the transcript and the pills can never drift. */
+.permissions-notice {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.permission-chips {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.3rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.permission-chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.3rem;
+  padding: 0.1rem 0.45rem;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.permission-chip-grain {
+  font-weight: 500;
+  opacity: 0.75;
+}
+
 /* Ephemeral (client-only) system bubbles.
  *
  * Modifier, not a role class: it composes with whatever role class the bubble
