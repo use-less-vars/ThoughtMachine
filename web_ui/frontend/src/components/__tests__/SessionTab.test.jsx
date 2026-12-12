@@ -9,10 +9,10 @@
  * config_changed, session_loaded, security_prompt, worker:* forwarding),
  * and auto-reconnect after an unexpected close.
  *
- * STATUS: EXECUTED AND PASSING — 25/25 tests green via
+ * STATUS: EXECUTED AND PASSING — 54/54 tests green via
  * `npx vitest run src/components/__tests__/SessionTab.test.jsx`
- * (R6b header truthfulness fix; the earlier "predicted / not yet
- * executed" note was stale).
+ * (re-verified in a checkout where node_modules is present; the earlier
+ * "25/25" count and the inline "not executed" caveat were both stale).
  */
 
 import React from 'react';
@@ -1146,8 +1146,8 @@ describe('SessionTab — reasoning_delta streaming', () => {
 // carries a danger badge for 'allow' (and the boolean true) only, and drops it
 // the moment the grant is revoked. Levels rank banned < ask < allow (mirrors
 // data/permissionVocab.js SESSION_RESOURCE_VOCAB.host_bash).
-// NOTE: added but NOT executed in the change that introduced the badge — this
-// checkout has no node_modules, so vitest could not be run.
+// NOTE: executed — both badge tests below pass as part of the 54/54 run
+// recorded in the file header.
 // ────────────────────────────────────────────────────────────────────────────
 describe('SessionTab — host_bash danger badge', () => {
   const badge = () => document.querySelector('.session-header-host-bash-badge');

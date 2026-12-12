@@ -27,7 +27,7 @@
  * etc.) — bare 'worker_spawned' hits SessionTab's default case and is dropped.
  * Events MUST carry distinct timestamps (App dedup key = canonicalType|timestamp).
  *
- * STATUS: EXECUTED AND PASSING — 3/3 tests green via
+ * STATUS: EXECUTED AND PASSING — 5/5 tests green via
  *   `npx vitest run src/components/__tests__/SessionWorkerIsolation.test.jsx --maxWorkers=1`
  */
 
