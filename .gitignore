@@ -639,3 +639,11 @@ web_ui/frontend/.dist-build-stamp
 # ceiling for a file nobody has. Delete this line together with the file when the
 # campaign closes.
 !.thoughtmachine/knowledge/project/mac_hardening_campaign.md
+
+# Mac first-run guide (2026-12-12): the operator-facing entry document for a Mac
+# that has never run this. `docs/*` above is a catch-all, so the negation is
+# required or the file is never versioned, never committed, and vanishes on the
+# next clone -- and a guide written for the next person is the worst thing to
+# lose that way. Any flag named in it must exist in start_thoughtmachine.sh; the
+# file's own "Keeping this file honest" section states that rule.
+!docs/mac_first_run.md
