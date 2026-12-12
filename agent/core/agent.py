@@ -186,8 +186,9 @@ def config_field_tiers(base_config=None) -> Dict[str, str]:
 #: What is deliberately NOT here, because the fold does not carry it:
 #: ``tools`` (``enabled_tools`` is resolved through the capability registry, not
 #: from the definition), ``max_tokens``/``truncation_limit`` (no ``AgentConfig``
-#: field exists), ``permission_footprint`` (its own alias) and ``description``
-#: (no runtime counterpart).
+#: field exists) and ``description`` (no runtime counterpart).  Permissions are
+#: absent on purpose: a worker inherits the live session grant, so no definition
+#: field maps to a config field for them.
 DEFINITION_CONFIG_FIELD_MAP: Dict[str, str] = {
     'system_prompt': 'system_prompt',
     'temperature': 'temperature',

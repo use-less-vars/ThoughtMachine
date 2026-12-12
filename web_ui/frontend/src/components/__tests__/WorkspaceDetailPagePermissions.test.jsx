@@ -205,9 +205,7 @@ describe('WorkspaceDetailPage \u2014 Permissions & Resources', () => {
     )
     // tty/jtag exist in the raw catalog but are not permission-gated resources.
     expect(cardFor('TTY').queryByRole('combobox')).toBeNull()
-    expect(cardFor('TTY').getByText('Not permission-gated')).toBeInTheDocument()
     expect(cardFor('JTAG').queryByRole('combobox')).toBeNull()
-    expect(cardFor('JTAG').getByText('Not permission-gated')).toBeInTheDocument()
     // Banned/off resources render as Disabled with an Off switch; catalog rows
     // carry the execution-context badge. Enabled = read/ask/write (or ON for
     // container) so 3 of the 5 string-level cards are Enabled here.

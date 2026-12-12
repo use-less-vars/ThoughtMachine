@@ -205,7 +205,6 @@ function mapWorker(w) {
     description: w.description || '',
     systemPrompt: w.system_prompt || '',
     tools: Array.isArray(w.tools) ? w.tools : [],
-    workerPermissions: w.permission_footprint || w.worker_permissions || {},
     tokenLimit: w.warning_threshold_tokens ?? w.critical_threshold_tokens ?? null,
     temperature: w.temperature ?? null,
     maxTurns: w.max_turns ?? null,
@@ -228,7 +227,6 @@ function toBackendWorker(w) {
     description: w.description || '',
     system_prompt: w.systemPrompt || '',
     tools: Array.isArray(w.tools) ? w.tools : [],
-    worker_permissions: w.workerPermissions || w.permissions || {},
   }
 }
 

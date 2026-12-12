@@ -40,7 +40,6 @@ function makeWorker(overrides = {}) {
     last_heartbeat: new Date(Date.now() - 10 * 60000).toISOString(),
     description: '',
     tools: [],
-    permission_footprint: {},
     ...overrides,
   }
 }

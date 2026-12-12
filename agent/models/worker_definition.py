@@ -16,35 +16,48 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 #: The single definition of the ``permission_footprint`` deprecation message.
 _PERMISSION_FOOTPRINT_DEPRECATION = (
-    "Worker definition field 'permission_footprint' (on-disk alias "
-    "'worker_permissions')=%r is DEPRECATED and will be removed: workers "
-    "inherit the session grant, so a worker definition must not declare "
-    "permissions of its own.  The declared value is still honoured for now."
+    "The 'permission_footprint' field (on-disk alias 'worker_permissions')="
+    "%r is DEPRECATED and IGNORED: workers inherit the session grant, so "
+    "neither a worker definition nor an agent config may declare permissions "
+    "of its own.  The declared value is DISCARDED -- it caps nothing -- and "
+    "the field no longer exists on either model (WorkerDefinition or "
+    "AgentConfig)."
 )
 
 _logger = logging.getLogger(__name__)
 
 
-def warn_permission_footprint_deprecated(data: Any, *keys: str) -> None:
-    """Log the one deprecation warning for a load that SUPPLIED the field.
+def ignore_permission_footprint(data: Any, *keys: str) -> Any:
+    """Warn once, then DROP the removed field from the RAW input.
 
-    Presence is decided on the RAW input, never on the resolved value: the
-    field now defaults to an empty dict, so a value test cannot tell a
-    defaulted ``{}`` from an explicitly supplied ``{}`` and would warn on every
-    worker in the system forever -- noise that trains people to ignore it.  An
-    explicitly supplied empty footprint IS a declaration and warns; a ``null``
-    is the serialised form of "not declared" and does not.
+    Presence is decided on the RAW input, never on a resolved value: an
+    explicitly supplied ``{}`` IS a declaration and warns, while the defaulted
+    empty dict no longer exists at all (the field is gone) and a ``null`` -- the
+    serialised form of "not declared" -- logs nothing.
 
-    Every model that still tolerates the deprecated field routes through this
-    helper, once per load (never once per key), so both the message and the
-    presence rule have exactly one definition.
+    The value itself is always DISCARDED: a worker inherits the session grant,
+    so a definition that declares permissions caps nothing.
+
+    Dropping the key HERE is what keeps legacy data loading.  One of the two
+    models forbids extra keys (``AgentConfig``), so leaving the key in the
+    payload would turn every existing ``workers.json`` / config file that still
+    carries it into a validation error.  A fresh dict is returned, so the
+    caller's own mapping is never mutated.
+
+    Every model that used to carry the field routes through this helper, once
+    per load (never once per key), so both the message and the presence rule
+    have exactly one definition.
     """
     if not isinstance(data, dict):
-        return
-    for key in keys:
-        if key in data and data[key] is not None:
+        return data
+    supplied = [key for key in keys if key in data]
+    for key in supplied:
+        if data[key] is not None:
             _logger.warning(_PERMISSION_FOOTPRINT_DEPRECATION, data[key])
-            return
+            break
+    if not supplied:
+        return data
+    return {key: value for key, value in data.items() if key not in supplied}
 
 
 class WorkerDefinition(BaseModel):
@@ -71,17 +84,6 @@ class WorkerDefinition(BaseModel):
     )
     tools: list[str] = Field(
         description="List of tool names this worker is allowed to call."
-    )
-    permission_footprint: Optional[dict[str, str]] = Field(
-        default_factory=dict,
-        alias="worker_permissions",
-        description=(
-            'DEPRECATED -- will be removed.  The permission categories this '
-            'worker was allowed to use, e.g. ``{"filesystem": "read"}``.  '
-            'Workers inherit the session grant, so a worker definition must '
-            'not declare permissions of its own; the value is still honoured '
-            'for now so that existing data keeps loading.'
-        )
     )
     timeout_seconds: Optional[int] = Field(
         default=None,
@@ -173,15 +175,14 @@ class WorkerDefinition(BaseModel):
 
     @model_validator(mode='before')
     @classmethod
-    def _deprecate_permission_footprint(cls, data: Any) -> Any:
-        """Warn once when the RAW input still SUPPLIES the deprecated field.
+    def _ignore_permission_footprint(cls, data: Any) -> Any:
+        """Warn once and DISCARD the removed field from the RAW input.
 
         ``permission_footprint`` is the Python name, ``worker_permissions`` the
-        on-disk alias; whichever is present, the load is tolerated (the value
-        is kept on the model) and exactly one deprecation warning is logged.
-        The defaulted empty dict is not a declaration, so it logs nothing.
+        on-disk alias; whichever is present, the load is tolerated -- the key is
+        dropped, exactly one warning names it as IGNORED -- and the model no
+        longer carries, exposes or serialises a footprint at all.
         """
-        warn_permission_footprint_deprecated(
+        return ignore_permission_footprint(
             data, 'permission_footprint', 'worker_permissions'
         )
-        return data

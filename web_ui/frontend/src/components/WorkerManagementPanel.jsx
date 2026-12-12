@@ -1,5 +1,4 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { getPill } from '../data/permissionVocab';
 
 // ── Inline Catppuccin palette (matching the shared config palette) ──────────
 const inputStyle = {
@@ -332,30 +331,6 @@ function WorkerDot({ status }) {
   );
 }
 
-// ── Permission pill ────────────────────────────────────────────────────────
-function PermissionPill({ name, value }) {
-  const pill = getPill(value);
-  return (
-    <span
-      style={{
-        display: 'inline-flex',
-        alignItems: 'center',
-        gap: '0.25rem',
-        background: pill.bg,
-        color: pill.fg,
-        borderRadius: '10px',
-        padding: '0.1rem 0.5rem',
-        fontSize: '0.7rem',
-        fontWeight: 600,
-        whiteSpace: 'nowrap',
-      }}
-      title={`${name}: ${value}`}
-    >
-      {name}:{pill.label}
-    </span>
-  );
-}
-
 // ── Empty state ────────────────────────────────────────────────────────────
 function EmptyState({ message, onNew, onFromTemplate }) {
   return (
@@ -558,9 +533,6 @@ export function WorkerFormModal({ worker, templates, configTiers = {}, onSave, o
   const [toolsText, setToolsText] = useState(
     Array.isArray(worker?.tools) ? worker.tools.join('\n') : ''
   );
-  const [permFootprint, setPermFootprint] = useState(
-    worker?.permission_footprint ? JSON.stringify(worker.permission_footprint, null, 2) : '{}'
-  );
   const [timeoutSeconds, setTimeoutSeconds] = useState(worker?.timeout_seconds ?? '');
   const [maxContextTokens, setMaxContextTokens] = useState(worker?.max_tokens ?? '');
   const [warningThresholdTokens, setWarningThresholdTokens] = useState(worker?.warning_threshold_tokens ?? '');
@@ -573,7 +545,7 @@ export function WorkerFormModal({ worker, templates, configTiers = {}, onSave, o
     setSaveError('');
     setSaving(true);
 
-    // Validate: name, tools parsing, perm footprint parsing
+    // Validate: name and tools parsing
     if (!name.trim()) {
       setSaveError('Name is required.');
       setSaving(false);
@@ -592,21 +564,11 @@ export function WorkerFormModal({ worker, templates, configTiers = {}, onSave, o
       return;
     }
 
-    let footprint;
-    try {
-      footprint = permFootprint.trim() ? JSON.parse(permFootprint) : {};
-    } catch {
-      setSaveError('Permission footprint must be valid JSON (e.g. {"filesystem": "write"}).');
-      setSaving(false);
-      return;
-    }
-
     const payload = {
       name: name.trim(),
       description: description.trim(),
       system_prompt: systemPrompt,
       tools,
-      permission_footprint: footprint,
     };
 
     // Only include optional fields if they have a value
@@ -680,20 +642,6 @@ export function WorkerFormModal({ worker, templates, configTiers = {}, onSave, o
             value={toolsText}
             onChange={(e) => setToolsText(e.target.value)}
             placeholder="ApplyEdits&#10;CodeModifier&#10;FileEditor"
-          />
-        </div>
-
-        {/* Permission footprint (JSON) */}
-        <div style={formRow}>
-          <label style={labelStyle}>
-            Permission Footprint{' '}
-            <span style={{ color: '#6c7086', fontSize: '0.75rem' }}>(JSON)</span>
-          </label>
-          <textarea
-            style={{ ...inputStyle, minHeight: '48px', resize: 'vertical', fontFamily: 'monospace' }}
-            value={permFootprint}
-            onChange={(e) => setPermFootprint(e.target.value)}
-            placeholder='{"filesystem": "write", "container": true}'
           />
         </div>
 
@@ -879,7 +827,6 @@ export default function WorkerManagementPanel({
             container_id: e.container_id,
             description: e.description ?? '',
             tools: e.tools ?? [],
-            permission_footprint: e.permission_footprint ?? {},
             current_context_tokens: e.current_context_tokens,
             max_context_tokens: e.max_context_tokens,
             paused_manually: e.paused_manually,
@@ -1358,7 +1305,6 @@ export default function WorkerManagementPanel({
       description: template.description || '',
       system_prompt: template.system_prompt || '',
       tools: template.tools || [],
-      permission_footprint: template.permission_footprint || {},
       timeout_seconds: template.timeout_seconds,
       max_tokens: template.max_tokens,
       warning_threshold_tokens: template.warning_threshold_tokens,
@@ -1554,7 +1500,6 @@ export default function WorkerManagementPanel({
             const queuedCount = queuedQueryCount(w, queuedIds);
             const dispatch = latestDispatch(w);
             const toolsList = Array.isArray(w.tools) ? w.tools : [];
-            const perms = w.permission_footprint || {};
             const instKey = workerInstanceKey(w);
             const dispLabel = w.instance_label || w.name;
             // One plan drives the button AND the click that follows it: the
@@ -2120,33 +2065,6 @@ export default function WorkerManagementPanel({
           ✗ {stopAllError}
         </div>
       )}
-
-      {/* ── Permission pills for running worker ───────────────────────── */}
-      {workers
-        .filter((w) => w.runtime_status && w.runtime_status !== 'stopped')
-        .map((w) => {
-          const perms = w.permission_footprint || {};
-          const permEntries = Object.entries(perms);
-          if (permEntries.length === 0) return null;
-          return (
-            <div
-              key={`perms-${workerInstanceKey(w)}`}
-              style={{
-                display: 'flex',
-                gap: '0.3rem',
-                flexWrap: 'wrap',
-                marginTop: '0.3rem',
-              }}
-            >
-              <span style={{ color: '#6c7086', fontSize: '0.7rem', marginRight: '0.2rem' }}>
-                {w.instance_label || w.name}:
-              </span>
-              {permEntries.map(([k, v]) => (
-                <PermissionPill key={k} name={k} value={v} />
-              ))}
-            </div>
-          );
-        })}
 
       {/* ── Modals ────────────────────────────────────────────────────── */}
 

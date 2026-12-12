@@ -420,23 +420,23 @@ class TestWorkerDefinitionSchema:
             "description": "Reviews pull requests for style and correctness.",
             "system_prompt": "You are a code reviewer. Be concise.\n",
             "tools": ["FileEditor", "GlobTool", "Respond"],
-            "permission_footprint": {"filesystem": "read"},
         }
 
-    def test_required_fields_no_longer_include_worker_permissions(self, valid_kwargs):
-        """``worker_permissions`` is no longer required -- the layer is going.
+    def test_worker_permissions_is_gone_from_the_schema(self, valid_kwargs):
+        """``worker_permissions`` is GONE from the schema, not merely optional.
 
-        INVERTED, not weakened: this test used to assert the opposite.  The
-        field was required so every worker declared its own permissions; the
-        fourth permission layer is being DELETED, so workers inherit the
-        session grant and a worker definition must not declare permissions of
-        its own.  ``worker_permissions`` is deprecated and will disappear --
-        until then it stays an optional property so existing data loads.
+        INVERTED, not weakened: this test used to assert that the field was
+        optional-but-present.  The fourth permission layer is DELETED, so
+        workers inherit the session grant and a worker definition declares no
+        permissions of its own: the property is gone from the model and from
+        the schema, while legacy payloads still load and are discarded.
         """
         schema = WorkerDefinition.model_json_schema()
         required = set(schema.get("required", []))
+        props = schema.get("properties", {})
         assert {"name", "description", "system_prompt", "tools"} <= required
-        assert "worker_permissions" not in required
+        assert "worker_permissions" not in props
+        assert "permission_footprint" not in props
         assert "timeout_seconds" not in required
         assert "temperature" not in required
 

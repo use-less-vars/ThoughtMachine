@@ -243,7 +243,6 @@ export const API_ENDPOINTS = {
  * @property {string}  description       — human description
  * @property {string}  systemPrompt      — system prompt (backend `system_prompt`)
  * @property {string[]} tools            — allowed tool class names
- * @property {Object}  workerPermissions — permission footprint (backend `worker_permissions`)
  * @property {number|null} tokenLimit    — warning/critical threshold tokens
  * @property {number|null} temperature
  * @property {number|null} maxTurns
