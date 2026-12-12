@@ -512,3 +512,20 @@ Two errors in one command, only one of them visible:
 - Import-time `from x import PROVIDERS_FILE` silently defeats every test that rebinds the store path; read the module attribute at call time.
 - Recon before code paid off twice: the operator's "two different provider stores" premise was wrong (one store, a stale WS-pushed frontend slice), and the fix became three small commits instead of a schema migration.
 - Committing: stage explicit path lists, then commit with **directory** pathspecs (a deleted file cannot be staged by path in this tool). Never stage `web_ui/frontend/node_modules` (untracked symlink).
+
+## 2026-12-12 · READ-COST TABLE — measure a KB file with `mode=summary` before you read it (housekeeping)
+
+Measured 2026-12-12 in this workspace. The numbers drift, the rule does not: run `KnowledgeBaseTool(mode="summary")` FIRST — it prints bytes, lines, total tokens and a per-section token table — then read only the one section you need with `section=`. Full reads are what burn a context window.
+
+| artifact | measured size 2026-12-12 | full-read cost |
+|---|---|---|
+| `personal/lessons_learned.md` (main-checkout copy) | 68,026 B · 526 lines | ~17.0k tokens |
+| `personal/live_tooling_problems.md` | 33,738 B · 241 lines | ~8.4k tokens |
+| `personal/task_tracker.md` | larger than any sane read budget | truncates mid-entry; use `section=` |
+| `personal/task_tracker_archive_2026-10-29.md` | 522,853 B · 2,059 lines · 298 `##` headings | never |
+| `WorkingDocument(action="list")` | the whole registry | truncated mid-list |
+| `KnowledgeBaseTool(mode="search")` with a common word | 54k tokens, measured once | use a rare token (a symbol name, `worker_query`), never a domain word |
+
+Two failure modes this prevents: **(a)** spending a whole context window on a read nobody needed — burned at least twice in Gen 70 (a `mode=search` on a common word; a `WorkingDocument(action="list")`); **(b)** treating a TRUNCATED listing as a complete one — the cut is silent, so absence from the output is not absence from the KB. Verify absence with a targeted `section=` read or a rare-token search, never with a truncated dump.
+
+**Which copy was measured:** the KB tool read the workspace's MAIN checkout, not the worktree the worker was editing — 68,026 B / 526 lines there versus 62,061 B / 514 lines in the worktree (the main checkout also carried an uncommitted edit to this file). Both numbers are measured; the cause of the gap is inferred. So: name the copy a size came from, and never compare a size from the KB tool with a `wc` in a worktree as if they were one file.
