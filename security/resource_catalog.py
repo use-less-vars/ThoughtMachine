@@ -69,7 +69,7 @@ because each answers a different question:
   request requiring grant B?"):
 
       banned(0) < read(1) < ask(2) < write(3) == write_on_feature_branch(3)
-          < outbound(3.5) < full(4)
+          < outbound(3.5) < full(4) == allow(4)
 
   ``read`` ranks strictly BELOW ``ask`` because read is a strict subset of
   ask: a read grant performs read-only work silently, while ask additionally
@@ -155,7 +155,7 @@ canonical_resource_keys = set(RESOURCE_CATALOG)
 #: helpers in ``security.gate_helpers`` / ``security.security_gate``).
 #:
 #:     banned(0) < read(1) < ask(2) < view(2.5) < write(3)
-#:         == write_on_feature_branch(3) < outbound(3.5) < full(4)
+#:         == write_on_feature_branch(3) < outbound(3.5) < full(4) == allow(4)
 #:
 #: ``read`` ranks strictly BELOW ``ask`` because read is a strict subset of
 #: ask (read-only work needs no prompt; ask additionally authorises the write
@@ -178,6 +178,13 @@ GRANT_LEVEL_RANKS: Dict[str, float] = {
     "use": 3,
     "outbound": 3.5,
     "full": 4,
+    # host_bash's TOP tier (banned < ask < allow) was missing from this table:
+    # absent from GRANT_LEVEL_RANKS, `_level('allow')` fell through to the
+    # undocumented 2.0 default -- identical to `ask` -- so a worker footprint
+    # restricting host_bash from allow to ask was discarded (2.0 < 2.0 is
+    # False) and the worker executed on the host unprompted.  4.0 is the top of
+    # the scale; no grain carries both `allow` and `full`.
+    "allow": 4.0,
 }
 
 #: Workspace-ceiling level ranks (``apply_workspace_ceiling`` ordering).
