@@ -316,3 +316,38 @@ the audits the tool does not have (orphans, expiries, TTL, exit codes). Sharing
 
 Job reports are NOT KB content. They live in the job registry; neither layer reads them
 and nothing here should be merged into them.
+
+## Known debt — the catch-all plus negation list (Pre-V3 housekeeping)
+
+Owner: Agent 1 (housekeeping). Status: OPEN, deliberately deferred. Fix target: V3.
+
+`.gitignore` ignores two directories wholesale and re-includes named files one by
+one: `docs/*`, and `.thoughtmachine/knowledge/project/**/*.md`. Every file meant to
+ship therefore needs its own `!` negation line, and the list has grown to one line
+plus a paragraph of justification per file.
+
+Consequences, all measured on 2026-12-12:
+
+- A new public document is silently unversioned until someone remembers the line.
+  `docs/mac_first_run.md` was written, then refused by `git add` ("paths are
+  ignored by one of your .gitignore files"); `git status` never mentioned it, and
+  without the negation it would have been gone on the next clone while the tracked
+  documents citing it survived. The Mac campaign ledger had the same shape.
+- A name in a document is not evidence that a file exists. `KB_MAP.md` names homes
+  that are absent from the repository, and `scripts/kb_size_baseline.json` pins
+  ceilings for files nobody has (`current_map.md` 7771, `machine_model.md` 9089,
+  `d1_permission_lifecycle_recon.md` 5574). Under `tools/kb_size_ratchet.py` an
+  absent file is an advisory, so the absence is reported and never fixed.
+- The list is not checkable. No test goes red when a document names a path that is
+  ignored or missing, so both failure modes above are found by reading, not by the
+  gate.
+
+Direction if this is ever fixed: invert the default for the two directories that
+are genuinely public, and enumerate what is EXCLUDED instead. An exclusion list of
+audit, scratch and internal files is short and stable; an inclusion list only grows,
+and every entry has to carry its own justification. Until then the rule stands: the
+negation line is part of shipping a document, not an afterthought.
+
+Delete this section when the inversion lands, or when a check exists that goes red
+on a path named in `KB_MAP.md` or pinned in `kb_size_baseline.json` that has no file
+behind it.
