@@ -34,6 +34,9 @@ from thoughtmachine.container_record import (
     policy_for,
 )
 from thoughtmachine.container_record import drift, migration
+from thoughtmachine.container_record.lifecycle_policy import (
+    REMOVABLE_LIFECYCLE_CLASSES,
+)
 from thoughtmachine.container_record.models import (
     LIFECYCLE_CLASSES,
     LIFECYCLE_EPHEMERAL,
@@ -385,9 +388,28 @@ def test_agent_access_denial_per_class():
     assert denial(LIFECYCLE_PERSISTENT) is None
     assert denial(LIFECYCLE_EPHEMERAL) is None
     assert denial(LIFECYCLE_RESOURCE) == "Resource container access denied"
-    assert denial(LIFECYCLE_SERVICE) == "Resource container access denied"
+    # Inverted on purpose: the denial NAMES the class it refused. A service
+    # container used to be reported as a resource one, which pointed whoever
+    # read the message at the wrong subsystem.
+    assert denial(LIFECYCLE_SERVICE) == "Service container access denied"
     assert denial("bogus") == REASON_UNKNOWN_LIFECYCLE_CLASS
     assert REASON_UNKNOWN_LIFECYCLE_CLASS == "unknown_lifecycle_class"
+
+
+def test_removable_classes_match_agent_reachable():
+    """The explicit removal fence must keep coinciding with ``agent_reachable``.
+
+    ``REMOVABLE_LIFECYCLE_CLASSES`` is written out by hand on purpose: removal
+    is a different decision from reachability, so it must not be DERIVED from
+    it.  This test is the other half of that trade -- it pins the coincidence,
+    so flipping either axis alone fails here instead of silently widening (or
+    narrowing) the removal fence.
+    """
+    assert isinstance(REMOVABLE_LIFECYCLE_CLASSES, frozenset)
+    reachable = {
+        cls for cls, policy in POLICY_BY_CLASS.items() if policy.agent_reachable
+    }
+    assert REMOVABLE_LIFECYCLE_CLASSES == frozenset(reachable)
 
 
 @pytest.mark.parametrize("bad", ["bogus", "", None])

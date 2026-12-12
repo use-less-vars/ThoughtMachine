@@ -232,6 +232,22 @@ def policy_for(lifecycle_class: str) -> LifecyclePolicy:
         ) from exc
 
 
+#: Lifecycle classes an agent-facing REMOVE path may reap.
+#:
+#: Deliberately an EXPLICIT allow-list rather than a set comprehension over
+#: ``POLICY_BY_CLASS`` filtered on ``agent_reachable``: reachability answers
+#: "may an agent drive a container of this class at all?", while removal is a
+#: separate decision that merely happens to coincide with it today. Spelling
+#: the classes out means a future policy flip on either axis cannot silently
+#: widen the removal fence; the coincidence is pinned as an invariant by
+#: ``tests/test_lifecycle_policy.py::test_removable_classes_match_agent_reachable``
+#: so widening it is a deliberate, reviewed edit to BOTH places.
+REMOVABLE_LIFECYCLE_CLASSES: frozenset[str] = frozenset({
+    LIFECYCLE_EPHEMERAL,
+    LIFECYCLE_PERSISTENT,
+})
+
+
 # ── Retention charter defaults (v6) ────────────────────────────────────────
 
 #: Deadline, in seconds, for a class that asks for the ``retained_until``
