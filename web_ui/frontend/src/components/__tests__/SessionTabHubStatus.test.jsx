@@ -2,6 +2,17 @@
 /*
  * SessionTabHubStatus.test.jsx — TASK 3: tab-strip live status via hub relay.
  *
+ * FIXME(dead-hub-relay): EVERY case below drives `hub.receive({ type:
+ * 'state_changed', session_id: ..., state: ..., is_running: ... })` -- a frame
+ * shape no backend producer emits. `EventForwarder.broadcast`
+ * (web_ui/backend/event_forwarder.py:89-104) takes the session id as an unused
+ * `_session_id` argument and sends `{"type": event_type, **data}`, so every
+ * `state_changed` that reaches a socket is anonymous and the App.jsx branch's
+ * `if (!sid) break` (App.jsx:568) discards it. The whole describe is therefore
+ * skipped: it specifies a relay that does not exist. See
+ * docs/ticket-dead-hub-relay-state-changed.md. Blocks are kept in place, not
+ * deleted -- they are what resolution (b) of the ticket would revive.
+ *
  * Renders the REAL App on the workspace route (#/workspace/<id>) — where the
  * tab strip is visible but NO SessionTab / per-session WebSocket is mounted —
  * and verifies that hub-relayed state_changed events keep the strip's status
@@ -161,8 +172,13 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-describe('Tab-strip live status via hub-relayed state_changed (workspace route)', () => {
-  it('initially idle; PAUSED paints .paused and records PAUSED in the store', async () => {
+/* FIXME(dead-hub-relay): skipped -- see the header and
+ * docs/ticket-dead-hub-relay-state-changed.md. The hub-relayed frame these
+ * tests send (a `state_changed` carrying `session_id`) is never produced by the
+ * backend, so the branch under test is unreachable dead code. Skipped rather
+ * than deleted: un-skip if a producer is ever added. */
+describe.skip('FIXME(dead-hub-relay): tab-strip live status via hub-relayed state_changed (workspace route)', () => {
+  it('FIXME(dead-hub-relay): initially idle; PAUSED paints .paused and records PAUSED in the store', async () => {
     window.location.hash = `#/workspace/${ENTRY.id}`
     render(<App />)
     const hub = await connectHub()
@@ -185,7 +201,7 @@ describe('Tab-strip live status via hub-relayed state_changed (workspace route)'
     expect(useStore.getState().sessionStates['sess-1']).toMatchObject({ state: 'PAUSED', isRunning: false })
   })
 
-  it('transitions RUNNING → PAUSING → PAUSED → IDLE update class + store each step', async () => {
+  it('FIXME(dead-hub-relay): transitions RUNNING → PAUSING → PAUSED → IDLE update class + store each step', async () => {
     window.location.hash = `#/workspace/${ENTRY.id}`
     render(<App />)
     const hub = await connectHub()
@@ -228,7 +244,7 @@ describe('Tab-strip live status via hub-relayed state_changed (workspace route)'
     })
   })
 
-  it('state_changed without session_id or state is silently ignored', async () => {
+  it('FIXME(dead-hub-relay): state_changed without session_id or state is silently ignored', async () => {
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
     window.location.hash = `#/workspace/${ENTRY.id}`
     render(<App />)
@@ -247,7 +263,7 @@ describe('Tab-strip live status via hub-relayed state_changed (workspace route)'
     errSpy.mockRestore()
   })
 
-  it('state_changed for another workspace session never paints the current strip', async () => {
+  it('FIXME(dead-hub-relay): state_changed for another workspace session never paints the current strip', async () => {
     const THREE_SESSIONS = [
       { session_id: 'sess-1', workspace_id: ENTRY.id, name: 'S1' },
       { session_id: 'sess-2', workspace_id: ENTRY.id, name: 'S2' },
@@ -277,7 +293,7 @@ describe('Tab-strip live status via hub-relayed state_changed (workspace route)'
     expect(useStore.getState().sessionStates['sess-3']).toBeUndefined()
   })
 
-  it('state_changed arriving before the sessions list still records state (no ordering dependency)', async () => {
+  it('FIXME(dead-hub-relay): state_changed arriving before the sessions list still records state (no ordering dependency)', async () => {
     window.location.hash = `#/workspace/${ENTRY.id}`
     render(<App />)
     const hub = await connectHub()
