@@ -23,6 +23,7 @@ import remarkGfm from 'remark-gfm'
 import { markdownComponents, CopyIcon, CheckIcon } from './CodeBlock'
 import PermissionsNotice from './PermissionsNotice'
 import { copyText } from '../../utils/clipboard'
+import { noticeSeverityClass } from './noticeSeverity'
 
 /* ── Copy-to-clipboard button ──
  *
@@ -652,12 +653,11 @@ function MessageContent({ msg, sessionId }) {
          never as a final assistant message. */
       return <p className="message-text">{msg.content}</p>
     default:
-      /* System notification messages with role 'user' render as system style */
+      /* System notification messages with role 'user' render as system style.
+       * How LOUD they read is not decided here: MessageBubble puts every notice
+       * on the severity scale (chat/noticeSeverity.js) and the colours live in
+       * .message-severity-* in styles.css. */
       if (msg.is_system_notification) {
-        /* Token warnings use the same muted style as other system notifications */
-        if (msg.content && (msg.content.toLowerCase().includes('token') || msg.content.includes('⚠️'))) {
-          return <SystemNoticeText content={msg.content} metadata={msg.metadata} />
-        }
         return <SystemNoticeText content={msg.content} metadata={msg.metadata} />
       }
       return (
@@ -681,8 +681,9 @@ const MessageBubble = React.memo(
   const effectiveRole = isFinalCard
     ? (msg.response_type === 'question' ? 'question' : 'final')
     : (msg.is_summary ? 'summary' : (msg.is_system_notification ? 'system' : msg.role))
-  /* Red, urgent treatment for backend-marked notices (metadata.system_notice).
-   * Ordinary system text keeps the historic message-system-as-user bubble. */
+  /* Backend-marked notices (metadata.system_notice) get their own enclosed
+   * bubble; ordinary system text keeps the historic message-system-as-user one.
+   * Neither enclosure is coloured any more — see severityClass below. */
   const isSystemNotice = !!(msg.metadata && msg.metadata.system_notice === true)
   const style = isSystemNotice
     ? { className: 'message-system-notice', label: 'System notice' }
@@ -692,6 +693,12 @@ const MessageBubble = React.memo(
    * replace. They get an extra modifier class so the transcript can tell them
    * apart from the enclosed, persisted system notices above. */
   const isEphemeral = msg.client_only === true
+  /* ── Notice severity ──
+   * ONE alarming colour, reserved for security (kind 'permissions_changed');
+   * warnings are grey, info a quieter grey, an unknown kind is info. The scale
+   * itself lives in chat/noticeSeverity.js; only notices take part. */
+  const isNotice = effectiveRole === 'system' || isSystemNotice
+  const severityClass = isNotice ? ` ${noticeSeverityClass(msg)}` : ''
 
   /* ── Where the copy action lives ──
    * An answer gets the footer action, copying the DISPLAYED answer only. Its
@@ -715,7 +722,7 @@ const MessageBubble = React.memo(
     ? `${msg.reasoning_content}\n\n---\n\n${msg.content}`
     : msg.content
   return (
-    <div className={`message ${style.className}${isEphemeral ? ' message-ephemeral' : ''}`} key={index}>
+    <div className={`message ${style.className}${severityClass}${isEphemeral ? ' message-ephemeral' : ''}`} key={index}>
       <div className="message-sender">
         {style.label}
         {showAnswerActions ? null : <CopyButton text={headerCopyText} label="📋" />}

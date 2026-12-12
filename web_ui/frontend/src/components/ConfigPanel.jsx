@@ -16,10 +16,15 @@ const SESSION_PERMISSION_OPTION_ORDER = {
   network: ['write', 'outbound', 'ask', 'banned'],
   mcp: ['full', 'connect', 'banned'],
   host_bash: ['allow', 'ask', 'banned'],
+  // The remaining gate grains (thoughtmachine/security.py RESOURCE_CATALOG);
+  // they were missing here, so the tab could neither show nor set them.
+  ci: ['read', 'banned'],
+  credential: ['use', 'read', 'banned'],
+  visual: ['view', 'ask', 'banned'],
 }
 // Only these keys may be PUT to /api/session/{id}/permissions (mirrors the
 // backend session-permission store schema).
-const CANONICAL_SESSION_PERMISSION_KEYS = ['git', 'filesystem', 'container', 'network', 'mcp', 'host_bash']
+const CANONICAL_SESSION_PERMISSION_KEYS = ['git', 'filesystem', 'container', 'network', 'mcp', 'host_bash', 'ci', 'credential', 'visual']
 
 // Canonical-key subset of a raw permission map. BOTH sides of the permissions
 // dirty compare go through this: a GET can carry legacy `system`/`execution` or
@@ -1630,6 +1635,9 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
                   ['network', e.network],
                   ['mcp', e.mcp],
                   ['host_bash', e.host_bash],
+                  ['ci', e.ci],
+                  ['credential', e.credential],
+                  ['visual', e.visual],
                 ];
                 return pairs
                   .filter(([, v]) => v !== undefined && v !== null)
@@ -1754,6 +1762,54 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
                 {grantHostBashError}
               </div>
             )}
+          </div>
+
+          <div style={{ marginBottom: '1rem' }}>
+            <label style={labelStyle}><strong>CI</strong></label>
+            <select
+              value={permsRaw.ci ?? CANONICAL_PERMISSION_DEFAULTS.ci}
+              onChange={(e) => handlePermissionChange('ci', e.target.value)}
+              style={inputStyle}
+            >
+              {SESSION_PERMISSION_OPTION_ORDER.ci.map((value) => (
+                <option key={value} value={value} style={permissionOptionStyle}>{permissionOptionLabel(value)}</option>
+              ))}
+            </select>
+            <small style={{ color: '#6c7086', fontSize: '0.75rem', marginTop: '0.25rem', display: 'block' }}>
+              Read access to CI (GitHub Actions) workflow runs and logs for this workspace.
+            </small>
+          </div>
+
+          <div style={{ marginBottom: '1rem' }}>
+            <label style={labelStyle}><strong>Credential</strong></label>
+            <select
+              value={permsRaw.credential ?? CANONICAL_PERMISSION_DEFAULTS.credential}
+              onChange={(e) => handlePermissionChange('credential', e.target.value)}
+              style={inputStyle}
+            >
+              {SESSION_PERMISSION_OPTION_ORDER.credential.map((value) => (
+                <option key={value} value={value} style={permissionOptionStyle}>{permissionOptionLabel(value)}</option>
+              ))}
+            </select>
+            <small style={{ color: '#6c7086', fontSize: '0.75rem', marginTop: '0.25rem', display: 'block' }}>
+              "Use" allows using a stored credential without reading its secret; "Read" also exposes the value.
+            </small>
+          </div>
+
+          <div style={{ marginBottom: '1rem' }}>
+            <label style={labelStyle}><strong>Visual</strong></label>
+            <select
+              value={permsRaw.visual ?? CANONICAL_PERMISSION_DEFAULTS.visual}
+              onChange={(e) => handlePermissionChange('visual', e.target.value)}
+              style={inputStyle}
+            >
+              {SESSION_PERMISSION_OPTION_ORDER.visual.map((value) => (
+                <option key={value} value={value} style={permissionOptionStyle}>{permissionOptionLabel(value)}</option>
+              ))}
+            </select>
+            <small style={{ color: '#6c7086', fontSize: '0.75rem', marginTop: '0.25rem', display: 'block' }}>
+              Access to screenshot/visual rendering of workspace files. "View" allows rendering.
+            </small>
           </div>
 
           <p style={{ color: '#6c7086', fontSize: '0.8rem', fontStyle: 'italic', borderTop: '1px solid #45475a', paddingTop: '0.75rem' }}>
