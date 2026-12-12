@@ -206,11 +206,9 @@ describe('WorkspaceDetailPage \u2014 Permissions & Resources', () => {
     // tty/jtag exist in the raw catalog but have no editor here; the card makes
     // no gating-status claim (neither a badge nor a ceiling-control sentence).
     expect(cardFor('TTY').queryByRole('combobox')).toBeNull()
-    expect(cardFor('TTY').queryByText('Not permission-gated')).toBeNull()
     expect(cardFor('TTY').queryByText(/No ceiling control/)).toBeNull()
     expect(cardFor('TTY').getByText('Not editable here.')).toBeInTheDocument()
     expect(cardFor('JTAG').queryByRole('combobox')).toBeNull()
-    expect(cardFor('JTAG').queryByText('Not permission-gated')).toBeNull()
     expect(cardFor('JTAG').queryByText(/No ceiling control/)).toBeNull()
     expect(cardFor('JTAG').getByText('Not editable here.')).toBeInTheDocument()
     // Banned/off resources render as Disabled with an Off switch; catalog rows

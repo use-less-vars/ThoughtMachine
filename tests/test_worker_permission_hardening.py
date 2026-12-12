@@ -4,18 +4,18 @@ Worker config + permission hardening (2C) contracts.
 The session permission profile is the CEILING for any worker spawned by that
 session.  This suite pins the hardening contracts:
 
-A. ``_restrictive_merge`` (tools/workspace/worker.py): the stricter value wins
-   per category; a category the session does NOT expose is resolved to the
-   fail-closed safe default (``SAFE_DEFAULTS``) -- a worker can never fill it
-   in with its own footprint value.
-B. Fail-closed spawn guard in ``Worker._action_spawn``: a worker definition
-   whose ``permission_footprint``/``worker_permissions`` requests a category
-   absent from the session profile is rejected outright.
+A. The worker carries NO permission profile of its own: the declared
+   ``permission_footprint`` layer was deleted, so ``Worker._action_spawn``
+   copies the SESSION profile verbatim into the worker config.
+B. Spawn-time TOOL filtering (``Worker._action_spawn``): a declared tool whose
+   required categories the session does not expose is removed from THIS
+   worker's tool set and reported in ``removed_tools`` -- never silently.
 C. Temperature is worker-scoped: the definition's ``temperature`` wins, else
    ``WORKER_DEFAULT_TEMPERATURE`` (0.7); the parent agent's temperature is
    never inherited.
-D. Worker ``AgentConfig.session_permissions`` = restrictive merge of session
-   and footprint (``WorkerThread._build_agent_config``).
+D. Worker ``AgentConfig.session_permissions`` = the session profile passed
+   through untouched (``WorkerThread._build_agent_config``): a declared
+   footprint can no longer narrow it.
 E. SessionPermission model round-trip (model_dump / JSON file / factory
    defaults backfill), network='banned' default, default policy 'deny'.
 F. ToolExecutor enforces session permissions (deny / hot-swap).
@@ -58,7 +58,6 @@ import pytest
 import thoughtmachine.security as _security_module
 from agent.events import EventBus, create_event as _create_event
 from thoughtmachine.security import (
-    SAFE_DEFAULTS,
     SessionPermissions,
     cancel_pending_prompts,
     get_default_security_config,
@@ -74,8 +73,6 @@ from tools.workspace.worker import (
     WORKER_DEFAULT_TEMPERATURE,
     Worker,
     WorkerThread,
-    _load_safe_defaults,
-    _restrictive_merge,
 )
 
 from tools.workspace.worker_registry import key_parts
@@ -135,65 +132,7 @@ class MultiRequirementTool(ToolBase):
 
 
 # =========================================================================
-# A. _restrictive_merge -- session ceiling, fail-closed on missing categories
-# =========================================================================
-
-class TestRestrictiveMerge:
-    """Session permissions are the ceiling; the stricter value wins."""
-
-    def test_session_ceiling_wins_when_session_stricter(self):
-        result = _restrictive_merge({"network": "banned"}, {"network": "write"})
-        assert result["network"] == "banned"
-
-    def test_session_ceiling_wins_when_worker_stricter(self):
-        result = _restrictive_merge({"filesystem": "write"}, {"filesystem": "read"})
-        assert result["filesystem"] == "read"
-
-    def test_filesystem_levels_stricter_wins(self):
-        """Ordering: none < read < write -- lower strictness never survives."""
-        assert (
-            _restrictive_merge({"filesystem": "none"}, {"filesystem": "write"})["filesystem"]
-            == "none"
-        )
-        assert (
-            _restrictive_merge({"filesystem": "read"}, {"filesystem": "write"})["filesystem"]
-            == "read"
-        )
-        assert (
-            _restrictive_merge({"filesystem": "write"}, {"filesystem": "read"})["filesystem"]
-            == "read"
-        )
-
-    def test_boolean_false_wins(self):
-        """For bool categories, False (deny) is stricter than True (allow)."""
-        assert _restrictive_merge({"container": True}, {"container": True})["container"] is True
-        assert _restrictive_merge({"container": False}, {"container": True})["container"] is False
-        assert _restrictive_merge({"container": True}, {"container": False})["container"] is False
-
-    def test_worker_cannot_fill_missing_category(self):
-        """Session missing a category -> fail-closed safe default, NOT worker value."""
-        result = _restrictive_merge({"filesystem": "read"}, {"network": "write"})
-        assert result["network"] == SAFE_DEFAULTS["network"] == "banned"
-
-    def test_session_only_categories_kept(self):
-        """Categories only the session exposes survive untouched."""
-        result = _restrictive_merge(
-            {"filesystem": "read", "git": "read"}, {"filesystem": "write"}
-        )
-        assert result["git"] == "read"
-        assert result["filesystem"] == "read"
-
-    def test_tie_prefers_session_value(self):
-        assert _restrictive_merge({"filesystem": "read"}, {"filesystem": "read"})["filesystem"] == "read"
-
-    def test_load_safe_defaults_matches_module_constant(self):
-        """The lazy loader returns the same SAFE_DEFAULTS map (cached identity)."""
-        assert _load_safe_defaults() == SAFE_DEFAULTS
-        assert _load_safe_defaults() is SAFE_DEFAULTS
-
-
-# =========================================================================
-# D/C. WorkerThread._build_agent_config -- merged perms + worker-scoped temp
+# D/C. WorkerThread._build_agent_config -- perms pass-through + worker-scoped temp
 # =========================================================================
 
 def _build_worker_config(
@@ -217,10 +156,11 @@ def _build_worker_config(
     return cfg
 
 
-class TestWorkerThreadPermissionMerge:
-    """Worker AgentConfig.session_permissions = restrictive merge(session, footprint)."""
+class TestWorkerThreadPermissionPassthrough:
+    """Worker AgentConfig.session_permissions = the session profile, UNMERGED."""
 
-    def test_footprint_restricts_session(self, tmp_path):
+    def test_footprint_does_not_narrow_session(self, tmp_path):
+        """A declared worker footprint is dead config: it cannot narrow the session."""
         cfg = _build_worker_config(
             tmp_path,
             definition={
@@ -229,21 +169,22 @@ class TestWorkerThreadPermissionMerge:
             },
             session_permissions={"filesystem": "write"},
         )
-        assert cfg.session_permissions.filesystem == "read"
+        assert cfg.session_permissions.filesystem == "write"
 
-    def test_session_ceiling_holds(self, tmp_path):
+    def test_worker_permissions_alias_key_ignored(self, tmp_path):
+        """The legacy 'worker_permissions' definition key is ignored as well."""
         cfg = _build_worker_config(
             tmp_path,
             definition={
                 "system_prompt": "x", "tools": [],
-                "permission_footprint": {"filesystem": "write"},
+                "worker_permissions": {"filesystem": "read"},
             },
-            session_permissions={"filesystem": "read"},
+            session_permissions={"filesystem": "write"},
         )
-        assert cfg.session_permissions.filesystem == "read"
+        assert cfg.session_permissions.filesystem == "write"
 
-    def test_missing_category_falls_back_to_safe_default(self, tmp_path):
-        """Session does not expose network -> worker cfg gets SAFE_DEFAULTS['network']."""
+    def test_unexposed_category_stays_safe_default(self, tmp_path):
+        """A footprint cannot fill in a category the session never exposed."""
         cfg = _build_worker_config(
             tmp_path,
             definition={
@@ -253,18 +194,6 @@ class TestWorkerThreadPermissionMerge:
             session_permissions={"filesystem": "read"},
         )
         assert cfg.session_permissions.network == "banned"
-        assert cfg.session_permissions.filesystem == "read"
-
-    def test_worker_permissions_alias_key(self, tmp_path):
-        """The legacy 'worker_permissions' definition key is honoured too."""
-        cfg = _build_worker_config(
-            tmp_path,
-            definition={
-                "system_prompt": "x", "tools": [],
-                "worker_permissions": {"filesystem": "read"},
-            },
-            session_permissions={"filesystem": "write"},
-        )
         assert cfg.session_permissions.filesystem == "read"
 
 
@@ -299,7 +228,7 @@ class TestTemperatureContract:
 
 
 # =========================================================================
-# B/K. Fail-closed spawn guard + per-session spawn cap (Worker tool)
+# B/K. Spawn-time tool filter + per-session spawn cap (Worker tool)
 # =========================================================================
 
 SESSION_H = "sess-hardening"
@@ -367,64 +296,28 @@ def _spawn_worker(
     return json.loads(tool.execute())
 
 
-class TestFailClosedSpawnGuard:
-    """A footprint may only use categories the session explicitly exposes."""
+class TestSpawnResultVisibility:
+    """Tools the session cannot support are filtered AND reported, never silent."""
 
-    def test_footprint_category_not_exposed_rejected(self, spawn_harness):
+    def test_unavailable_tool_filtered_and_reported(self, spawn_harness):
         spawn_harness.set_definitions([
             {
-                "name": "hw1", "status": "ready", "tools": [],
-                "permission_footprint": {"network": "write"},
+                "name": "hw1", "status": "ready",
+                "tools": ["ReadFile", "DockerCodeRunner"],
             }
         ])
         result = _spawn_worker(
             spawn_harness, session_permissions={"filesystem": "read"}
         )
-        assert "error" in result
-        assert "fail-closed" in result["error"]
-        assert "network" in result["error"]
-        assert result.get("worker_name") == "hw1"
-        spawn_harness.thread_cls.assert_not_called()
-
-    def test_worker_permissions_alias_also_guarded(self, spawn_harness):
-        spawn_harness.set_definitions([
-            {
-                "name": "hw1", "status": "ready", "tools": [],
-                "worker_permissions": {"git": "write"},
-            }
-        ])
-        result = _spawn_worker(
-            spawn_harness, session_permissions={"filesystem": "read"}
-        )
-        assert "error" in result
-        assert "fail-closed" in result["error"]
-        assert "git" in result["error"]
-
-    def test_no_session_permissions_fail_closed(self, spawn_harness):
-        """No session profile injected -> {} -> any footprint is denied."""
-        spawn_harness.set_definitions([
-            {
-                "name": "hw1", "status": "ready", "tools": [],
-                "permission_footprint": {"filesystem": "read"},
-            }
-        ])
-        result = _spawn_worker(spawn_harness, session_permissions=None)
-        assert "error" in result
-        assert "fail-closed" in result["error"]
-
-    def test_exposed_category_footprint_allowed(self, spawn_harness):
-        spawn_harness.set_definitions([
-            {
-                "name": "hw1", "status": "ready", "tools": [],
-                "permission_footprint": {"filesystem": "read"},
-            }
-        ])
-        result = _spawn_worker(
-            spawn_harness,
-            session_permissions={"filesystem": "read", "network": "banned"},
-        )
-        assert result.get("spawned") is True
-        spawn_harness.thread_cls.assert_called_once()
+        assert result["spawned"] is True
+        removed = result["removed_tools"]
+        assert [r["tool"] for r in removed] == ["DockerCodeRunner"]
+        assert "filesystem:write" in removed[0]["required"]
+        assert "container:true" in removed[0]["required"]
+        assert "not available in this session" in removed[0]["reason"]
+        tool_classes = spawn_harness.thread_cls.call_args.kwargs["tool_classes"]
+        assert "ReadFile" in tool_classes
+        assert "DockerCodeRunner" not in tool_classes
 
 
 class TestMaxWorkersCap:
@@ -527,23 +420,23 @@ class TestWorkerDefinitionSchema:
             "description": "Reviews pull requests for style and correctness.",
             "system_prompt": "You are a code reviewer. Be concise.\n",
             "tools": ["FileEditor", "GlobTool", "Respond"],
-            "permission_footprint": {"filesystem": "read"},
         }
 
-    def test_required_fields_no_longer_include_worker_permissions(self, valid_kwargs):
-        """``worker_permissions`` is no longer required -- the layer is going.
+    def test_worker_permissions_is_gone_from_the_schema(self, valid_kwargs):
+        """``worker_permissions`` is GONE from the schema, not merely optional.
 
-        INVERTED, not weakened: this test used to assert the opposite.  The
-        field was required so every worker declared its own permissions; the
-        fourth permission layer is being DELETED, so workers inherit the
-        session grant and a worker definition must not declare permissions of
-        its own.  ``worker_permissions`` is deprecated and will disappear --
-        until then it stays an optional property so existing data loads.
+        INVERTED, not weakened: this test used to assert that the field was
+        optional-but-present.  The fourth permission layer is DELETED, so
+        workers inherit the session grant and a worker definition declares no
+        permissions of its own: the property is gone from the model and from
+        the schema, while legacy payloads still load and are discarded.
         """
         schema = WorkerDefinition.model_json_schema()
         required = set(schema.get("required", []))
+        props = schema.get("properties", {})
         assert {"name", "description", "system_prompt", "tools"} <= required
-        assert "worker_permissions" not in required
+        assert "worker_permissions" not in props
+        assert "permission_footprint" not in props
         assert "timeout_seconds" not in required
         assert "temperature" not in required
 

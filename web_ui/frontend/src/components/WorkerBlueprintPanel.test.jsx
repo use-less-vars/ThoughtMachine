@@ -6,7 +6,7 @@
 // Contract pinned by these tests:
 //   * on mount inline-fetches GET /api/workspace/${workspaceId}/workers/blueprints
 //   * blueprint object keys mirror the backend WorkerDefinition schema
-//     (name, description, system_prompt, tools, permission_footprint,
+//     (name, description, system_prompt, tools,
 //      warning_threshold_tokens, critical_threshold_tokens, ...)
 //   * root: worker-blueprint-panel; list: blueprint-list;
 //     row: blueprint-row-{name}; empty state: blueprint-empty
@@ -35,7 +35,6 @@ const ALPHA = {
   description: 'Alpha worker blueprint',
   system_prompt: 'You are the alpha worker.',
   tools: [],
-  permission_footprint: {},
   warning_threshold_tokens: 65000,
   critical_threshold_tokens: 80000,
 }
@@ -45,7 +44,6 @@ const BETA = {
   description: 'Beta worker blueprint',
   system_prompt: 'You are the beta worker.',
   tools: [],
-  permission_footprint: {},
   warning_threshold_tokens: 11111,
   critical_threshold_tokens: 22222,
 }

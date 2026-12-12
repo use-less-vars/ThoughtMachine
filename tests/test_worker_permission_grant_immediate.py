@@ -2,19 +2,19 @@
 Pinning tests: a session permission change takes effect IMMEDIATELY for an
 ALREADY-RUNNING worker sub-agent -- in both directions.
 
-Background (the fourth gate)
-----------------------------
-Doctrine says permissions are resolved through THREE gates on every tool call:
+Background (the extra gates, now deleted)
+-----------------------------------------
+Doctrine says permissions are resolved through TWO gates on every tool call:
 
-    declared grant  x  workspace ceiling  x  (worker) declared footprint
+    session grant  x  workspace ceiling
 
 and the authority for the first gate is the session's ON-DISK record (vault
 sidecar), re-read on every tool call.  That makes both a revocation AND a
 grant visible to a running worker without a respawn.
 
-Before the fix a fourth, undocumented gate sat between the disk record and the
+Historically a third, undocumented gate sat between the disk record and the
 gate: the worker's spawn-time *snapshot* of the parent session's permissions
-(``_restrictive_merge`` -> ``AgentConfig.session_permissions``) was passed to
+(merged into ``AgentConfig.session_permissions``) was passed to
 ``check_required_categories`` as the ``permission_footprint`` cap.  Because
 that snapshot is frozen at spawn, the outcome was asymmetric:
 
@@ -23,11 +23,20 @@ that snapshot is frozen at spawn, the outcome was asymmetric:
   * GRANT on disk -> NEVER applied (disk says write, snapshot said read,
     min() gives read) -> the worker stayed locked out until it was respawned.
 
-The fix drops the snapshot as a cap.  The only worker cap is now the DECLARED
-footprint from the worker definition (``AgentConfig.permission_footprint``,
-empty/absent = no cap), so per tool call:
+The snapshot went first, leaving the DECLARED footprint from the worker
+definition (``AgentConfig.permission_footprint``) as the only worker cap.  That
+layer is gone too: ``check_required_categories`` takes no
+``permission_footprint`` kwarg and merges NO worker-permission overlay, so per
+tool call:
 
-    effective = min(declared_footprint, live_session_minus_workspace_ceiling)
+    effective = live_session_minus_workspace_ceiling
+
+INVERTED, not weakened.  The cases below that used to pin "a declared footprint
+caps the executor" now pin that the executor IGNORES it.  Nothing that actually
+confines a worker was dropped, and each guarantee keeps its own test: the
+SESSION grant is the sole authority over a grain (A, B, case C-2), the worker
+still cannot reach the ``ask`` tier (``is_worker_context``), and the workspace
+ceiling is folded into the live effective map before the gate sees it (case E).
 
 Cases pinned here
 -----------------
@@ -35,9 +44,10 @@ A. GRANT is immediate: one executor instance, first call denied, the sidecar
    is rewritten with a wider grant WHILE that instance is alive, second call
    on the SAME instance is allowed (no re-instantiation, no respawn).
 B. REVOCATION is immediate: mirror image of A on the same instance.
-C. The DECLARED footprint still caps from the executor level (a worker can
-   never be narrower than declared... or wider), and a footprint can never
-   grant what the session does not hold.
+C. A footprint declared on the executor's config is NOT applied: it can
+   neither narrow a wider session grant nor widen a narrower one (nothing can
+   grant what the session does not hold), and a live grant reaches the worker
+   whatever the declared footprint says.
 D. Widening observability: a post-spawn grant emits exactly ONE
    ``worker_permission_widened`` audit record with the six observation keys;
    a narrowing and a first-ever observation emit none.
@@ -74,8 +84,10 @@ class FilesystemWriteTool(ToolBase):
 class FakeConfig:
     """Minimal config stub (no workspace_path -> ws_id comes from the arg).
 
-    ``permission_footprint`` mirrors AgentConfig.permission_footprint: the
-    worker definition's DECLARED cap (empty/None = no cap).  It is not the
+    ``permission_footprint`` mirrors AgentConfig.permission_footprint, the
+    worker definition's declared cap.  The field still exists on the config but
+    the gate no longer takes it as an argument, so the stub carries it purely
+    so the cases below can prove the executor IGNORES it.  It was never the
     session snapshot -- ``session_permissions`` is only the in-memory mirror
     the executor must NOT treat as a ceiling in disk-authoritative mode.
     """
@@ -250,14 +262,25 @@ class TestGrantAndRevocationAreImmediate:
         assert "filesystem:write" in second["result"], second["result"]
 
 
-class TestDeclaredFootprintCap:
-    """The ONLY worker cap is the declared definition footprint (case C)."""
+class TestNoDeclaredFootprintCap:
+    """The executor applies NO declared-footprint cap (case C, INVERTED).
 
-    def test_declared_footprint_caps_a_wider_live_grant(
+    A worker is confined by the SESSION grant x the workspace ceiling, plus the
+    ``is_worker_context`` ask denial.  The definition's ``permission_footprint``
+    is no longer merged into the effective permissions by the gate, so setting
+    it on the executor's config changes nothing.  INVERTED, not weakened: every
+    test below pins a guarantee that used to be attributed to the cap and is now
+    attributed to the layer that actually holds it.
+    """
+
+    def test_declared_footprint_is_not_applied_by_the_executor(
         self, gate_env, tmp_path, monkeypatch
     ):
-        """Vault grants write, worker definition declares filesystem:read ->
-        denied.  This is the cap that must NOT come from the snapshot."""
+        """Vault grants write, config declares filesystem:read -> STILL allowed.
+
+        The old expectation (denied by the declared cap) went with the cap: the
+        live session grant is the sole authority over the grain.
+        """
         _seed_vault(monkeypatch, tmp_path, WORKSPACE, SESSION, "write")
         executor = _make_executor(
             SessionPermissions(filesystem="write"),
@@ -265,14 +288,19 @@ class TestDeclaredFootprintCap:
             permission_footprint={"filesystem": "read"},
         )
         result = _run_write_tool(executor)
-        assert "Permission denied" in result["result"], result["result"]
-        assert "filesystem:write" in result["result"], result["result"]
+        assert result["result"] == "FS OK", (
+            "a declared footprint must not narrow a live session grant; "
+            f"got {result['result']!r}"
+        )
 
     def test_declared_footprint_cannot_grant_beyond_the_session(
         self, gate_env, tmp_path, monkeypatch
     ):
-        """A wider footprint never widens: vault says read, definition says
-        write -> still denied (min() semantics, the footprint is a cap only)."""
+        """A wider declared footprint never widens: vault says read -> denied.
+
+        The deny is the session grant's, not a min() against the footprint --
+        no layer is left that could manufacture authority.
+        """
         _seed_vault(monkeypatch, tmp_path, WORKSPACE, SESSION, "read")
         executor = _make_executor(
             SessionPermissions(filesystem="read"),
@@ -283,31 +311,42 @@ class TestDeclaredFootprintCap:
         assert "Permission denied" in result["result"], result["result"]
         assert "filesystem:write" in result["result"], result["result"]
 
-    def test_declared_footprint_survives_a_live_grant(
+    def test_live_grant_is_not_masked_by_a_declared_footprint(
         self, gate_env, tmp_path, monkeypatch
     ):
-        """The cap is stable across a grant: read -> write on disk widens a
-        worker whose declared footprint is write, and the same worker with a
-        declared footprint of read stays denied before AND after."""
+        """A declared footprint no longer freezes a worker out of a grant.
+
+        Under the deleted cap this worker (declared read) stayed denied before
+        AND after the on-disk grant to write.  Now the grant reaches it: the
+        declared footprint masks nothing.
+        """
         _seed_vault(monkeypatch, tmp_path, WORKSPACE, SESSION, "read")
-        capped = _make_executor(
+        worker = _make_executor(
             SessionPermissions(filesystem="read"),
             is_worker_context=True,
             permission_footprint={"filesystem": "read"},
         )
-        assert "Permission denied" in _run_write_tool(capped)["result"]
+        first = _run_write_tool(worker)
+        assert "Permission denied" in first["result"], first["result"]
+        assert "filesystem:write" in first["result"], first["result"]
 
         _grant(monkeypatch, tmp_path, "write")
-        after = _run_write_tool(capped)
-        assert "Permission denied" in after["result"], after["result"]
-        assert "filesystem:write" in after["result"], after["result"]
+        after = _run_write_tool(worker)
+        assert after["result"] == "FS OK", (
+            "a live grant must not be masked by a declared footprint; "
+            f"got {after['result']!r}"
+        )
 
-    def test_main_agent_has_no_declared_footprint_cap(
+    def test_no_footprint_reaches_the_gate_for_a_main_agent_either(
         self, gate_env, tmp_path, monkeypatch
     ):
-        """Sanity leg: the footprint kwarg is worker-only -- a main executor
-        with a footprint set on its config still executes (the executor passes
-        permission_footprint=None when is_worker_context is False)."""
+        """Sanity leg: the footprint never reaches the gate, for anyone.
+
+        The old worker-only distinction (``permission_footprint`` handed to the
+        gate when ``is_worker_context`` is True) is gone, so a main executor
+        with a footprint set on its config executes exactly like a worker with
+        the same session grant.
+        """
         _seed_vault(monkeypatch, tmp_path, WORKSPACE, SESSION, "write")
         executor = _make_executor(
             SessionPermissions(filesystem="write"),
@@ -384,15 +423,17 @@ class TestWideningAudit:
         _run_write_tool(executor)
         assert len(records) == 1, records
 
-    def test_masked_widening_emits_no_record(
+    def test_a_grant_is_never_masked_by_a_declared_footprint(
         self, gate_env, tmp_path, monkeypatch
     ):
-        """A declared footprint that swallows a grant masks the widening.
+        """A declared footprint no longer swallows the widening observation.
 
-        The observation runs on the POST-cap resolution, so a grant the cap
-        clamps back down is not a change in the worker's effective authority
-        and stays silent (contrast ``test_single_grant_emits_exactly_one_record``
-        -- same setup without a footprint -- which emits exactly one record).
+        The old test pinned the opposite: the observation ran on the post-cap
+        resolution, so a footprint of read clamped a live grant back down and
+        the widening stayed silent.  With the cap gone the grant IS a change in
+        the worker's effective authority, so it emits exactly one record -- the
+        same single record ``test_single_grant_emits_exactly_one_record`` gets
+        with no footprint set at all.
         """
         _seed_vault(monkeypatch, tmp_path, WORKSPACE, SESSION, "read")
         records = self._record(monkeypatch)
@@ -406,17 +447,19 @@ class TestWideningAudit:
         assert records == [], records
 
         _grant(monkeypatch, tmp_path, "write")
-        second = _run_write_tool(executor)  # the grant, capped back to read
-        assert "Permission denied" in second["result"], second["result"]
-        assert "filesystem:write" in second["result"], second["result"]
-        assert records == [], (
-            "a grant masked by the declared footprint is not a widening; "
-            f"got {records!r}"
-        )
+        second = _run_write_tool(executor)  # the grant -- no cap left to mask it
+        assert second["result"] == "FS OK", second["result"]
+        assert len(records) == 1, records
+        event_type, details = records[0]
+        assert event_type == "worker_permission_widened"
+        payload = json.loads(details)
+        assert payload["category"] == "filesystem"
+        assert payload["old_value"] == "read"
+        assert payload["new_value"] == "write"
 
-        # The cap is unchanged, so a third call stays silent too.
+        # A third call at the SAME level is not another widening.
         _run_write_tool(executor)
-        assert records == [], records
+        assert len(records) == 1, records
 
     def test_narrowing_is_never_reported_as_widening(
         self, gate_env, tmp_path, monkeypatch

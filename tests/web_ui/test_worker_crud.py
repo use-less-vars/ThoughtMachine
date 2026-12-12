@@ -60,7 +60,6 @@ def _valid_worker() -> Dict[str, Any]:
         "description": "A worker created during testing.",
         "system_prompt": "You are a test worker.\n",
         "tools": ["FileEditor", "GlobTool"],
-        "permission_footprint": {"filesystem": "read"},
     }
 
 
@@ -99,7 +98,7 @@ class TestCreateWorker:
         assert data["description"] == body["description"]
         assert data["system_prompt"] == body["system_prompt"]
         assert data["tools"] == body["tools"]
-        assert data["permission_footprint"] == body["permission_footprint"]
+        assert "permission_footprint" not in data
 
         # Verify on disk: ensure_workspace_dirs seeds the 'default' template
         # worker, so workers.json holds the seeded default + the new worker.
@@ -138,7 +137,7 @@ class TestCreateWorker:
         with patch.object(pathlib.Path, "home") as mock_home:
             mock_home.return_value = tmp_path
             _create_workspace(tmp_path)
-            # Missing 'description', 'tools', 'permission_footprint'
+            # Missing 'description' and 'tools'
             invalid = {"name": "no-fields"}
             resp = client.post(f"/api/workspace/{WS_ID}/workers", json=invalid)
 

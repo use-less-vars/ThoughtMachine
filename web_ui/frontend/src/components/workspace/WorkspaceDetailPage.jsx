@@ -170,7 +170,7 @@ function PermissionsResourcesTab({
           {context !== null && (
             <span className="wdp-badge wdp-context-badge">{context}</span>
           )}
-          {noCeilingControl ? null : (
+          {!noCeilingControl && (
             <span
               className={
                 enabled ? 'wdp-badge wdp-badge-enabled' : 'wdp-badge wdp-badge-disabled'
