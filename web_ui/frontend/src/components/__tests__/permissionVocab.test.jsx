@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, cleanup } from '@testing-library/react';
+import { render, screen, fireEvent, cleanup, act, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import ConfigPanel from '../ConfigPanel';
 import useStore from '../../store/useStore';
@@ -80,9 +80,19 @@ const openPermissionsTab = () => {
   fireEvent.click(screen.getByRole('button', { name: 'Permissions' }));
 };
 
-// Permissions-tab select order (DOM order: Git, Filesystem, Network, MCP, Host Bash;
-// Container is a checkbox, not a select).
-const TAB_RESOURCE_ORDER = ['git', 'filesystem', 'network', 'mcp', 'host_bash'];
+// Permissions-tab select order (DOM order: Git, Filesystem, Network, MCP, Host Bash,
+// CI, Credential, Visual; Container is a checkbox, not a select). Every resource
+// key of SESSION_RESOURCE_VOCAB except the boolean `container` has a select.
+const TAB_RESOURCE_ORDER = [
+  'git',
+  'filesystem',
+  'network',
+  'mcp',
+  'host_bash',
+  'ci',
+  'credential',
+  'visual',
+];
 
 beforeEach(() => {
   useStore.getState().reset();
@@ -214,7 +224,7 @@ describe('effectivePermissionLabel (one word per state)', () => {
 });
 
 describe('ConfigPanel permission option drift guard', () => {
-  it('renders exactly 5 permission selects (Git, Filesystem, Network, MCP, Host Bash)', () => {
+  it('renders exactly 8 permission selects — one per gate grain (Git, Filesystem, Network, MCP, Host Bash, CI, Credential, Visual)', () => {
     renderPanel();
     openPermissionsTab();
     const selects = Array.from(document.querySelectorAll('select'));
@@ -250,6 +260,58 @@ describe('ConfigPanel permission option drift guard', () => {
     expect(optionValues(2)).toEqual(['write', 'outbound', 'ask', 'banned']); // network (includes outbound)
     expect(optionValues(3)).toEqual(['full', 'connect', 'banned']); // mcp
     expect(optionValues(4)).toEqual(['allow', 'ask', 'banned']); // host_bash
+    // the three grains the tab used to omit entirely
+    expect(optionValues(5)).toEqual(['read', 'banned']); // ci
+    expect(optionValues(6)).toEqual(['use', 'read', 'banned']); // credential
+    expect(optionValues(7)).toEqual(['view', 'ask', 'banned']); // visual
+  });
+
+  it('renders one labelled control per canonical session grain (none silently missing)', () => {
+    // The grain NAME is the label above each select: a grain the panel forgets
+    // is invisible here (the option-value guard above cannot see a missing select).
+    renderPanel();
+    openPermissionsTab();
+    const labels = Array.from(document.querySelectorAll('select')).map((select) => {
+      const strong = select.parentElement.querySelector('label strong');
+      return strong ? strong.textContent.trim() : null;
+    });
+    expect(labels).toEqual(['Git', 'Filesystem', 'Network', 'MCP', 'Host Bash', 'CI', 'Credential', 'Visual']);
+  });
+
+  it('saves a newly-exposed grain: a CI edit marks the tab dirty and reaches the session PUT payload', async () => {
+    // CANONICAL_SESSION_PERMISSION_KEYS is BOTH the PUT payload whitelist and the
+    // dirty-compare projection. A grain rendered in the tab but missing there
+    // looks editable and is silently never saved — pin the whole path.
+    const fetchMock = vi.fn(async (url, options) => {
+      const target = String(url);
+      if (target.includes('/api/session/s1/permissions')) {
+        if (options && options.method === 'PUT') return jsonOk({ raw: JSON.parse(options.body) });
+        return jsonOk({ raw: { git: 'read' } });
+      }
+      const key = Object.keys(DEFAULT_ROUTES)
+        .filter((k) => target.includes(k))
+        .sort((a, b) => b.length - a.length)[0];
+      return DEFAULT_ROUTES[key] || DEFAULT_FALLBACK;
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    renderPanel();
+    openPermissionsTab();
+    await act(async () => {}); // let the session-permission GET settle
+
+    const ciSelect = screen.getByText('CI').closest('div').querySelector('select');
+    fireEvent.change(ciSelect, { target: { value: 'read' } });
+    expect(ciSelect.value).toBe('read');
+    expect(screen.getByText('Unsaved permission changes')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
+    await waitFor(() => {
+      const put = fetchMock.mock.calls.find(
+        ([url, opts]) => String(url).includes('/api/session/s1/permissions') && opts && opts.method === 'PUT'
+      );
+      expect(put).toBeTruthy();
+      expect(JSON.parse(put[1].body)).toEqual({ git: 'read', ci: 'read' });
+    });
   });
 
   it('capitalises rendered option labels', () => {
