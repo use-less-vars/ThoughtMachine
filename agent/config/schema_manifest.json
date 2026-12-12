@@ -324,7 +324,45 @@
         "session_permissions": {
           "type": "dict",
           "required": false,
-          "description": "Session permission profile (container, network, filesystem, git, mcp, host_bash)."
+          "description": "Session permission profile: one level per grain, for all nine grains of security/resource_catalog.py:141 RESOURCE_CATALOG (identical key set to thoughtmachine/security.py:107 SessionPermissions). Grains and levels: git (banned|ask|read|write|write_on_feature_branch), filesystem (banned|ask|read|write), container (true|false), network (banned|ask|write|outbound), mcp (banned|connect|full), host_bash (banned|ask|allow), ci (banned|read), credential (banned|read|use), visual (banned|ask|view).",
+          "fields": {
+            "git": {
+              "type": "string",
+              "description": "Git grain: banned|ask|read|write|write_on_feature_branch (breadth ranks in security/resource_catalog.py GIT_BREADTH_RANKS)."
+            },
+            "filesystem": {
+              "type": "string",
+              "description": "Filesystem grain: banned|ask|read|write."
+            },
+            "container": {
+              "type": "bool",
+              "description": "Container grain: true|false (boolean axis; deliberately excluded from WORKSPACE_CEILING_VOCAB, security/resource_catalog.py:240)."
+            },
+            "network": {
+              "type": "string",
+              "description": "Network grain: banned|ask|write|outbound."
+            },
+            "mcp": {
+              "type": "string",
+              "description": "MCP grain: banned|connect|full."
+            },
+            "host_bash": {
+              "type": "string",
+              "description": "Supervised host-shell grain: banned|ask|allow."
+            },
+            "ci": {
+              "type": "string",
+              "description": "CI monitoring grain: banned|read."
+            },
+            "credential": {
+              "type": "string",
+              "description": "Credential vault grain: banned|read|use."
+            },
+            "visual": {
+              "type": "string",
+              "description": "Visual render grain: banned|ask|view."
+            }
+          }
         },
         "enabled_tools": {
           "type": "list",
@@ -480,6 +518,83 @@
           "type": "string",
           "required": false,
           "description": "Response detail level (e.g. normal)."
+        },
+        "worker_mode": {
+          "type": "bool",
+          "required": false,
+          "description": "Worker-mode flag. Model default False (agent/config/models.py:313)."
+        },
+        "vendor": {
+          "type": "string",
+          "required": false,
+          "description": "Provider vendor label. Model default None (Optional[str], agent/config/models.py:326)."
+        },
+        "auth": {
+          "type": "dict",
+          "required": false,
+          "description": "Provider auth mapping. Model default {} (Dict[str, str] default_factory=dict, agent/config/models.py:332)."
+        },
+        "model_override": {
+          "type": "string",
+          "required": false,
+          "description": "Override model from the provider profile, leaving provider_id intact. Model default None (agent/config/models.py:334)."
+        },
+        "stop_check": {
+          "type": "any",
+          "required": false,
+          "description": "Runtime stop-check callback, called periodically during agent execution; True signals stop. Model default None (agent/config/models.py:352). Runtime-only: deliberately NOT serialised to/from JSON config, so any JSON value here is inert."
+        },
+        "reasoning_effort": {
+          "type": "string",
+          "required": false,
+          "description": "Reasoning effort requested for this agent (e.g. \"low\"/\"medium\"/\"high\"); declared intent, not a capability claim. Model default None (agent/config/models.py:356)."
+        },
+        "worktree_root": {
+          "type": "string",
+          "required": false,
+          "description": "Optional narrower path root for path-anchored tool operations (e.g. a git worktree inside the registered workspace); must be an existing directory inside the workspace. Model default None = registered workspace root (agent/config/models.py:370)."
+        },
+        "rag_vector_store_path": {
+          "type": "string",
+          "required": false,
+          "description": "Path to the vector store database. Model default None = .thoughtmachine/rag/ (agent/config/models.py:373)."
+        },
+        "kb_path": {
+          "type": "string",
+          "required": false,
+          "description": "Path to the knowledge base directory. Model default None = .thoughtmachine/knowledge/ (agent/config/models.py:379)."
+        },
+        "resolved_tool_names": {
+          "type": "list",
+          "required": false,
+          "description": "Resolved capability-registry tool names. Model default None (Optional[FrozenSet[str]]) = no narrowing beyond enabled_tools (agent/config/models.py:390)."
+        },
+        "timeout_seconds": {
+          "type": "int",
+          "required": false,
+          "min": 1,
+          "description": "Maximum runtime in seconds before timeout. Model default SOFT_BUDGET_FALLBACK_SECONDS = 300 (agent/config/models.py:391); agent_soft_budget_seconds above is the legacy alias folded into it (agent/config/models.py:458-472, re-injected by agent/config/loader.py:332-337)."
+        },
+        "time_monitor_enabled": {
+          "type": "bool",
+          "required": false,
+          "description": "Enable time-based execution monitoring. Model default False (agent/config/models.py:392)."
+        },
+        "time_warning_threshold": {
+          "type": "int",
+          "required": false,
+          "min": 0,
+          "description": "Elapsed seconds at which a time warning is issued. Model default 240 (agent/config/models.py:393)."
+        },
+        "use_workspace_lifecycle_manager": {
+          "type": "bool",
+          "required": false,
+          "description": "Enable the Workspace Lifecycle Manager for worker queries (feature flag). Model default False (agent/config/models.py:398-401)."
+        },
+        "system_prompt_addendum": {
+          "type": "string",
+          "required": false,
+          "description": "Extra instructions APPENDED to the assembled system prompt in every mode (additive: can neither replace nor be replaced by the mode factory prompt). Model default '' (agent/config/models.py:409-414)."
         }
       }
     },
@@ -882,7 +997,12 @@
         "system_prompt": {
           "type": "string",
           "required": false,
-          "description": "Custom system prompt for this session."
+          "description": "Custom system prompt for this session. When None, the factory default is used."
+        },
+        "system_prompt_addendum": {
+          "type": "string",
+          "required": false,
+          "description": "Extra instructions APPENDED to the assembled system prompt, in every mode (distinct from system_prompt, which replaces the base prompt and is mode-locked to \"custom\"; this one only ever adds). Model default None (Optional[str], agent/config/session_config.py:150)."
         },
         "mode": {
           "type": "string",
@@ -960,7 +1080,45 @@
         "session_permissions": {
           "type": "dict",
           "required": false,
-          "description": "Session-level permission overrides."
+          "description": "Session-level permission overrides: one level per grain, for all nine grains of security/resource_catalog.py:141 RESOURCE_CATALOG (identical key set to thoughtmachine/security.py:107 SessionPermissions). Grains and levels: git (banned|ask|read|write|write_on_feature_branch), filesystem (banned|ask|read|write), container (true|false), network (banned|ask|write|outbound), mcp (banned|connect|full), host_bash (banned|ask|allow), ci (banned|read), credential (banned|read|use), visual (banned|ask|view).",
+          "fields": {
+            "git": {
+              "type": "string",
+              "description": "Git grain override: banned|ask|read|write|write_on_feature_branch."
+            },
+            "filesystem": {
+              "type": "string",
+              "description": "Filesystem grain override: banned|ask|read|write."
+            },
+            "container": {
+              "type": "bool",
+              "description": "Container grain override: true|false (boolean axis)."
+            },
+            "network": {
+              "type": "string",
+              "description": "Network grain override: banned|ask|write|outbound."
+            },
+            "mcp": {
+              "type": "string",
+              "description": "MCP grain override: banned|connect|full."
+            },
+            "host_bash": {
+              "type": "string",
+              "description": "Supervised host-shell grain override: banned|ask|allow."
+            },
+            "ci": {
+              "type": "string",
+              "description": "CI monitoring grain override: banned|read."
+            },
+            "credential": {
+              "type": "string",
+              "description": "Credential vault grain override: banned|read|use."
+            },
+            "visual": {
+              "type": "string",
+              "description": "Visual render grain override: banned|ask|view."
+            }
+          }
         },
         "use_workspace_lifecycle_manager": {
           "type": "bool",
