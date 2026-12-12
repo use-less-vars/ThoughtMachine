@@ -9,6 +9,16 @@
   color: #cdd6f4;
   font-size: 0.85rem;
   overflow: hidden;
+  /* Page root: a column flex container that can SHRINK inside its own
+     overflow:hidden parent (.app-center in styles.css). `min-height: 0` is
+     load-bearing — the automatic minimum size of a column flex item is its
+     content height, so without it the panel never shrinks, the content keeps
+     its natural height and the ancestor clips it: the page simply stops at
+     the fold with no scrollbar anywhere. */
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
 }
 
 /* ── Header ──────────────────────────────────────────────────────────────── */
@@ -20,6 +30,10 @@
   display: flex;
   flex-direction: column;
   gap: 0.6rem;
+  /* .wdp-body takes flex-basis: 0, so the header/tabs auto bases are the only
+     shrinkable ones: without this pin a short viewport compresses the header
+     instead of letting the body scroll. */
+  flex-shrink: 0;
 }
 
 .wdp-title-block {
@@ -161,6 +175,8 @@
   padding: 0.55rem 1.1rem 0;
   border-bottom: 1px solid #313244;
   flex-wrap: wrap;
+  /* Wrap lets the strip grow to a second line; it must never shrink. */
+  flex-shrink: 0;
 }
 
 .wdp-tab {
@@ -186,6 +202,14 @@
 
 .wdp-body {
   padding: 1.1rem;
+  /* The scroll container for the whole page body (Overview, Permissions &
+     Resources, Containers, Records, Workers, Tools). */
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  /* Keep the wheel inside the panel body instead of chaining the scroll to
+     the (non-scrolling) page shell at the top/bottom of the list. */
+  overscroll-behavior: contain;
 }
 
 .wdp-overview {
