@@ -81,15 +81,14 @@ Live (post-spawn) effect
 Because the gate re-reads grants through :func:`read_session_permissions` on
 every tool call, a write here is the ONLY grant authority for a session and it
 takes effect immediately -- no respawn and no in-process refresh.  This holds
-for worker sub-agents too: a worker's effective permissions are
-``min(declared worker footprint, live session grants - workspace ceiling)``,
-where the declared footprint comes from the worker DEFINITION
-(``permission_footprint`` / legacy ``worker_permissions``) and is deliberately
-NOT a snapshot of the session's grants taken at spawn.  Granting a session a
-category here therefore widens its already-running workers up to whatever each
-worker definition declared, revoking narrows them immediately, and every
-widening is recorded by the tool executor as a ``worker_permission_widened``
-audit event.
+for worker sub-agents too: a worker inherits the live session grant
+(``live session grants - workspace ceiling``) and declares no footprint of its
+own -- the worker definition carries no permission field (a legacy
+``permission_footprint``/``worker_permissions`` key is discarded on load), so
+what a worker may do is deliberately NOT a snapshot taken at spawn.  Granting a
+session a category here therefore widens its already-running workers
+immediately, revoking narrows them immediately, and every widening is recorded
+by the tool executor as a ``worker_permission_widened`` audit event.
 """
 
 from __future__ import annotations

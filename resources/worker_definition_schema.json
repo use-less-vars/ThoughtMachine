@@ -24,21 +24,6 @@
       "title": "Tools",
       "type": "array"
     },
-    "worker_permissions": {
-      "anyOf": [
-        {
-          "additionalProperties": {
-            "type": "string"
-          },
-          "type": "object"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "description": "DEPRECATED -- will be removed.  The permission categories this worker was allowed to use, e.g. ``{\"filesystem\": \"read\"}``.  Workers inherit the session grant, so a worker definition must not declare permissions of its own; the value is still honoured for now so that existing data keeps loading.",
-      "title": "Worker Permissions"
-    },
     "timeout_seconds": {
       "anyOf": [
         {

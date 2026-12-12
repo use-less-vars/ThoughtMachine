@@ -55,10 +55,10 @@ EXPECTED_RESPAWN_FIELDS = {
 #: are ``RESTART_REQUIRED`` in ``FIELD_CATEGORIES`` (UI metadata) yet no
 #: hot-swap decision reads them -- which is exactly why the categories cannot
 #: be used as the declaration.
-#: Model fields the tier table does not classify (pre-existing; both are
-#: derived/display values, not user-set configuration).  Pinned so a new field
-#: landing without a category fails the consistency test.
-UNCATEGORISED_FIELDS = {'resolved_tool_names', 'permission_footprint'}
+#: Model fields the tier table does not classify (pre-existing; derived/display
+#: values, not user-set configuration).  Pinned so a new field landing without a
+#: category fails the consistency test.
+UNCATEGORISED_FIELDS = {'resolved_tool_names'}
 
 HOT_SWAP_ONLY_FIELDS = (
     'temperature',
