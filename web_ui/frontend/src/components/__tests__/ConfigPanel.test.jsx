@@ -708,3 +708,150 @@ describe('System Prompt Addendum', () => {
   });
 });
 
+
+// ==========================================================================
+// Model field: a typeable combobox, not a closed <select>
+//
+// A provider's model list is a SUGGESTION (it is a profile field, often empty).
+// A provider that serves a model it does not list — or lists none at all — must
+// stay usable, so the field is a text input backed by a <datalist>, and what the
+// operator types is exactly what reaches apply_config. Nothing here may
+// substitute a model on the operator's behalf.
+// ==========================================================================
+describe('model field (typeable combobox)', () => {
+  const MODEL_PROVIDERS = [
+    {
+      id: 'p1',
+      label: 'OpenAI',
+      protocol: 'openai',
+      provider_type: 'openai',
+      base_url: 'https://api.openai.com/v1',
+      default_model: 'gpt-4o',
+      models: ['gpt-4o', 'gpt-4o-mini'],
+    },
+  ];
+
+  const MODEL_ONLY_CONFIG = {
+    ...baseConfig,
+    provider: 'openai',
+    provider_id: 'p1',
+    model: 'gpt-4o',
+  };
+
+  const EMPTY_MODEL_PROVIDERS = [
+    {
+      id: 'p9',
+      label: 'Local vLLM',
+      protocol: 'openai_compatible',
+      provider_type: 'openai_compatible',
+      base_url: 'http://localhost:8000/v1',
+      default_model: '',
+      models: [],
+    },
+  ];
+
+  function openModelTab(props = {}) {
+    const utils = renderPanel({
+      providers: MODEL_PROVIDERS,
+      config: MODEL_ONLY_CONFIG,
+      ...props,
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Model' }));
+    return utils;
+  }
+
+  function appliedConfig(sendCommand) {
+    const call = sendCommand.mock.calls.find(([cmd]) => cmd === 'apply_config');
+    expect(call).toBeTruthy();
+    return call[1].config;
+  }
+
+  it('offers the provider models as suggestions, not as the only choices', () => {
+    openModelTab();
+
+    const input = screen.getByLabelText(/Model/);
+    expect(input.tagName).toBe('INPUT');
+    expect(input).not.toBeDisabled();
+
+    const listId = input.getAttribute('list');
+    expect(listId).toBeTruthy();
+    const suggestions = [
+      ...document.getElementById(listId).querySelectorAll('option'),
+    ].map((o) => o.value);
+    expect(suggestions).toEqual(['gpt-4o', 'gpt-4o-mini']);
+
+    expect(screen.getByTestId('model-hint')).toHaveTextContent(/type any model name/i);
+  });
+
+  it('sends a typed model the provider does not list', () => {
+    const { sendCommand } = openModelTab();
+
+    fireEvent.change(screen.getByLabelText(/Model/), {
+      target: { value: 'gpt-5-preview-2026' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
+
+    const applied = appliedConfig(sendCommand);
+    expect(applied.model).toBe('gpt-5-preview-2026');
+    expect(applied.provider_id).toBe('p1');
+  });
+
+  it('stays typeable when the provider lists no models at all', () => {
+    const { sendCommand } = openModelTab({
+      providers: EMPTY_MODEL_PROVIDERS,
+      config: { ...MODEL_ONLY_CONFIG, provider: 'openai_compatible', provider_id: 'p9', model: '' },
+    });
+
+    const input = screen.getByLabelText(/Model/);
+    expect(input).not.toBeDisabled();
+    expect(input.value).toBe('');
+    expect(
+      document.getElementById(input.getAttribute('list')).querySelectorAll('option')
+    ).toHaveLength(0);
+    expect(screen.getByTestId('model-hint')).toHaveTextContent(/lists no models/i);
+
+    fireEvent.change(input, { target: { value: 'qwen3-coder-30b' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
+
+    expect(appliedConfig(sendCommand).model).toBe('qwen3-coder-30b');
+  });
+
+  it('clears the model instead of falling back to a suggested one', () => {
+    const { sendCommand } = openModelTab();
+
+    fireEvent.change(screen.getByLabelText(/Model/), { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
+
+    expect(appliedConfig(sendCommand).model).toBe('');
+  });
+
+  it('is reachable by its label and keyboard-focusable', () => {
+    openModelTab();
+
+    const input = screen.getByLabelText(/Model/);
+    input.focus();
+    expect(document.activeElement).toBe(input);
+  });
+
+  it('explains that a provider must be chosen before a model can be sent', () => {
+    renderPanel({
+      providers: MODEL_PROVIDERS,
+      config: { ...MODEL_ONLY_CONFIG, provider: undefined, provider_id: undefined, model: '' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Model' }));
+
+    expect(screen.getByLabelText(/Model/)).toBeDisabled();
+    expect(screen.getByTestId('model-hint')).toHaveTextContent(/choose a provider/i);
+  });
+
+  it('points at the Workspaces page for provider management', () => {
+    renderPanel({ providers: MODEL_PROVIDERS });
+    fireEvent.click(screen.getByRole('button', { name: 'Model' }));
+    fireEvent.click(screen.getByRole('button', { name: /Manage Providers/i }));
+
+    const link = screen.getByRole('link', { name: /Workspaces page/i });
+    expect(link).toHaveAttribute('href', '#/workspaces');
+    // The old copy named an internal destination the operator cannot navigate to.
+    expect(screen.queryByText(/Global management/i)).toBeNull();
+  });
+});
