@@ -978,6 +978,29 @@ def _normalise_blueprint(entry: Any) -> Dict[str, Any]:
         )
 
 
+def _persisted_worker_definition(definition: WorkerDefinition) -> Dict[str, Any]:
+    """Dump *definition* for ``workers.json``, dropping the dead empty default.
+
+    ``permission_footprint`` now defaults to ``{}`` (it is no longer required),
+    so a plain ``model_dump()`` writes ``"permission_footprint": {}`` back out
+    on every persist, and the next load reads that key as a SUPPLIED value --
+    re-logging the deprecation warning forever.  Persisting must therefore stay
+    silent about a footprint nobody declared: the key is popped when it is
+    falsy, and kept verbatim when a value IS declared (the runtime still
+    honours a declared footprint).
+
+    Field-level ``Field(exclude=True)`` was rejected as the fix: (a) the API
+    payloads (``GET /templates``, the blueprint routes) are consumed by the UI,
+    which reads this very key, and (b) an exclusion hides a DECLARED footprint
+    too, so a stored value would silently disappear on the next edit of any
+    worker -- an inheritance/honouring change that this slice must not make.
+    """
+    payload = definition.model_dump()
+    if not payload.get("permission_footprint"):
+        payload.pop("permission_footprint", None)
+    return payload
+
+
 def _merged_worker_blueprints(ws_id: str) -> list:
     """Return *ws_id*'s ``workers.json`` entries plus projected templates.
 
@@ -1066,7 +1089,7 @@ async def patch_worker_blueprint(
     except Exception as exc:
         raise HTTPException(status_code=422, detail=str(exc))
 
-    raw[index] = updated.model_dump()
+    raw[index] = _persisted_worker_definition(updated)
     path = _workspace_dir(ws_id) / "workers.json"
     if not path.parent.exists():
         ensure_workspace_dirs(ws_id)
@@ -1106,7 +1129,7 @@ async def create_worker(ws_id: str, request: Request):
             detail=f"Worker '{worker.name}' already exists",
         )
     # 4. Append & write
-    existing.append(worker.model_dump())
+    existing.append(_persisted_worker_definition(worker))
     _atomic_write_json(existing, path)
     return JSONResponse(status_code=status.HTTP_201_CREATED, content=worker.model_dump())
 
@@ -1146,7 +1169,7 @@ async def update_worker(ws_id: str, name: str, request: Request):
             detail=f"Worker '{name}' not found",
         )
     # 4. Replace & write
-    existing[index] = updated_worker.model_dump()
+    existing[index] = _persisted_worker_definition(updated_worker)
     _atomic_write_json(existing, path)
     return updated_worker.model_dump()
 
@@ -1815,7 +1838,7 @@ def _persist_config_patch(
         report["persist_error"] = f"{type(exc).__name__}: {exc}"[:200]
         return report
 
-    raw[index] = updated.model_dump()
+    raw[index] = _persisted_worker_definition(updated)
     try:
         path = _workspace_dir(ws_id) / "workers.json"
         if not path.parent.exists():

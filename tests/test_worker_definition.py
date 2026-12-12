@@ -115,15 +115,22 @@ class TestJsonSchema:
         assert ct.get("default") is None
         assert ct.get("title") == "Critical Threshold Tokens"
 
-    def test_schema_has_required_fields(self):
-        """The generated JSON Schema marks the right fields as required."""
+    def test_schema_no_longer_requires_worker_permissions(self):
+        """``worker_permissions`` is NOT a required field any more.
+
+        INVERTED, not weakened: this test used to assert the opposite.  The
+        field was required so that every worker declared the permissions it
+        needed of its own; the fourth permission layer is being DELETED, so
+        workers inherit the session grant and a worker definition must not
+        declare permissions at all.  ``worker_permissions`` is therefore
+        deprecated and will disappear -- meanwhile it stays in the schema as an
+        optional property so existing data keeps loading.
+        """
         schema = WorkerDefinition.model_json_schema()
         required = set(schema.get("required", []))
-        assert "name" in required
-        assert "description" in required
-        assert "system_prompt" in required
-        assert "tools" in required
-        assert "worker_permissions" in required
+        # The four fields every definition must still carry.
+        assert {"name", "description", "system_prompt", "tools"} <= required
+        assert "worker_permissions" not in required
         # Optional fields should NOT be in required
         assert "timeout_seconds" not in required
         assert "temperature" not in required

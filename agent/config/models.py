@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator, model_s
 from agent.logging import log
 from agent.config.secret import Secret
 from agent.config.presets import AGENT_TOOLS, ENGINEER_TOOLS
+from agent.models.worker_definition import warn_permission_footprint_deprecated
 from tools import SIMPLIFIED_TOOL_CLASSES
 from thoughtmachine.security import SessionPermissions
 from thoughtmachine.timeout_constants import SOFT_BUDGET_FALLBACK_SECONDS
@@ -403,9 +404,13 @@ class AgentConfig(BaseModel):
     #: session, and the effective permissions of a worker are
     #: ``min(permission_footprint, live_session - workspace_ceiling)``.
     #: Empty (the default) means "no declared cap" -- nothing is narrowed.
-    permission_footprint: Dict[str, Any] = Field(
-        default_factory=dict,
-        description='Worker-only declared permission cap from the worker definition (empty = no cap).',
+    #: DEPRECATED (fourth-layer deletion, slice A): workers inherit the session
+    #: grant, so a worker definition must not declare permissions of its own.
+    #: ``None`` (the default) means "no declared cap".  Still honoured while it
+    #: is set, and still loaded from existing data; the field is removed next.
+    permission_footprint: Optional[Dict[str, Any]] = Field(
+        default=None,
+        description='DEPRECATED -- Worker-only declared permission cap from the worker definition (None/empty = no cap). Workers inherit the session grant; this field will be removed.',
     )
     use_workspace_lifecycle_manager: bool = Field(
         default=False,
@@ -506,6 +511,19 @@ class AgentConfig(BaseModel):
                     sp = {}
                 sp['git'] = 'write'
                 values['session_permissions'] = sp
+        return values
+
+    @model_validator(mode='before')
+    def _deprecate_permission_footprint(cls, values):
+        """Warn once when the RAW config still SUPPLIES the deprecated worker cap.
+
+        Routes through the single helper shared with ``WorkerDefinition``, so
+        both the deprecation message and the "supplied" rule have exactly one
+        definition.  Supplying the key is tolerated (the value stays on the
+        config and the gate still honours it); an absent key -- or the ``null``
+        this model itself serialises for "no cap" -- logs nothing.
+        """
+        warn_permission_footprint_deprecated(values, 'permission_footprint')
         return values
 
     @model_validator(mode='after')
