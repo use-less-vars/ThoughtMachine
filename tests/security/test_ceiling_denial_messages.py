@@ -12,8 +12,11 @@ Mechanism under test: ``get_effective_permissions`` returns a plain-dict
 subclass (``_CeilingAnnotatedDict``) carrying ``_ceiling_annotations``
 {category: {"pre": <pre-ceiling value>, "level": <label>}} for exactly the
 categories the ceiling restricted; ``check_required_categories`` appends the
-suffix only when the pre-ceiling value satisfies the requirement and the
-worker permission footprint (if any) does not independently deny it.
+suffix only when the pre-ceiling value satisfies the requirement.
+
+There is no worker-permission-footprint layer any more: a worker inherits the
+SESSION grant, which the ceiling has already capped inside ``effective``, so
+the ceiling is the only layer that can be named here.
 
 NOTE: verified against HEAD 87d62dc + the uncommitted Phase-1 edits in
 security/security_gate.py.  Full battery (this file + the neighbouring gate
@@ -236,13 +239,26 @@ class TestContainerCeilingDenial:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 4. Worker-footprint-caused denial must NOT name the ceiling
+# 4. Ceiling attribution in a worker context (no footprint layer left)
 # ─────────────────────────────────────────────────────────────────────────────
-class TestWorkerFootprintAttribution:
-    def test_footprint_denial_is_not_attributed_to_ceiling(self):
-        # Disk mode shape: session grant 'write' (disk record), ceiling
-        # 'read', worker footprint 'read'.  The footprint independently
-        # denies the write, so the ceiling phrase must NOT appear.
+class TestCeilingAttributionInWorkerContext:
+    """
+    INVERTED, not weakened.
+
+    This class used to pin how a worker-declared ``permission_footprint``
+    interacted with ceiling attribution: one test asserted that the footprint
+    took the blame INSTEAD of the ceiling, the other that a permissive
+    footprint left the ceiling to take it.  The footprint layer is DELETED,
+    so there is no longer a second layer anything can be attributed to: in a
+    worker context the ceiling still gets the blame whenever removing it would
+    allow the call.
+    """
+
+    def test_ceiling_takes_the_blame_in_a_worker_context(self):
+        # Disk mode shape, unchanged: session grant 'write' (disk record),
+        # ceiling 'read'.  With no footprint layer left the ceiling is the
+        # ONLY thing that can have narrowed the grant -- and it must be named
+        # even though the call originates from a worker.
         eff = get_effective_permissions(
             SessionPermissions(filesystem="write"),
             _PERMISSIVE_CAPS,
@@ -252,35 +268,14 @@ class TestWorkerFootprintAttribution:
             "pre": "write",
             "level": "read",
         }
-        msg = _deny(
-            ["filesystem:write"],
-            eff,
-            permission_footprint={"filesystem": "read"},
-            is_worker_context=True,
-        )
-        assert msg == (
-            "Permission denied: Tool requires filesystem:write, "
-            "but session allows filesystem:read"
-        )
-
-    def test_footprint_allows_write_ceiling_gets_the_blame(self):
-        # Footprint 'write' does not deny; removing the ceiling would allow
-        # the call, so the ceiling is named even in worker context.
-        eff = get_effective_permissions(
-            SessionPermissions(filesystem="write"),
-            _PERMISSIVE_CAPS,
-            {"filesystem": "read"},
-        )
-        msg = _deny(
-            ["filesystem:write"],
-            eff,
-            permission_footprint={"filesystem": "write"},
-            is_worker_context=True,
-        )
+        msg = _deny(["filesystem:write"], eff, is_worker_context=True)
         assert (
             "Session permission for filesystem is write, but workspace ceiling "
             "is read. The session exceeds the ceiling." in msg
         )
+        # No worker-permission layer may be blamed for this denial.
+        assert "footprint" not in msg.lower()
+        assert "worker permission" not in msg.lower()
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -340,18 +335,19 @@ class TestGitCeilingDenials:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 6. Subclass carries through the worker-footprint in-place mutation
+# 6. Subclass survives an in-place mutation by a consumer
 # ─────────────────────────────────────────────────────────────────────────────
 class TestAnnotationSurvival:
-    def test_footprint_mutation_keeps_annotations_and_type(self):
+    def test_in_place_mutation_keeps_annotations_and_type(self):
         eff = get_effective_permissions(
             SessionPermissions(filesystem="write", network="write"),
             _PERMISSIVE_CAPS,
             {"filesystem": "read"},
         )
         assert isinstance(eff, _CeilingAnnotatedDict)
-        # Simulate the footprint loop: in-place min on an UNRELATED category
-        # (network) must not disturb filesystem provenance.
+        # The deleted worker-footprint loop used to narrow this dict in place;
+        # any consumer doing the same to an UNRELATED category (network) still
+        # must not disturb filesystem provenance.
         eff["network"] = "banned"
         assert eff["filesystem"] == "read"
         assert getattr(eff, "_ceiling_annotations", {}).get("filesystem") == {

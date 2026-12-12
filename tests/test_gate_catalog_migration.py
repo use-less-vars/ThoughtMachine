@@ -16,16 +16,20 @@ Phase-2 migration contract (security/security_gate.py now consumes
   ``git_read``/``git_write`` ceiling grains were removed in the
   permission-schema unification and are unknown resources now.
 * **write_on_feature_branch is a first-class git level:** it ranks at
-  write level in ``_min_permission``, ceiling comparisons AND
-  ``_value_satisfies`` (Phase-3 helper edit: the outer ``git:write``
+  write level in the shared grant-level rank table (``GRANT_LEVEL_RANKS``,
+  read by ``security.gate_helpers._value_satisfies``), in ceiling
+  comparisons AND in ``_value_satisfies`` (Phase-3 helper edit: the outer
+  ``git:write``
   category gate passes and the feature-branch-only restriction is enforced
   inside the git write tool at commit time), survives disk-mode coercion
   (catalog-valid), and satisfies ``git:read``.  The effective dict exposes
   the single ``git`` value — the ``git_read``/``git_write`` split exists
   only inside ``split_git_permission`` (used by the git tools), never as
   effective keys.
-* **Worker footprints** capping git to ``read`` also cap a
-  branch-write session git level down to ``read``.
+* **No worker-footprint layer:** ``check_required_categories`` no longer
+  merges a worker ``permission_footprint`` -- a worker has no permissions of
+  its own and inherits the session grant, so the gate reads only the session
+  × workspace-ceiling resolution.
 * **Disk mode** (``hermetic_vault`` fixture) coerces stored grants through
   the catalog before constructing ``SessionPermissions``; a read ceiling
   caps a stored branch-write grant.
@@ -43,8 +47,8 @@ import pytest
 from thoughtmachine.permission_store import write_session_permissions
 from thoughtmachine.security import SessionPermissions
 from thoughtmachine.workspace_capabilities import WorkspaceCapabilities
+from security.resource_catalog import GRANT_LEVEL_RANKS
 from security.security_gate import (
-    _min_permission,
     apply_workspace_ceiling,
     check_atomic_operation,
     check_required_categories,
@@ -321,24 +325,34 @@ def test_outer_gate_branch_write_allows_write_and_read():
     assert ok is True and msg == ""
 
 
-def test_worker_footprint_read_caps_branch_write():
-    """E6: _min_permission ranks write_on_feature_branch at write level, so a
-    worker footprint of git='read' caps a branch-write session git level down
-    to read (git:read allowed, git:write denied after the footprint)."""
-    assert _min_permission("write_on_feature_branch", "read") == "read"
+def test_branch_write_grant_is_not_capped_by_a_worker_footprint():
+    """E6, INVERTED (not weakened): the gate applies NO worker footprint.
+
+    Before: a worker ``permission_footprint`` of git='read' capped the
+    branch-write session level down to read (git:read allowed, git:write
+    denied after the footprint).  That merge layer is deleted -- a worker
+    inherits the session grant -- so the same session now passes BOTH
+    requirements.  What still confines the worker is (a) the SESSION ×
+    WORKSPACE CEILING resolution the gate does read (pinned by
+    ``test_disk_mode_branch_write_grant_capped_by_ceiling`` below), (b) the
+    rank-3 tie asserted here (a wofb grant never satisfies ``full``), and
+    (c) the tool-side protected-branch restriction in
+    ``tools/git_write_tool.py``.
+    """
+    # ``write_on_feature_branch`` ranks AT the write tier -- the ceiling
+    # comparison and ``_value_satisfies`` rely on it, and it is why the
+    # ``full`` requirement stays out of reach.
+    assert GRANT_LEVEL_RANKS["write_on_feature_branch"] == GRANT_LEVEL_RANKS["write"]
 
     eff = _branch_write_eff()
     ok, _ = check_required_categories(
-        ["git:read"], dict(eff), "GitReadTool", {}, "read git",
-        event_bus=None, permission_footprint={"git": "read"},
+        ["git:read"], dict(eff), "GitReadTool", {}, "read git", event_bus=None,
     )
     assert ok is True
-    denied, deny_msg = check_required_categories(
-        ["git:write"], dict(eff), "GitWriteTool", {}, "write git",
-        event_bus=None, permission_footprint={"git": "read"},
+    ok, msg = check_required_categories(
+        ["git:write"], dict(eff), "GitWriteTool", {}, "write git", event_bus=None,
     )
-    assert denied is False
-    assert "git:write" in deny_msg
+    assert ok is True and msg == ""
 
 
 # ── Disk mode (E7): catalog coercion at the gate boundary ────────────────

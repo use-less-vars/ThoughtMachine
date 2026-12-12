@@ -561,174 +561,124 @@ class TestResolveContainerConfigFromPermissions:
 
 
 # ══════════════════════════════════════════════════════════════════════════
-#  Permission-footprint overlay on check_required_categories
+#  check_required_categories applies NO worker-permission overlay
 # ══════════════════════════════════════════════════════════════════════════
 
 
-class TestCheckRequiredCategoriesPermissionFootprint:
+class TestCheckRequiredCategoriesHasNoWorkerOverlay:
     """
-    Verify that the optional ``permission_footprint`` dict further restricts
-    the effective permission dict using string-level permission values.
+    INVERTED, not weakened.
 
-    ``permission_footprint`` values are validated per-category against the
-    allowed PERMISSION_SCHEMA levels (network: ``"banned"``/``"ask"``/
-    ``"write"``/``"outbound"``; filesystem: ``"banned"``/``"ask"``/
-    ``"read"``/``"write"``).  An unknown category or level fails closed
-    (hard deny).  Valid footprint levels are merged restrictively with the
-    effective level; a footprint can never grant a category the session does
-    not expose.
+    This class used to pin the ``permission_footprint`` keyword argument of
+    ``check_required_categories``: a second, worker-declared permission dict
+    that was merged restrictively into the effective dict before the required
+    categories were checked.  That overlay is now DELETED.  The gate consumes
+    exactly one permission dict -- the output of
+    ``get_effective_permissions(session, caps, ceiling)`` -- and never learns
+    that a caller is a worker at all, apart from the ``is_worker_context``
+    ask-tier denial.
+
+    What confines a worker now (all of it verified here or in the sibling
+    modules, none of it in this overlay):
+
+      * the SESSION grant (``SessionPermissions``) -- the only authority over
+        which level a category holds;
+      * the WORKSPACE CEILING, already folded into ``effective`` by
+        ``get_effective_permissions`` (a worker cannot exceed its parent's
+        ceiling because it cannot exceed the session it inherited);
+      * ``is_worker_context=True``, which turns any ``ask``-tier outcome into
+        an immediate denial because no interactive user is available.
+
+    The tests below are the inverse of the four cases the removed overlay
+    used to cover (narrow / hard-deny / passthrough / multi-category), pinned
+    as properties of the surviving surface instead.
     """
 
-    def test_worker_read_narrows_write(self):
+    def test_permission_footprint_is_no_longer_accepted(self):
         """
-        Worker has ``"read"`` where session+workspace have ``"write"``.
-        Effective ``{network: "write", filesystem: "write"}``,
-        worker ``{filesystem: "read"}``
-        → filesystem narrowed to ``"read"``, network stays ``"write"``.
+        INVERTED, not weakened: the keyword that supplied the overlay is gone.
+
+        Passing it now raises ``TypeError`` rather than silently narrowing, so
+        a caller still trying to declare a footprint fails loudly at the call
+        site instead of believing it is confined by it.
         """
-        # NOTE: "read" is not a valid network level (network schema is
-        # banned/ask/write/outbound), so the footprint uses filesystem:read
-        # to exercise the narrowing (read < write).
+        with pytest.raises(TypeError):
+            check_required_categories(
+                ["filesystem:write"],
+                {"network": "write", "filesystem": "write"},
+                "WriteTool",
+                {},
+                "",
+                None,
+                permission_footprint={"filesystem": "read"},
+            )
+
+    def test_effective_dict_is_not_mutated(self):
+        """
+        The gate treats ``effective`` as read-only input.
+
+        The deleted overlay merged the footprint INTO a copy of this dict; with
+        the overlay gone there is nothing left that could write to it, so the
+        caller's dict must come back byte-identical after a successful check.
+        """
+        eff = {"network": "write", "filesystem": "write"}
         ok, msg = check_required_categories(
-            ["filesystem:read"],
-            {"network": "write", "filesystem": "write"},
+            ["filesystem:read", "network:write"],
+            eff,
             "ReadTool",
             {},
             "",
             None,
-            permission_footprint={"filesystem": "read"},
         )
-        assert ok is True, f"filesystem:read should still be allowed: {msg}"
+        assert ok is True, msg
+        assert eff == {"network": "write", "filesystem": "write"}
 
-        # filesystem:write should now be denied (narrowed from write→read)
+    def test_session_grant_is_the_only_authority_over_the_grain(self):
+        """
+        INVERTED, not weakened: the session grant alone decides the grain.
+
+        The removed ``test_worker_read_narrows_write`` asserted that a worker
+        footprint of ``filesystem:read`` narrowed an effective ``write`` down
+        to ``read``.  Nothing narrows it now: a ``read`` grant denies
+        ``filesystem:write`` and a ``write`` grant allows both ``read`` and
+        ``write`` -- i.e. the effective dict is taken at face value, and only
+        ``get_effective_permissions`` (session x ceiling) can lower it.
+        """
+        ok, _ = check_required_categories(
+            ["filesystem:read"], {"filesystem": "read"}, "ReadTool", {}, "", None
+        )
+        assert ok is True
+
         ok2, msg2 = check_required_categories(
-            ["filesystem:write"],
-            {"network": "write", "filesystem": "write"},
-            "WriteTool",
-            {},
-            "",
-            None,
-            permission_footprint={"filesystem": "read"},
+            ["filesystem:write"], {"filesystem": "read"}, "WriteTool", {}, "", None
         )
-        assert ok2 is False, msg2
-        assert "denied" in msg2.lower()
+        assert ok2 is False
+        assert "filesystem:write" in msg2
 
-        # network:write should still pass (not in permission_footprint)
-        ok3, _ = check_required_categories(
-            ["network:write"],
-            {"network": "write", "filesystem": "write"},
-            "WriteTool",
-            {},
-            "",
-            None,
-            permission_footprint={"filesystem": "read"},
+        ok3, msg3 = check_required_categories(
+            ["filesystem:write"], {"filesystem": "write"}, "WriteTool", {}, "", None
         )
-        assert ok3 is True
+        assert ok3 is True, msg3
 
-    def test_worker_banned_hard_denies(self):
+    def test_worker_context_denies_the_ask_tier_outright(self):
         """
-        Worker has ``{"filesystem": "banned"}`` → hard deny even for
-        read-level access.
+        INVERTED, not weakened: ``is_worker_context`` is what is left.
+
+        The removed ``test_worker_banned_hard_denies`` used the footprint to
+        hard-deny a category.  With no footprint layer the equivalent hard
+        denial is the ``ask`` tier in a worker: an ``ask`` grant would need an
+        interactive approval, so a worker gets an immediate denial instead of a
+        blocked prompt.
         """
         ok, msg = check_required_categories(
-            ["filesystem:read"],
-            {"filesystem": "read"},
-            "ReadTool",
+            ["filesystem:write"],
+            {"filesystem": "ask"},
+            "WriteTool",
             {},
             "",
             None,
-            permission_footprint={"filesystem": "banned"},
+            is_worker_context=True,
         )
         assert ok is False
-        assert "denied" in msg.lower()
-
-    def test_worker_same_level_passthrough(self):
-        """
-        Worker has same level as effective → effective passes through.
-        """
-        ok, msg = check_required_categories(
-            ["filesystem:write"],
-            {"filesystem": "write"},
-            "WriteTool",
-            {},
-            "",
-            None,
-            permission_footprint={"filesystem": "write"},
-        )
-        assert ok is True
-
-        # read also passes when worker matches
-        ok2, _ = check_required_categories(
-            ["filesystem:read"],
-            {"filesystem": "read"},
-            "ReadTool",
-            {},
-            "",
-            None,
-            permission_footprint={"filesystem": "read"},
-        )
-        assert ok2 is True
-
-    def test_worker_multi_category_restriction(self):
-        """
-        Worker restricts multiple categories at once.
-        Effective ``{network: "write", filesystem: "write"}``,
-        worker ``{filesystem: "read", network: "banned"}``
-        → ``filesystem:read`` allowed, ``filesystem:write`` denied,
-          ``network:true`` denied (banned).
-        """
-        # NOTE: "read" is not a valid network level, so the narrowing is
-        # exercised via filesystem (read < write) and the hard denial via
-        # network:banned.
-        eff = {"network": "write", "filesystem": "write"}
-        wp = {"filesystem": "read", "network": "banned"}
-
-        # filesystem:read still allowed (narrowed from write to read)
-        ok, _ = check_required_categories(
-            ["filesystem:read"], eff, "Tool", {}, "", None, permission_footprint=wp
-        )
-        assert ok is True
-
-        # filesystem:write denied (read < write)
-        ok2, msg2 = check_required_categories(
-            ["filesystem:write"], eff, "Tool", {}, "", None, permission_footprint=wp
-        )
-        assert ok2 is False, msg2
-
-        # network:true denied (banned)
-        ok3, msg3 = check_required_categories(
-            ["network:true"], eff, "Tool", {}, "", None, permission_footprint=wp
-        )
-        assert ok3 is False, msg3
-
-    def test_worker_missing_key_falls_back(self):
-        """
-        Worker only defines ``{"container": "read"}``.
-        Other keys (filesystem, network) fall back to the effective
-        session+workspace value unchanged.
-        """
-        eff = {
-            "filesystem": "write",
-            "network": True,
-            "container": "write",
-        }
-        wp = {"container": "read"}
-
-        # filesystem:write still passes (not in worker)
-        ok, _ = check_required_categories(
-            ["filesystem:write"], eff, "Tool", {}, "", None, permission_footprint=wp
-        )
-        assert ok is True
-
-        # network:true still passes
-        ok2, _ = check_required_categories(
-            ["network:true"], eff, "Tool", {}, "", None, permission_footprint=wp
-        )
-        assert ok2 is True
-
-        # container:write now denied (worker narrowed to read)
-        ok3, msg3 = check_required_categories(
-            ["container:write"], eff, "Tool", {}, "", None, permission_footprint=wp
-        )
-        assert ok3 is False, msg3
-        assert "denied" in msg3.lower()
+        assert "ask" in msg
+        assert "interactive approval" in msg

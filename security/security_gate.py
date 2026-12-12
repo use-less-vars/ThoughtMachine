@@ -30,7 +30,7 @@ from thoughtmachine.workspace_capabilities import (
     WorkspaceCapabilities,
     load_workspace_capabilities,
 )
-from thoughtmachine.security import SessionPermissions, PERMISSION_SCHEMA, _pending_security_requests, _pending_requests_lock, resolve_security_prompt
+from thoughtmachine.security import SessionPermissions, _pending_security_requests, _pending_requests_lock, resolve_security_prompt
 from agent.config.defaults import PROMPT_TIMEOUT, RESOURCE_REGISTRY
 from agent.events import SecurityPromptEvent, EventType, NullEventBus
 from thoughtmachine.container_record.models import LIFECYCLE_CLASSES
@@ -38,7 +38,6 @@ from security.gate_helpers import _value_satisfies, resolve_network_mode
 from security.resource_catalog import (
     RESOURCE_CATALOG,
     coerce_resource_permissions,
-    GRANT_LEVEL_RANKS,
     WORKSPACE_CEILING_LEVELS_RANKS,
     WORKSPACE_CEILING_VOCAB,
 )
@@ -129,7 +128,7 @@ def get_workspace_capabilities(workspace_id: str) -> WorkspaceCapabilities:
 #: therefore not a legal value on a level axis (the model rejects it), and the
 #: pre-merge value tells us which spelling the deny must use.  ``banned`` is
 #: the deny-all level (``GRANT_LEVEL_RANKS['banned'] == 0``), ranks exactly like
-#: ``False`` on the shared level scale (``_level(False) == 0.0``) and is
+#: ``False`` on the shared level scale (where ``False`` is rank 0) and is
 #: recognised as a refusal everywhere a refusal is checked
 #: (``_value_satisfies``, ``_is_refusal_grant``), so the two spellings are
 #: equivalent to every consumer -- only the spelling is axis-typed.
@@ -150,23 +149,19 @@ def _min_permission(
     override_val: Any,
 ) -> Any:
     """
-    Combine two permission values, returning the more restrictive one.
+    Apply a workspace capability flag on top of a session permission value.
 
-    Used for two purposes:
+    **Session × workspace** (the only purpose):
+    *override_val* is ``Optional[bool]``.
+    * ``None`` → *effective_val* unchanged.
+    * ``False`` → hard deny, spelled in *effective_val*'s own
+      vocabulary: ``False`` on the boolean ``container`` axis,
+      ``"banned"`` on a level-string axis (a bare ``False`` there is
+      not a legal ``SessionPermissions`` value).
+    * ``True`` → *effective_val* unchanged.
 
-    1. **Session × workspace** (existing callers):
-       *override_val* is ``Optional[bool]``.
-       * ``None`` → *effective_val* unchanged.
-       * ``False`` → hard deny, spelled in *effective_val*'s own
-         vocabulary: ``False`` on the boolean ``container`` axis,
-         ``"banned"`` on a level-string axis (a bare ``False`` there is
-         not a legal ``SessionPermissions`` value).
-       * ``True`` → *effective_val* unchanged.
-
-    2. **Effective × worker** (worker_permissions):
-       *override_val* is a string level (``"banned"``, ``"read"``,
-       ``"write"``, ``"full"``).  Compared by permission level;
-       the lower (more restrictive) level wins.
+    A worker declares no permissions of its own (it inherits the session
+    grant), so there is no effective × worker merge here.
     """
     if override_val is None:
         return effective_val
@@ -178,29 +173,10 @@ def _min_permission(
             return _denied_value(effective_val)
         return effective_val  # True → passthrough
 
-    # override_val is a string — compare permission levels on the shared
-    # session-grant rank space (security/resource_catalog.py
-    # GRANT_LEVEL_RANKS): write == write_on_feature_branch at the write tier
-    # (3), outbound above them (3.5), full at 4.  A worker footprint
-    # restricting git to read therefore caps a branch-write session level to
-    # read; 'none' is a legacy preset alias ranking with read.
-    _LEVEL_MAP: dict[str, float] = {
-        level: float(rank) for level, rank in GRANT_LEVEL_RANKS.items()
-    }
-    # 'none' is a legacy preset alias ranking WITH read on this scale; the
-    # canonical rank lives in security/resource_catalog.py
-    # WORKSPACE_CEILING_LEVELS_RANKS['none'] (== the read tier). GRANT_LEVEL_RANKS
-    # omits it, so it is added here.
-    _LEVEL_MAP["none"] = WORKSPACE_CEILING_LEVELS_RANKS["none"]
-
-    def _level(v: Any) -> float:
-        if isinstance(v, bool):
-            return 3.0 if v else 0.0
-        if v is None:
-            return 4.0
-        return _LEVEL_MAP.get(str(v).lower(), 2.0)
-
-    return override_val if _level(override_val) < _level(effective_val) else effective_val
+    # Not part of this merge's contract (the workspace capability flags are
+    # booleans): fail closed rather than let an unexpected value widen the
+    # grant.
+    return _denied_value(effective_val)
 
 
 # ── Workspace permission ceiling ──────────────────────────────────────────
@@ -215,10 +191,12 @@ def _min_permission(
 # Ceilings at rank 4.0 (``outbound``/``full``) are unlimited.  As a *ceiling*
 # value ``write_on_feature_branch`` ranks between ask and write (2.5): it
 # caps a session ``write`` grant down to branch-restricted write -- never
-# unlimited.  Note this ordering is NOT the same as ``_min_permission``'s
-# grant-level map (where read < ask); ceiling comparisons follow the
-# workspace contract above.  Which ceiling levels may apply to which session
-# key is additionally whitelisted by WORKSPACE_CEILING_VOCAB.
+# unlimited.  Note this ordering is NOT the same as the GRANT-level table
+# (``security.gate_helpers._value_satisfies``, built on
+# ``resource_catalog.GRANT_LEVEL_RANKS``, where read < ask); ceiling
+# comparisons follow the workspace contract above.  Which ceiling levels may
+# apply to which session key is additionally whitelisted by
+# WORKSPACE_CEILING_VOCAB.
 _WORKSPACE_CEILING_LEVELS = WORKSPACE_CEILING_LEVELS_RANKS
 
 # Workspace permission-map resource names -> session-permissions keys they cap.
@@ -644,10 +622,9 @@ class _CeilingAnnotatedDict(dict):
     ``_ceiling_annotations`` attribute mapping each effective-permission
     category the workspace ceiling actually restricted to
     ``{"pre": <pre-ceiling value>, "level": <ceiling level label>}``.
-    The attribute survives in-place mutation (the worker-footprint merge in
-    ``check_required_categories``) and injection into tool arguments, so a
-    denial can be attributed to the workspace ceiling without any signature
-    changes anywhere.
+    The attribute survives injection into tool arguments, so a denial can be
+    attributed to the workspace ceiling without any signature changes
+    anywhere.
     """
 
     __slots__ = ("_ceiling_annotations",)
@@ -890,17 +867,15 @@ def _ceiling_denial_note(
     category: str,
     required_value: str,
     effective: Dict[str, Any],
-    permission_footprint: Optional[Dict[str, Any]] = None,
 ) -> str:
     """Return the ceiling level label when *this* denial is caused by the
     workspace ceiling, else an empty string.
 
     The denial is attributed to the workspace ceiling only when the
-    pre-ceiling session value (annotation ``pre``, computed without the
-    worker footprint) satisfies *required_value* AND the worker footprint
-    (when present) does not independently deny it — i.e. removing the
-    ceiling would flip the denial into an allow.  In every other case the
-    caller returns its current message byte-identical.
+    pre-ceiling session value (annotation ``pre``) satisfies
+    *required_value* — i.e. removing the ceiling would flip the denial into
+    an allow.  In every other case the caller returns its current message
+    byte-identical.
     """
     annotations = getattr(effective, "_ceiling_annotations", None)
     if not annotations:
@@ -912,14 +887,6 @@ def _ceiling_denial_note(
         # The session grant alone was already insufficient — the denial is
         # not caused by the workspace ceiling.
         return ""
-    if permission_footprint:
-        footprint_value = permission_footprint.get(category)
-        if (
-            footprint_value is not None
-            and _value_satisfies(required_value, footprint_value) is not True
-        ):
-            # The worker footprint independently denies the request.
-            return ""
     return str(annotation["level"])
 
 
@@ -1354,8 +1321,8 @@ def get_effective_permissions(
     # The workspace operator's top-level ``allow_host_resources`` policy is a
     # hard, absolute gate on the ``host_bash`` resource: a missing key, an
     # absent / null / false value, or a missing/unreadable workspace config
-    # denies host execution regardless of what the session grant or worker
-    # footprint says, while ONLY the JSON boolean ``true`` enables it -- the
+    # denies host execution regardless of what the session grant says, while
+    # ONLY the JSON boolean ``true`` enables it -- the
     # reader is strict (``.get("allow_host_resources") is True``), so e.g.
     # the string "yes" or the number 1 do NOT enable host resources.  See
     # tools.host_resource_policy.workspace_allows_host_resources, the single
@@ -1748,7 +1715,6 @@ def check_required_categories(
     event_bus: Any = None,
     agent_id: str = "0",
     session_id: str = "",
-    permission_footprint: Optional[Dict[str, Any]] = None,
     is_worker_context: bool = False,
 ) -> Tuple[bool, str]:
     """
@@ -1773,18 +1739,6 @@ def check_required_categories(
             Agent identifier string (for prompt context).
         session_id:
             Session identifier (for prompt context).
-        permission_footprint:
-            Optional dict of worker-level permission overrides using the
-            same string hierarchy as session/workspace permissions
-            (e.g. ``{"network": "read", "filesystem": "banned"}``).
-            Each value is a string level (``"banned"``, ``"read"``,
-            ``"write"``, ``"full"``).  Applied via ``_min_permission``
-            which returns the more restrictive of the effective and
-            worker value.  If a key exists in *permission_footprint* but
-            not in *effective* — or its value is not a known level for
-            that category — the category resolves to a hard deny
-            (fail-closed): a worker never gains access to a category the
-            session does not explicitly expose.
         is_worker_context:
             If True, the call originates from a worker where no interactive
             user is available — deny immediately without prompting.
@@ -1793,23 +1747,6 @@ def check_required_categories(
         ``(True, "")`` if all checks pass.
         ``(False, error_message)`` if any check fails or the user denies.
     """
-
-    # ── Apply worker-level restrictions ─────────────────────────────────
-    if permission_footprint is not None:
-        for category, worker_val in permission_footprint.items():
-            valid_levels = PERMISSION_SCHEMA.get(category)
-            if valid_levels is None or worker_val not in valid_levels:
-                # Unknown category or unknown level — fail closed: deny.
-                effective[category] = False
-            elif category in effective:
-                effective[category] = _min_permission(
-                    effective[category], worker_val
-                )
-            else:
-                # Category absent from the session's effective dict: the
-                # worker may NOT grant itself a category the session does
-                # not expose — resolve to a hard deny (fail-closed).
-                effective[category] = False
 
     ask_categories: List[str] = []
     prompts_needed = False
@@ -1828,7 +1765,7 @@ def check_required_categories(
 
         if result is False:
             ceiling_level = _ceiling_denial_note(
-                category, required_value, effective, permission_footprint
+                category, required_value, effective
             )
             contradiction = (
                 _session_exceeds_ceiling_message(category, effective)
