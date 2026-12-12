@@ -631,3 +631,11 @@ web_ui/frontend/.dist-build-stamp
 # deliberately not asserted here: the sibling `!docs/...` lines all say "public
 # tier", and that is a ruling, not a housekeeping decision.
 !docs/security-ticket-git-info-validator.md
+
+# Mac hardening campaign ledger (2026-12-12): a time-boxed KB file, but one that
+# must survive a clone. `.thoughtmachine/knowledge/project/**/*.md` above ignores
+# it wholesale, so without this negation it is never staged, never committed and
+# vanishes on the next clone -- while `scripts/kb_size_baseline.json` keeps a
+# ceiling for a file nobody has. Delete this line together with the file when the
+# campaign closes.
+!.thoughtmachine/knowledge/project/mac_hardening_campaign.md

@@ -43,6 +43,7 @@ When a class has no home, add a row — do not create a second site.*
 
 | Container controls findings (pre-brief) | `project/container_controls_findings.md` | one-shot | Infra |
 | Core-feature backlog | `project/core.md` | on discovery | Infra |
+| Mac hardening campaign (time-boxed ledger, delete on close) | `project/mac_hardening_campaign.md` | time-boxed | Main |
 | Historical state snapshots | `knowledge/archive/status_*.md` | on rewrite | Infra |
 | Superseded recon / retired docs | archive with tombstone | on retire | Infra |
 ## Cadences
