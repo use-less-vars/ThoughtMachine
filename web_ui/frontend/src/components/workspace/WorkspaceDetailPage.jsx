@@ -170,9 +170,7 @@ function PermissionsResourcesTab({
           {context !== null && (
             <span className="wdp-badge wdp-context-badge">{context}</span>
           )}
-          {noCeilingControl ? (
-            <span className="wdp-badge wdp-context-badge">Not permission-gated</span>
-          ) : (
+          {noCeilingControl ? null : (
             <span
               className={
                 enabled ? 'wdp-badge wdp-badge-enabled' : 'wdp-badge wdp-badge-disabled'
@@ -200,7 +198,7 @@ function PermissionsResourcesTab({
               <span className="wdp-toggle-state">{enabled ? 'On' : 'Off'}</span>
             </React.Fragment>
           ) : noCeilingControl ? (
-            <span className="wdp-tools-none">No ceiling control.</span>
+            <span className="wdp-tools-none">Not editable here.</span>
           ) : (
             <React.Fragment>
               <label className="wdp-perm-label">
@@ -268,8 +266,12 @@ function PermissionsResourcesTab({
     })
   })
 
-  // Catalog rows outside the 6-key ceiling map (tty/jtag...) are not
-  // permission-gated; keep them as informational cards after the editors.
+  // Catalog rows outside the 6-key ceiling map are two distinct cases: grains
+  // the backend ceiling vocabulary does not cover at all (tty, jtag) — no
+  // ceiling exists — and grains it DOES cover but this panel has no editor for
+  // (ci, credential, visual), whose ceiling exists and is enforced, just not
+  // editable here. Since the two differ, the card makes no gating-status claim;
+  // they stay as informational cards after the editors.
   const informationalCards = catalog
     .filter((entry) => WORKSPACE_CEILING_OPTIONS[entry.name] === undefined)
     .map((entry) =>
