@@ -1,9 +1,12 @@
 # Mac hardening campaign
 
-**Read this line if you read nothing else:** the macOS Docker Desktop file-sharing
-setting is **gRPC-FUSE**, not VirtioFS — see **CORRECTION — the Docker
-file-sharing toggle** below — because the intuitive advice ("enable VirtioFS, it is
-faster") is exactly what produced the recorded failure.
+**Read this line if you read nothing else:** on Docker Desktop 4.6+ for macOS the
+file-sharing implementation is **VirtioFS by default**, not a user choice [TOLD:
+reported by the UI agent, not measured here]. The failure in **CORRECTION — the
+Docker file-sharing toggle** below happened ON VirtioFS and was cured by switching
+to **gRPC-FUSE**, so gRPC-FUSE is the **FALLBACK** for two symptoms — very slow
+file I/O, or file ownership/permission errors from inside a container — not a
+setup step.
 
 Owner: Main Agent (deliverable in docs/), Agent 1 (this ledger)
 Status: OPEN — time-boxed
@@ -287,6 +290,30 @@ this section is promoted to its own ledger THEN, not now.
 Vault readings below are [MEASURED] on 2026-12-12 through
 `CheckSystem(query='vault_status')` (scope=workspace, workspace `fierce-owl-43`).
 The only source for them is that call.
+
+### REFRAMED — this plan was superseded before any code was written
+
+Read this before the spec further down tempts anyone into building it.
+
+- [TOLD, reported by the Main agent, not independently measured here] Pointed at a
+  real vault, the existing repair engine would have removed 51 keys down to 37 —
+  API keys, model overrides and worker timeout settings among them — because the
+  schema manifest is incomplete. The "Auto-Repair Vault" button that this
+  section's spec described would therefore have deleted user data. That number is
+  the reason the design changed. It is a report; do not quote it as measured.
+- [TOLD] The ruling that replaced it: do **NOT** build `vault_migrator.py`. Fix
+  `schema_manifest.json` parity instead, so the repair engine has nothing to
+  delete. Two parts: a parity test asserting that every declared config model
+  field (e.g. `AgentConfig.model_fields`) is a subset of the manifest's declared
+  fields — a test, so the manifest cannot silently fall behind again; and a
+  permission gate on `POST /api/vault/repair/apply`. Startup may INSPECT, never
+  APPLY.
+- Read the rest of this section accordingly: the four-class dispositions below are
+  retained as the REASON the manifest must be complete and as the hazard list for
+  any future repair action — they are not an implementation spec, and the headings
+  that read like one must not tempt anyone into building it.
+- **`providers.json` ACCEPT-DRIFT stays in force.** It survives the reframe: any
+  future repair or restore path still has to not delete credentials.
 
 ### Drift is not one class
 
