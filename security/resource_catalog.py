@@ -27,7 +27,10 @@ denies it).  The ceiling surface is exactly the keys of
 ``git_read``/``git_write``/``system``/``execution`` were removed from it
 -- legacy stored values are folded onto ``git`` or dropped by the
 workspace-permission loader, and workspace-permission PUT validation
-rejects the names.  The ceiling is enforced separately by the security
+rejects the names.  A ceiling map keyed on anything outside that surface
+cannot be evaluated at all, so ``apply_workspace_ceiling`` denies EVERY
+grain for that workspace (fail-closed) instead of applying only the keys it
+recognises.  The ceiling is enforced separately by the security
 gate; ``thoughtmachine/permission_store.workspace_ceiling`` is therefore
 NOT coerced by :func:`coerce_resource_permissions`.
 
@@ -215,7 +218,8 @@ WORKSPACE_CEILING_LEVELS_RANKS: Dict[str, float] = {
 
 #: Per-session-key whitelist of workspace-ceiling levels that may ever be
 #: applied to that key (validation vocab used by ``apply_workspace_ceiling``;
-#: a ceiling level outside the key's vocabulary is ignored fail-open).  The
+#: a ceiling level outside the key's vocabulary FAILS CLOSED -- the grain is
+#: denied, never silently ignored.  The
 #: ceiling surface is exactly the canonical session-grant resources listed
 #: below (every catalog key except the boolean-only ``container``); the
 #: legacy ceiling grains ``git_read``/``git_write``/``system``/``execution``
@@ -224,11 +228,16 @@ WORKSPACE_CEILING_LEVELS_RANKS: Dict[str, float] = {
 #: NOT a string vocabulary key: its ceiling is boolean-only (dedicated gate
 #: branch), and legacy string ceilings are normalised to booleans by the
 #: workspace-permission loader; a stray string that still reaches the gate is
-#: ranked or warned about fail-open.  ``full`` is likewise not a ceiling
+#: ranked on the generic scale, or -- when it is no level at all -- DENIED
+#: (fail-closed), never ignored.  ``full`` is likewise not a ceiling
 #: level for ``git``/``filesystem`` -- legacy stored ``full`` ceilings are
-#: loader-normalised to ``write``; a stray runtime ``full`` ceiling ranks
-#: 4.0 (unlimited) so it is behaviourally identical to fail-open (session
-#: value stands).
+#: loader-normalised to ``write``; a stray runtime ``full`` ceiling is
+#: translated onto ``write`` where that level is legal (so it CAPS the grain),
+#: left intact where ``full`` itself is legal (``mcp``: unlimited) and fails
+#: CLOSED on the grains that have no ``write`` level.  This whitelist governs
+#: LEVELS on a recognised ceiling resource; an unrecognised ceiling RESOURCE
+#: KEY is a broader refusal -- the whole effective set is denied (see
+#: ``apply_workspace_ceiling``).
 WORKSPACE_CEILING_VOCAB: Dict[str, tuple] = {
     "git": ("banned", "ask", "read", "write_on_feature_branch", "write"),
     "filesystem": ("banned", "ask", "read", "write"),

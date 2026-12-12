@@ -69,18 +69,29 @@ def _write_config(vault, ws_id, permissions):
 # ── Ceiling-vocabulary validation (E4): fail-open warnings ────────────────
 
 
-def test_ceiling_unknown_resource_warns_fail_open(caplog):
-    """A ceiling key outside RESOURCE_CATALOG + legacy grains is logged and
-    ignored (fail-open): the session value stands."""
-    with caplog.at_level(logging.WARNING):
+def test_ceiling_unknown_resource_denies_instead_of_warning(caplog):
+    """A ceiling key outside RESOURCE_CATALOG + legacy grains DENIES every grain.
+
+    New policy (resource-KEY direction): the ceiling cannot be evaluated, so
+    the WHOLE effective set is denied -- ``banned`` on every level-string axis
+    and ``False`` on the boolean ``container`` axis -- and the refusal is
+    logged at ERROR naming the offending key.
+
+    Previously fail-OPEN for forward compatibility: a ceiling key from a
+    newer/older build was logged at WARNING and ignored so session resolution
+    never broke.  Reversed because the price of ignoring was a ceiling that
+    silently stopped applying, and the loader/PUT path already prevents
+    unknown keys from arriving legitimately.
+    """
+    with caplog.at_level(logging.ERROR):
         result = apply_workspace_ceiling(
             {"mystery_resource": "banned"}, {"filesystem": "write"}
         )
-    assert result == {"filesystem": "write"}
-    assert any(
-        "ignoring workspace ceiling for unknown resource" in r.message
-        for r in caplog.records
-    )
+    assert result == {"filesystem": "banned"}
+    errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
+    assert any("mystery_resource" in r.getMessage() for r in errors), [
+        r.message for r in caplog.records
+    ]
 
 
 def test_ceiling_unknown_level_fails_closed(caplog):
