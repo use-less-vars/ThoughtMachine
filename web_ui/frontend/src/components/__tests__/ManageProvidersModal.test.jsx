@@ -218,3 +218,27 @@ describe('global management mode', () => {
     expect(screen.getByTestId('set-default-p1')).toBeInTheDocument()
   })
 })
+
+// ==========================================================================
+// Where provider management actually lives
+//
+// The picker can only SELECT. The old hint pointed at "Global management",
+// which is not a place the operator can navigate to from here; the link names
+// the real destination in the operator's own words.
+// ==========================================================================
+describe('picker: where provider management lives', () => {
+  it('links to the Workspaces page and drops the internal-only wording', () => {
+    renderPicker()
+
+    const link = screen.getByTestId('manage-providers-goto-workspaces')
+    expect(link).toHaveAttribute('href', '#/workspaces')
+    expect(link).toHaveTextContent(/Workspaces page/i)
+    expect(screen.queryByText(/Global management/i)).toBeNull()
+  })
+
+  it('does not show the pointer in full management mode, where edits happen here', () => {
+    renderManager()
+
+    expect(screen.queryByTestId('manage-providers-goto-workspaces')).toBeNull()
+  })
+})

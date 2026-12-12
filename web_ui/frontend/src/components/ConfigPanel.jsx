@@ -509,6 +509,19 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
     return [...new Set(combined)] // deduplicate
   }, [selectedProvider])
 
+  // Session model field: a TEXT combobox, not a closed <select>. The provider's
+  // model list is a SUGGESTION (datalist) — any model name the provider serves
+  // must be typeable, otherwise a provider that lists no models makes the field
+  // unusable.
+  const modelFieldId = `session-model-${sessionId || 'local'}`;
+  const modelHint = !selectedProvider
+    ? (providers.length === 0
+      ? 'No providers are set up yet — open ⚙ Manage Providers… below to add one.'
+      : 'Choose a provider above first — the model name is sent to that provider.')
+    : (availableModels.length > 0
+      ? 'Pick a suggested model, or type any model name this provider serves.'
+      : 'This provider lists no models yet — type the model name it serves.');
+
   // ── Dirty detection ────────────────────────────────────────────────
   const isDirty = useMemo(() => {
     if (!lastAppliedConfig || !draft) return false;
@@ -1456,11 +1469,18 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
           </div>
 
           <div style={{ marginBottom: '1rem' }}>
-            <label style={labelStyle}>
+            <label style={labelStyle} htmlFor={modelFieldId}>
               <strong>Model</strong>
               <ConfigTierBadge field="model" tiers={configTiers} />
             </label>
-            <select
+            {/* Combobox, not a closed <select>: the provider's model list is a
+                SUGGESTION, any model name the provider serves must be typeable. */}
+            <input
+              id={modelFieldId}
+              type="text"
+              list={`${modelFieldId}-options`}
+              autoComplete="off"
+              placeholder="Type the model name, or pick one from the list"
               value={draft.model || ''}
               onChange={handleModelChange}
               disabled={!selectedProvider}
@@ -1468,14 +1488,16 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
                 ...inputStyle,
                 opacity: selectedProvider ? 1 : 0.5,
               }}
-            >
-              <option value="" style={{ background: '#1e1e2e', color: '#cdd6f4' }}>-- Select model --</option>
+            />
+            <datalist id={`${modelFieldId}-options`}>
               {availableModels.map((m) => (
-                <option key={m} value={m} style={{ background: '#1e1e2e', color: '#cdd6f4' }}>
-                  {m}
-                </option>
+                <option key={m} value={m} />
               ))}
-            </select>
+            </datalist>
+            <div
+              data-testid="model-hint"
+              style={{ color: '#6c7086', fontSize: '0.75rem', marginTop: '0.25rem' }}
+            >{modelHint}</div>
           </div>
 
           {/* Manage Providers button */}

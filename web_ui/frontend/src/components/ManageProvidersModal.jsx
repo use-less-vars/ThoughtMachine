@@ -211,10 +211,17 @@ function ManageProvidersModal({
         </div>
 
         {readOnly && (
-          <p style={{ fontSize: '0.78rem', color: '#a6adc8', margin: '0 0 0.6rem' }}>
-            Pick the provider this session uses. Creating, editing and deleting
-            providers is done in Global management.
-          </p>
+          <div style={{ margin: '0 0 0.6rem' }}>
+            <p style={{ fontSize: '0.78rem', color: '#a6adc8', margin: 0 }}>
+              Pick the provider this session uses. Adding, editing and deleting
+              providers is not done here.
+            </p>
+            <a
+              href="#/workspaces"
+              data-testid="manage-providers-goto-workspaces"
+              style={{ fontSize: '0.78rem', color: '#89b4fa' }}
+            >Go to the Workspaces page to add or edit providers</a>
+          </div>
         )}
 
         {/* Quarantined profiles: entries the backend could NOT load, so they

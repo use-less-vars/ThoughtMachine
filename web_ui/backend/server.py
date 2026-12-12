@@ -6954,18 +6954,112 @@ def health_containers(request: Request):
                 pass
 
 
+# ── Frontend build-error page ─────────────────────────────────────────────────
+# Served from ``/`` whenever ``--serve-frontend`` cannot produce a page the
+# browser can actually run: no ``dist/index.html`` at all, or an ``index.html``
+# that references asset files which are no longer on disk (a stale build).
+# Without the second case the browser loads the shell, fails to fetch the entry
+# bundle and renders a BLANK page with nothing to explain it.
+
+_ASSET_REF_RE = re.compile(r"""(?:src|href)\s*=\s*["']([^"']+)["']""")
+
+#: URL prefixes that never name a file inside the dist tree.
+_NON_LOCAL_REF_PREFIXES = ("http://", "https://", "//", "data:", "mailto:", "blob:")
+
+
+def _dist_missing_assets(dist_dir: Path) -> "list[str]":
+    """Local files that ``dist_dir/index.html`` references but that are absent.
+
+    Returns the sorted, de-duplicated URL paths (e.g. ``/assets/index-abc.js``);
+    an empty list means "nothing provably missing".  Fail-OPEN on every error
+    (unreadable or missing index.html, a reference that escapes the dist tree,
+    ...): a false "stale build" page on a working install is worse than a
+    missed one.
+    """
+    try:
+        html = (Path(dist_dir) / "index.html").read_text(encoding="utf-8")
+        refs = _ASSET_REF_RE.findall(html)
+    except Exception:
+        return []
+    root = Path(dist_dir).resolve()
+    missing = set()
+    for ref in refs:
+        ref = ref.strip()
+        if not ref or ref.startswith("#"):
+            continue
+        if ref.lower().startswith(_NON_LOCAL_REF_PREFIXES):
+            continue
+        if "{" in ref or "}" in ref:
+            # Template placeholder, not a resolved file name.
+            continue
+        path_ref = ref.split("#", 1)[0].split("?", 1)[0]
+        if not path_ref:
+            continue  # e.g. href="?tab=2" — no file name at all
+        try:
+            resolved = (Path(dist_dir) / path_ref.lstrip("/")).resolve()
+        except Exception:
+            continue
+        if root not in resolved.parents:
+            # The dist directory itself (href="/") or outside the tree: not a
+            # build artefact, so nothing can be "missing".
+            continue
+        if not resolved.is_file():
+            missing.add(path_ref)
+    return sorted(missing)
+
+
+def _frontend_build_error_html(missing: "list[str] | None" = None) -> str:
+    """The 503 page served from ``/``.
+
+    With no ``missing`` argument this is the pre-existing "Frontend not built"
+    page, byte for byte.  With ``missing`` it also reports that the build is
+    stale and names what went away, so a blank page becomes a diagnosis.
+    """
+    body = (
+        "<html><body><h1>Frontend not built</h1>"
+        "<p>Run <code>cd web_ui/frontend && npm run build</code> first, "
+        "or use <code>--serve-frontend</code> to auto-build.</p>"
+    )
+    if missing:
+        examples = ", ".join(
+            str(m).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            for m in list(missing)[:3]
+        )
+        if len(missing) > 3:
+            examples += ", …"
+        count = len(missing)
+        body += (
+            "<h2>Frontend build is stale</h2>"
+            f"<p>This dist/index.html references {count} "
+            f"{'file' if count == 1 else 'files'} that no longer "
+            f"{'exists' if count == 1 else 'exist'} ({examples}).</p>"
+            "<p>Rebuild with <code>cd web_ui/frontend &amp;&amp; npm run build</code>.</p>"
+        )
+    return body + "</body></html>"
+
+
 @app.get("/")
 async def root():
     if _SERVE_FRONTEND:
         index = _FRONTEND_DIST / "index.html"
         if index.exists():
-            return HTMLResponse(index.read_text(encoding="utf-8"))
-        return HTMLResponse(
-            "<html><body><h1>Frontend not built</h1>"
-            "<p>Run <code>cd web_ui/frontend && npm run build</code> first, "
-            "or use <code>--serve-frontend</code> to auto-build.</p></body></html>",
-            status_code=503,
-        )
+            # A stale dist (index.html kept, the content-hashed assets it names
+            # deleted) used to be served as-is: the browser then failed to load
+            # the entry bundle and rendered a blank page with no explanation.
+            # Refuse it with the build-error page instead.
+            missing = _dist_missing_assets(_FRONTEND_DIST)
+            if missing:
+                return HTMLResponse(
+                    _frontend_build_error_html(missing), status_code=503
+                )
+            return HTMLResponse(
+                index.read_text(encoding="utf-8"),
+                # index.html names content-hashed assets, so it must be
+                # revalidated on every load: a cached copy points at asset
+                # names that a later build has already deleted.
+                headers={"Cache-Control": "no-cache"},
+            )
+        return HTMLResponse(_frontend_build_error_html(), status_code=503)
     # Dev mode — backend only serves API. Frontend is on the Vite dev server.
     return RedirectResponse(url="http://localhost:5173")
 
