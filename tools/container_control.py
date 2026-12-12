@@ -50,6 +50,13 @@ from agent.config.defaults import (
     WORKSPACE_ID_LABEL,
 )
 
+# The removal fence is the SHARED lifecycle-policy constant, not a local copy:
+# one definition is what keeps the tool, the manager funnel and the HTTP route
+# from drifting into three subtly different allow-lists.
+from thoughtmachine.container_record.lifecycle_policy import (
+    REMOVABLE_LIFECYCLE_CLASSES as _REMOVABLE_LIFECYCLE_CLASSES,
+)
+
 logger = logging.getLogger(__name__)
 
 
@@ -1052,14 +1059,6 @@ class ContainerLogsTool(_ContainerControlBase):
 
 
 
-
-#: Lifecycle classes an agent session may remove.  ``persistent`` is INCLUDED:
-#: ``ContainerManager.start`` defaults to it (``LIFECYCLE_PERSISTENT``), so
-#: refusing it refused the common case -- a session could start a container it
-#: could never clean up.  Nothing is lost on the fence side: the classes that
-#: stay out (``resource``, ``service``) are exactly the ones the lifecycle policy
-#: marks ``agent_reachable=False``, which the manager's own funnel refuses again.
-_REMOVABLE_LIFECYCLE_CLASSES = frozenset({"ephemeral", "persistent"})
 
 #: Docker states in which the container has a live process somebody may be using
 #: right now (``paused`` included: the process exists, frozen).

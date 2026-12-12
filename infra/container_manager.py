@@ -5269,14 +5269,16 @@ class ContainerManager:
 
         Fail-closed: an unknown lifecycle class (no policy) is denied with the
         ``REASON_UNKNOWN_LIFECYCLE_CLASS`` code; a class whose policy is not
-        ``agent_reachable`` is denied with the standard resource message.
+        ``agent_reachable`` is denied with a message that NAMES that class, so
+        a denied ``service`` container no longer reports itself as a resource
+        one (the caller cannot fix what the message misidentifies).
         """
         try:
             policy = policy_for(lifecycle_class)
         except UnknownLifecycleClass:
             return REASON_UNKNOWN_LIFECYCLE_CLASS
         if not policy.agent_reachable:
-            return "Resource container access denied"
+            return f"{policy.class_name.capitalize()} container access denied"
         return None
 
     @staticmethod
