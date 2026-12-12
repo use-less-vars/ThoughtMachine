@@ -81,10 +81,33 @@ body {
   color: var(--success);
 }
 .status-pausing {
+  /* Transient state (mid-transition): dimmed amber — visibly not yet settled. */
   color: var(--warning);
+  opacity: 0.7;
 }
+/*
+ * PAUSED is the settled, actionable state: a full chip (tinted background,
+ * border, padding) rather than plain text, so it reads as clearly different
+ * from PAUSING at a glance. Amber, not red — paused is recoverable.
+ * The rgba() literals below are --warning (#f9e2af) = rgb(249, 226, 175) at
+ * reduced alpha, because a hex custom property cannot be split into channels.
+ */
 .status-paused {
   color: var(--warning);
+  background: rgba(249, 226, 175, 0.16);
+  border: 1px solid rgba(249, 226, 175, 0.55);
+  padding: 0.05rem 0.4rem;
+  border-radius: var(--radius);
+  font-weight: 600;
+}
+
+/* PAUSED-only sub-label ("Resume to continue"): quieter than the state label. */
+.status-hint {
+  margin-left: 0.4rem;
+  font-family: var(--font-sans);
+  font-size: 0.8rem;
+  font-weight: 400;
+  opacity: 0.85;
 }
 .status-waiting {
   color: var(--accent);
@@ -677,6 +700,46 @@ body {
   font-size: 0.8rem;
   padding: 0.5rem 1rem;
   border-radius: var(--radius);
+}
+
+/* Payload of a 'permissions_changed' system notice (chat/PermissionsNotice.jsx):
+ * the notice's prose may precede one chip per permission grain, replacing the
+ * compact JSON map the backend embeds for the MODEL (see that file's header).
+ * Chip COLOURS are deliberately not here — they come from
+ * data/permissionVocab PILL_COLORS via an inline style, the same map the
+ * permission pills use, so the transcript and the pills can never drift. */
+.permissions-notice {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.permission-chips {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.3rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.permission-chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.3rem;
+  padding: 0.1rem 0.45rem;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.permission-chip-grain {
+  font-weight: 500;
+  opacity: 0.75;
 }
 
 /* Ephemeral (client-only) system bubbles.

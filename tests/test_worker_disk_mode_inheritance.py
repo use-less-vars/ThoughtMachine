@@ -24,25 +24,32 @@ vault and is therefore allowed to be stale; treating it as a ceiling made a
 live GRANT invisible to a running worker (the sub-agent stayed locked out
 until respawn) while a live REVOCATION landed immediately -- an asymmetry
 with no security justification, since the vault is the source of truth in
-both directions.  The only legitimate worker cap is a *declared* one: the
-worker definition's `permission_footprint` (carried to the executor via the
-`permission_footprint` kwarg; empty/absent = no cap).  A declared footprint
-is authority, not staleness -- it expresses what that worker is allowed to
-do ever, so it is intersected with the live vault-derived permissions:
+both directions.
 
-    effective = min(declared_footprint, live_session_minus_ceiling)
+A second cap (the worker definition's declared `permission_footprint`, carried
+into the gate as a kwarg) is now gone as well: `check_required_categories`
+takes no `permission_footprint` argument and merges NO worker-permission
+overlay, so a worker resolves exactly like a main agent:
+
+    effective = live_session_minus_ceiling
 
 Consequences pinned below:
   - a live disk grant is visible immediately to an already-running worker;
   - the stale in-memory mirror must NOT cap a live disk grant;
-  - a declared footprint DOES cap the live disk grant.
+  - a declared footprint does NOT cap the live disk grant either (INVERTED --
+    it used to; what confines the worker is the session record x the ceiling).
+
+INVERTED, not weakened: no confinement layer was dropped.  A worker still
+cannot exceed its session grant, still cannot exceed the workspace ceiling, and
+still cannot reach the `ask` tier at all (`is_worker_context`) -- which is what
+the pins below keep proving.
 
 These tests pin the executor-level behaviour both ways:
   - worker executor with real parent ids + matching vault record -> allowed
   - worker ask-level request -> denied, NO SecurityPromptEvent published
   - worker disk revocation (vault read < stale mirror write) -> denied
   - stale in-memory snapshot does NOT cap a live disk grant -> allowed
-  - declared worker footprint caps the live disk grant -> denied
+  - declared worker footprint does NOT cap the live disk grant -> allowed
   - main executor ask-level -> SecurityPromptEvent published (ask path live)
   - id propagation: WorkerThread ctor attrs, WorkerContext persistable
     round-trip, and the run() override of ids persisted in context.json.
@@ -93,8 +100,10 @@ class GitWriteProbeTool(ToolBase):
 class FakeConfig:
     """Minimal config stub (no workspace_path -> ws_id comes from the arg).
 
-    ``permission_footprint`` mirrors AgentConfig.permission_footprint: the
-    worker definition's declared cap, empty/None meaning "no cap".
+    ``permission_footprint`` mirrors AgentConfig.permission_footprint, the
+    worker definition's declared cap.  The field still exists on the config but
+    the gate takes no such argument, so the stub carries it only so the case
+    below can prove the executor IGNORES it.
     """
     workspace_path = None
     tool_output_token_limit = None
@@ -267,14 +276,21 @@ class TestWorkerDiskPureGate:
         assert "Permission denied" in result["result"], result["result"]
         assert "filesystem:write" in result["result"], result["result"]
 
-    def test_worker_declared_footprint_caps_live_disk_grant(
+    def test_worker_declared_footprint_is_not_applied_to_the_live_disk_grant(
         self, gate_env, tmp_path, monkeypatch
     ):
-        """Lockdown pin (rewritten): the worker's DECLARED footprint
-        (definition `permission_footprint`, not the spawn-time snapshot) caps
-        the live disk-derived permissions.  The vault (and the in-memory
-        mirror) both grant write, but the worker definition declares only
-        filesystem:read -> denied, min(declared_footprint, live) semantics."""
+        """INVERTED, not weakened -- the footprint layer is gone; the live disk
+        grant stands, still capped by the workspace ceiling and by the
+        is_worker_context ask denial pinned above.
+
+        The vault (and the in-memory mirror) both grant write and the worker
+        definition declares only filesystem:read.  That declaration used to cap
+        the resolution to read; the gate now merges no worker overlay, so the
+        live session grant is what decides: the write executes.  Nothing here
+        widens authority -- `permission_footprint` was never a source of it, and
+        a session that does not hold the grain is still denied
+        (``test_worker_disk_read_caps_write_tool``).
+        """
         _seed_vault(monkeypatch, tmp_path, WORKSPACE, SESSION, "write")
         perms = SessionPermissions(filesystem="write")
         executor = _make_executor(
@@ -287,8 +303,10 @@ class TestWorkerDiskPureGate:
             session_id=SESSION,
             workspace_id=WORKSPACE,
         )
-        assert "Permission denied" in result["result"], result["result"]
-        assert "filesystem:write" in result["result"], result["result"]
+        assert result["result"] == "FS OK", (
+            "a declared footprint must not narrow the live disk grant; "
+            f"got {result['result']!r}"
+        )
 
     def test_stale_snapshot_does_not_cap_live_disk_grant(
         self, gate_env, tmp_path, monkeypatch

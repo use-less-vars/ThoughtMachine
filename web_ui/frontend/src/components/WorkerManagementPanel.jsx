@@ -545,7 +545,7 @@ export function WorkerFormModal({ worker, templates, configTiers = {}, onSave, o
     setSaveError('');
     setSaving(true);
 
-    // Validate: name, tools parsing
+    // Validate: name and tools parsing
     if (!name.trim()) {
       setSaveError('Name is required.');
       setSaving(false);

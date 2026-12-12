@@ -6,6 +6,7 @@ they rest on (``infra/container_manager.py``)::
     GET   /api/workspace/{ws}/containers                 -> {"containers": [...], "containers_in_use": n, "containers_available": m}
     POST  /api/workspace/{ws}/containers/{id}/action      body {"action": "stop"|"start"|"restart"|"remove"}
     PATCH /api/workspace/{ws}/containers/{id}/resources   body {"mem_limit"?: str, "cpu_quota"?: int}
+    DELETE /api/workspace/{ws}/containers/{name}          -> manager.remove(id)
 
 Pinned contract (from the C.1 brief + recon, dev=bf7fb9f):
 
@@ -41,9 +42,10 @@ Pinned contract (from the C.1 brief + recon, dev=bf7fb9f):
   ``ephemeral`` and ``persistent``: ``resource`` (operator-managed outside this
   surface), ``service`` (no producers yet), and an unknown / blank class.
   Ephemeral and ``persistent`` records ARE removable through this route: a
-  persistent container is workspace property and the operator is its only
-  authorized actor (the agent-side tool refuses the same class -- commit 1 of
-  the interim rule).  The record delete is idempotent:
+  persistent container is workspace property, so the operator is not its sole
+  remover -- the agent-side tool admits the SAME two classes (plus its own
+  workspace-ownership and live-occupant guards).  The record delete is
+  idempotent:
   ``ContainerManager.remove`` already reaps the bound record, so the route must
   not turn a successful removal into a 503 when the record is gone by the time
   it looks.
@@ -76,6 +78,7 @@ client = TestClient(app)
 LIST = "/api/workspace/{ws}/containers"
 ACTION = "/api/workspace/{ws}/containers/{rid}/action"
 RESOURCES = "/api/workspace/{ws}/containers/{rid}/resources"
+DELETE = "/api/workspace/{ws}/containers/{name}"
 
 ENTRY_KEYS = {
     "id",
@@ -140,6 +143,10 @@ def _install_manager(monkeypatch, manager):
 
 def _list(ws="ws1"):
     return client.get(LIST.format(ws=ws))
+
+
+def _delete(name, *, ws="ws1"):
+    return client.delete(DELETE.format(ws=ws, name=name))
 
 
 def _action(rid, action, *, ws="ws1", headers=None):
@@ -549,10 +556,12 @@ def test_action_remove_persistent_identity_is_attribution_only(vault,
     assumes a gate that was never there and "fixes" the route into refusing a
     name it was never told to check.
 
-    The operator-only property of ``persistent`` records still holds, but by
-    surface separation rather than by a caller-name check: agent sessions
-    cannot reach this surface at all, and the agent's own remove path
-    (``ContainerRemoveTool``) refuses ``persistent`` containers outright.
+    Nor does any OTHER property make this route operator-only: an agent
+    session can remove a ``persistent`` container through its own path
+    (``ContainerRemoveTool``), which applies the same ``ephemeral`` /
+    ``persistent`` allow-list plus a workspace-ownership and a live-occupant
+    check. The two surfaces agree on what is removable; neither asks who the
+    actor is by name.
     """
     _seed(vault, record_id="rec-p", name="c-p", docker_id="docker-p",
           lifecycle_class="persistent")
@@ -1172,3 +1181,177 @@ def test_entry_carries_record_note_and_recordless_empty(vault, monkeypatch):
           lifecycle_class="ephemeral")
     blank = _find_entry(_list().json()["containers"], "rec-e")
     assert blank["note"] == ""
+
+
+# ── DELETE /api/workspace/{ws}/containers/{name} ──────────────────────────
+
+class _ClassedManager(FakeManager):
+    """FakeManager whose LIVE classifier can be dictated (or made to fail).
+
+    The DELETE route classifies the live container through
+    ``manager.client.containers.get(...)`` + ``manager.class_of(...)``, so the
+    class the manager REPORTS -- not any record field -- is what a test must
+    steer.
+    """
+
+    def __init__(self, *args, classes=None, class_raises=False,
+                 remove_result=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._classes = dict(classes or {})
+        self._class_raises = class_raises
+        self._remove_result = remove_result
+
+    def class_of(self, container):
+        if self._class_raises:
+            raise RuntimeError("lifecycle classifier unavailable")
+        cid = getattr(container, "id", None)
+        if cid in self._classes:
+            return self._classes[cid]
+        return super().class_of(container)
+
+    def remove(self, container_id, *, keep_record=False, **kwargs):
+        if self._remove_result is not None:
+            self.calls.append(("remove", container_id))
+            return dict(self._remove_result, container_id=container_id)
+        return super().remove(container_id, keep_record=keep_record, **kwargs)
+
+
+def _deny_ceiling(monkeypatch):
+    monkeypatch.setattr(
+        server_module, "_container_write_allowed",
+        lambda workspace_id: (False,
+                              "workspace does not grant the container category"))
+
+
+def _remove_calls(manager):
+    return [call for call in manager.calls if call[0] == "remove"]
+
+
+@pytest.mark.trust_harness
+def test_delete_persistent_container_removes_it(vault, monkeypatch):
+    """A persistent live container (the class ``start`` defaults to) -> 200."""
+    _allow(monkeypatch)
+    manager = _install_manager(monkeypatch, FakeManager())
+
+    resp = _delete("c-e")
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {"status": "removed", "container_id": "docker-e"}
+    assert _remove_calls(manager) == [("remove", "docker-e")]
+
+
+@pytest.mark.trust_harness
+def test_delete_ephemeral_container_removes_it(vault, monkeypatch):
+    """Ephemeral is removable too: the shared ALLOW-list has two members."""
+    _allow(monkeypatch)
+    manager = _install_manager(
+        monkeypatch, _ClassedManager(classes={"docker-e": "ephemeral"}))
+
+    resp = _delete("c-e")
+
+    assert resp.status_code == 200, resp.text
+    assert _remove_calls(manager) == [("remove", "docker-e")]
+
+
+@pytest.mark.trust_harness
+@pytest.mark.parametrize("lifecycle", ["resource", "service"])
+def test_delete_non_removable_class_refused(vault, monkeypatch, lifecycle):
+    """resource / service are refused with 403 permission_denied, BEFORE Docker.
+
+    These classes own their own lifecycle (``own_lifecycle=True``), so an
+    agent-facing DELETE may not reap them -- and it must refuse without ever
+    issuing a Docker verb.
+    """
+    _allow(monkeypatch)
+    manager = _install_manager(
+        monkeypatch, _ClassedManager(classes={"docker-e": lifecycle}))
+
+    resp = _delete("c-e")
+
+    assert resp.status_code == 403, resp.text
+    body = resp.json()
+    assert body["code"] == "permission_denied"
+    assert lifecycle in body["error"]
+    assert manager.calls == []
+
+
+@pytest.mark.trust_harness
+@pytest.mark.parametrize(
+    "manager_kwargs",
+    [
+        {"class_raises": True},
+        {"classes": {"docker-e": ""}},
+        {"classes": {"docker-e": None}},
+    ],
+    ids=["classifier-raises", "blank-class", "no-class"],
+)
+def test_delete_unclassifiable_container_refused(vault, monkeypatch,
+                                                 manager_kwargs):
+    """Fail-closed: a class the route cannot NAME is refused, not guessed at."""
+    _allow(monkeypatch)
+    manager = _install_manager(monkeypatch, _ClassedManager(**manager_kwargs))
+
+    resp = _delete("c-e")
+
+    assert resp.status_code == 403, resp.text
+    body = resp.json()
+    assert body["code"] == "permission_denied"
+    assert "unclassified" in body["error"]
+    assert manager.calls == []
+
+
+@pytest.mark.trust_harness
+def test_delete_requires_the_workspace_write_ceiling(vault, monkeypatch):
+    """The class fence passes, the ceiling denies -> 403 and nothing removed."""
+    _deny_ceiling(monkeypatch)
+    manager = _install_manager(monkeypatch, FakeManager())
+
+    resp = _delete("c-e")
+
+    assert resp.status_code == 403, resp.text
+    body = resp.json()
+    assert body["code"] == "permission_denied"
+    assert "container category" in body["error"]
+    assert manager.calls == []
+
+
+@pytest.mark.trust_harness
+def test_delete_funnel_refusal_is_403_not_503(vault, monkeypatch):
+    """The manager's own refusal is a POLICY answer, so it maps to 403."""
+    _allow(monkeypatch)
+    manager = _install_manager(monkeypatch, _ClassedManager(
+        remove_result={"status": "refused", "reason": "destruction denied"}))
+
+    resp = _delete("c-e")
+
+    assert resp.status_code == 403, resp.text
+    assert resp.json() == {"error": "destruction denied",
+                           "code": "permission_denied"}
+    assert _remove_calls(manager) == [("remove", "docker-e")]
+
+
+@pytest.mark.trust_harness
+def test_delete_manager_error_stays_503(vault, monkeypatch):
+    """A genuine infrastructure failure stays a 503 -- not dressed as a 403."""
+    _allow(monkeypatch)
+    _install_manager(monkeypatch, _ClassedManager(
+        remove_result={"status": "error", "error": "docker daemon is gone"}))
+
+    resp = _delete("c-e")
+
+    assert resp.status_code == 503, resp.text
+    assert resp.json() == {"error": "docker daemon is gone"}
+
+
+@pytest.mark.trust_harness
+def test_delete_unknown_name_is_404_before_any_classification(vault,
+                                                             monkeypatch):
+    """An unknown name is a plain 404: no class lookup, no Docker write."""
+    _allow(monkeypatch)
+    manager = _install_manager(monkeypatch, _ClassedManager(class_raises=True))
+
+    resp = _delete("nope")
+
+    assert resp.status_code == 404, resp.text
+    assert "nope" in resp.json()["error"]
+    assert manager.calls == []

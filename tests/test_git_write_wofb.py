@@ -2,11 +2,11 @@
 
 Phase-3 contract under test:
 
-* ``write_on_feature_branch`` ranks at the WRITE tier (3) in
+* ``write_on_feature_branch`` ranks at the WRITE tier (3) in both
+  ``security.resource_catalog.GRANT_LEVEL_RANKS`` and
   ``security.gate_helpers._value_satisfies``: the outer ``git:write``
   category gate passes for a wofb session, while ``full`` (rank 4) stays
-  denied and rank-3 ordering is preserved (wofb + write -> write via
-  ``_min_permission``).
+  denied and the rank-3 tie with ``write`` is preserved.
 * The feature-branch-only restriction lives in ``tools/git_write_tool.py``:
   ``_git_write_allowed`` admits the wofb grain, and ``_git_commit`` refuses
   commits when the current branch is protected (dev/master/main) or cannot
@@ -23,8 +23,8 @@ import pytest
 from unittest import mock
 
 from security.gate_helpers import _value_satisfies
+from security.resource_catalog import GRANT_LEVEL_RANKS
 from security.security_gate import (
-    _min_permission,
     check_required_categories,
     get_effective_permissions,
 )
@@ -54,13 +54,17 @@ def _commit_tool(**params):
 def test_wofb_gate_ranks_at_write_tier():
     """Phase-3 helper edit: _value_satisfies ranks write_on_feature_branch
     at the write tier -- git:read AND git:write pass, full (rank 4) is
-    denied, and rank-3 ordering is preserved (wofb + write -> write)."""
+    denied, and the rank-3 tie with ``write`` is preserved."""
     assert _value_satisfies("read", "write_on_feature_branch") is True
     assert _value_satisfies("write", "write_on_feature_branch") is True
     assert _value_satisfies("banned", "write_on_feature_branch") is True
     assert _value_satisfies("full", "write_on_feature_branch") is False
-    assert _min_permission("write", "write_on_feature_branch") == "write"
-    assert _min_permission("read", "write_on_feature_branch") == "read"
+    # The rank-3 tie itself: this is the fact that makes a wofb grant satisfy a
+    # ``write`` requirement above (``_min_permission`` no longer compares grant
+    # levels -- it merges the workspace capability flags only).
+    assert (
+        GRANT_LEVEL_RANKS["write_on_feature_branch"] == GRANT_LEVEL_RANKS["write"]
+    )
 
 
 def test_wofb_session_passes_git_write_category_gate():

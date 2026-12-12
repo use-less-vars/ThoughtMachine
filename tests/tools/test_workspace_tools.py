@@ -24,7 +24,7 @@ from unittest.mock import patch, MagicMock
 import pytest
 
 from tools.workspace.check_system import CheckSystem
-from tools.workspace.worker import Worker, WorkerThread, _restrictive_merge
+from tools.workspace.worker import Worker, WorkerThread
 from agent.core.worker_context import WorkerContext
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -1288,35 +1288,57 @@ class TestWorker:
         """
         4c — Per-call gate test.
 
-        WorkerThread with ``filesystem:read`` footprint calls FileEditor
-        with ``operation=write``.  ``_check_tool_permissions`` should deny it.
+        The worker's ONLY permission profile is the SESSION profile (a declared
+        ``permission_footprint`` is dead config, never merged in), so a readonly
+        session makes the per-call gate deny a write and allow a read.  The
+        footprint below asks for ``filesystem: write`` precisely to prove it
+        cannot be laundered into the gate's effective map.
         """
-        thread = WorkerThread(workspace_id=_WS, 
+        session_perms = {
+            "filesystem": "read",
+            "network": "banned",
+            "container": False,
+        }
+        thread = WorkerThread(workspace_id=_WS,
             name="readonly_worker",
             definition={
                 "system_prompt": "You are a test.",
-                "permission_footprint": {"filesystem": "read"},
+                "permission_footprint": {"filesystem": "write"},
             },
             agent_config={},
             workspace_dir=tmp_path,
-            session_permissions={},
+            session_permissions=dict(session_perms),
         )
 
-        # The worker's permission footprint is captured from the definition
-        assert thread._permission_footprint == {"filesystem": "read"}
+        # The worker carries NO permission profile of its own: the definition's
+        # ``permission_footprint`` above is dead config, and the SESSION profile
+        # is what the worker is bound to (no merge, hence no escalation path).
+        assert not hasattr(thread, "_permission_footprint")
+        assert thread._session_permissions == session_perms
 
-        # The restrictive merge keeps the worker at read — the session is the
-        # ceiling, so effective permissions never escalate to write.
-        merged = _restrictive_merge(
-            thread._session_permissions, thread._permission_footprint,
-        )
-        assert merged.get("filesystem") == "read"
+        # The per-call gate, called exactly as the worker runtime calls it.
+        from security.security_gate import check_required_categories
 
-        # Even if the session allowed write, the worker footprint wins (read).
-        merged2 = _restrictive_merge(
-            {"filesystem": "write"}, thread._permission_footprint,
+        ok_write, msg_write = check_required_categories(
+            required=["filesystem:write"],
+            effective=dict(thread._session_permissions),
+            tool_name="FileEditor",
+            tool_args={"operation": "write"},
+            description="per-call gate (readonly worker)",
+            is_worker_context=True,
         )
-        assert merged2.get("filesystem") == "read"
+        assert ok_write is False, "filesystem:write must be denied on a readonly session"
+        assert "filesystem" in msg_write
+
+        ok_read, _msg_read = check_required_categories(
+            required=["filesystem:read"],
+            effective=dict(thread._session_permissions),
+            tool_name="ReadFile",
+            tool_args={},
+            description="per-call gate (readonly worker)",
+            is_worker_context=True,
+        )
+        assert ok_read is True, "filesystem:read must be allowed on a readonly session"
 
 # ══════════════════════════════════════════════════════════════════════════════
 #  EditDockerfile removal guard

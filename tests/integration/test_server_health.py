@@ -141,7 +141,8 @@ class _FakeContainerManager:
     """Canned ContainerManager double: records calls, returns fixed results.
 
     Mirrors the real ContainerManager contract (list_containers/status/start/
-    stop/remove, none of which raise).
+    stop/remove, none of which raise) plus the ``client`` / ``class_of`` pair
+    the DELETE route uses to classify a live container before removing it.
     """
 
     def __init__(self, *args, **kwargs):
@@ -153,6 +154,14 @@ class _FakeContainerManager:
         self.stop_calls = []
         self.remove_calls = []
         self.start_result = None  # optional override (e.g. limit-conflict error)
+        # The DELETE route resolves the LIVE container's lifecycle class through
+        # ``manager.client.containers.get(...)`` + ``manager.class_of(...)``
+        # before it removes anything.  The container list itself models NO live
+        # container (this double is record-shaped), so ``list`` stays empty.
+        self.lifecycle_class = "persistent"
+        self.client = mock.Mock()
+        self.client.containers.list.return_value = []
+        self.client.containers.get.return_value = mock.Mock()
 
     def list_containers(self):
         self.list_calls += 1
@@ -190,6 +199,10 @@ class _FakeContainerManager:
     def remove(self, container_id):
         self.remove_calls.append(container_id)
         return {"status": "removed", "container_id": container_id}
+
+    def class_of(self, container):
+        """Canned lifecycle class of a live container (``self.lifecycle_class``)."""
+        return self.lifecycle_class
 
 
 def _make_fake_manager():
@@ -452,10 +465,19 @@ def test_stop_endpoint(contract_server):
 # -- DELETE /api/workspace/{workspace_id}/containers/{name} --------------------
 
 @pytest.mark.trust_harness
-def test_delete_endpoint(contract_server):
-    """DELETE .../containers/{name} -> 200 and remove() called with c1."""
+def test_delete_endpoint(contract_server, monkeypatch):
+    """DELETE .../containers/{name} -> 200 and remove() called with c1.
+
+    The route fences a removal before it reaches Docker: the workspace
+    permission ceiling must allow the write and the live container's lifecycle
+    class must be removable.  The ceiling is granted here and the double
+    classifies the container as ``persistent`` (the class
+    ``ContainerManager.start`` defaults to), so the happy path still holds.
+    """
     app, tmp_home = contract_server
     fake = _make_fake_manager()
+    monkeypatch.setattr(_server_mod(), "_container_write_allowed",
+                        lambda workspace_id: (True, "allowed"))
     with _registered_ws(tmp_home) as ws_path:
         with TestClient(app) as client:
             with mock.patch("infra.container_manager.ContainerManager") as cm_cls:
@@ -467,6 +489,8 @@ def test_delete_endpoint(contract_server):
     assert resp.status_code == 200
     assert resp.json() == {"status": "removed", "container_id": "c1"}
     assert fake.remove_calls == ["c1"]
+    # The class was read from the LIVE container, not guessed from the name.
+    assert fake.client.containers.get.call_args[0] == ("c1",)
 
 
 # -- GET /api/health/containers ------------------------------------------------

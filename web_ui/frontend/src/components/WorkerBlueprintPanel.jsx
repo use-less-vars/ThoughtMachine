@@ -10,10 +10,10 @@ import React, { useCallback, useEffect, useState } from 'react'
 // beyond `workspaceId`.
 
 // Keys edited by the form.  They mirror the backend WorkerDefinition schema
-// (name, description, system_prompt, tools, permission_footprint,
-// warning_threshold_tokens, critical_threshold_tokens, ...).  Only the
-// scalar-ish fields get a text control; structured fields (tools,
-// permission_footprint, ...) are preserved untouched by the PATCH merge.
+// (name, description, system_prompt, tools, warning_threshold_tokens,
+// critical_threshold_tokens, ...).  Only the scalar-ish fields get a text
+// control; the one structured field (tools) is preserved untouched by the
+// PATCH merge.
 const EDIT_FIELDS = [
   { key: 'name', label: 'Name' },
   { key: 'description', label: 'Description' },

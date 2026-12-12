@@ -37,13 +37,6 @@ def _validate_worker_dict(data: dict) -> dict | None:
         return None
     if not isinstance(data.get("tools"), list):
         return None
-    # ``permission_footprint`` (Python name) / ``worker_permissions`` (on-disk
-    # name) is DEPRECATED -- workers inherit the session grant -- so it is no
-    # longer required.  It is still accepted when present, and must still be a
-    # mapping then.
-    for key in ("permission_footprint", "worker_permissions"):
-        if key in data and not isinstance(data[key], dict):
-            return None
     return data
 
 # ── Default user data directory ───────────────────────────────────────────────

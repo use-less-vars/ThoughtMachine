@@ -104,6 +104,9 @@ describe('SESSION_RESOURCE_VOCAB (frontend mirror of backend)', () => {
       network: ['banned', 'ask', 'write', 'outbound'],
       mcp: ['banned', 'connect', 'full'],
       host_bash: ['banned', 'ask', 'allow'],
+      // The ninth grain the gate emits — security/resource_catalog.py
+      // RESOURCE_CATALOG['ci'] == ['banned', 'read'].
+      ci: ['banned', 'read'],
       credential: ['banned', 'read', 'use'],
       visual: ['banned', 'ask', 'view'],
     });
@@ -150,8 +153,12 @@ describe('PILL_COLORS / getPill', () => {
       full: { bg: '#a6e3a1', fg: '#1e1e2e', label: 'Full' },
       write: { bg: '#a6e3a1', fg: '#1e1e2e', label: 'Write' },
       write_on_feature_branch: { bg: '#a6e3a1', fg: '#1e1e2e', label: 'Feature Branch' },
+      outbound: { bg: '#a6e3a1', fg: '#1e1e2e', label: 'Outbound' },
+      allow: { bg: '#a6e3a1', fg: '#1e1e2e', label: 'Allowed' },
+      use: { bg: '#a6e3a1', fg: '#1e1e2e', label: 'Use' },
       read: { bg: '#89b4fa', fg: '#1e1e2e', label: 'Read' },
       view: { bg: '#89b4fa', fg: '#1e1e2e', label: 'View' },
+      connect: { bg: '#89b4fa', fg: '#1e1e2e', label: 'Connect' },
       ask: { bg: '#f9e2af', fg: '#1e1e2e', label: 'Ask' },
       banned: { bg: '#f38ba8', fg: '#1e1e2e', label: 'Banned' },
       true: { bg: '#a6e3a1', fg: '#1e1e2e', label: 'Enabled' },
@@ -167,7 +174,12 @@ describe('PILL_COLORS / getPill', () => {
     expect(getPill(false)).toEqual(PILL_COLORS.false);
     expect(getPill('unknown')).toEqual({ bg: '#6c7086', fg: '#cdd6f4', label: 'unknown' });
     // values with no dedicated pill entry fall back with their stringified key
-    expect(getPill('outbound')).toEqual({ bg: '#6c7086', fg: '#cdd6f4', label: 'outbound' });
+    expect(getPill('none')).toEqual({ bg: '#6c7086', fg: '#cdd6f4', label: 'none' });
+    // the levels that used to have no pill now resolve to their own label
+    expect(getPill('outbound')).toEqual(PILL_COLORS.outbound);
+    expect(getPill('allow').label).toBe('Allowed');
+    expect(getPill('connect').label).toBe('Connect');
+    expect(getPill('use').label).toBe('Use');
   });
 });
 

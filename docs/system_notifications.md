@@ -53,6 +53,14 @@ Lifecycle of a system notification
 
 6. GUI display: The Qt GUI reads user_history directly. The MessageRenderer recognises the is_system_notification flag and renders notifications with special styling (e.g., gray background, italic text) to distinguish them from normal user messages.
 
+Notice kinds: the permissions_changed notice
+
+One notice is not a token/turn warning and is rendered structurally, not as prose. The backend builds its body for the MODEL, not for the operator — compact sorted JSON from web_ui.backend.session_routes._permissions_changed_text — and its exact bytes are pinned by web_ui/backend/tests/test_permission_routes.py:906-915. Do not "prettify" that string: it is what the agent reads to learn its new grant set (role = "user", metadata kind = "permissions_changed" with system_notice = True, so it also carries is_system_notification).
+
+The web UI therefore does not parse prose to pick styling. It detects the kind structurally — metadata.kind === 'permissions_changed' in MessageBubble.jsx's system-notice branch — and hands the body to chat/PermissionsNotice.jsx, which renders the effective map as one chip per grain in canonical order (filesystem, network, git, mcp, host_bash, container, ci, credential, visual; a grain beyond that list is kept and sorted last, never dropped), with human display names (CI and MCP keep their initialisms) and one word per state: a boolean and the level 'banned' both read Enabled/Disabled, every other level reads its pill label.
+
+Degradation is total, not partial: if no map can be parsed (no braces, a malformed blob, no metadata map) the notice renders as the raw paragraph, byte-for-byte as received. It never throws and never renders an empty bubble.
+
 Backward compatibility
 
 Old session files (saved before the metadata flag was introduced) do not have is_system_notification in their messages. To support them, the turn‑counting methods contain fallback content‑based checks. They look for the substrings "[SYSTEM NOTIFICATION]" and "[**SYSTEM NOTIFICATION**]" in the message content. The four‑asterisk pattern "[****SYSTEM NOTIFICATION****]" was originally missing and has been added to the fallback as well. This ensures that old sessions continue to behave correctly (notifications are still skipped during turn counting), while new sessions use the more robust metadata flag.
@@ -76,3 +84,4 @@ Related components
 - session/context_builder.py: SummaryBuilder.build (includes notifications in LLM context)
 - qt_gui/panels/message_renderer.py: special rendering for notifications
 - docs/pruning_system.md: broader context on pruning and summarisation
+- web_ui/frontend/src/components/chat/PermissionsNotice.jsx: chip rendering for the permissions_changed notice kind

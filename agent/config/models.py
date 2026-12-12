@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator, model_s
 from agent.logging import log
 from agent.config.secret import Secret
 from agent.config.presets import AGENT_TOOLS, ENGINEER_TOOLS
-from agent.models.worker_definition import warn_permission_footprint_deprecated
+from agent.models.worker_definition import ignore_permission_footprint
 from tools import SIMPLIFIED_TOOL_CLASSES
 from thoughtmachine.security import SessionPermissions
 from thoughtmachine.timeout_constants import SOFT_BUDGET_FALLBACK_SECONDS
@@ -395,23 +395,6 @@ class AgentConfig(BaseModel):
         default_factory=SessionPermissions,
         description='Session permissions profile controlling tool access categories.',
     )
-    #: Worker-only DECLARED capability cap, exactly as written in the worker
-    #: definition (``permission_footprint`` / legacy ``worker_permissions``).
-    #: It is NOT the spawn-time snapshot of the session's permissions: the
-    #: session's live permissions are re-read from disk on every tool call, so a
-    #: later grant must take effect without respawning the worker.  This dict is
-    #: therefore the only thing the runtime may use to narrow a worker below its
-    #: session, and the effective permissions of a worker are
-    #: ``min(permission_footprint, live_session - workspace_ceiling)``.
-    #: Empty (the default) means "no declared cap" -- nothing is narrowed.
-    #: DEPRECATED (fourth-layer deletion, slice A): workers inherit the session
-    #: grant, so a worker definition must not declare permissions of its own.
-    #: ``None`` (the default) means "no declared cap".  Still honoured while it
-    #: is set, and still loaded from existing data; the field is removed next.
-    permission_footprint: Optional[Dict[str, Any]] = Field(
-        default=None,
-        description='DEPRECATED -- Worker-only declared permission cap from the worker definition (None/empty = no cap). Workers inherit the session grant; this field will be removed.',
-    )
     use_workspace_lifecycle_manager: bool = Field(
         default=False,
         description='Enable the Workspace Lifecycle Manager for worker queries (feature flag).',
@@ -514,17 +497,18 @@ class AgentConfig(BaseModel):
         return values
 
     @model_validator(mode='before')
-    def _deprecate_permission_footprint(cls, values):
-        """Warn once when the RAW config still SUPPLIES the deprecated worker cap.
+    def _ignore_permission_footprint(cls, values):
+        """Warn once and DISCARD the removed worker permission-footprint key.
 
         Routes through the single helper shared with ``WorkerDefinition``, so
-        both the deprecation message and the "supplied" rule have exactly one
-        definition.  Supplying the key is tolerated (the value stays on the
-        config and the gate still honours it); an absent key -- or the ``null``
-        this model itself serialises for "no cap" -- logs nothing.
+        the deprecation message and the "supplied" rule have exactly one
+        definition.  The field is gone from the model, and this model declares
+        ``extra='forbid'``, so a legacy payload would be REJECTED outright if
+        the key were left in place: the helper removes it (from a copy, never
+        the caller's mapping) before field validation runs, which keeps old
+        data loadable while every other unknown key is still an error.
         """
-        warn_permission_footprint_deprecated(values, 'permission_footprint')
-        return values
+        return ignore_permission_footprint(values, 'permission_footprint')
 
     @model_validator(mode='after')
     def _apply_mode_system_prompt(self):

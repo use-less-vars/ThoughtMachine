@@ -273,39 +273,6 @@ from tools.workspace.worker_execution import (
     WorkerHandleRegistrationError,
 )
 
-# Fail-closed default levels for permission categories a session profile does
-# not explicitly expose.  Used by _restrictive_merge() so a worker can never
-# fill in a missing category with its own (potentially permissive) footprint
-# value.  Imported LAZILY (not at module import time): a module-level
-# ``from thoughtmachine.security import SAFE_DEFAULTS`` triggered
-# thoughtmachine/security.py's try/except ImportError during pytest
-# collection — while agent.events was mid-load — permanently pinning its
-# EventType to None and breaking security-prompt tests later in the session.
-_SAFE_DEFAULTS_CACHE: Optional[Dict[str, Any]] = None
-
-
-def _load_safe_defaults() -> Dict[str, Any]:
-    """Return the fail-closed SAFE_DEFAULTS map, importing it lazily.
-
-    Cached after the first successful import so the cost is paid once.
-    Falls back to an empty dict (with a warning) if thoughtmachine.security
-    is unavailable; callers then resolve missing categories to ``None``.
-    """
-    global _SAFE_DEFAULTS_CACHE
-    if _SAFE_DEFAULTS_CACHE is None:
-        try:
-            from thoughtmachine.security import SAFE_DEFAULTS
-
-            _SAFE_DEFAULTS_CACHE = SAFE_DEFAULTS
-        except ImportError:
-            log(
-                "WARN",
-                "worker.permissions",
-                "thoughtmachine.security unavailable; "
-                "worker safe-defaults fall back to an empty dict",
-            )
-            _SAFE_DEFAULTS_CACHE = {}
-    return _SAFE_DEFAULTS_CACHE
 
 try:
     from agent.events import EventBus, create_event, EventType, global_event_bus
@@ -1187,7 +1154,7 @@ def _list_entry_for(
 # NOT hard-blocked: DockerCodeRunner requires filesystem:write + container:true
 # (docker_code_runner.py:56) and the ToolExecutor enforces those categories via
 # check_required_categories, so a worker can only reach them when its effective
-# (session × footprint) profile allows it. Only the tools below are hard-blocked
+# session profile allows it. Only the tools below are hard-blocked
 # (recursion, MCP server management, system/infrastructure discovery, persistent
 # knowledge store). This is defense-in-depth: the blocklist is enforced at two
 # separate points (enabled_tools filtering and tool class resolution).
@@ -1755,91 +1722,6 @@ def _forget_manual_only_pause(
         )
 
 
-# ---------------------------------------------------------------------------
-# Restrictive merge for permission ceiling enforcement
-# ---------------------------------------------------------------------------
-
-# Session permissions act as the ceiling — worker can only reduce strictness
-_STRICTNESS_ORDER: dict[str, int] = {
-    "container": 0,
-    "filesystem": 1,
-    "network": 2,
-}
-
-# Value ordering within each category: stricter = lower index
-# "deny" is stricter than "allow", "none" is stricter than "read".  The maps
-# cover the legacy string vocabularies only; canonical category values outside
-# this vocab fall out of the map and merge session-wins (the session is the
-# ceiling, so a worker may never raise a level above it).
-_PERMISSION_ORDER: dict[str, dict[str, int]] = {
-    "container": {"deny": 0, "allow": 1},
-    "filesystem": {"none": 0, "read": 1, "write": 2},
-    "network": {"deny": 0, "allow": 1},
-}
-
-def _restrictive_merge(
-    session_perms: dict[str, Any],
-    worker_perms: dict[str, Any],
-) -> dict[str, Any]:
-    """
-    Merge worker permissions into session permissions, picking the *more
-    restrictive* (stricter) value for each key.
-
-    The session acts as the ceiling — a worker cannot exceed the session's
-    permission level for any category.  Values may be booleans (``False`` =
-    deny, ``True`` = allow) or strings whose strictness order is defined
-    by ``_PERMISSION_ORDER``.
-
-    Examples
-    --------
-    # The session is the ceiling: the merged result may never exceed the
-    # session level, and unmapped (canonical) values merge session-wins.
-    >>> _restrictive_merge({"filesystem": "read"}, {"filesystem": "write"})
-    {'filesystem': 'read'}
-    >>> _restrictive_merge({"git": "read"}, {"git": "write"})
-    {'git': 'read'}
-    >>> _restrictive_merge({"network": "banned"}, {"network": "ask"})
-    {'network': 'banned'}
-    >>> _restrictive_merge({"container": False}, {"container": True})
-    {'container': False}
-
-    Runtime note
-    ------------
-    This helper only builds the worker's *spawn-time* ``session_permissions``
-    mirror -- the ``SessionPermissions`` snapshot its ``AgentConfig`` is
-    constructed with.  It is NOT the runtime cap: the declared worker footprint
-    is passed separately to ``AgentConfig.permission_footprint`` and applied by
-    the security gate on top of the grants re-read from disk on every tool
-    call, so a grant written after spawn takes effect without respawning the
-    worker.  Never treat this function's result as the authority for what a
-    running worker may do.
-    """
-    result = {}
-    all_keys = set(session_perms) | set(worker_perms)
-    for key in all_keys:
-        s_val = session_perms.get(key)
-        w_val = worker_perms.get(key)
-
-        if s_val is None:
-            # Fail-closed: the session does not expose this category, so the
-            # worker may NOT fill it in with its own (potentially permissive)
-            # footprint value.  Resolve to the safe-default level instead.
-            result[key] = _load_safe_defaults().get(key)
-        elif w_val is None:
-            result[key] = s_val  # session provides
-        elif isinstance(s_val, bool) or isinstance(w_val, bool):
-            # Boolean case: False (deny) is stricter than True (allow)
-            result[key] = False if (s_val is False or w_val is False) else True
-        else:
-            # Both are strings — pick the stricter one by order map
-            order = _PERMISSION_ORDER.get(key, {})
-            s_rank = order.get(s_val, 99)
-            w_rank = order.get(w_val, 99)
-            # Lower rank = stricter
-            result[key] = s_val if s_rank <= w_rank else w_val
-    return result
-
-
 def _canonicalize_session_permissions(
     permissions: Optional[Dict[str, Any]],
 ) -> Optional[Dict[str, Any]]:
@@ -1862,62 +1744,6 @@ def _canonicalize_session_permissions(
         result.pop(legacy, None)
     return result
 
-
-#: Legacy permission grains dropped from a worker definition's declared
-#: footprint (same four keys ``_canonicalize_session_permissions`` strips).
-_LEGACY_FOOTPRINT_KEYS: tuple = ("git_read", "git_write", "system", "execution")
-
-
-def _canonicalize_worker_footprint(
-    footprint: Optional[Dict[str, Any]],
-) -> Dict[str, Any]:
-    """Canonicalize a worker definition's DECLARED permission footprint.
-
-    Runs at the definition LOAD boundary (``WorkerThread.__init__``), before
-    the footprint is used as the spawn-time ``_restrictive_merge`` input or
-    handed to ``AgentConfig.permission_footprint``.  The security gate itself
-    stays strict -- it never learns the legacy vocabulary.
-
-    * the legacy ``git_read`` / ``git_write`` / ``system`` / ``execution``
-      grains are stripped, exactly as ``_canonicalize_session_permissions``
-      strips them from the merged session dict;
-    * the one documented legacy *value* form -- ``network`` persisted as a
-      boolean -- is folded onto the canonical level, mirroring
-      ``SessionPermissions.coerce_legacy_network_permission`` (``True`` ->
-      ``write``, ``False`` -> ``banned``);
-    * canonical footprints are returned unchanged (idempotent), so re-loading
-      a definition is a no-op;
-    * any other unknown category raises ``ValueError`` naming the key AND its
-      value: an unresolvable definition is a loud load error, not a silent
-      deny.
-
-    Values that are neither canonical nor the legacy bool form are passed
-    through untouched -- the gate's strict membership test still hard-denies
-    them, and callers rely on the merge-only string vocabulary (``"none"`` /
-    ``"deny"`` / ``"allow"``) surviving verbatim.
-    """
-    from security.resource_catalog import RESOURCE_CATALOG
-
-    if not footprint:
-        return {}
-    if not isinstance(footprint, dict):
-        raise ValueError(
-            "worker permission footprint must be a mapping, got "
-            f"{type(footprint).__name__}: {footprint!r}"
-        )
-    canonical: Dict[str, Any] = {}
-    for key, value in footprint.items():
-        if key in _LEGACY_FOOTPRINT_KEYS:
-            continue
-        if key not in RESOURCE_CATALOG:
-            raise ValueError(
-                f"worker permission footprint declares unknown category {key!r} "
-                f"= {value!r}; canonical categories are {sorted(RESOURCE_CATALOG)}"
-            )
-        if key == "network" and isinstance(value, bool):
-            value = "write" if value else "banned"
-        canonical[key] = value
-    return canonical
 
 
 # ---------------------------------------------------------------------------
@@ -2932,13 +2758,6 @@ class WorkerThread(threading.Thread):
 
         # Session permissions for gate-checking tool calls
         self._session_permissions: Dict[str, Any] = session_permissions or {}
-        # Worker-level permission footprint from definition.  Canonicalized
-        # once here (definition LOAD boundary): legacy bool ``network`` and
-        # legacy grains never reach the security gate.
-        self._permission_footprint: Dict[str, Any] = _canonicalize_worker_footprint(
-            definition.get("permission_footprint") or definition.get("worker_permissions", {})
-        )
-
         # Project root from the session (resolved from workspace config)
         self._project_root: Optional[str] = project_root
 
@@ -5278,7 +5097,7 @@ class WorkerThread(threading.Thread):
         "not shippable by this build".
 
         ``permission_veto=None`` is deliberate: the registry says which tools
-        EXIST, the footprint gate in ``Worker._action_spawn`` says which of them
+        EXIST, the category filter in ``Worker._action_spawn`` says which of them
         may RUN (design doc §7.2).
         """
         if self._capability_registry is not None:
@@ -5465,25 +5284,20 @@ class WorkerThread(threading.Thread):
         worker_cfg["time_monitor_enabled"] = True
         worker_cfg["stop_check"] = self._stop_event.is_set
 
-        # ── Inject session permissions (restrictive merge — session is ceiling) ──
-        merged = _restrictive_merge(self._session_permissions, self._permission_footprint)
-        # Canonicalize: drop any legacy permission grains that survived the
-        # merge (stale worker definitions).  The AgentConfig-bound dict uses
-        # the canonical six-category schema, with write_on_feature_branch
-        # carried on the ``git`` channel.
-        worker_cfg["session_permissions"] = _canonicalize_session_permissions(merged)
-
-        # ── Inject the DECLARED worker cap separately (do NOT collapse it) ──
-        # ``permission_footprint`` is the cap written in the worker definition,
-        # unmerged and un-canonicalized.  It is passed to the worker config as
-        # its own field so the tool executor can apply it as a cap on top of the
-        # session permissions re-read from disk at every tool call.  Folding it
-        # into ``session_permissions`` here would re-freeze the session snapshot
-        # for the worker's whole lifetime: a grant written to disk after spawn
-        # could then never take effect until the worker was respawned.
-        # Copy it: the definition dict must not be shared into a live config,
-        # where a later mutation of the definition would silently change the cap.
-        worker_cfg["permission_footprint"] = dict(self._permission_footprint)
+        # ── Inject session permissions ──────────────────────────────────
+        # The session profile IS the worker's permission profile: a worker
+        # carries no permissions of its own (the declared worker footprint was
+        # deleted), so nothing is merged on top of the session dict here.  It
+        # is COPIED into the config (``_canonicalize_session_permissions``
+        # returns a new dict) so a later mutation of the session's own dict
+        # cannot silently re-permission a live worker.
+        # Canonicalize: drop any legacy permission grains that survived (stale
+        # session dicts).  The AgentConfig-bound dict uses the canonical
+        # six-category schema, with write_on_feature_branch carried on the
+        # ``git`` channel.
+        worker_cfg["session_permissions"] = _canonicalize_session_permissions(
+            self._session_permissions
+        )
 
         # ── Safety net: inject workspace_path if missing ────────────────
         # Worker._build_agent_config (the Tool-class method) now injects
@@ -9973,29 +9787,16 @@ class Worker(ToolBase):
         # Declared tool names.  An empty list is the implicit "all simplified
         # tools" default; the capability registry below owns that meaning.
         tool_names = list(definition.get("tools") or [])
-        worker_perms = definition.get("permission_footprint") or definition.get("worker_permissions", {})
-        # ── Fail-closed spawn guard ────────────────────────────────────
-        # The worker footprint may only RESTRICT categories the session
-        # explicitly exposes.  A footprint that requests a category absent
-        # from the session profile is rejected outright: the worker can never
-        # grant itself access to a category the session does not expose.
-        session_perms = self.effective_permissions or self.session_permissions or {}
-        denied_categories = sorted(set(worker_perms) - set(session_perms))
-        if denied_categories:
-            return {
-                "error": (
-                    "Cannot create worker: permission footprint requests "
-                    "category/categories not exposed by the session: "
-                    f"{', '.join(denied_categories)} (fail-closed \u2014 workers "
-                    "may only use categories the session explicitly exposes)."
-                ),
-                "worker_name": self.worker_name,
-            }
-        # Effective worker profile: session (ceiling) intersected with the
-        # worker footprint.  Used for spawn-time tool validation below.
-        spawn_effective = _restrictive_merge(session_perms, worker_perms)
+        # ── Spawn-time profile ─────────────────────────────────────────
+        # The SESSION profile is the ONE authority for spawn-time category
+        # validation: a worker carries no permissions of its own (its declared
+        # footprint was deleted), so there is nothing to intersect into it.
+        # Copied, because the check below must not alias a live session dict.
+        spawn_session_permissions = dict(
+            self.effective_permissions or self.session_permissions or {}
+        )
         # ── Capability resolution (fail loud, before the thread is built) ──
-        # The registry says which tools EXIST for this build; the footprint gate
+        # The registry says which tools EXIST for this build; the category
         # below says which of them may RUN (§7.2).  A name this build cannot
         # ship aborts the spawn here, before any worker object is constructed,
         # so no half-capable worker can ever start.
@@ -10031,6 +9832,8 @@ class Worker(ToolBase):
             cls.__name__: cls for cls in capability_registry.resolved.values()
         }
         missing_tools: list[str] = []
+        # The same removals in structured form, for the spawn RESULT envelope.
+        removed_tools: list[dict] = []
 
         if not tool_names:
             # Implicit "all simplified tools" default: report the privilege,
@@ -10053,29 +9856,36 @@ class Worker(ToolBase):
                     self.worker_name, excluded_name,
                 )
             for tool_name, cls in capability_registry.resolved.items():
-                # Spawn-time footprint validation: check tool categories against
-                # the worker's declared permission footprint.
+                # Spawn-time category filter (FAIL CLOSED): a tool needing a
+                # category the SESSION does not expose is removed from THIS
+                # worker's tool set.  Removals are never silent — each one is
+                # carried into the spawn result (``removed_tools``) and into
+                # the warning logged once the thread has been started.
                 tool_cats = cls.get_required_categories({})
                 if tool_cats and GATE_AVAILABLE and check_required_categories is not None:
                     ok, _err = check_required_categories(
                         required=tool_cats,
-                        effective=spawn_effective,
+                        effective=spawn_session_permissions,
                         tool_name=tool_name,
                         tool_args={},
                         description=(
-                            f"Worker '{self.worker_name}' footprint validation"
-                            f" for {tool_name}"
+                            f"Worker '{self.worker_name}' spawn-time category"
+                            f" check for {tool_name}"
                         ),
-                        # Footprint already intersected into spawn_effective
-                        # via _restrictive_merge — pass None so the gate does
-                        # not re-apply the raw footprint on top.
-                        permission_footprint=None,
                         is_worker_context=True,
                     )
                     if not ok:
-                        missing_tools.append(
-                            f"{tool_name} (permission denied by worker footprint)"
+                        _reason = (
+                            f"requires {', '.join(tool_cats)}, not available "
+                            "in this session"
                         )
+                        removed_tools.append({
+                            "tool": tool_name,
+                            "reason": _reason,
+                            "required": list(tool_cats),
+                            "detail": _err,
+                        })
+                        missing_tools.append(f"{tool_name} ({_reason})")
                         tool_classes.pop(tool_name, None)
 
         # Resolve project root from workspace config so tools get the right
@@ -10394,8 +10204,10 @@ class Worker(ToolBase):
         thread.start()
 
         if missing_tools:
+            # Kept as a log line (operators watch it) AND surfaced in the
+            # result envelope below as ``removed_tools``.
             logger.warning(
-                "Worker '%s' spawned but tool(s) not found: %s",
+                "Worker '%s' spawned but tool(s) removed at spawn: %s",
                 self.worker_name, missing_tools,
             )
 
@@ -10547,6 +10359,11 @@ class Worker(ToolBase):
             parsed.setdefault("spawned", True)
             parsed.setdefault("instance_id", thread.instance_id)
             parsed.setdefault("instance_label", thread.instance_label)
+            # Declared tools this session could not support are reported in the
+            # RESULT, not only in the log: the envelope the caller reads must
+            # say which tool was dropped and why.
+            if removed_tools:
+                parsed.setdefault("removed_tools", removed_tools)
             elapsed = thread._last_elapsed()
             if elapsed is not None:
                 parsed["elapsed_seconds"] = round(elapsed, 1)
@@ -10572,6 +10389,9 @@ class Worker(ToolBase):
                 "instance_label": thread.instance_label,
                 "spawned": True,
                 "status": "ready",
+                # Declared tools the session profile could not support travel
+                # in the RESULT too: the caller must see WHY a tool is absent.
+                **({"removed_tools": removed_tools} if removed_tools else {}),
                 # Commit 8: worker reported nothing yet (no query ran).
                 "worker_self_reported": None,
                 "spawn_started_at": spawn_started_at,

@@ -164,7 +164,14 @@ non-protected branches. Two vocabularies meet here and must not be confused: the
 and in `agent/config/resource_catalog.json`), while the *category string* the outer gate checks is
 `git:write` (`security/gate_helpers.py::_value_satisfies` ranks `write_on_feature_branch` at the
 write tier; the branch restriction is enforced inside `git_write_tool.py`). **Configure the level;
-expect the category.** Removal is operator-only pending the record lifecycle work.
+expect the category.**
+
+**Removal follows the same shape — an ALLOW-list, not a rank.** `ephemeral` and `persistent`
+containers are removable by a session in the owning workspace (a *running* one only by the session
+whose `thoughtmachine.created_by` stamp it carries); `resource`, `service` and unclassified
+containers are declined before any Docker verb. So removal is not operator-only: the operator-only
+fact holds for **`resource`** containers, which stay managed outside the agent surface, and for
+nothing else.
 
 ## §4 — Why this architecture
 

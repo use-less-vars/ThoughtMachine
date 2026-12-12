@@ -515,7 +515,10 @@ class TestContainerManagerLifecycleClassDenial:
     def test_exec_denied_for_service_container(self, monkeypatch):
         self._patch(monkeypatch, LIFECYCLE_SERVICE)
         mgr = self._mgr(self._rec_container())
-        with pytest.raises(PermissionError, match="Resource container access denied"):
+        # The denial names the class it actually refused: it used to report a
+        # service container as "Resource container access denied", which sent
+        # the reader after the wrong thing entirely.
+        with pytest.raises(PermissionError, match="Service container access denied"):
             mgr.exec("rec-1", ["git", "status"])
 
     def test_stop_denied_for_service_container(self, monkeypatch):
@@ -523,21 +526,21 @@ class TestContainerManagerLifecycleClassDenial:
         mgr = self._mgr(self._rec_container())
         result = mgr.stop("rec-1")
         assert result["status"] == "error"
-        assert result["error"] == "Resource container access denied"
+        assert result["error"] == "Service container access denied"
 
     def test_status_denied_for_service_container(self, monkeypatch):
         self._patch(monkeypatch, LIFECYCLE_SERVICE)
         mgr = self._mgr(self._rec_container())
         result = mgr.status("rec-1")
         assert result["status"] == "error"
-        assert result["error"] == "Resource container access denied"
+        assert result["error"] == "Service container access denied"
 
     def test_remove_denied_for_service_container(self, monkeypatch):
         self._patch(monkeypatch, LIFECYCLE_SERVICE)
         mgr = self._mgr(self._rec_container())
         result = mgr.remove("rec-1")
         assert result["status"] == "error"
-        assert result["error"] == "Resource container access denied"
+        assert result["error"] == "Service container access denied"
 
     def test_stop_denied_for_unknown_lifecycle_class(self, monkeypatch):
         self._patch(monkeypatch, "bogus")
@@ -550,7 +553,7 @@ class TestContainerManagerLifecycleClassDenial:
         self._patch(monkeypatch, LIFECYCLE_SERVICE)
         mgr = self._mgr(self._rec_container())
         with mock.patch("infra.container_manager.DOCKER_AVAILABLE", True):
-            with pytest.raises(RuntimeError, match="Resource container access denied"):
+            with pytest.raises(RuntimeError, match="Service container access denied"):
                 mgr.get_logs("rec-1")
 
     def test_list_containers_hides_service_container(self, monkeypatch):
