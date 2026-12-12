@@ -81,10 +81,33 @@ body {
   color: var(--success);
 }
 .status-pausing {
+  /* Transient state (mid-transition): dimmed amber — visibly not yet settled. */
   color: var(--warning);
+  opacity: 0.7;
 }
+/*
+ * PAUSED is the settled, actionable state: a full chip (tinted background,
+ * border, padding) rather than plain text, so it reads as clearly different
+ * from PAUSING at a glance. Amber, not red — paused is recoverable.
+ * The rgba() literals below are --warning (#f9e2af) = rgb(249, 226, 175) at
+ * reduced alpha, because a hex custom property cannot be split into channels.
+ */
 .status-paused {
   color: var(--warning);
+  background: rgba(249, 226, 175, 0.16);
+  border: 1px solid rgba(249, 226, 175, 0.55);
+  padding: 0.05rem 0.4rem;
+  border-radius: var(--radius);
+  font-weight: 600;
+}
+
+/* PAUSED-only sub-label ("Resume to continue"): quieter than the state label. */
+.status-hint {
+  margin-left: 0.4rem;
+  font-family: var(--font-sans);
+  font-size: 0.8rem;
+  font-weight: 400;
+  opacity: 0.85;
 }
 .status-waiting {
   color: var(--accent);
