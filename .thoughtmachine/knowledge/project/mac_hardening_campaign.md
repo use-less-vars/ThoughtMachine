@@ -1,5 +1,10 @@
 # Mac hardening campaign
 
+**Read this line if you read nothing else:** the macOS Docker Desktop file-sharing
+setting is **gRPC-FUSE**, not VirtioFS — see **CORRECTION — the Docker
+file-sharing toggle** below — because the intuitive advice ("enable VirtioFS, it is
+faster") is exactly what produced the recorded failure.
+
 Owner: Main Agent (deliverable in docs/), Agent 1 (this ledger)
 Status: OPEN — time-boxed
 Opened: 2026-12-12
@@ -65,7 +70,7 @@ decision: if VirtioFS is ever re-tested, the test is the git "dubious ownership"
 case — a `git` call inside a container against a bind-mounted repo, repeated
 under bursty access — not a throughput number.
 
-## The six concerns
+## The seven concerns
 
 Each item: what is reported, what the KB knows, one testable closing sentence.
 
@@ -203,6 +208,56 @@ Each item: what is reported, what the KB knows, one testable closing sentence.
 - **Done when:** the guide names the two Docker Desktop settings to change, in
   order, and states what each one costs.
 
+#### Docker Desktop memory cap
+
+- [TOLD] Operator advice. No measured Mac numbers exist for this campaign; do not
+  quote a figure from this subsection as evidence.
+- [TOLD] Docker Desktop runs a Linux VM whose memory is capped independently of
+  the host. The cap is set in **Settings > Resources** and is often far below the
+  host's installed RAM.
+- [TOLD] This product runs several containers plus a Python test suite. When the
+  cap is too low the failure is not a clear error: a container is OOM-killed — a
+  137 exit, a container that vanishes mid-run, or a test run that stops with no
+  summary line. That reads exactly like a product bug and costs hours.
+- [TOLD] The actionable rule: check the Resources panel first, and raise the cap
+  before diagnosing anything else.
+- **Done when:** someone on the Mac pastes `docker stats --no-stream` plus the
+  Resources-panel cap; those two artefacts are what turn this subsection into
+  [MEASURED].
+- **Status:** OPEN
+
+### 7. Fresh-clone KB (pillar-1 impact)
+
+- **Status:** OPEN
+- [MEASURED] The knowledge base is mostly gitignored, so a clone carries a
+  fraction of it. `.gitignore` L267 ignores
+  `.thoughtmachine/knowledge/project/**/*.md` wholesale; a knowledge file survives
+  a clone only if it has its own `!` negation (the block at L285-333 — order
+  matters, a negation must follow the ignore it overrides). Measured at HEAD
+  48522ae6/b2947acb by listing tracked files: the tracked `project/` set is on the
+  order of a dozen files, plus `personal/handoffs.md`.
+- [MEASURED] Several files `project/KB_MAP.md` names as canonical homes are ABSENT
+  FROM THE REPOSITORY. KB_MAP names `project/current_map.md`, `project/machine_model.md`,
+  `project/structural_debt_register.md`, `project/open_items_register.md`,
+  `project/core.md`, `project/container_controls_findings.md`,
+  `project/design_container_trust_contract.md` and `project/audits/*.md` as homes.
+  None of them is in this checkout's knowledge tree (38 files under
+  `.thoughtmachine/knowledge/project/`), and none has a `!` negation.
+  `project/KB_MAP.md` itself has no negation either, and neither does this ledger:
+  a clone has neither the map nor most of what the map names.
+- [MEASURED] `scripts/kb_size_baseline.json` still pins a byte size for at least
+  one file absent from the repo: `project/current_map.md` 7771,
+  `project/machine_model.md` 9089, `project/d1_permission_lifecycle_recon.md` 5574.
+  A ceiling for a file a clone cannot have is a number with nothing behind it.
+- [MEASURED] Consequence for this campaign: a Mac user who clones the repo and
+  runs it gets a machine whose KB has forgotten what it knows, and a KB map that
+  indexes homes which do not exist. The map's own rule — one class, one home —
+  then points at empty rooms, and the new user's first read of the KB contradicts
+  the tree in front of them.
+- **Done when:** a fresh clone's tracked knowledge files cover every file
+  `project/KB_MAP.md` lists as a home, and no baseline entry exists for a file
+  that is not in the repo.
+
 ## Not in scope
 
 - bubblewrap / seatbelt host sandboxing — V3.1, not being built.
@@ -221,3 +276,69 @@ Each item: what is reported, what the KB knows, one testable closing sentence.
 - When the campaign closes, delete this file and remove its
   `scripts/kb_size_baseline.json` entry in the same commit. Do not leave the
   baseline key behind.
+
+## Adjacent: vault migration (First Run Polish, 3-day horizon)
+
+This section is an adjacent campaign, not Mac hardening. It is parked here rather
+than in a new file on purpose: one owner, delete-on-close, and a new file per
+campaign is how KB sprawl starts. If the polish campaign outlives the Mac one,
+this section is promoted to its own ledger THEN, not now.
+
+Vault readings below are [MEASURED] on 2026-12-12 through
+`CheckSystem(query='vault_status')` (scope=workspace, workspace `fierce-owl-43`).
+The only source for them is that call.
+
+### Drift is not one class
+
+- [MEASURED] The drift classes are NOT all "missing key, inject the default".
+  Three issues were reported on that vault, of three different kinds:
+  - [MEASURED] `agent_config.json` — field `git_allow_worktree_commits` is
+    `undeclared field`: the manifest does not know it, so, in the tool's own
+    words, "it will not be validated or repaired". Suggested action: "remove the
+    field or declare it in the schema manifest". A default-injecting migrator can
+    never fix this class: the field is user/agent data the manifest has not caught
+    up with, and auto-removing it destroys configuration. Correct handling:
+    declare it in the manifest, or report it and do nothing.
+  - [MEASURED] `providers.json` — `seeded file modified`: the file differs from
+    `resources/default_providers.json`; suggested action "restore from
+    resources/default_providers.json or accept drift". THIS IS THE HAZARD.
+    `providers.json` is where the user's own API keys and endpoints live — the
+    DeepSeek / Ionos entries being configured. A migrator that heals this class by
+    restoring the seeded file silently deletes the user's credentials, which is
+    the silent overwrite this campaign forbids. Default disposition is ACCEPT
+    DRIFT, never restore.
+  - [MEASURED] `config_audit.jsonl` — `Unknown file`: warning noise, not rot. An
+    allowlist entry removes it; migration cannot.
+
+### The banner number is not a defect count
+
+- [MEASURED] On the same vault, `repairs_available` was 82 while `issues` was 3
+  and `pending_repairs` was empty. The number an operator sees is therefore not
+  obviously a count of defects.
+- INFERRED, not asserted: `repairs_available` may count every declared field that
+  COULD be repaired — inventory rather than defects — or it may count across
+  scopes. The cause is not established here. Do not build a UI on the assumption
+  that the banner and `issues` measure the same thing until someone checks.
+
+### What a migrator must satisfy
+
+Two rules hold throughout: never silently overwrite; never leave a workspace
+broken.
+
+- missing → inject the declared default, idempotently.
+- undeclared → declare it in the manifest or leave it untouched; never delete.
+- moved → map the old name to the new one, preserving the value.
+- seeded-modified → accept drift by default, and restore only when the user
+  explicitly asks, because that file holds credentials.
+
+- **Done when:** the drift recorded in this section's own bullets is resolved on a
+  real old workspace and the three issue classes above each have a defined
+  disposition, and re-running the check twice in a row is a no-op the second time
+  — idempotence proven by observation, not by reading code.
+- **Status:** OPEN
+
+Cross-pillar flag (inferred): the provider fix (no hardcoded default model) and
+this migrator interact — a workspace whose provider entry has no model AND whose
+`providers.json` was "restored" to a seeded default is precisely how a user ends
+up silently routed to a model they never chose. The provider work is not this
+file's lane.
