@@ -642,3 +642,9 @@ web_ui/frontend/.dist-build-stamp
 !docs/signalling-state-2026-12-11.md
 !docs/gen70-dispatch-triage-2026-12-11.md
 !docs/anchor-verification-2026-12-11.md
+# macOS hardening campaign (branch docs/mac-hardening-campaign, Gen 71): the
+# measured install/launch blocker survey that B1-B7 and the D1/D2 decisions are
+# cited from. `docs/*` above is a catch-all, so the negation is required or the
+# file is never versioned, never committed, and vanishes on the next clone --
+# while the work it specifies goes on citing it.
+!docs/mac-hardening-campaign.md
