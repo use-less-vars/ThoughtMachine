@@ -7,7 +7,8 @@ containers. Two properties are pinned here:
 
 1. the container's ``thoughtmachine.workspace_id`` label must match the caller's
    workspace, and an unresolvable caller workspace fails CLOSED -- the refusal
-   names the layer that fired and precedes the lifecycle-class refusals;
+   names the layer that fired and precedes the lifecycle-class allowance and
+   the live-occupant guard;
 2. the workspace id is an AUTHORITY FACT like ``session_id``: it is not a
    model-visible argument, a caller-supplied value is dropped before validation,
    and the executor's own id is what the tool receives.
@@ -34,6 +35,10 @@ def _manager(workspace_id, labels, lifecycle_class="ephemeral"):
     container = MagicMock()
     container.name = "tm-x"
     container.labels = dict(labels)
+    # STOPPED, as a real Docker container object always reports a status: the
+    # live-occupant guard only constrains RUNNING containers, and these tests are
+    # about ownership (tests/test_container_remove_tool.py covers occupancy).
+    container.status = "exited"
     manager.client.containers.get.return_value = container
     return manager
 

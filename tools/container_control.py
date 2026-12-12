@@ -1053,6 +1053,37 @@ class ContainerLogsTool(_ContainerControlBase):
 
 
 
+#: Lifecycle classes an agent session may remove.  ``persistent`` is INCLUDED:
+#: ``ContainerManager.start`` defaults to it (``LIFECYCLE_PERSISTENT``), so
+#: refusing it refused the common case -- a session could start a container it
+#: could never clean up.  Nothing is lost on the fence side: the classes that
+#: stay out (``resource``, ``service``) are exactly the ones the lifecycle policy
+#: marks ``agent_reachable=False``, which the manager's own funnel refuses again.
+_REMOVABLE_LIFECYCLE_CLASSES = frozenset({"ephemeral", "persistent"})
+
+#: Docker states in which the container has a live process somebody may be using
+#: right now (``paused`` included: the process exists, frozen).
+_LIVE_CONTAINER_STATES = frozenset({"running", "restarting", "paused"})
+
+
+def _container_live_state(container) -> Optional[bool]:
+    """Whether ``container`` is LIVE: True, False, or None when unreadable.
+
+    ``status`` is what the Docker SDK exposes on a real ``Container``; the
+    ``attrs["State"]["Running"]`` fallback covers objects that only carry an
+    inspect payload.
+    """
+    status = getattr(container, "status", None)
+    if isinstance(status, str) and status:
+        return status in _LIVE_CONTAINER_STATES
+    attrs = getattr(container, "attrs", None)
+    state = attrs.get("State") if isinstance(attrs, dict) else None
+    running = state.get("Running") if isinstance(state, dict) else None
+    if isinstance(running, bool):
+        return running
+    return None
+
+
 class ContainerRemoveTool(_ContainerControlBase):
     """Remove a container started by ContainerStartTool.
 
@@ -1061,21 +1092,30 @@ class ContainerRemoveTool(_ContainerControlBase):
     status "removed". This tool never raises — failures are returned in the JSON
     response.
 
-    Removal is gated per lifecycle class, in three layers. The hard gate is the
-    permission envelope (the security gate refuses any session without the
-    boolean ``container`` grant before this tool runs); after it, this tool
-    itself refuses the operator-only classes (``persistent`` and ``resource``)
-    before any Docker verb is reached — there is no per-class sub-grain; what is
-    left then passes to the lifecycle funnel's own class/ownership checks:
+    Removal is gated in four layers, in this order:
 
-    - ``ephemeral`` containers may be removed freely;
-    - ``persistent`` containers are operator-only and refused to agent
-      sessions: the container's ``note`` can only be set at creation, so the
-      trust-by-note coordination model that would make agent removal safe does
-      not exist yet;
-    - ``resource`` containers are operator-only and always refused;
-    - an unclassifiable container is left to the manager's own checks (the
-      lifecycle funnel refuses it, fail-closed).
+    1. the permission envelope: the security gate refuses any session without
+       the boolean ``container`` grant before this tool runs;
+    2. workspace ownership: the container's ``thoughtmachine.workspace_id``
+       label must match the caller's workspace, and an unlabelled or
+       unverifiable container fails closed;
+    3. the lifecycle-class ALLOW-list: ``ephemeral`` and ``persistent``
+       containers may be removed. ``persistent`` is included on the operator's
+       ruling -- it is ``ContainerManager.start``'s DEFAULT class, so refusing
+       it left a session unable to clean up what it had started. ``resource``,
+       ``service`` and any unclassifiable container are refused HERE, before any
+       Docker verb, because they are not this workspace's property;
+    4. the live-occupant guard: a RUNNING container may only be removed by the
+       session that created it (``thoughtmachine.created_by`` stamps
+       ``agent:session:<id>``). Workspace ownership proves WHICH WORKSPACE the
+       container belongs to, never that no other session is using it right
+       now -- sessions share a workspace, and killing a live container has no
+       undo. A stopped container stays removable (so one session can clean up
+       what another left behind); an absent or unreadable stamp on a live
+       container fails closed.
+
+    The manager's lifecycle funnel re-checks the class afterwards; that is a
+    second opinion on the same fact, not the reason this tool is safe.
 
     Returns JSON with structure:
     {
@@ -1138,6 +1178,72 @@ class ContainerRemoveTool(_ContainerControlBase):
             )
         return None
 
+    def _live_occupant_refusal(self, container) -> Optional[str]:
+        """Return a refusal when the container is LIVE but not OURS.
+
+        ``_workspace_ownership_refusal`` proves the container belongs to this
+        WORKSPACE; it says nothing about whether another session is USING it
+        right now.  Sessions share a workspace, so ownership alone would let one
+        session delete another session's running container -- and a running
+        container can be another agent's in-flight work, where the delete has no
+        undo and no review afterwards.
+
+        So a LIVE container is only removable by the session that created it:
+        the ``thoughtmachine.created_by`` label stamps ``agent:session:<id>`` at
+        creation.  Two cases deliberately stay permissive/closed:
+
+        - a STOPPED container is occupied by nobody, so it stays removable --
+          that is what lets one session clean up what another left behind;
+        - an absent/unreadable stamp on a LIVE container FAILS CLOSED: "I cannot
+          prove this is not somebody's running work" must not authorise a kill
+          (the same asymmetry the ownership layer applies to an unlabelled
+          container).
+        """
+        live = _container_live_state(container)
+        if live is None:
+            return (
+                "cannot verify whether the container is running: its state is "
+                "unreadable, and a running container may be another session's "
+                "live work (removal cannot be undone)"
+            )
+        if not live:
+            return None
+
+        session_id = getattr(self, "session_id", None)
+        if not session_id:
+            return (
+                "cannot verify container occupancy: this session's id is "
+                "unknown, so the running container may belong to another session"
+            )
+        try:
+            from thoughtmachine.container_record.hook import (
+                CREATED_BY_LABEL,
+                agent_created_by,
+            )
+        except Exception:  # importable in every shipped layout; fail closed anyway
+            return (
+                "cannot verify container occupancy: the creator stamp "
+                "(thoughtmachine.created_by) is unreadable in this process"
+            )
+
+        labels = getattr(container, "labels", None) or {}
+        stamp = labels.get(CREATED_BY_LABEL) if hasattr(labels, "get") else None
+        mine = agent_created_by(session_id, caller="ContainerRemoveTool")
+        if not stamp:
+            return (
+                "container is running and carries no creator stamp "
+                f"(`{CREATED_BY_LABEL}`), so this session (`{mine}`) cannot be "
+                "shown to be its owner; a running container may be another "
+                "session's live work and removal cannot be undone"
+            )
+        if str(stamp) != mine:
+            return (
+                f"container is running and was created by `{stamp}`, not by "
+                f"this session (`{mine}`); stop it from the session that "
+                "created it, or remove it once it is stopped"
+            )
+        return None
+
     def execute(self) -> str:
         start_time = time.time()
         try:
@@ -1170,8 +1276,9 @@ class ContainerRemoveTool(_ContainerControlBase):
                 duration=time.time() - start_time,
             )
 
-        # Ownership is checked BEFORE the lifecycle-class refusals: a container
-        # in another workspace must not even learn why it would be refused.
+        # Ownership is checked BEFORE the class allowance and the live-occupant
+        # guard: a container in another workspace must not even learn why it
+        # would be refused.
         _refusal = self._workspace_ownership_refusal(manager, container)
         if _refusal is not None:
             return self._respond(
@@ -1185,26 +1292,34 @@ class ContainerRemoveTool(_ContainerControlBase):
         try:
             lifecycle_class = manager.class_of(container)
         except Exception:
+            # An unclassifiable container cannot be shown to be removable.
             lifecycle_class = None
 
-        if lifecycle_class == "resource":
+        if lifecycle_class not in _REMOVABLE_LIFECYCLE_CLASSES:
+            # ALLOW-list, not a deny-list of the operator-only classes: a new or
+            # blank lifecycle class must not inherit permission by omission.
             return self._respond(
                 False,
                 container_id=self.container_id_or_name,
                 status="refused",
-                reason="Resource containers can only be removed by the operator.",
+                reason=(
+                    f"container lifecycle class {lifecycle_class!r} cannot be "
+                    "removed from an agent session (only 'ephemeral' and "
+                    "'persistent' workspace containers can)"
+                ),
                 duration=time.time() - start_time,
             )
-        if lifecycle_class == "persistent":
-            # A note can only be set at creation, so no later session can leave or
-            # read the signal that makes removal safe; until it exists, operator-only.
+
+        _occupant_refusal = self._live_occupant_refusal(container)
+        if _occupant_refusal is not None:
             return self._respond(
                 False,
                 container_id=self.container_id_or_name,
                 status="refused",
-                reason="Persistent containers can only be removed by the operator.",
+                reason=_occupant_refusal,
                 duration=time.time() - start_time,
             )
+
         try:
             result = manager.remove(self.container_id_or_name, keep_record=False)
         except RuntimeError as e:
