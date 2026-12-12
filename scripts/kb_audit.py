@@ -38,15 +38,36 @@ WHAT THIS CANNOT SEE (read before trusting the numbers)
 * **Discovery is ``kb_schema.discover``**: ``.md`` files only, and directories
   named ``PRIVATE`` / ``_archive`` / ``__pycache__`` (and any dot-directory) are
   never descended into - they are not part of the audited KB.
-* **The stale check needs git.** Without git, or with a kb-root outside a work
-  tree, the report says UNKNOWN and why, and the candidates it could not measure
-  are reported as unverified - never counted as stale. It never passes silently
-  and never crashes: an unrun check is not a clean check.
+* **The stale check needs git, and says so when it has none.** Without git, or
+  with a kb-root outside a work tree, the section line and the verdict say NOT
+  EVALUATED IN WORDS, plus the reason and the cost: staleness is UNMEASURED. The
+  candidates it could not measure are listed as unverified - one path per line,
+  with their byte size and whether the size ratchet holds a ceiling for them -
+  and they are never counted as stale. That run exits 2, not 0 and not 1, and the
+  message printed with it names the opt-out flag (``--accept-unmeasured-staleness``)
+  and a one-line command that gets a real answer. It never passes silently and
+  never crashes: an unrun check is not a clean check.
 * **Link targets outside the kb-root** are followed for reachability but are
   never orphans themselves - they are not part of the KB.
+* **Duplicate basenames are rot, not a style question.** Two files called
+  ``lessons_learned.md`` are two docs one name refers to, and a reader following a
+  link cannot tell which copy is current. The pairs known TODAY are declared in
+  ``KNOWN_DUPLICATES`` below with a resolution date and are reported as known
+  debt; anything not on that list is a finding. Nothing here is resolved: which
+  copy the KB tool writes is an OPEN owner question, recorded in that constant's
+  comment and deliberately not answered by this script.
 
-Exit is 0 even with findings unless ``--strict``; findings are a report, not a
-verdict, and a check that fails the build over an orphan gets disabled.
+EXIT CODES
+----------
+0  the audit RAN and found nothing. Findings without ``--strict`` are a report,
+   not a verdict, and still exit 0 - a check that fails the build over an orphan
+   gets disabled.
+1  ``--strict`` was given, the audit RAN, and found rot.
+2  the audit did NOT complete, so no verdict can be issued: the stale check could
+   not run and was not accepted as unmeasured. (2 is also what a missing
+   ``--kb-root`` returns - the same failure, one stage earlier.) 2 beats 1 on
+   purpose: a run that never measured staleness must not hand back its other
+   findings as if they were the whole answer.
 """
 
 from __future__ import annotations
@@ -86,6 +107,13 @@ DEFAULT_MAX_T3_AGE_DAYS = 14
 DEFAULT_HANDOFF_NAME = "HANDOFF.md"
 LIST_LIMIT = 40  # report caps: enough to act on, short enough to read
 
+# Exit codes. 0 and 1 are older than the "incomplete" status; 2 already meant
+# "this run produced no verdict" for a missing kb-root, so an unmeasured stale
+# check joins it instead of inventing another number.
+EXIT_CLEAN = 0
+EXIT_ROT = 1
+EXIT_INCOMPLETE = 2
+
 # --- size ratchet ---------------------------------------------------------
 #
 # A threshold would fail on day one: every current file is already too big. A
@@ -95,6 +123,41 @@ LIST_LIMIT = 40  # report caps: enough to act on, short enough to read
 DEFAULT_BASELINE_PATH = Path(__file__).resolve().parent / "kb_size_baseline.json"
 DEFAULT_FREE_BYTES = 16384
 BASELINE_VERSION = 1
+
+
+# --- duplicate basenames ---------------------------------------------------
+#
+# Two KB docs with the same basename are rot: every relative link resolves inside
+# the directory it is written in, so ``personal/lessons_learned.md`` and
+# ``project/lessons_learned.md`` are two different docs that one name refers to,
+# and a reader cannot tell which copy is current. A duplicate is therefore a
+# FINDING - which means the pairs that cannot be fixed today have to be declared,
+# with the date attached, and be visible as debt in every report.
+#
+# OPEN OWNER QUESTION, not decided here: which copy the KB tool writes. That is a
+# decision about which document is authoritative, so this script only records the
+# debt; it never deletes or rewrites either file to make the list shorter. (For
+# context, ``tools/kb_schema.py``'s LEGACY_ALIASES already points the bare
+# ``lessons_learned`` name at the ``personal/`` copy.)
+#
+# RULES FOR THIS CONSTANT, because a permit list is how a rule dies quietly:
+#   * it must be EMPTIED, never EXTENDED. A new pair is a new finding, and adding
+#     it here is how this check gets switched off one line at a time;
+#   * when the last entry goes, DELETE THIS CONSTANT AND ITS EXPIRY with it - an
+#     empty allowlist that still exists is an invitation to re-fill;
+#   * paths are kb-root-relative and include ``.md``; a pair matches only when the
+#     SET of paths matches exactly, so a third file with the same basename is a
+#     new pair, not a wider allowance;
+#   * the date is enforced: after it the pair is a finding again, because a dated
+#     permit that outlives its date is a permanent one.
+KNOWN_DUPLICATE_UNTIL = dt.date(2026, 12, 12)
+KNOWN_DUPLICATES: tuple[tuple[str, tuple[str, ...]], ...] = (
+    # 65752 bytes against 29467: the project copy is the shorter, younger one.
+    ("lessons_learned.md", ("personal/lessons_learned.md", "project/lessons_learned.md")),
+    # Two placeholder READMEs in directories that are empty on purpose. Same rot,
+    # same open question, same rule: emptied, not extended.
+    ("README.md", ("project/DISPATCH/README.md", "project/TRASH/README.md")),
+)
 
 
 # --- documents -------------------------------------------------------------
@@ -177,6 +240,22 @@ def git_usable(repo: Path) -> tuple[bool, str]:
     return True, ""
 
 
+def _rel_to(path: Path, root: Path) -> str:
+    """``path`` relative to ``root`` as POSIX, or the absolute path when outside."""
+    try:
+        return path.relative_to(root).as_posix()
+    except ValueError:
+        return path.as_posix()
+
+
+def _size_of(path: Path) -> Optional[int]:
+    """Bytes on disk, or ``None`` when the file cannot be stat'ed - never a fake 0."""
+    try:
+        return path.stat().st_size
+    except OSError:
+        return None
+
+
 def _git_runner(args: list[str], cwd: str) -> tuple[int, str]:
     """``kb_schema``'s git runner, with this script's hardening and timeout.
 
@@ -210,8 +289,22 @@ def _one_path_verdict(doc: Doc, rel: str, repo: Path) -> str:
 # --- reports --------------------------------------------------------------
 
 
-def report_stale(docs: Sequence[Doc], repo: Path) -> dict[str, Any]:
+def report_stale(docs: Sequence[Doc], repo: Path,
+                 baseline_files: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """The tier-2 freshness report.
+
+    ``repo`` is both the directory git is asked about and the root the size-ratchet
+    keys are relative to, so ``baseline_files`` (``load_baseline``'s map) can say
+    whether an unverified doc is invisible to the ratchet as well as to staleness -
+    a doc no check can see is the one that rots unwatched.
+    """
     candidates = [d for d in docs if d.tier == "2" and d.verified_against]
+
+    def record(doc: Doc, reason: str) -> dict[str, Any]:
+        rel = _rel_to(doc.path, repo)
+        return {"path": doc.path.as_posix(), "bytes": _size_of(doc.path),
+                "baselined": rel in (baseline_files or {}), "reason": reason}
+
     usable, why = git_usable(repo)
     if not usable:
         # No candidate was measured, so none of them is known to be stale: a count
@@ -219,13 +312,13 @@ def report_stale(docs: Sequence[Doc], repo: Path) -> dict[str, Any]:
         # go to ``unverified`` WITH the reason, so an unrun check stays visible
         # without reading as a finding.
         return {"status": "unknown", "reason": why, "count": 0, "files": [],
-                "unverified": [{"path": d.path.as_posix(), "reason": why} for d in candidates]}
+                "unverified": [record(d, why) for d in candidates]}
     files: list[dict[str, Any]] = []
-    unverified: list[dict[str, str]] = []
+    unverified: list[dict[str, Any]] = []
     cache: dict[tuple[str, str], str] = {}
     for doc in candidates:
         if doc.last_verified is None:
-            unverified.append({"path": doc.path.as_posix(), "reason": "no parseable last_verified"})
+            unverified.append(record(doc, "no parseable last_verified"))
             continue
         changed: list[str] = []
         unrun = ""
@@ -241,7 +334,7 @@ def report_stale(docs: Sequence[Doc], repo: Path) -> dict[str, Any]:
         if changed:
             files.append({"path": doc.path.as_posix(), "changed": changed})
         elif unrun:
-            unverified.append({"path": doc.path.as_posix(), "reason": unrun})
+            unverified.append(record(doc, unrun))
     return {"status": "ok", "reason": "", "count": len(files), "files": files, "unverified": unverified}
 
 
@@ -252,16 +345,77 @@ def report_expired(docs: Sequence[Doc], today: dt.date) -> dict[str, Any]:
     return {"count": len(files), "files": files}
 
 
-def report_orphans(kb: dict[str, Path]) -> dict[str, Any]:
-    """Reachability over the shared link graph, reported as paths."""
+def report_orphans(kb: dict[str, Path],
+                   baseline_files: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """Reachability over the shared link graph, reported as paths.
+
+    Classification is deliberately untouched: ``kb_schema.link_graph`` decides what
+    is unreachable and this function only adds the two facts a reader needs to act -
+    how big the file is, and whether the size ratchet holds a ceiling for it. An
+    orphan with no ceiling is invisible to two reports at once, so it can grow
+    unwatched; printing the pair as ``size unknown`` is never allowed either.
+    """
     roots = [key for key in kb_schema.DEFAULT_ROOTS if key in kb]
     graph = kb_schema.link_graph(kb, roots=roots)
-    orphans = [kb[key].as_posix() for key in graph["unreachable"]]
+    orphans = []
+    for key in graph["unreachable"]:  # already sorted by key: stable order
+        path = kb[key]
+        orphans.append({"path": path.as_posix(), "bytes": _size_of(path),
+                        "baselined": f"{key}.md" in (baseline_files or {})})
     return {
         "count": len(orphans),
         "roots": [kb[key].as_posix() for key in roots],
         "files": orphans[:LIST_LIMIT],
         "truncated": len(orphans) > LIST_LIMIT,
+    }
+
+
+def report_duplicates(kb: dict[str, Path], today: Optional[dt.date] = None) -> dict[str, Any]:
+    """KB files that share a basename: rot, unless a dated allowance names the pair.
+
+    Discovery keys are unique, so a duplicate never collides inside ``kb`` - it
+    collides for a READER. Two files called ``lessons_learned.md`` are two docs one
+    name refers to, and a link that lands on whichever copy is nearer is not a
+    pointer to a document anymore.
+
+    ``count``/``files`` are the FINDINGS (pairs nobody declared, and declared pairs
+    whose date has passed). ``known``/``known_count`` are the pairs on the
+    allowance: reported on every run as debt, never counted as clean, and never
+    resolved here. ``today`` is injectable so the expiry rule is testable without
+    waiting for the date.
+    """
+    today = today or dt.date.today()
+    by_name: dict[str, list[str]] = {}
+    for key in kb:
+        rel = f"{key}.md"
+        by_name.setdefault(rel.rsplit("/", 1)[-1], []).append(rel)
+
+    allowed = {name: tuple(paths) for name, paths in KNOWN_DUPLICATES}
+    files: list[dict[str, Any]] = []
+    known: list[dict[str, Any]] = []
+    for name in sorted(by_name):
+        rels = sorted(by_name[name])
+        if len(rels) < 2:
+            continue
+        record = {"basename": name, "rel": rels,
+                  "paths": [kb[rel[: -len(".md")]].as_posix() for rel in rels],
+                  "bytes": [_size_of(kb[rel[: -len(".md")]]) for rel in rels]}
+        permit = allowed.get(name)
+        if permit is not None and permit == tuple(rels):
+            if today > KNOWN_DUPLICATE_UNTIL:
+                files.append({**record, "reason": "declared duplicate pair whose allowance expired on "
+                                                   f"{KNOWN_DUPLICATE_UNTIL.isoformat()}"})
+            else:
+                known.append({**record, "allowance_until": KNOWN_DUPLICATE_UNTIL.isoformat()})
+            continue
+        files.append({**record, "reason": "two KB files share this basename and no allowance names "
+                                            "this pair"})
+    return {
+        "count": len(files),
+        "files": files,
+        "known": known,
+        "known_count": len(known),
+        "allowance_until": KNOWN_DUPLICATE_UNTIL.isoformat(),
     }
 
 
@@ -452,12 +606,45 @@ def lower_baseline(path: Path, kb_root: Path, paths: Sequence[str]) -> int:
 
 def _verdict(result: dict[str, Any]) -> str:
     stale = result["stale"]
-    # A count of stale docs is only printed as a measurement when the check ran.
-    measured = (f"{stale['count']} stale" if stale["status"] == "ok"
-                else f"stale: UNKNOWN ({stale['reason']})")
+    # A count of stale docs is only printed as a measurement when the check ran; a
+    # check that did not run says NOT EVALUATED and what that costs, never "0 stale".
+    if stale["status"] == "ok":
+        measured = f"{stale['count']} stale"
+    elif stale["unverified"]:
+        measured = f"stale: NOT EVALUATED ({stale['reason']}) - staleness unmeasured"
+    else:
+        measured = f"stale: NOT EVALUATED ({stale['reason']}) - no tier-2 candidate to measure"
+    duplicates = result["duplicates"]
     return (f"kb_audit: {measured}, {len(stale['unverified'])} unverified, {result['expired']['count']} expired, "
-            f"{result['orphans']['count']} orphans, {result['old_scratch']['count']} old-scratch, "
+            f"{result['orphans']['count']} orphans, {duplicates['count']} duplicates "
+            f"({duplicates['known_count']} known debt), {result['old_scratch']['count']} old-scratch, "
             f"{result['untiered']['count']} untiered")
+
+
+def _path_facts(record: dict[str, Any]) -> str:
+    """The two facts printed beside a path: its size, and whether a ceiling pins it."""
+    size = record.get("bytes")
+    size_text = f"{size} bytes" if isinstance(size, int) else "size unknown"
+    return f"{size_text}, {'baselined' if record.get('baselined') else 'no baseline key'}"
+
+
+def _duplicate_line(record: dict[str, Any], cwd: Path) -> str:
+    """One duplicate pair per line: both paths and both sizes, so a reviewer can judge."""
+    pairs = [f"{_display(path, cwd)} ({size} bytes)" if isinstance(size, int)
+             else f"{_display(path, cwd)} (size unknown)"
+             for path, size in zip(record["paths"], record["bytes"])]
+    return f"{record['basename']}: " + ", ".join(pairs)
+
+
+def _staleness_count_line(stale: dict[str, Any]) -> str:
+    """The one line a reader trusts: a number only when a number was taken."""
+    if stale["status"] == "ok":
+        return f"count: {stale['count']}"
+    if stale["unverified"]:
+        return (f"count: NOT EVALUATED - {stale['reason']}; staleness is UNMEASURED "
+                f"({len(stale['unverified'])} candidate(s) below were not checked)")
+    return (f"count: NOT EVALUATED - {stale['reason']}; no tier-2 candidate exists, so nothing "
+            f"was left unmeasured")
 
 
 def _display(path: str, cwd: Path) -> str:
@@ -473,9 +660,10 @@ def render_text(result: dict[str, Any], cwd: Path) -> str:
 
     stale = result["stale"]
     out.append("== stale (tier 2: verified_against changed since last_verified) ==")
-    out.append(f"count: UNKNOWN - {stale['reason']}" if stale["status"] != "ok" else f"count: {stale['count']}")
+    out.append(_staleness_count_line(stale))
     out += [f"  {_display(i['path'], cwd)} <- changed: {', '.join(i['changed'])}" for i in stale["files"]]
-    out += [f"  (unverified) {_display(i['path'], cwd)} - {i['reason']}" for i in stale["unverified"]]
+    out += [f"  (unverified) {_display(i['path'], cwd)} - {_path_facts(i)} - {i['reason']}"
+            for i in stale["unverified"]]
     out.append("")
 
     expired = result["expired"]
@@ -487,9 +675,17 @@ def render_text(result: dict[str, Any], cwd: Path) -> str:
     orphans = result["orphans"]
     out.append("== orphans (not reachable from ORIENTATION.md / LOG.md by link) ==")
     out.append(f"count: {orphans['count']}")
-    out += [f"  {_display(p, cwd)}" for p in orphans["files"]]
+    out += [f"  {_display(i['path'], cwd)} - {_path_facts(i)}" for i in orphans["files"]]
     if orphans["truncated"]:
         out.append(f"  ... first {LIST_LIMIT} shown")
+    out.append("")
+
+    duplicates = result["duplicates"]
+    out.append("== duplicates (two KB files with the same basename) ==")
+    out.append(f"count: {duplicates['count']}")
+    out += [f"  {_duplicate_line(i, cwd)} - {i['reason']}" for i in duplicates["files"]]
+    out += [f"  (known debt) {_duplicate_line(i, cwd)} - allowed until {i['allowance_until']}, and the "
+            f"pair must be emptied rather than re-listed" for i in duplicates["known"]]
     out.append("")
 
     scratch = result["old_scratch"]
@@ -539,14 +735,31 @@ def render_text(result: dict[str, Any], cwd: Path) -> str:
 # --- main -----------------------------------------------------------------
 
 
+EXIT_EPILOG = """exit codes:
+  0  the audit ran and found nothing (findings without --strict still exit 0)
+  1  --strict, the audit ran, and it found rot
+  2  INCOMPLETE: the audit did not finish, so no verdict can be issued - the stale
+     check could not run and was not accepted as unmeasured (or --kb-root does
+     not exist). 2 beats 1: a run that never measured staleness must not present
+     its other findings as the whole answer."""
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="kb_audit.py",
-                                description="stale / expired / orphans / old-scratch reports for the KB")
+                                description="stale / expired / orphans / old-scratch reports for the KB",
+                                epilog=EXIT_EPILOG,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--kb-root", default=DEFAULT_KB_ROOT, help=f"knowledge base root (default {DEFAULT_KB_ROOT})")
     p.add_argument("--handoff", default=None,
                    help=f"handoff doc to check (default <kb-root>/project/{DEFAULT_HANDOFF_NAME})")
     p.add_argument("--json", action="store_true", help="emit one JSON object instead of the text report")
-    p.add_argument("--strict", action="store_true", help="exit 1 if there is any finding")
+    p.add_argument("--strict", action="store_true",
+                   help="exit 1 if there is any finding (exit 2 if the audit did not complete)")
+    p.add_argument("--accept-unmeasured-staleness", action="store_true",
+                   dest="accept_unmeasured_staleness",
+                   help="do not exit 2 when the stale check could not run (no git on PATH, or a "
+                        "kb-root outside a work tree): the report still says NOT EVALUATED, but the "
+                        "exit code then covers only the checks that did run")
     p.add_argument("--max-t3-age-days", type=int, default=DEFAULT_MAX_T3_AGE_DAYS,
                    help=f"age at which tier-3 is old scratch (default {DEFAULT_MAX_T3_AGE_DAYS})")
     p.add_argument("--baseline", default=None,
@@ -573,13 +786,46 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+def staleness_gap(result: dict[str, Any]) -> bool:
+    """Whether the stale check was left UNMEASURED with something to measure.
+
+    Zero candidates is NOT a gap: with nothing watched, "no tier-2 doc claims a
+    dependency" is a complete answer, and calling it incomplete would fail every KB
+    that has not adopted tier 2 yet (and would make the exit code depend on the
+    absence of git alone, which is not the rot this check is about).
+    """
+    stale = result["stale"]
+    return stale["status"] != "ok" and bool(stale["unverified"])
+
+
+def staleness_gap_message(result: dict[str, Any], kb_root_arg: str, accepted: bool) -> list[str]:
+    """What a reader needs after NOT EVALUATED: the reason, the cost, and two ways out."""
+    stale = result["stale"]
+    lines = [
+        f"kb_audit: the stale check was NOT EVALUATED ({stale['reason']}).",
+        f"kb_audit: consequence: staleness is UNMEASURED - {len(stale['unverified'])} tier-2 "
+        f"candidate(s) were not checked, so nothing in this report says whether their claims "
+        f"still hold.",
+        f"kb_audit: to get a real answer, run it where git is on PATH: git --version >/dev/null && "
+        f"python3 scripts/kb_audit.py --kb-root {kb_root_arg} --strict",
+    ]
+    if accepted:
+        lines.append("kb_audit: accepted: --accept-unmeasured-staleness was given, so the exit code "
+                     "covers only the checks that ran - the gap is printed, not measured.")
+    else:
+        lines.append("kb_audit: exit 2 = INCOMPLETE (a check could not run). If shipping without it "
+                     "is the decision, say so with --accept-unmeasured-staleness; the report still "
+                     "says NOT EVALUATED.")
+    return lines
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     cwd = Path.cwd()
     kb_root = Path(os.path.abspath(args.kb_root))
     if not kb_root.is_dir():
         print(f"kb_audit: kb-root not found: {args.kb_root}", file=sys.stderr)
-        return 2
+        return EXIT_INCOMPLETE  # nothing could be audited: no verdict, same code as a gap
     handoff = Path(os.path.abspath(args.handoff)) if args.handoff else kb_root / "project" / DEFAULT_HANDOFF_NAME
     baseline_path = Path(os.path.abspath(args.baseline)) if args.baseline else DEFAULT_BASELINE_PATH
     if args.update_baseline:
@@ -596,9 +842,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         "kb_root": kb_root.as_posix(),
         "doc_count": len(docs),
         "handoff": {"path": handoff.as_posix(), "exists": handoff.is_file()},
-        "stale": report_stale(docs, kb_root),
+        "stale": report_stale(docs, kb_root, baseline["files"]),
         "expired": report_expired(docs, today),
-        "orphans": report_orphans(kb),
+        "orphans": report_orphans(kb, baseline["files"]),
+        "duplicates": report_duplicates(kb, today),
         "old_scratch": report_old_scratch(docs, today, args.max_t3_age_days),
         "untiered": report_untiered(docs),
         "size_ratchet": report_size_ratchet(kb_root, baseline, args.free_bytes),
@@ -616,6 +863,16 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"kb_audit: handoff not found at {_display(handoff.as_posix(), cwd)} - skipping that check")
         print(render_text(result, cwd))
 
+    # A freshness count that was never taken is not a zero, and it is not "rot"
+    # either: it is an audit that did not complete. That is reported as its own
+    # exit code (2) BEFORE the rot check, because today's tree exits 1 on size
+    # drift alone - which is exactly how the missing git stayed invisible.
+    unmeasured = staleness_gap(result)
+    if unmeasured:
+        for line in staleness_gap_message(result, args.kb_root, args.accept_unmeasured_staleness):
+            # stderr: the report on stdout stays a whole report (and valid JSON).
+            print(line, file=sys.stderr)
+
     # Friction is deliberately absent from this sum: recorded friction events are
     # observations, not defects, so they never move the exit code.
     # A freshness count that was never taken is not a zero: when candidates exist
@@ -627,8 +884,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                       else (1 if stale["unverified"] else 0))
     findings = stale_findings \
         + result["expired"]["count"] + result["orphans"]["count"] + result["old_scratch"]["count"] \
-        + result["size_ratchet"]["count"]
-    return 1 if (args.strict and findings) else 0
+        + result["duplicates"]["count"] + result["size_ratchet"]["count"]
+    if unmeasured and not args.accept_unmeasured_staleness:
+        return EXIT_INCOMPLETE
+    return EXIT_ROT if (args.strict and findings) else EXIT_CLEAN
 
 
 if __name__ == "__main__":
