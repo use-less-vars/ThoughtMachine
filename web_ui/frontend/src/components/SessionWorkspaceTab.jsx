@@ -47,6 +47,9 @@ const CATEGORY_LABELS = {
   network: 'Network',
   mcp: 'MCP',
   host_bash: 'Host Bash',
+  ci: 'CI',
+  credential: 'Credential',
+  visual: 'Visual',
 };
 
 function EffectivePermissionsSection({ sessionId, effectivePermissions }) {
@@ -63,7 +66,19 @@ function EffectivePermissionsSection({ sessionId, effectivePermissions }) {
   // (GET /api/permission-defaults).  {} until hydrated (fail-closed: no pills).
   const permissionDefaults = useStore((s) => s.permissionDefaults) || {};
   const ep = effectivePermissions || permissions || permissionDefaults;
-  const categories = ['git', 'filesystem', 'container', 'network', 'mcp', 'host_bash'];
+  const categories = [
+    'git',
+    'filesystem',
+    'container',
+    'network',
+    'mcp',
+    'host_bash',
+    // Session grains added after host_bash render last; the six above keep
+    // their original order (array order IS render order).
+    'ci',
+    'credential',
+    'visual',
+  ];
 
   return (
     <div>
