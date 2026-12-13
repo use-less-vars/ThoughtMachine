@@ -317,7 +317,7 @@ web_ui/frontend/.npmrc
 # change, or the bundle tells a fresh clone to read a file it does not have:
 #   vision_ledger.md   — the Vision Ledger (V1–V5); named by MAIN_ONBOARDING tier 1
 #   MAIN_ONBOARDING.md — the default seat's entry point
-#   lessons_learned.md — "Gen 60 — The Heat of the Moment"; named by the status handoff
+#   personal/lessons_learned.md — "Gen 60 — The Heat of the Moment"; named by the status handoff
 #   machine_history_and_vision.md — the incidents behind the rules; HANDOFF §2 member
 #   ORCHESTRATOR_GUIDE.md — how to run workers without believing the brief; HANDOFF §2 member
 #   CI_PROCESS.md — what CI actually runs, and what this repo cannot see; HANDOFF §2 member
@@ -327,7 +327,7 @@ web_ui/frontend/.npmrc
 # publishing an operator backlog is a tier ruling, not a housekeeping decision.
 !.thoughtmachine/knowledge/project/vision_ledger.md
 !.thoughtmachine/knowledge/project/MAIN_ONBOARDING.md
-!.thoughtmachine/knowledge/project/lessons_learned.md
+!.thoughtmachine/knowledge/personal/lessons_learned.md
 !.thoughtmachine/knowledge/project/machine_history_and_vision.md
 !.thoughtmachine/knowledge/project/ORCHESTRATOR_GUIDE.md
 !.thoughtmachine/knowledge/project/CI_PROCESS.md

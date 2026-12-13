@@ -199,7 +199,7 @@ bless it.
 |---|---|---|---|
 | `ORIENTATION.md` | `project/MAIN_ONBOARDING.md` (211 lines, tiered R1-R44 reading index) + `project/INFRA_ONBOARDING.md` (224 lines, infra variant) + `project/KB_MAP.md` (52 lines, 25-row content-class->home table, zero markdown links, all bare backtick paths) | three files, none of them a single entry point | `ORIENTATION.md` is the new single entry; the two onboarding files stay as the tiered reading lists it links to |
 | `RULES.md` | `project/MANDATORY_STOP.md` (47 lines) + `project/ORCHESTRATOR_GUIDE.md` (346 lines) | rules split across a stop list and a seat manual | `RULES.md` is the read-on-entry surface; the two existing files remain the depth behind it |
-| `LORE.md` | `project/lessons_learned.md` (166 lines) | EXISTS, and is distinct from `personal/lessons_learned.md` (1925 lines) | `LORE.md` is the curated "why is this weird"; the 166-line file stays as the event ledger it already is |
+| `LORE.md` | `personal/lessons_learned.md` (the single canonical lessons copy, tracked in git) | EXISTS; the former `project/` copy is folded into it verbatim and deleted 2026-12-12 | `LORE.md` is the curated "why is this weird"; `lessons_learned.md` stays as the event ledger it already is |
 | `LOG.md` | `project/status.md` (316 lines, append-per-generation) | one append-only file, already in the shape of a log | `LOG.md` is the T0 log; `status.md` continues as its longest-standing section |
 | `CONTRACTS.md` | `docs/CONTRACTS.md` (565 lines) + `docs/GUARANTEES.md` (52 lines) | body already exists at full depth | new file is a claim ledger pointing at the body; the body is not duplicated |
 | `DISPATCH/` | new | empty but for a README | new directory |

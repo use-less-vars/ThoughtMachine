@@ -385,11 +385,26 @@ def test_new_duplicate_basename_pair_is_a_finding(tmp_path, monkeypatch, capsys)
     assert "known" not in line.lower(), "an unlisted pair is not allowed debt"
 
 
+#: The pair THIS test declares, injected into ``KNOWN_DUPLICATES`` below. It is
+#: deliberately not the repository's recorded pair: a test that took its fixture
+#: from the live table went red the moment the KB was reshuffled (the duplicate
+#: ``project/lessons_learned.md`` was folded into ``personal/``), which measured
+#: the KB's contents instead of the mechanism. What is under test here is the
+#: MECHANISM - a declared pair is debt until its date and rot after it - so the
+#: test brings its own declaration and survives any future reshuffle.
+DECLARED_PAIR = (
+    (
+        "lessons_learned.md",
+        ("personal/lessons_learned.md", "project/lessons_learned.md"),
+    ),
+)
+
+
 def test_recorded_duplicate_pair_is_known_debt_with_an_expiry(
     tmp_path, monkeypatch, capsys
 ):
     kb_root = tmp_path / "kb"
-    # The exact path set recorded in KNOWN_DUPLICATES.
+    # The exact path set the declaration above names.
     _untiered(kb_root, "personal/lessons_learned.md")
     _untiered(kb_root, "project/lessons_learned.md")
     # Both copies reached from the LOG root, for the same reason as above: an
@@ -398,6 +413,9 @@ def test_recorded_duplicate_pair_is_known_debt_with_an_expiry(
            "# LOG\n\n- [personal](../personal/lessons_learned.md)\n"
            "- [project](lessons_learned.md)\n")
     _git_present(monkeypatch)
+    # Injected, never read from the live KB: the repository's own table may name a
+    # different pair, or none at all, without changing what this test proves.
+    monkeypatch.setattr(AUDIT, "KNOWN_DUPLICATES", DECLARED_PAIR)
     baseline = _baseline(tmp_path)
 
     # Both halves pin the clock, so neither verdict depends on the real date:

@@ -91,10 +91,10 @@ later, find its file in §2 and read that file — nothing else.
 **Two traps this repository sets on a new seat.** (a) A KB file that a tracked
 document points at is not automatically tracked: `core.md` is untracked and
 gitignored today, so the pointer outlives the file on any fresh clone. The
-`git ls-tree` line above exists for exactly that. (b) `personal/lessons_learned.md`
-and `project/lessons_learned.md` are two different files. The first is a large
-historical dump of post-mortems; the second is short, tracked, and generation-
-scoped. Read the project one by default.
+`git ls-tree` line above exists for exactly that. (b) One canonical lessons file,
+tracked in git so it survives a clone:
+`.thoughtmachine/knowledge/personal/lessons_learned.md`. The former
+`project/lessons_learned.md` was folded into it verbatim and deleted on 2026-12-12.
 
 ---
 
@@ -139,7 +139,7 @@ sourced to a file you can name.
 | R10 | `docs/ARCHITECTURE_MACHINE_MODEL.md` | What runs where, the three gates, the three container types. Short, and the only file that answers the plain question. Read before touching runtime code. | 8 min |
 | R11 | `docs/CAPABILITIES.md` | What the product can do today, capability by capability. Read before claiming something is missing or already supported. | 8 min |
 | R12 | `docs/KB_POLICY.md` | What belongs in the KB, what may be tracked, and the tier policy. Read before adding or re-filing a KB document. | 6 min |
-| R13 | `.thoughtmachine/knowledge/project/lessons_learned.md` | Gen 60, "The Heat of the Moment": the cost of trusting a report over an artifact. Read before repeating a shape. | 6 min |
+| R13 | `.thoughtmachine/knowledge/personal/lessons_learned.md` | Gen 60, "The Heat of the Moment": the cost of trusting a report over an artifact. Read before repeating a shape. | 6 min |
 | R14 | `.thoughtmachine/knowledge/project/v3_vision_full.md` | What V3 is. Read when a strand needs its destination rather than its phase. | 6 min |
 | R15 | `.thoughtmachine/knowledge/project/roadmap.md` | Where this is going, the long arc. Note that its "Current Status" section is dated 2026-08-16. | 8 min |
 | R16 | `.thoughtmachine/knowledge/project/system_architecture.md` | How the machine is built, when the layer map in R10 is not enough. Read the "Reference (evergreen)" section; dated sections are history. | 12 min |

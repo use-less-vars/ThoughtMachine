@@ -128,17 +128,23 @@ BASELINE_VERSION = 1
 # --- duplicate basenames ---------------------------------------------------
 #
 # Two KB docs with the same basename are rot: every relative link resolves inside
-# the directory it is written in, so ``personal/lessons_learned.md`` and
-# ``project/lessons_learned.md`` are two different docs that one name refers to,
+# the directory it is written in, so ``project/DISPATCH/README.md`` and
+# ``project/TRASH/README.md`` are two different docs that one name refers to,
 # and a reader cannot tell which copy is current. A duplicate is therefore a
 # FINDING - which means the pairs that cannot be fixed today have to be declared,
 # with the date attached, and be visible as debt in every report.
 #
-# OPEN OWNER QUESTION, not decided here: which copy the KB tool writes. That is a
-# decision about which document is authoritative, so this script only records the
-# debt; it never deletes or rewrites either file to make the list shorter. (For
-# context, ``tools/kb_schema.py``'s LEGACY_ALIASES already points the bare
-# ``lessons_learned`` name at the ``personal/`` copy.)
+# SETTLED, and measured rather than assumed: the KB tool writes the ``personal/``
+# copy. A workspace write resolves through ``_resolve_domain_path`` - the append and
+# archive modes call it with ``for_write=True`` (``tools/knowledge_base.py``:1496,
+# :1652) - whose first step is the registry lookup ``DOMAINS.get(domain_name)``
+# (``tools/knowledge_base.py``:801), and that registry maps the bare
+# ``lessons_learned`` name to ``personal/lessons_learned.md``
+# (``tools/knowledge_base.py``:324) - and ``tools/kb_schema.py``:303 sends the bare
+# ``lessons_learned`` alias to the same ``personal/`` copy. So
+# ``personal/lessons_learned.md`` is the canonical copy; this script still only
+# records the debt and never deletes or rewrites either file to make the list
+# shorter.
 #
 # RULES FOR THIS CONSTANT, because a permit list is how a rule dies quietly:
 #   * it must be EMPTIED, never EXTENDED. A new pair is a new finding, and adding
@@ -152,8 +158,6 @@ BASELINE_VERSION = 1
 #     permit that outlives its date is a permanent one.
 KNOWN_DUPLICATE_UNTIL = dt.date(2026, 12, 12)
 KNOWN_DUPLICATES: tuple[tuple[str, tuple[str, ...]], ...] = (
-    # 65752 bytes against 29467: the project copy is the shorter, younger one.
-    ("lessons_learned.md", ("personal/lessons_learned.md", "project/lessons_learned.md")),
     # Two placeholder READMEs in directories that are empty on purpose. Same rot,
     # same open question, same rule: emptied, not extended.
     ("README.md", ("project/DISPATCH/README.md", "project/TRASH/README.md")),
