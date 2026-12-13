@@ -25,6 +25,7 @@ When a class has no home, add a row — do not create a second site.*
 | Machine model (what it promises) | `project/machine_model.md` [machine-only] | phase boundary | Main |
 | Design decisions | `project/design_*.md` (pinned, sha256; 13/14 machine-only) | one-shot | Infra |
 | Architecture invariants (already-true rules a re-derivation would break; pointer-only, never a second home) | `project/architecture_invariants.md` | on earning | Infra |
+| KB entry schema (entry-level metadata: evidence class, id, supersession, append ceiling) | [`project/KB_SCHEMA_V2.md`](KB_SCHEMA_V2.md) | on schema change | Infra |
 | Container trust contract (what a container promises) | `project/design_container_trust_contract.md` (pinned, sha256 `d1d27c2e15f7ac9480088967c0c38c16fc884f964495d854f4562826b29ef122`) [machine-only] | on ruling | Infra |
 | Binding rulings | `.thoughtmachine/working_docs/rulings-*.md` (unverified) | append-only | Main rules, Infra records |
 | How we work (rules) | `project/working_agreements.md` | on earning | Infra encodes, Main owns intent |
@@ -63,5 +64,5 @@ options: it belongs to an existing class (put it in that home), or it is a new
 class (add a row here first, then write). Do not create a second site for an
 existing class — that is the disease this map exists to prevent.
 
-*2026-12-12: counts from git's tracked list; negations are the record. Ceiling 3601 → this size:
+*2026-12-12: counts from git's tracked list; negations are the record. Ceiling 3601 → 4426 → 4616 (entry-schema row):
 clone survival needs the tags; drop them once tracked.*

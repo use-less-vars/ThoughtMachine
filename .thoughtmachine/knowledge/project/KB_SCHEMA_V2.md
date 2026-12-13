@@ -1,0 +1,152 @@
+---
+tier: 2
+title: KB entry schema v2 - typed, supersedable, budget-enforced entries
+owner: infra
+last_verified: 2026-12-12
+verified_against: [tools/knowledge_base.py, tools/kb_schema.py, tools/kb_size_ratchet.py, scripts/kb_audit.py, docs/architecture/kb-resource-manifest.md]
+expires_when: 2027-03-12
+---
+
+# KB entry schema v2
+
+## Status: what the code obeys today
+
+**All ten rules in the F table are unenforced today.** Two real behaviours exist, and both are narrower than they look:
+
+- `tools/kb_schema.py::validate` (L231-282) checks value *shapes* only - `tier` in 0-3, `last_verified` a date, `verified_against` a list, `expires_when` a date or `never`. It requires no key, so `{}` validates, and unknown keys pass silently.
+- `tools/knowledge_base.py::_mode_append` refuses an append only when the file's *existing* front matter fails `validate` (L1520-1535; refusal returned before the write at L1559), and skips the check entirely when the file has none (`legacy_no_meta` L1535, hint printed L1580-1584).
+
+Everything else is aspiration:
+
+- No write knows a ceiling exists. `tools/knowledge_base.py` never imports `tools/kb_size_ratchet` (grep -c: 0). The only size signal is a token warning fired *after* the write (constant L1572, use L1585-1589), so it notifies rather than gates.
+- No entry id, no evidence tag, no supersession link, no read-side hiding: `supersedes`, `evidence`, `include_superseded` return 0 matches in `tools/knowledge_base.py`, `tools/kb_schema.py` and `scripts/kb_audit.py`.
+- `_build_section_index` (L1211-1247) indexes `## ` only and excludes `### ` explicitly (L1222-1226), so a sub-heading is invisible to read and summary.
+- `scripts/kb_audit.py` exits 1 under `--strict` when the findings sum at L886-891 is non-zero (stale-or-1 + expired + orphans + old_scratch + duplicates + size_ratchet), and 2 when a check could not run.
+
+The KB is already red, so every rule here lands as an **advisory first**. Measured here 2026-12-12: 39 docs, 3 orphans, 1 duplicate pair, 1/39 untiered, 3 over-ceiling files, 0 expired; `--strict` exits 1, and 2 without `--accept-unmeasured-staleness` because staleness needs `git` and there is none. A new hard failure would be indistinguishable from that backlog.
+
+This file itself is recorded in `scripts/kb_size_baseline.json` (key `project/KB_SCHEMA_V2.md`) at its exact measured size, so the ceiling and the file are one number rather than two. The partial draft's 10,702 B entry is replaced rather than grandfathered: a ceiling recorded from a document that has since moved describes neither version. Left visible rather than trimmed away: a rule held up by prose is exactly the failure this document names, and the repair is the ratchet, not a shorter sentence.
+
+## A. Entry format
+
+One entry is one existing `## <YYYY-MM-DD> - <title>` block. The date prefix is load-bearing: `_KB_ENTRY_DATE_RE` (L71) parses it and `_mode_archive` (L1633) moves only blocks whose heading carries a parseable ISO date. One metadata line follows the heading, then the body:
+
+The heading is `## <YYYY-MM-DD> - <title>` at column 0, and it is the block boundary. It is written in this sentence and not in the block below, because a `## ` inside a fence is still a column-0 `## ` line to `_build_section_index` (L1224-1226) and to `_mode_archive` (L1633): both are line-based and fence-blind. Showing a heading must not index this spec into pieces - E3's rule, applied to the document that states it.
+
+```text
+- id: 6f1c0a3e-8b1d-4e2a-9c77-2f5d0a1b3c4d | evidence: MEASURED | supersedes: 0d9e4b2a-...
+grep -c kb_size_ratchet tools/knowledge_base.py -> 0; the 25k-token warning
+fires at L1585, after the write at L1559.
+```
+
+- **E1** The metadata line is the first non-blank line after the heading, pipe-separated, and there is exactly one of them.
+- **E2** It carries `id:` (uuid4), `evidence:` (one of four classes), and optionally `supersedes:`.
+- **E3** No `### ` anywhere inside the entry. `_build_section_index` (L1222-1226) cannot see it, so a fact parked under a sub-heading is unreadable by section - which is why this is one metadata *line* and not a `### Metadata` block.
+
+One worked example per class, with the artefact that would make each honest:
+
+- `MEASURED` - body `pytest tests/test_kb_size_ratchet.py -q -> 12 passed`, or a `file:line`, or a command and its output. Re-runnable by the reader.
+- `TOLD` - body `UI owner, 2026-12-12: "the UI renders tiers from the manifest block."` Named source, no artefact, no upgrade path except producing one.
+- `INFERRED` - body `validate() requires no key (L231-282) and _mode_append gates on errors only when meta is non-empty (L1527), therefore an untagged file can grow without limit` - premises named and each independently checkable.
+- `PLAN` - body `intent: refuse an append whose projected size exceeds the recorded ceiling (B1)`.
+
+## B. Evidence classes
+
+| Class | Warrant | Failure mode it exists to prevent |
+|---|---|---|
+| `MEASURED` | an artefact that can be re-run or re-read: command and output, test node, `file:line` | the confident paraphrase that has stopped matching the code |
+| `TOLD` | only that a human or another agent asserted it; the source is named | rumour laundered into consensus by repetition |
+| `INFERRED` | a conclusion from other entries, with the reasoning written down | a conclusion whose premises nobody can inspect |
+| `PLAN` | intent, not yet true | a wish read as a description of the machine |
+
+Hard rule: a class never moves up by editing the tag, only by adding the artefact. A mislabelled `MEASURED` is the most damaging thing that can enter this KB, because downstream agents treat it as ground truth and stop checking - one false `MEASURED` costs more than ten honest `TOLD`s. An untagged entry renders `UNCLASSIFIED` (B2) and is trusted as `TOLD`.
+
+## C. Identity and supersession
+
+`id:` is uuid4 and unique across the whole KB, not per file, because a successor may live in another file and resolution must span the tree.
+
+**The ruling: status is DERIVED, never stored.** There is no `status: superseded` field. The successor carries `supersedes: <prior id>[, <id>]`; the reader derives the rest. Rationale: a stored status is a second source of truth, and keeping it true means rewriting the very entry you are preserving - that is how a history gets quietly falsified. A link is append-only; a status is a rewrite.
+
+- **S1** Read semantics: `read` and `summary` hide superseded entries by default and print one line giving the count and the hidden ids. Opt-in returns them marked `[SUPERSEDED by <id>]`. Without that accounting the reported token counts lie.
+- **S2** A `supersedes:` value that resolves to no entry is a **dangling reference**: reported, never repaired. This is the check that catches a distillation which dropped the original.
+- **S3** Supersession forms a chain; a cycle and self-supersession are errors to report, never states to resolve silently - the reader shows both entries and says so.
+
+Supersession is not deletion: nothing is removed; `_mode_archive` (L1633) still moves whole date-stamped blocks.
+
+## D. Budget enforcement
+
+Ceilings are the per-file numbers in `scripts/kb_size_baseline.json` (139 entries, `free_bytes: 16384`).
+
+- **B1** Append computes projected size (current bytes + separator + entry bytes) and **REFUSES** when it would exceed the target's recorded ceiling. The refusal names file, ceiling, projected size, overshoot and remedy (archive under `_archive/`, or distill under this schema). It belongs at the existing single seam, L1520-1535, i.e. before the write at L1559. **NOT IMPLEMENTED**: the tool never imports the ratchet, so no write is refused for size today.
+- **B2** Compatibility: pre-schema entries carry no id and no tag. They render `UNCLASSIFIED`, are never refused on read, and are migrated opportunistically when next touched. Cut-off **2027-06-30**: after it, a new entry without `evidence:` is refused. Refusing writes into untagged files would freeze the corpus exactly where it is worst.
+
+Defect to settle while implementing B1: admission is 16,384 B for an unbaselined file at audit time (`scripts/kb_audit.py` `DEFAULT_FREE_BYTES`, L124) but 65,536 B at record time (`KB_MAX_NEW_FILE_BYTES`, `tools/kb_size_ratchet.py` L47). Two numbers, one file: a file may be recorded under a limit the audit will then report as a finding. The smaller number should win.
+
+Scale, measured: `project/PRIORITIES.md` 144,173 B vs a 141,690 B ceiling; `project/development_guides.md` 63,067 vs 61,200; `project/operator_observations.md` 162,451 vs 156,114.
+
+## E. Machine-readable blocks
+
+An entry may carry the W11 Resource Manifest. The UI renders tiers from it and must never regex English, so the block is a contract with exactly one parser:
+
+```yaml
+# w11-resource-manifest: v1
+resources:
+  - id: audit-log-reader
+    tier: container
+    image: ghcr.io/acme/audit-reader:1.4.2
+    ports:
+      - {host: 8081, container: 8080, protocol: tcp}
+    permissions:
+      level: read-only
+      policy: refuse-unknown
+  - id: gpu-trainer
+    tier: host-sandboxed
+    verdict: denied
+    denial_reason: needs the host GPU, which no cage covers yet
+```
+
+`tier` is one of the closed three in `docs/architecture/kb-resource-manifest.md` §4.4 - `container`, `host-sandboxed`, `host-trusted` - and never `denied`: denial is a **verdict**, not a placement. `image` or `dockerfile`; `permissions` is the two-axis pair `{level, policy}`; `denial_reason` is required when `verdict` is `denied` and forbidden otherwise.
+
+Two notes on that vocabulary. `permissions` stays the two-axis `{level, policy}` because it is a **subset** of the five-field decision struct of §11's precedent (`{level, policy, source, capped_by, decided_at}`); and the block version stays `v1`, because this section now adopts §4.4's vocabulary instead of adding a fourth tier to it.
+
+Invalid, with the two errors the validator must emit:
+
+```yaml
+# w11-resource-manifest: v1
+resources:
+  - {id: x, tier: host-trusted, verdict: denied, image: img:1}
+  - {id: y, tier: container, denial_reason: nope}
+```
+
+-> `resources[0].denial_reason: required when verdict is 'denied'` and `resources[1].denial_reason: forbidden unless verdict is 'denied'`. Two errors, not one: stopping at the first would hide the second.
+
+**M1** Exactly one validator and one source of truth: the Pydantic model the Main Agent builds for two-axis permissions. The block is valid only if it validates against that model - a YAML block nothing validates is prose with extra steps. Consequences, all of them fail-closed: a missing required field is an ERROR, never a default; a parse failure surfaces as an error on read and is never silently skipped; the UI consumes the validated model and never parses KB markdown at runtime; the version tag is mandatory so a future schema change is detectable rather than silently misread. Seam: a manifest mode in `tools/kb_schema.py`, beside `validate` (L231-282), never a second parser. Today no `denial_reason` string exists in any `.py` in the tree (grep -rl: 0 files).
+
+**M2** The version tag moves when the vocabulary moves. Resolved against the shipped contract, which wins: `docs/architecture/kb-resource-manifest.md` §4.4 closes `sandbox_tier` at `container | host-sandboxed | host-trusted` and carries denial as a **verdict**, not a tier. This block used to add a fourth value, `denied`, and drop `host-trusted`; it now states that document's vocabulary unchanged - the closed three for `tier`, `verdict: denied` with a required `denial_reason` for denial - so there is one vocabulary for one field and the tag stays `v1`. The tag is still the detector: a later change to the enum, to `permissions`, or to the five-field decision struct behind it is a `v2` block, and a consumer that cannot tell which version it is reading has to treat the block as wrong.
+
+## F. Enforcement table
+
+`[MEASURED]` = a code path refuses or reports it today. `[PLAN]` = nothing stops it.
+
+| Rule | Status today | Seam that enforces / must enforce it | Gate that proves it |
+|---|---|---|---|
+| E1 | `[PLAN]` | `_mode_append` composition L1503-1515; `_KB_ENTRY_DATE_RE` L71 | `tests/test_kb_entry_format.py` |
+| E2 | `[PLAN]` | validation seam L1520-1535 | `tests/test_kb_entry_format.py` |
+| E3 | `[PLAN]` | `_build_section_index` L1211-1247 states the constraint; nothing refuses it | `tests/test_kb_section_index.py` |
+| S1 | `[PLAN]` | `_mode_read` L1298, `_mode_summary` L1414 | `tests/test_kb_supersession.py` |
+| S2 | `[PLAN]` | new `kb_audit` report, summed at L886-891 | `tests/test_kb_supersession.py` |
+| S3 | `[PLAN]` | same report | `tests/test_kb_supersession.py` |
+| B1 | `[PLAN]` | L1520-1535 consulting `kb_size_ratchet.evaluate` | `tests/test_kb_append_refusal.py` |
+| B2 | `[PLAN]` | `_kb_metadata_line` L1282-1296 (badge today, class tomorrow) | `tests/test_kb_metadata_tool.py` |
+| M1 | `[PLAN]` | `tools/kb_schema.py` manifest mode + the permission model | `tests/test_kb_resource_manifest.py` |
+| M2 | `[PLAN]` | the same seam; the version tag is the detector | `tests/test_kb_resource_manifest.py` |
+
+Of the gate files named, only `tests/test_kb_metadata_tool.py` and `tests/test_kb_size_ratchet.py` exist today.
+
+Doctrine: every new check lands as an **advisory** first, because `--strict` already exits 1 and a new hard failure cannot be told apart from the backlog. Every gate above must run against the **real corpus**, not a `tmp_path` fixture - a fixture-only guard is precisely what failed in this area (see `tests/test_kb_size_ratchet.py`, which now measures the real KB).
+
+## G. This document's own lifecycle
+
+Tier 2, `expires_when: 2027-03-12` (about 90 days): a spec that outlives its own truthfulness is worse than no spec. `verified_against` names the five files whose change invalidates it. When a `[PLAN]` row becomes enforced, update `last_verified`, rewrite that row's seam, and add its gate. When no `[PLAN]` row remains, retier to 1 and delete the status section: a fully enforced spec is reference, not proposal.
+
+**Blessing / expiry: this document is blessed at its measured size, and that blessing is a deletion condition.** While the rules in §F are prose, this file has to exist to state them; the moment they land as real tests, every `[PLAN]` row above is replaced by a pointer to its gate - `tests/test_kb_append_refusal.py::...`, not a paragraph *about* `test_kb_append_refusal.py` - and the document shrinks by the argument it no longer has to make. The front matter's `expires_when: 2027-03-12` forces that review: on that date each remaining `[PLAN]` row is either enforced and cited, or the claim it makes is struck from the document, because a blessed plan that nobody promoted is a wish wearing a spec's authority. The size recorded in `scripts/kb_size_baseline.json` is the number this blessing was granted at; it may fall without a ruling, and it may only rise with a fresh one.
