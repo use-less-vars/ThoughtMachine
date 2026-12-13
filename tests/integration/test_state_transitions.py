@@ -53,7 +53,10 @@ DELTA TABLE — spec vs REAL behaviour (all verified against current code):
     5. wait_for_input  | only reachable via agent_responded with
        RUNNING→        | response_type=='question' → state_changed
        WAITING_FOR_USER| {"state":"WAITING_FOR_USER"} (bridge.py:2050-2067).
-                       | No WS command exists for it.
+                       | No WS command exists for it. A NON-question
+                       | agent_responded publishes NO state at all: the turn
+                       | loop is the single settling authority (see C1 in
+                       | tests/test_bridge_stop_semantics.py).
     6. user_input      | no such WS command; continue_session (server.py:
        WAITING→        | 606-675) raises RuntimeError "Bridge is not running.
        RUNNING         | Start it first." (bridge.py:1109-1162) when not
@@ -472,7 +475,7 @@ def test_is_busy_drives_is_running(contract_server):
 
 
 # ══════════════════════════════════════════════════════════════════════════
-# C. agent_responded → WAITING_FOR_USER / IDLE
+# C. agent_responded → WAITING_FOR_USER (question) / NOTHING (non-question)
 # ══════════════════════════════════════════════════════════════════════════
 
 def test_agent_responded_question_waits_for_user(contract_server):
@@ -490,18 +493,30 @@ def test_agent_responded_question_waits_for_user(contract_server):
     assert isinstance(state_events[0]["is_running"], bool)
 
 
-def test_agent_responded_final_idle(contract_server):
-    """agent_responded (non-question) → state_changed IDLE."""
+def test_agent_responded_final_publishes_no_state(contract_server):
+    """agent_responded (non-question) publishes NO state_changed of its own.
+
+    CONTRACT CHANGE (was: "→ state_changed IDLE"). The turn loop is the ONE
+    settling authority: the controller `_run` finally block settles the state
+    (execution_state_change, then session_stop) and the standalone `_run_loop`
+    emits a synthetic session_stop for turns that never went through `_run`.
+    The bridge's session_stop branch already turns each of those into the
+    terminal IDLE state_changed (section E below).
+
+    A second IDLE published here arrived BEFORE the controller settled, so a
+    paused turn painted PAUSING → IDLE → PAUSED — and App.jsx:584 clears
+    pauseIntent on *either* PAUSED or IDLE, so the toolbar also flipped back to
+    "Run" for a frame. Hence: zero state_changed from this event.
+    """
     events = []
     bridge = _make_bridge(events)
     bridge._map_and_emit({"type": "agent_responded", "response_type": "final"})
 
     state_events = [e for e in events if e.get("type") == "state_changed"]
-    assert len(state_events) == 1, f"expected one state_changed (got {events!r})"
-    assert state_events[0]["state"] == "IDLE", (
-        f"agent_responded final must map to IDLE (got {state_events[0]['state']!r})"
+    assert state_events == [], (
+        f"agent_responded (non-question) must publish NO state_changed; the "
+        f"turn loop settles the state (got {state_events!r})"
     )
-    assert isinstance(state_events[0]["is_running"], bool)
 
 
 # ══════════════════════════════════════════════════════════════════════════
