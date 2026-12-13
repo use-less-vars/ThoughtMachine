@@ -357,8 +357,9 @@ def test_new_duplicate_basename_pair_is_a_finding(tmp_path, monkeypatch, capsys)
 # copy measures a KB nobody reads, and its "baselined but not on disk"
 # advisories are artefacts of the root that was picked. So the default root is
 # the main working tree's, an explicit ``--kb-root`` is never re-anchored, and a
-# root that cannot be anchored is used anyway WITH the reason printed - a
-# degraded measurement, said out loud.
+# root that cannot be anchored is refused in a linked worktree (NOT EVALUATED,
+# exit 2 - see tests/test_kb_audit_kb_root_seam.py) while a primary checkout keeps
+# auditing its own root WITH the reason printed.
 
 
 def _git_answering(answer: str | None):
@@ -496,7 +497,8 @@ def test_unanchorable_root_degrades_to_this_checkout_and_says_why(tmp_path):
     notice = AUDIT.kb_root_notice(kb_root, "repo-root", "reason text", repo_root)
     assert notice is not None
     assert "NOTICE" in notice and "reason text" in notice, notice
-    assert "no truth value" in notice, notice
+    assert "not the copy the runtime reads and writes" in notice, notice
+    assert "NOT EVALUATED" not in notice, "the refusal is main's line, not the notice's"
 
 
 def test_report_names_the_root_it_used_in_text_and_json(tmp_path, monkeypatch, capsys):

@@ -409,14 +409,13 @@ def linked_worktree_of(repo_root: Path) -> Optional[Path]:
 
 
 def kb_root_notice(kb_root: Path, source: str, reason: str, repo_root: Path) -> Optional[str]:
-    """The line owed to a reader whose linked-worktree run fell back to its own KB.
+    """The line owed to a reader whose linked-worktree root could not be anchored.
 
     Only for a REAL linked worktree: a plain checkout's own root IS the main working
     tree, so a notice there would be noise about nothing. In a worktree the fallback
-    means the audit read a KB the runtime never sees, so the "baselined but not on
-    disk" advisories it prints have no truth value - that is the cost, and it is
-    printed with the reason rather than left to be guessed from a suspiciously long
-    advisory list.
+    names a KB the runtime never reads, so the reason is printed here and ``main``
+    stops the run (NOT EVALUATED, exit 2) rather than measuring a tree nobody asked
+    about - the notice is the explanation, the refusal is the behaviour.
     """
     if source != "repo-root":
         return None
@@ -425,9 +424,8 @@ def kb_root_notice(kb_root: Path, source: str, reason: str, repo_root: Path) -> 
         return None
     return (f"kb_audit: NOTICE: kb root was NOT anchored to the main working tree "
             f"({main_worktree.as_posix()}): {reason}. This checkout is a linked worktree, so "
-            f"the audit read {kb_root.as_posix()} - this worktree's own KB, not the copy the "
-            f"runtime reads and writes - and a 'baselined but not on disk' advisory below has "
-            f"no truth value here.")
+            f"the only root it can name without git is {kb_root.as_posix()} - this worktree's "
+            f"own KB, not the copy the runtime reads and writes.")
 
 
 # --- reports --------------------------------------------------------------
@@ -916,8 +914,10 @@ EXIT_EPILOG = """exit codes:
   1  --strict, the audit ran, and it found rot
   2  INCOMPLETE: the audit did not finish, so no verdict can be issued - the stale
      check could not run and was not accepted as unmeasured (or --kb-root does
-     not exist). 2 beats 1: a run that never measured staleness must not present
-     its other findings as the whole answer."""
+     not exist, or this checkout is a linked worktree and its kb root could not be
+     anchored to the main working tree, so the run was NOT EVALUATED). 2 beats 1:
+     a run that never measured staleness must not present its other findings as
+     the whole answer."""
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -927,8 +927,10 @@ def build_parser() -> argparse.ArgumentParser:
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--kb-root", default=None,
                    help=f"knowledge base root (default: {DEFAULT_KB_ROOT} in the MAIN working tree, so a "
-                        "linked worktree audits the KB the runtime reads; falls back to this "
-                        "checkout's own root, and says so, when git cannot name the main work tree)")
+                        "linked worktree audits the KB the runtime reads). Given, it is used verbatim "
+                        "and never re-anchored. When git cannot name the main work tree, a primary "
+                        "checkout audits its own root and says so, while a linked worktree exits 2 "
+                        "with NOT EVALUATED rather than audit a KB the runtime never reads")
     p.add_argument("--handoff", default=None,
                    help=f"handoff doc to check (default <kb-root>/project/{DEFAULT_HANDOFF_NAME})")
     p.add_argument("--json", action="store_true", help="emit one JSON object instead of the text report")
@@ -1021,9 +1023,34 @@ def main(argv: Sequence[str] | None = None) -> int:
         # stderr, and BEFORE the report: the audit below cannot answer the question
         # the reader asked, and stdout stays a whole report (and valid JSON).
         print(notice, file=sys.stderr)
+    if kb_root_source == "repo-root" and linked_worktree_of(REPO_ROOT) is not None:
+        # ...and that is the END of the run. The notice above alone would have let the
+        # audit measure this worktree's copy of a gitignored KB - the copy the runtime
+        # never reads - and a --ratchet-record would then have frozen ceilings for it
+        # and carried every absent entry (see write_baseline). The anchor is the one
+        # question here that cannot be answered by guessing, so its failure is NOT
+        # EVALUATED and exits 2, the same code as a staleness gap: nothing was measured,
+        # so nothing is claimed, and nothing is written. A primary checkout never lands
+        # here - its own root IS the main working tree, so its fallback is the right
+        # answer and it keeps auditing.
+        print(f"kb_audit: NOT EVALUATED - the kb root could not be anchored to the main "
+              f"working tree ({kb_root_reason}), so no check ran and no baseline was written.",
+              file=sys.stderr)
+        print(f"kb_audit: a linked worktree's own {kb_root.as_posix()} is not the KB the "
+              f"runtime reads, so auditing it answers a question nobody asked. Re-run where "
+              f"git is on PATH, or name the root meant with --kb-root.", file=sys.stderr)
+        return EXIT_INCOMPLETE
     handoff = Path(os.path.abspath(args.handoff)) if args.handoff else kb_root / "project" / DEFAULT_HANDOFF_NAME
     baseline_path = Path(os.path.abspath(args.baseline)) if args.baseline else DEFAULT_BASELINE_PATH
     if args.update_baseline:
+        if kb_root_source == "main-worktree":
+            # ONE line, and only when the root is not the obvious one: --ratchet-record
+            # freezes ceilings for the KB it MEASURED, and in a linked worktree that is
+            # the main tree's, not this checkout's. Every other source is self-evident
+            # (explicit = as typed, repo-root in a plain checkout = this directory), so
+            # it stays silent rather than narrating the obvious.
+            print(f"kb_audit: kb-root={kb_root.as_posix()} (main-worktree) - recording "
+                  f"ceilings for the MAIN working tree's KB, not this checkout's")
         return write_baseline(baseline_path, kb_root, args.free_bytes,
                               args.ratchet_bless or (), args.ratchet_force, args.drop_absent)
     if args.ratchet_down:
