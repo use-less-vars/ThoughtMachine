@@ -244,6 +244,51 @@ def test_absent_entry_survives_recording_and_stays_an_advisory(tmp_path):
     verdict = RATCHET.evaluate(kb_root, outcome["payload"])
     assert _kinds(verdict["advisories"])["project/split-away.md"] == "absent"
     assert verdict["finding_count"] == 0
+    # The exact byte number, unchanged - AND named as carried. A re-record in a checkout
+    # that cannot see the file must REPORT the carry; a silent delete here is the bug
+    # (a linked worktree's KB holds only the files that worktree created).
+    assert outcome["carried"] == ["project/split-away.md"]
+    assert outcome["carried_count"] == 1
+    assert outcome["dropped"] == []
+    assert outcome["dropped_count"] == 0
+
+
+def test_drop_absent_deletes_the_entry_and_names_it(tmp_path):
+    """Deleting is still possible - but only when the caller asks for it by name."""
+    kb_root = tmp_path / "kb"
+    _write(kb_root, "project/kept.md", _body(10))
+    baseline = _baseline({"project/split-away.md": 999, "project/kept.md": 10})
+
+    outcome = RATCHET.record(kb_root, baseline, drop_absent=True)
+
+    assert outcome["payload"]["files"] == {"project/kept.md": 10}
+    assert outcome["dropped"] == ["project/split-away.md"]
+    assert outcome["dropped_count"] == 1
+    # Exactly one of the two lists names it: nothing is dropped silently either way.
+    assert outcome["carried"] == []
+    assert outcome["carried_count"] == 0
+    # It is still reported as an entry that WAS absent, so a deliberate drop is
+    # distinguishable from a path that was never baselined at all.
+    assert [item["path"] for item in outcome["absent"]] == ["project/split-away.md"]
+
+
+def test_guard_leaves_the_present_file_path_untouched(tmp_path):
+    """A file that IS on disk and shrank still ratchets down, carrying nothing.
+
+    The guard must not decay into a freeze: the ordinary path has to keep tightening.
+    """
+    kb_root = tmp_path / "kb"
+    _write(kb_root, "personal/shrunk.md", _body(60))
+    _write(kb_root, "personal/at-ceiling.md", _body(70))
+    baseline = _baseline({"personal/shrunk.md": 100, "personal/at-ceiling.md": 70})
+
+    outcome = RATCHET.record(kb_root, baseline)
+
+    assert outcome["payload"]["files"] == {"personal/at-ceiling.md": 70,
+                                           "personal/shrunk.md": 60}
+    assert [item["path"] for item in outcome["lowered"]] == ["personal/shrunk.md"]
+    assert outcome["carried"] == [] and outcome["carried_count"] == 0
+    assert outcome["dropped"] == [] and outcome["dropped_count"] == 0
 
 
 # --- nothing crashes ------------------------------------------------------
@@ -506,6 +551,45 @@ def test_an_unread_key_survives_dump_and_a_real_write(tmp_path):
                  dict(_baseline({"a.md": 10}), free_bytes=16384)):
         assert RATCHET.dump(bare) == _pre_fix_dump(bare)
     assert RATCHET.dump({}) == _pre_fix_dump({})
+
+
+def test_cli_drop_absent_flag_exists_and_defaults_off():
+    """The DEFAULT is the guard, so the default is what gets asserted."""
+    audit = _load_audit()
+    parser = audit.build_parser()
+
+    assert parser.parse_args([]).drop_absent is False
+    assert parser.parse_args(["--ratchet-record"]).drop_absent is False
+    assert parser.parse_args(["--ratchet-record", "--drop-absent"]).drop_absent is True
+
+
+def test_cli_record_carries_unseen_entries_by_default_and_says_so(tmp_path, capsys):
+    """End to end: the carried entry reaches the FILE, and one line says it was carried."""
+    audit = _load_audit()
+    kb_root = tmp_path / "kb"
+    _write(kb_root, "project/kept.md", _body(10))
+    baseline_path = tmp_path / "kb_size_baseline.json"
+    baseline_path.write_text(json.dumps(_baseline({"project/split-away.md": 999})),
+                             encoding="utf-8")
+    record_argv = ["--kb-root", str(kb_root), "--baseline", str(baseline_path), "--ratchet-record"]
+
+    assert audit.main(record_argv) == 0
+    out = capsys.readouterr().out
+    # PERSISTED, not merely returned: a carried entry that never reaches the file would
+    # still shred the ratchet memory on the very next run.
+    written = json.loads(baseline_path.read_text(encoding="utf-8"))
+    assert written["files"]["project/split-away.md"] == 999
+    # ONE line, phrased as carried-over - not an error and not a finding.
+    carry_lines = [line for line in out.splitlines() if "CARRIED" in line]
+    assert len(carry_lines) == 1, out
+    assert "1 baseline entry" in carry_lines[0]
+    assert "project/split-away.md" in carry_lines[0]
+    assert "not deleted" in carry_lines[0]
+
+    assert audit.main(record_argv + ["--drop-absent"]) == 0
+    assert "CARRIED" not in capsys.readouterr().out
+    written = json.loads(baseline_path.read_text(encoding="utf-8"))
+    assert "project/split-away.md" not in written["files"]
 
 
 def test_cli_record_exits_non_zero_when_a_path_is_refused(tmp_path, capsys):

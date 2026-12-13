@@ -660,7 +660,8 @@ def report_size_ratchet(kb_root: Path, baseline: dict[str, Any],
 
 
 def write_baseline(path: Path, kb_root: Path, free_bytes: Optional[int] = None,
-                   bless: Sequence[str] = (), force: bool = False) -> int:
+                   bless: Sequence[str] = (), force: bool = False,
+                   drop_absent: bool = False) -> int:
     """Record the live tree as the new ceilings, atomically, and report refusals.
 
     Asymmetric on purpose: adopting a new file and lowering a shrunken ceiling are
@@ -675,10 +676,18 @@ def write_baseline(path: Path, kb_root: Path, free_bytes: Optional[int] = None,
     ``free_bytes`` is accepted for call compatibility and not used: the admission
     limit is ``tools/kb_size_ratchet:KB_MAX_NEW_FILE_BYTES``. A baseline that already
     pins ``free_bytes`` keeps that pin across re-records.
+
+    ``drop_absent`` is OFF by default and that default is the point: a baseline entry
+    whose file is not visible under ``kb_root`` is CARRIED into the written file at its
+    frozen ceiling, because "absent from this checkout" is not "deleted" (a linked
+    worktree sees only the KB files it created). Carried entries are persisted like any
+    other - ``dump`` writes ``payload['files']`` wholesale and never asks the disk - and
+    the run says how many it carried, as an ordinary note rather than a failure.
     """
     _ = free_bytes
     previous, _warnings = kb_size_ratchet.load_baseline(path)
-    outcome = kb_size_ratchet.record(kb_root, previous, bless=bless, force=force)
+    outcome = kb_size_ratchet.record(kb_root, previous, bless=bless, force=force,
+                                     drop_absent=drop_absent)
     for item in outcome["added"]:
         print(f"kb_audit: NEW {item['path']} {item['bytes']} bytes")
     for item in outcome["lowered"]:
@@ -692,6 +701,19 @@ def write_baseline(path: Path, kb_root: Path, free_bytes: Optional[int] = None,
             # Blessing the growth is one answer; making the file fit is the other, and it
             # needs a command with the budget in it, not an adjective.
             print(f"kb_audit:   archival remedy: {item['remedy']}")
+    if outcome["carried"]:
+        # ONE line, phrased as work done rather than a problem: carrying is the default
+        # and correct outcome, and every named entry is still in the baseline doing its
+        # job. It is deliberately neither an error nor a finding, so it moves no exit
+        # code - a re-record that carries 96 entries is a green, faithful record.
+        carried = outcome["carried"]
+        shown = ", ".join(carried[:5])
+        if len(carried) > 5:
+            shown += f" (+{len(carried) - 5} more)"
+        print(f"kb_audit: CARRIED {len(carried)} baseline entr"
+              f"{'y' if len(carried) == 1 else 'ies'} not on disk under this kb-root, "
+              f"kept at their ceilings: {shown} - carried over, not deleted "
+              f"(--drop-absent deletes them)")
     for warning in outcome["warnings"]:
         print(f"kb_audit: warning: {warning['message']}")
     payload = outcome["payload"]
@@ -929,6 +951,12 @@ def build_parser() -> argparse.ArgumentParser:
                         "(repeatable; every raise is printed)")
     p.add_argument("--ratchet-force", action="store_true",
                    help="with --ratchet-record: permit every ceiling to rise (every raise is printed)")
+    p.add_argument("--drop-absent", action="store_true", dest="drop_absent",
+                   help="with --ratchet-record: DELETE the baseline entry of every baselined file that "
+                        "is not on disk under this kb-root. OFF by default, and the default is the "
+                        "protection: 'absent from this checkout' is not 'deleted' (a linked worktree "
+                        "sees only the KB files it created), so without this flag those entries are "
+                        "carried over at their frozen ceilings instead of being shredded")
     p.add_argument("--ratchet-down", action="append", default=None, metavar="PATH",
                    help="lower the ceiling of exactly this baselined path to its measured size; every "
                         "other entry is left untouched (repeatable). A grown, absent or unbaselined "
@@ -997,7 +1025,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     baseline_path = Path(os.path.abspath(args.baseline)) if args.baseline else DEFAULT_BASELINE_PATH
     if args.update_baseline:
         return write_baseline(baseline_path, kb_root, args.free_bytes,
-                              args.ratchet_bless or (), args.ratchet_force)
+                              args.ratchet_bless or (), args.ratchet_force, args.drop_absent)
     if args.ratchet_down:
         return lower_baseline(baseline_path, kb_root, args.ratchet_down)
     baseline = load_baseline(baseline_path)

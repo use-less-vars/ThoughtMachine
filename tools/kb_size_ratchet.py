@@ -12,8 +12,9 @@ Five outcomes, and exactly two of them are findings (they fail ``--strict``):
 * ``oversized-new`` - a path with no ceiling is bigger than
   ``KB_MAX_NEW_FILE_BYTES``: a new file may not be born huge without a review.
 * ``shrunk`` - advisory: the ceiling can be lowered by re-recording.
-* ``absent`` - advisory: a baselined path is gone (a successful split deletes the
-  monolith); drop the entry when re-recording.
+* ``absent`` - advisory: a baselined path is not on disk here. That is NOT the same
+  as deleted, so re-recording CARRIES the entry over at its ceiling by default and
+  only ``--drop-absent`` removes it.
 * ``unbaselined`` - advisory: free, but only up to the admission limit.
 
 Recording is the ratchet's one dangerous operation, so it is asymmetric: adding an
@@ -329,8 +330,9 @@ def evaluate(root: Path, baseline: Optional[Mapping[str, Any]],
         ceiling = ceilings[rel]
         if rel not in sizes:
             advisories.append({"kind": "absent", "path": rel, "ceiling": ceiling, "message": (
-                f"{rel}: baselined at {ceiling} bytes but not on disk - drop the entry when you "
-                f"re-record")})
+                f"{rel}: baselined at {ceiling} bytes but not on disk here - re-recording CARRIES "
+                f"the entry over at that ceiling by default ('absent from this checkout' is not "
+                f"'deleted'); pass --drop-absent with --ratchet-record to delete it")})
             continue
         current = sizes[rel]["bytes"]
         if current > ceiling:
@@ -393,7 +395,8 @@ def _timestamp(now: Optional[str]) -> str:
 
 def record(root: Path, baseline: Optional[Mapping[str, Any]],
            bless: Sequence[str] = (), force: bool = False,
-           now: Optional[str] = None, max_new: Optional[int] = None) -> dict[str, Any]:
+           now: Optional[str] = None, max_new: Optional[int] = None,
+           drop_absent: bool = False) -> dict[str, Any]:
     """Re-record the live tree: add new files, lower shrunk ceilings, refuse raises.
 
     The asymmetry is the point. ``record`` can always make the ratchet TIGHTER
@@ -408,6 +411,19 @@ def record(root: Path, baseline: Optional[Mapping[str, Any]],
     forced. Otherwise ``record`` would be an unguarded side door around
     ``evaluate``'s ``oversized-new`` finding - one recording run and an oversized new
     file acquires a ceiling with no review, which is the thing the limit is for.
+
+    Absence is not deletion, so this is FAIL-CLOSED about it. A baselined entry whose
+    file cannot be seen under ``root`` is CARRIED into the new baseline at its exact
+    existing ceiling by default, because "absent from where I am standing" does not
+    mean "deleted": in a linked worktree ``.thoughtmachine/knowledge/`` holds only the
+    files that worktree happened to create, so a re-record run there would otherwise
+    delete every ceiling for the documents it merely cannot see. The visibility test
+    is ``scan`` - the SAME one ``evaluate`` uses for its "baselined at N bytes but not
+    on disk" advisory, so the audit and the recorder cannot disagree about what
+    "absent" means. ``drop_absent=True`` restores the deleting behaviour, and it is
+    opt-in precisely because it destroys ratchet memory for files that were never
+    deleted. Nothing is dropped silently in either mode: the outcome names every
+    carried path in ``carried`` and every dropped one in ``dropped``.
 
     Idempotent: on an unchanged tree the returned payload is byte-identical to the
     loaded one, ``recorded_at`` included, because the timestamp only moves when the
@@ -435,14 +451,23 @@ def record(root: Path, baseline: Optional[Mapping[str, Any]],
     raised: list[dict[str, Any]] = []
     refused: list[dict[str, Any]] = []
     absent: list[dict[str, Any]] = []
+    carried: list[str] = []
+    dropped: list[str] = []
 
     for rel in sorted(previous):
         ceiling = previous[rel]
         if rel not in sizes:
             # Kept, not dropped: deleting a ceiling is a decision for the human who
             # made the split, and the entry is re-reported as an advisory until then.
-            files[rel] = ceiling
+            # ``absent`` is filled in BOTH modes - it is the list of entries that were
+            # baselined and not seen - so only ``carried``/``dropped`` say what
+            # actually happened to them.
             absent.append({"path": rel, "ceiling": ceiling})
+            if drop_absent:
+                dropped.append(rel)
+                continue
+            files[rel] = ceiling
+            carried.append(rel)
             continue
         current = sizes[rel]["bytes"]
         if current > ceiling:
@@ -495,7 +520,13 @@ def record(root: Path, baseline: Optional[Mapping[str, Any]],
     # committed baseline's ``note``) survive, so recording the tree cannot erase them.
     payload.update(_extras(baseline))
     return {"payload": payload, "added": added, "lowered": lowered, "raised": raised,
-            "refused": refused, "absent": absent, "warnings": warnings}
+            "refused": refused, "absent": absent,
+            # Every existing key above is unchanged; these four are the guard's audit
+            # trail, so a re-record can never quietly forget a ceiling OR quietly
+            # delete one - the caller is told which, in both modes.
+            "carried": carried, "carried_count": len(carried),
+            "dropped": dropped, "dropped_count": len(dropped),
+            "warnings": warnings}
 
 
 # --- lowering, one path at a time ------------------------------------------
