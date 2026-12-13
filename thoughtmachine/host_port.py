@@ -1,12 +1,32 @@
-"""host_port.py — the single host-execution port for ThoughtMachine.
+"""host_port.py — an audited host-execution port for ThoughtMachine.
 
-Every process that runs **on the host** (not inside a container) must go
-through :func:`host_run`.  ``thoughtmachine/host_port.py`` is the ONLY module in
-``thoughtmachine/`` or ``tools/`` permitted to import ``subprocess``; each
-caller names the permission *grain* (a resource-catalog category) it is
-spending, and the port re-checks identity, the workspace operator kill switch,
-the effective grant, credential-shaped env, cwd containment and argv typing --
-in that fixed order -- before anything is spawned.
+``host_run()`` is *a* door to the host process surface, **not the only one**.
+The tree has three doors and they do not carry the same guarantees.  Each
+caller of this port names the permission *grain* (a resource-catalog category)
+it is spending, and the port re-checks identity, the workspace operator kill
+switch, the effective grant, credential-shaped env, cwd containment and argv
+typing -- in that fixed order -- before anything is spawned.
+
+The inventory below is normative.  ``tests/test_host_execution_door_inventory.py``
+parses it (``INVENTORY | <kind> | <module path> | <reason>``, one line each) and
+fails if it drifts from the code in EITHER direction -- a new door that is not
+listed here, or a line here that no longer describes a door.
+
+    INVENTORY | gated chokepoint | thoughtmachine/host_port.py | host_run(): identity, kill switch, effective grant, credential-shaped env strip, cwd containment, argv typing, fail-closed PRE/POST host_port_audit.jsonl
+    INVENTORY | gated chokepoint | security/sandboxed_execution.py | SandboxedExecution.run(): its own permission / argument-metacharacter / timeout policy; it does NOT call host_run(), so the kill switch, cwd containment and host_port audit trail do not apply on that path
+    INVENTORY | ungated at spawn | tools/mcp_client.py | subprocess.Popen of an MCP stdio child; no gate at the spawn, the gate is per-call and upstream (tools/mcp_manager.py -> agent/core/tool_executor.py)
+    INVENTORY | fixed argv internal | tools/ci_read_tool.py | git remote get-url, fixed argv, behind workspace_allows_host_resources (fail-closed)
+    INVENTORY | fixed argv internal | tools/crash_forensics.py | sysctl -n kern.boottime probe, fixed argv, timeout, failure means unmeasurable
+    INVENTORY | fixed argv internal | tools/workspace/worker_execution.py | docker exec <container> kill <pid>, fixed argv, ungated, exceptions swallowed to a warning
+    INVENTORY | fixed argv internal | thoughtmachine/doctor.py | `thoughtmachine doctor` self-check probes (python3 / docker) through a local _run() helper
+    INVENTORY | fixed argv internal | infra/containers/executor.py | git show HEAD:requirements.txt while staging a build context, cwd set, no timeout
+
+Spawn surface deliberately OUTSIDE that inventory, named rather than papered
+over: the top-level launch scripts (``start_windows.py``), ``web_ui/backend/server.py``
+and the hand-run ``mcp_examples/test_client.py``.  ``tools/host_bash_tool.py``,
+``tools/workspace/worktree_defaults.py`` and ``tools/kb_schema.py`` are CALLERS
+of this port, not doors: their ``shell=True`` / ``grain=`` keywords are arguments
+to ``host_run()``, which is the only place that reaches the spawn.
 
 Why this port refuses ``host_bash`` levels other than ``allow``
 ---------------------------------------------------------------
@@ -21,8 +41,9 @@ why ``AUTHORIZED_VALUES["host_bash"] == {"allow"}`` and why an ``ask`` or
 
 Layering
 --------
-This module imports ``subprocess`` (allowed, and only here) and imports
-**nothing** from ``tools/``.  Its collaborating imports are:
+This module imports ``subprocess`` -- one of several modules that do (see the
+inventory above) -- and imports **nothing** from ``tools/``.  Its collaborating
+imports are:
 
 * vault root seam: ``thoughtmachine.vault.vault_root`` (honours
   ``THOUGHTMACHINE_VAULT_ROOT``),
