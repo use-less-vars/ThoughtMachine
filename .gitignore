@@ -56,6 +56,13 @@ sessions/
 *.jsonl
 *.db
 *.sqlite
+# Friction ledger: `.thoughtmachine/knowledge/friction.jsonl` is the record of
+# what actually went wrong for a seat, and it ships with the repo by operator
+# ruling 2026-12-13. Load-bearing: the `*.jsonl` catch-all above excludes it
+# wholesale, so this negation MUST stay AFTER that rule -- without it the ledger
+# lives only on the machine that wrote it, and a ledger nobody can review never
+# gets fixed. Do not delete it as "another user-generated data file".
+!.thoughtmachine/knowledge/friction.jsonl
 
 # MCP configs (may contain secrets)
 mcp_config.json
