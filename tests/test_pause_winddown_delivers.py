@@ -253,7 +253,11 @@ def test_winddown_is_granted_once_then_stops_cleanly(monkeypatch):
     # the run then stops through the existing terminal path instead of looping.
     stopped = [event for event in events if event["type"] == "stopped"]
     assert len(stopped) == 1, types
-    assert stopped[0]["stop_reason"] == "stopped"
+    # The reason is the PAUSE, not a stop: stop_check returned 'PAUSED' (this
+    # agent's pause really is still in force), and the terminal event reports
+    # what ended the turn.  It used to say 'stopped', which the settling map
+    # then painted IDLE -- a parked, resumable session shown as finished.
+    assert stopped[0]["stop_reason"] == "paused"
     assert not [event for event in events if event["type"] == "agent_responded"], types
     assert llm.calls == 2, llm.calls
     # The model was still given its chance to answer: the nudge was delivered.
