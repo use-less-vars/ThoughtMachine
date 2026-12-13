@@ -81,7 +81,7 @@ export const PILL_COLORS = {
   view: { bg: '#89b4fa', fg: '#1e1e2e', label: 'View' },
   connect: { bg: '#89b4fa', fg: '#1e1e2e', label: 'Connect' },
   ask: { bg: '#f9e2af', fg: '#1e1e2e', label: 'Ask' },
-  banned: { bg: '#f38ba8', fg: '#1e1e2e', label: 'Banned' },
+  banned: { bg: '#f38ba8', fg: '#1e1e2e', label: effectivePermissionLabel('banned') },
   true: { bg: '#a6e3a1', fg: '#1e1e2e', label: 'Enabled' },
   false: { bg: '#f38ba8', fg: '#1e1e2e', label: 'Disabled' },
 };
@@ -95,15 +95,20 @@ export function getPill(key) {
 
 // ── One word per state (the effective column) ───────────────────────────────
 // PILL_COLORS keys above are TOKENS, not states: 'banned' is a level a ceiling
-// or a grant may name, and its pill legitimately reads 'Banned'. An *effective*
-// value is an OUTCOME instead -- the question "what does the agent actually
-// have?" -- and it has exactly two answers plus "unknown".
+// or a grant may name. An *effective* value is an OUTCOME instead -- the
+// question "what does the agent actually have?" -- and it has exactly two
+// answers plus "unknown".
 //
 // The gate spells that denial two ways for the same state: 'banned' on a LEVEL
 // axis (git, network, filesystem, mcp, host_bash, credential, visual) and a
 // literal boolean `false` on the boolean axis (container). Same state, so same
 // word -- otherwise the same denial prints 'Banned' or 'Disabled' depending on
 // which axis it happened to land on.
+//
+// ONE vocabulary for the pills too: PILL_COLORS.banned.label is DERIVED from
+// this function (the entry above calls it), so a denied grain's pill reads
+// 'Disabled', not 'Banned'. (SessionSidebar's INPUT columns still echo the
+// token the operator chose or was capped to -- those are tokens, not outcomes.)
 export function effectivePermissionLabel(value) {
   if (value === null || value === undefined) return '—';
   if (typeof value === 'boolean') return value ? 'Enabled' : 'Disabled';

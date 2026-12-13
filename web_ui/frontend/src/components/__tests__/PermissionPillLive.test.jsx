@@ -77,7 +77,7 @@ describe('effective-permission pill follows the store', () => {
       })
     })
 
-    expect(screen.getByTitle('Host Bash: banned').textContent).toContain('Banned')
+    expect(screen.getByTitle('Host Bash: banned').textContent).toContain('Disabled')
     expect(screen.queryByTitle('Host Bash: allow')).toBeNull()
     // The repaint came from the store patch alone: the element is still the same
     // mount, no new props, no refetch (fetch count is unchanged).
