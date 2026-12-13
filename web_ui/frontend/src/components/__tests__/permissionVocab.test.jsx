@@ -160,7 +160,7 @@ describe('PILL_COLORS / getPill', () => {
       view: { bg: '#89b4fa', fg: '#1e1e2e', label: 'View' },
       connect: { bg: '#89b4fa', fg: '#1e1e2e', label: 'Connect' },
       ask: { bg: '#f9e2af', fg: '#1e1e2e', label: 'Ask' },
-      banned: { bg: '#f38ba8', fg: '#1e1e2e', label: 'Banned' },
+      banned: { bg: '#f38ba8', fg: '#1e1e2e', label: 'Disabled' },
       true: { bg: '#a6e3a1', fg: '#1e1e2e', label: 'Enabled' },
       false: { bg: '#f38ba8', fg: '#1e1e2e', label: 'Disabled' },
     });
@@ -205,10 +205,10 @@ describe('effectivePermissionLabel (one word per state)', () => {
     expect(effectivePermissionLabel(null)).toBe('\u2014');
   });
 
-  it('leaves the token pills alone: PILL_COLORS keys are tokens, not states', () => {
-    // A 'banned' CEILING/GRANT pill legitimately reads 'Banned'; only the
-    // effective-outcome label collapses to 'Disabled'.
-    expect(getPill('banned').label).toBe('Banned');
+  it('derives the banned pill label from the effective vocabulary (one word, not two)', () => {
+    // 'banned' is a stored CEILING value, but the pill renders the effective
+    // vocabulary: one outcome word, 'Disabled'.
+    expect(getPill('banned').label).toBe('Disabled');
     expect(getPill(false).label).toBe('Disabled');
   });
 });

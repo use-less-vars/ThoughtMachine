@@ -49,6 +49,9 @@ export const PERMISSION_RANK_ORDER = {
 };
 
 // ── Catppuccin permission-pill map (previously duplicated in consumers) ─────
+// A denied grain's pill therefore reads 'Disabled', not 'Banned': the label is
+// DERIVED from effectivePermissionLabel below, the same word the effective
+// column prints (one vocabulary for state and pill alike).
 export const PILL_COLORS = {
   full: { bg: '#a6e3a1', fg: '#1e1e2e', label: 'Full' },
   write: { bg: '#a6e3a1', fg: '#1e1e2e', label: 'Write' },
@@ -60,7 +63,7 @@ export const PILL_COLORS = {
   view: { bg: '#89b4fa', fg: '#1e1e2e', label: 'View' },
   connect: { bg: '#89b4fa', fg: '#1e1e2e', label: 'Connect' },
   ask: { bg: '#f9e2af', fg: '#1e1e2e', label: 'Ask' },
-  banned: { bg: '#f38ba8', fg: '#1e1e2e', label: 'Banned' },
+  banned: { bg: '#f38ba8', fg: '#1e1e2e', label: effectivePermissionLabel('banned') },
   true: { bg: '#a6e3a1', fg: '#1e1e2e', label: 'Enabled' },
   false: { bg: '#f38ba8', fg: '#1e1e2e', label: 'Disabled' },
 };
@@ -74,7 +77,9 @@ export function getPill(key) {
 
 // ── One word per state (the effective column) ───────────────────────────────
 // PILL_COLORS keys above are TOKENS, not states: 'banned' is a level a ceiling
-// or a grant may name, and its pill legitimately reads 'Banned'. An *effective*
+// or a grant may name. It is still a TOKEN, not a state, but its pill label is
+// DERIVED from effectivePermissionLabel below, so it reads 'Disabled' -- the
+// same word the boolean axis uses for the same denial. An *effective*
 // value is an OUTCOME instead -- the question "what does the agent actually
 // have?" -- and it has exactly two answers plus "unknown".
 //

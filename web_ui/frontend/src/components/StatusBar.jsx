@@ -7,29 +7,42 @@
  * (and tests) can tell apart states that share a colour — notably the transient
  * PAUSING from the settled PAUSED, which also gets a "Resume to continue" hint.
  *
+ * The incoming token is normalised (trimmed + lower-cased) before matching, so
+ * `paused`, `Paused` and `PAUSED` all land on the same branch instead of falling
+ * through to the idle default. `data-state` keeps the RAW prop untouched.
+ *
  * Props: status, tokensIn, tokensOut, contextLength
  */
 
 import React from 'react'
 
+function normaliseStatus(status) {
+  return String(status ?? '')
+    .trim()
+    .toLowerCase()
+}
+
 function statusDisplay(status) {
-  switch (status) {
-    case 'IDLE':
+  const token = normaliseStatus(status)
+
+  switch (token) {
+    case 'idle':
       return { className: 'status-idle', label: '● Idle' }
-    case 'RUNNING':
+    case 'running':
       return { className: 'status-running', label: '● Running' }
-    case 'PAUSING':
+    case 'pausing':
       return { className: 'status-pausing', label: '⏸ Pausing…' }
-    case 'PAUSED':
+    case 'paused':
       return {
         className: 'status-paused',
         label: '⏸ Paused',
         hint: 'Resume to continue',
       }
-    case 'WAITING_FOR_USER':
+    case 'waiting_for_user':
       return { className: 'status-waiting', label: '● Waiting' }
     default:
-      return { className: 'status-idle', label: status }
+      // Fail-open: echo the (normalised) token under the idle styling.
+      return { className: 'status-idle', label: token }
   }
 }
 
