@@ -597,6 +597,94 @@ class ContainerRestartTool(_ContainerControlBase):
         )
 
 
+# ── Slot-usage visibility ────────────────────────────────────────────────────
+# The per-workspace container ceiling is enforced in exactly one place:
+# ``ContainerManager.start()`` refuses once
+# ``len(_active_containers(...)) >= _get_max_containers()``.  The helpers below
+# ASK that enforcement code instead of re-deriving its rule, so the usage this
+# tool publishes can never disagree with the refusal an agent meets.
+
+
+def _slot_usage(manager) -> Dict[str, Any]:
+    """Aggregate workspace slot usage, measured by the enforcement code.
+
+    The unit is the one ``ContainerManager.start()`` refuses on: a
+    PERSISTENT-class container that is not in a terminal state
+    (``_active_containers`` -> ``_counts_toward_limit`` -> the shared
+    ``consumes_workspace_slot`` predicate).  ``ephemeral`` and ``resource``
+    containers never hold one of these slots, so they only ever appear in
+    ``containers_not_consuming_slots``.
+
+    Every number is ``None`` -- never a default -- when it cannot be measured,
+    and ``slot_usage_unavailable_reason`` then names what was missing.  A row
+    whose status or class is unreadable still COUNTS: under-counting would
+    understate the ceiling.
+    """
+    usage: Dict[str, Any] = {
+        "slots_consumed": None,
+        "slot_limit": None,
+        "slots_available": None,
+        "containers_not_consuming_slots": None,
+        "slot_usage": None,
+        "slot_usage_unavailable_reason": None,
+    }
+    reasons: List[str] = []
+    limit = None
+    consumed = None
+    total = None
+    try:
+        raw_limit = manager._get_max_containers()
+    except Exception as e:
+        reasons.append(f"container limit unreadable: {e}")
+    else:
+        if isinstance(raw_limit, int) and not isinstance(raw_limit, bool):
+            limit = raw_limit
+        else:
+            reasons.append(
+                f"container limit unreadable: {raw_limit!r} is not an integer"
+            )
+    try:
+        entries = manager.list_containers()
+        consumed = len(manager._active_containers(entries))
+        total = len(entries)
+    except Exception as e:
+        reasons.append(f"workspace container listing unreadable: {e}")
+        consumed = None
+        total = None
+    usage["slots_consumed"] = consumed
+    usage["slot_limit"] = limit
+    if consumed is not None and total is not None:
+        usage["containers_not_consuming_slots"] = total - consumed
+    if consumed is not None and limit is not None:
+        usage["slots_available"] = limit - consumed
+        usage["slot_usage"] = f"{consumed}/{limit}"
+    if reasons:
+        usage["slot_usage_unavailable_reason"] = "; ".join(reasons)
+    return usage
+
+
+def _counts_toward_slot_limit(manager, entry, status) -> Optional[bool]:
+    """Whether THIS container occupies one of the workspace's slots.
+
+    The unit is the ceiling's (see :func:`_slot_usage`): a persistent-class,
+    non-terminal container.  The verdict is ASKED of
+    ``ContainerManager._counts_toward_limit`` -- the predicate ``start()``
+    refuses with -- so this answer, the aggregate and the refusal are one rule.
+
+    ``False`` for a container reported ``missing`` (a gone container holds no
+    slot); ``None`` when the container cannot be re-resolved or the predicate
+    cannot be asked -- never a permissive guess.
+    """
+    if status == "missing":
+        return False
+    if entry is None:
+        return None
+    try:
+        return bool(manager._counts_toward_limit(entry))
+    except Exception:
+        return None
+
+
 class ContainerStatusTool(_ContainerControlBase):
     """Report the status of a container.
 
@@ -651,12 +739,31 @@ class ContainerStatusTool(_ContainerControlBase):
       "grain_required_for_remove": str | null,
       "runtime_commit": str | null,
       "unavailable_reason": str | null,
+      "counts_toward_slot_limit": bool | null,
+      "slots_consumed": int | null,
+      "slot_limit": int | null,
+      "slots_available": int | null,
+      "containers_not_consuming_slots": int | null,
+      "slot_usage": str | null,
+      "slot_usage_unavailable_reason": str | null,
       "error": str (optional),
       "duration": float
     }
 
+    The slot-usage fields answer "how close is this workspace to its container
+    ceiling". ``counts_toward_slot_limit`` is this container's verdict; the
+    aggregates cover the whole workspace. Both are measured by the code
+    ``ContainerStartTool`` refuses with, and both use the ceiling's own unit: a
+    ``persistent``-class container that is NOT in a terminal state
+    (``exited``/``dead``/``removing``). ``ephemeral`` and ``resource``
+    containers never hold a slot, so they show up only in
+    ``containers_not_consuming_slots``. Every number is ``null`` -- never a
+    default -- when it cannot be measured, and
+    ``slot_usage_unavailable_reason`` then names the missing measurement.
+
     A container reported as "missing" carries ``null`` for the nine
-    description fields (there is nothing attached to describe).
+    description fields (there is nothing attached to describe), and it holds no
+    slot: ``counts_toward_slot_limit`` is ``false``.
     """
     tool: Literal["ContainerStatusTool"] = "ContainerStatusTool"
 
@@ -791,6 +898,27 @@ class ContainerStatusTool(_ContainerControlBase):
             "unavailable_reason": unavailable_reason,
         }
 
+    def _slot_entry(self, manager) -> Optional[Dict[str, Any]]:
+        """The ``list_containers``-shaped entry for THIS container, or ``None``.
+
+        ``ContainerManager._counts_toward_limit`` reads exactly these keys, so
+        the per-container verdict is computed from the same row shape the
+        ceiling counts. ``None`` when the container cannot be re-resolved.
+        """
+        try:
+            container = manager.client.containers.get(self.container_id)
+            labels = getattr(container, "labels", None) or {}
+            tags = getattr(getattr(container, "image", None), "tags", None) or []
+            return {
+                "container_id": getattr(container, "id", None),
+                "name": getattr(container, "name", None),
+                "image": tags[0] if tags else None,
+                "status": getattr(container, "status", None),
+                "labels": dict(labels),
+            }
+        except Exception:
+            return None
+
     def _workspace_ownership_refusal(self, manager) -> Optional[str]:
         """Return a refusal message when the container is not owned by this workspace.
 
@@ -849,6 +977,10 @@ class ContainerStatusTool(_ContainerControlBase):
                 )
             else:
                 described.update(self._describe_container(manager))
+            described.update(_slot_usage(manager))
+            described["counts_toward_slot_limit"] = _counts_toward_slot_limit(
+                manager, self._slot_entry(manager), described.get("status")
+            )
             return self._respond(True, **described, duration=time.time() - start_time)
         except RuntimeError as e:
             return self._respond(False, status="error", error=str(e), duration=time.time() - start_time)
