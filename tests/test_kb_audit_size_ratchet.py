@@ -72,7 +72,7 @@ def _report_result(kb_root: Path, ratchet: dict) -> dict:
         "stale": {"status": "ok", "count": 0, "files": [], "unverified": [], "reason": ""},
         "expired": {"count": 0, "files": []},
         "orphans": {"count": 0, "files": [], "truncated": False},
-        "duplicates": {"count": 0, "files": [], "known": [], "known_count": 0, "allowance_until": ""},
+        "duplicates": {"count": 0, "files": []},
         "old_scratch": {"count": 0, "files": [], "max_age_days": 14},
         "size_ratchet": ratchet,
         "untiered": {"count": 0, "files": [], "truncated": False},

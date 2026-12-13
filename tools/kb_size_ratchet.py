@@ -43,10 +43,11 @@ MARKDOWN_SUFFIX = ".md"
 LEDGER_SUFFIX = ".jsonl"
 MEASURED_SUFFIXES = (MARKDOWN_SUFFIX, LEDGER_SUFFIX)
 
-# A new .md above this must be reviewed before it enters the KB: four times the
-# 16 KiB free limit it replaces, and well under half the 188 KB log that motivated
-# the ratchet - generous to a long design doc, hostile to an unread one.
-KB_MAX_NEW_FILE_BYTES = 65536
+# A new .md above this must be reviewed before it enters the KB, and the limit is
+# the same 16,384 B the audit admits an unbaselined file at (``DEFAULT_FREE_BYTES``,
+# ``scripts/kb_audit.py``), so a file can never be recorded under a limit the audit
+# will then report as a finding.
+KB_MAX_NEW_FILE_BYTES = 16384
 
 #: The split tool the archival remedy names. ``--apply`` is what performs the split;
 #: without it the tool is a dry run and the file does not change at all.

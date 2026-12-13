@@ -17,7 +17,7 @@ findings, and its result.
   a dispatch doc that claims something about the code says what it was checked
   against, and when.
 - A dispatch folder that is closed and no longer useful moves to
-  [TRASH/](../TRASH/README.md).
+  [TRASH/](../TRASH/).
 - The KB root is **not** the place for a dispatch's scratch work. A file that
   exists only because one dispatch was thinking out loud belongs in that
   dispatch's folder, not beside [RULES.md](../RULES.md).

@@ -17,14 +17,9 @@ below exists because the silent alternative cost something real:
   size and whether the size baseline knows it, so a reader can tell an
   inherited 27 KB monster from a 200-byte stray without opening anything;
 * two KB files with the same basename are rot: a link or a muscle-memory path
-  reaches the wrong one. The pre-existing pairs are recorded as DATED debt so
-  the audit is honest today and red once the allowance expires - the list may be
-  emptied, never extended;
-* therefore the deadline is pinned in every test that touches it, on BOTH sides
-  (``_pin_clock``): the permit date AND ``kb_audit``'s 'today'. A test that read
-  the real calendar would change colour at midnight on the deadline without a
-  line of code changing, which convicts whoever happens to be on duty that day -
-  the deadline's lapse is a decision for the KB owner, not for the suite.
+  reaches the wrong one. There is no allowance list, so a duplicate is a finding
+  on every run - the last declared pair was resolved by deleting a copy, and the
+  constant and its expiry went with it rather than being left empty for re-fill.
 
 Hermetic: ``tmp_path`` only. No network, no real git, no real KB. A fake ``git``
 executable on ``PATH`` does NOT work for this: the sandbox's temp filesystem is
@@ -40,7 +35,6 @@ import datetime as dt
 import importlib.util
 import json
 import sys
-import types
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -133,39 +127,6 @@ def _git_absent(monkeypatch) -> None:
     """git is not installed: the first question ``git_usable`` asks fails."""
     monkeypatch.setattr(AUDIT.shutil, "which", lambda name: None)
 
-
-#: The two frozen clocks the duplicate-deadline tests use. Neither is "now"; that
-#: is the point - a pinned day before the pinned permit, and one after it.
-EARLIER = dt.date(2026, 6, 1)
-LATER = dt.date(2027, 6, 1)
-
-
-def _pin_clock(monkeypatch, *, today: dt.date, permit_until: dt.date) -> None:
-    """Freeze BOTH sides of the duplicate deadline: the calendar and the permit.
-
-    ``KNOWN_DUPLICATE_UNTIL`` is a plain module global, so pinning it is one
-    attribute swap. 'today' is read as ``dt.date.today()`` inside ``main`` and
-    ``report_duplicates``; ``datetime.date`` is a C type whose ``today`` cannot be
-    monkeypatched, and patching the real ``datetime`` module would leak into every
-    other test, so ``kb_audit``'s OWN ``dt`` binding is replaced with a stand-in
-    carrying a frozen ``date`` subclass. ``date`` is the only ``dt`` attribute the
-    module reads at run time (its annotations are strings - ``from __future__
-    import annotations``); the rest of ``datetime`` is copied through so a future
-    ``dt.timedelta`` in the product does not explode on the stand-in.
-    """
-
-    class _FrozenDate(dt.date):
-        @classmethod
-        def today(cls) -> dt.date:
-            return dt.date(today.year, today.month, today.day)
-
-    shim = types.SimpleNamespace(
-        **{name: getattr(dt, name) for name in dir(dt) if not name.startswith("_")}
-    )
-    shim.date = _FrozenDate
-
-    monkeypatch.setattr(AUDIT, "dt", shim)
-    monkeypatch.setattr(AUDIT, "KNOWN_DUPLICATE_UNTIL", permit_until)
 
 
 def _run(kb_root: Path, baseline: Path, *extra: str) -> int:
@@ -361,7 +322,7 @@ def test_unverified_and_orphans_print_path_size_and_baseline_presence(
     assert "3 untiered" in _line_with(out, "kb_audit: stale:")
 
 
-# --- duplicate basenames are rot, with dated known debt -------------------
+# --- duplicate basenames are rot, with no allowance -----------------------
 
 
 def test_new_duplicate_basename_pair_is_a_finding(tmp_path, monkeypatch, capsys):
@@ -385,125 +346,6 @@ def test_new_duplicate_basename_pair_is_a_finding(tmp_path, monkeypatch, capsys)
     assert "project/two/plan.md" in line, "both copies must be named on one line"
     assert "known" not in line.lower(), "an unlisted pair is not allowed debt"
 
-
-#: The pair THIS test declares, injected into ``KNOWN_DUPLICATES`` below. It is
-#: deliberately not the repository's recorded pair: a test that took its fixture
-#: from the live table went red the moment the KB was reshuffled (the duplicate
-#: ``project/lessons_learned.md`` was folded into ``personal/``), which measured
-#: the KB's contents instead of the mechanism. What is under test here is the
-#: MECHANISM - a declared pair is debt until its date and rot after it - so the
-#: test brings its own declaration and survives any future reshuffle.
-DECLARED_PAIR = (
-    (
-        "lessons_learned.md",
-        ("personal/lessons_learned.md", "project/lessons_learned.md"),
-    ),
-)
-
-
-def test_recorded_duplicate_pair_is_known_debt_with_an_expiry(
-    tmp_path, monkeypatch, capsys
-):
-    kb_root = tmp_path / "kb"
-    # The exact path set the declaration above names.
-    _untiered(kb_root, "personal/lessons_learned.md")
-    _untiered(kb_root, "project/lessons_learned.md")
-    # Both copies reached from the LOG root, for the same reason as above: an
-    # orphan line would be printed first and judged as the duplicate verdict.
-    _write(kb_root, "project/LOG.md",
-           "# LOG\n\n- [personal](../personal/lessons_learned.md)\n"
-           "- [project](lessons_learned.md)\n")
-    _git_present(monkeypatch)
-    # Injected, never read from the live KB: the repository's own table may name a
-    # different pair, or none at all, without changing what this test proves.
-    monkeypatch.setattr(AUDIT, "KNOWN_DUPLICATES", DECLARED_PAIR)
-    baseline = _baseline(tmp_path)
-
-    # Both halves pin the clock, so neither verdict depends on the real date:
-    # before the permit lapses the pair is debt, after it lapses it is rot.
-    _pin_clock(monkeypatch, today=EARLIER, permit_until=LATER)
-    assert _run(kb_root, baseline, "--strict") == AUDIT.EXIT_CLEAN
-    out = capsys.readouterr().out
-    assert "0 duplicates (1 known debt)" in _verdict_line(out)
-    assert "allowed until" in _line_with(out, "personal/lessons_learned.md")
-
-    # The allowance is ENFORCED, not decorative: a past date makes the very
-    # same pair a finding, so the debt cannot be renewed by forgetting it.
-    _pin_clock(monkeypatch, today=LATER, permit_until=EARLIER)
-    code = _run(kb_root, baseline, "--strict")
-    out = capsys.readouterr().out
-
-    assert code == AUDIT.EXIT_ROT, out
-    assert "1 duplicate" in _verdict_line(out)
-    assert "known debt)" not in _line_with(out, "personal/lessons_learned.md")
-
-
-# --- both sides of the deadline, on a pinned clock ------------------------
-
-
-def _declared_readme_pair(kb_root: Path) -> None:
-    """The other pair recorded in ``KNOWN_DUPLICATES``, owned and reachable.
-
-    Real front matter (tier 1) and a link from the LOG root keep this KB free of
-    the OTHER findings - an orphan or an unbaselined growth line is printed first
-    and would be read as the duplicate verdict this pair is here to produce.
-    """
-    _doc(kb_root, "project/DISPATCH/README.md", tier="1")
-    _doc(kb_root, "project/TRASH/README.md", tier="1")
-    _doc(kb_root, "project/LOG.md", tier="1",
-         body="- [dispatch](DISPATCH/README.md)\n- [trash](TRASH/README.md)")
-
-
-def test_declared_pair_before_the_deadline_is_debt_and_not_a_finding(
-    tmp_path, monkeypatch, capsys
-):
-    """Pinned clock BEFORE the deadline: the declared pair is debt, the run is clean.
-
-    Nothing here reads the real date, so this verdict is the same on any day - 
-    including the day the repository's own allowance lapses, which is the KB
-    owner's event, not this suite's.
-    """
-
-    kb_root = tmp_path / "kb"
-    _declared_readme_pair(kb_root)
-    _git_present(monkeypatch)
-    _pin_clock(monkeypatch, today=EARLIER, permit_until=LATER)
-
-    code = _run(kb_root, _baseline(tmp_path), "--strict")
-    out = capsys.readouterr().out
-
-    # The product's own count: the pair is known debt, so nothing was found.
-    assert code == AUDIT.EXIT_CLEAN, out
-    assert "0 duplicates (1 known debt)" in _verdict_line(out)
-    line = _line_with(out, "project/DISPATCH/README.md")
-    assert "(known debt)" in line, line
-    assert f"allowed until {LATER.isoformat()}" in line, line
-    assert "allowance expired" not in line, line
-
-
-def test_declared_pair_after_the_deadline_is_a_real_duplicate_finding(
-    tmp_path, monkeypatch, capsys
-):
-    """Pinned clock AFTER the deadline: the very same KB is real rot.
-
-    Same files, same code, only the clock moved, so the deadline is what decides -
-    and the suite proves both sides without ever asking for today's date.
-    """
-
-    kb_root = tmp_path / "kb"
-    _declared_readme_pair(kb_root)
-    _git_present(monkeypatch)
-    _pin_clock(monkeypatch, today=LATER, permit_until=EARLIER)
-
-    code = _run(kb_root, _baseline(tmp_path), "--strict")
-    out = capsys.readouterr().out
-
-    assert code == AUDIT.EXIT_ROT, out
-    assert "1 duplicates (0 known debt)" in _verdict_line(out)
-    line = _line_with(out, "project/DISPATCH/README.md")
-    assert "(known debt)" not in line, line
-    assert f"allowance expired on {EARLIER.isoformat()}" in line, line
-    assert "project/TRASH/README.md" in line, "both copies must be named on one line"
 
 
 # --- WHICH checkout's KB is audited --------------------------------------

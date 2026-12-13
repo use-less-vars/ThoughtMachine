@@ -236,7 +236,7 @@ The brief said, as step 3: move `lessons_learned.md` / `bugs_and_fixes.md` into
 3. **The operator was away from the keyboard** for this dispatch and could not restore
    anything that was moved wrongly.
 
-So `TRASH/` is scaffolded, **EMPTY ON PURPOSE**, with a README that states the rule.
+So `TRASH/` is scaffolded, **EMPTY ON PURPOSE**, and kept in the tree by a `.gitkeep` (an empty directory cannot be tracked). The rule its README used to state lives in [`project/ORIENTATION.md`](../.thoughtmachine/knowledge/project/ORIENTATION.md) section 6 and in section 6.6 above; the placeholder README was deleted because it duplicated `project/DISPATCH/README.md`'s basename.
 Legacy files stay where they are and are linked from `ORIENTATION.md`, so the orphan
 rule in section 7 does not flag the inherited pile -- the pile is known, and marking it
 known is deliberate.

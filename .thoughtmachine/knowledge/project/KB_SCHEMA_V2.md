@@ -83,7 +83,7 @@ Ceilings are the per-file numbers in `scripts/kb_size_baseline.json` (139 entrie
 - **B3a** Pointer validity is a two-sided condition: a pointer line is valid only while its archive (i) exists and (ii) is TRACKED. An archive that is unopenable or untracked means the relocated entries are unaccounted for, and that is a `kb_audit` finding; symmetrically, an archive that nothing points at is also a finding. The tracking half is not pedantry: a KB file with no `.gitignore` negation is invisible to `git status` and to every clone, which has now happened four times in this repo, and an archive a clone cannot see is not an archive.
 - **B3b** Dates are read leniently and never gate a split: only 24 of 41 pilot headings match `^## \d{4}-\d{2}-\d{2}` (33 carry a date anywhere, 8 none), so `heading_split_point` (`scripts/kb_split_md.py`) takes the date from ANYWHERE in the heading, else FILE ORDER.
 
-Defect to settle while implementing B1: admission is 16,384 B for an unbaselined file at audit time (`scripts/kb_audit.py` `DEFAULT_FREE_BYTES`, L124) but 65,536 B at record time (`KB_MAX_NEW_FILE_BYTES`, `tools/kb_size_ratchet.py` L47). Two numbers, one file: a file may be recorded under a limit the audit will then report as a finding. The smaller number should win.
+Defect settled: admission is 16,384 B for an unbaselined file at both seams - the audit's `DEFAULT_FREE_BYTES` (`scripts/kb_audit.py` L127) and the ratchet's `KB_MAX_NEW_FILE_BYTES` (`tools/kb_size_ratchet.py` L50) - so a file recorded under the admission limit is never a finding for it.
 
 Scale, measured: `project/PRIORITIES.md` 144,173 B vs a 141,690 B ceiling; `project/development_guides.md` 63,067 vs 61,200; `project/operator_observations.md` 162,451 vs 156,114.
 

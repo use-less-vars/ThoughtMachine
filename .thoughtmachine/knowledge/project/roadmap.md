@@ -478,7 +478,7 @@ Acceptance criteria:
 - `health` detects a hand-written cycle without looping forever or raising.
 
 ### v3 — budget
-Per-file byte ceiling enforced **at append time**: the ceiling is the file's entry in `scripts/kb_size_baseline.json`; a file with no entry uses the baseline's pinned `free_bytes` where present (16,384 bytes today) and `KB_MAX_NEW_FILE_BYTES` (`tools/kb_size_ratchet.py:47`, 65,536 bytes) otherwise. `append` measures `current_bytes + len(new_entry_utf8)` before writing and REFUSES when it would exceed the ceiling. The refusal names three numbers/facts: the measured current size, the ceiling, and the two legal exits — **supersede** (replace an entry instead of adding one) or **archive** (`mode=archive` moves the old entries to `_archive/`). No third exit; there is no override flag on `append`.
+Per-file byte ceiling enforced **at append time**: the ceiling is the file's entry in `scripts/kb_size_baseline.json`; a file with no entry is capped at 16,384 bytes - the pinned `free_bytes`, or `KB_MAX_NEW_FILE_BYTES` (`tools/kb_size_ratchet.py:50`, the same number) when it pins none. `append` measures `current_bytes + len(new_entry_utf8)` before writing and REFUSES when it would exceed the ceiling. The refusal names three numbers/facts: the measured current size, the ceiling, and the two legal exits — **supersede** (replace an entry instead of adding one) or **archive** (`mode=archive` moves the old entries to `_archive/`). No third exit; there is no override flag on `append`.
 
 `search` must honour `max_tokens` (default 8000), cap the number of match groups (default 40), and ALWAYS print `showing N of M match groups` (and `showing N of M files`) even when nothing was truncated — truncation is loud, never silent. When capped, the trailer also names the narrowings that work: a tighter `query`, a single `section`, or `mode=read section="..."`.
 
@@ -487,7 +487,7 @@ Ratchet interaction: `scripts/kb_size_baseline.json` is **authoritative**. The a
 Acceptance criteria:
 - `append` that would exceed the ceiling is refused, the refusal contains the measured size and the ceiling, and the file's bytes are unchanged.
 - `append` that lands exactly on the ceiling succeeds; one byte over is refused.
-- A file with no baseline entry is capped at the pinned `free_bytes` (16,384 today), and at 65,536 when the baseline pins none.
+- A file with no baseline entry is capped at 16,384: the pinned `free_bytes`, or `KB_MAX_NEW_FILE_BYTES` when it pins none.
 - `archive` after a refusal makes the same append succeed.
 - `search` on a query with 200 matches returns at most 40 groups and prints `showing 40 of 200`.
 - `search` with an explicit `max_tokens` never exceeds it, and still prints the `showing N of M` trailer.

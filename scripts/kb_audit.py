@@ -50,12 +50,12 @@ WHAT THIS CANNOT SEE (read before trusting the numbers)
 * **Link targets outside the kb-root** are followed for reachability but are
   never orphans themselves - they are not part of the KB.
 * **Duplicate basenames are rot, not a style question.** Two files called
-  ``lessons_learned.md`` are two docs one name refers to, and a reader following a
-  link cannot tell which copy is current. The pairs known TODAY are declared in
-  ``KNOWN_DUPLICATES`` below with a resolution date and are reported as known
-  debt; anything not on that list is a finding. Nothing here is resolved: which
-  copy the KB tool writes is an OPEN owner question, recorded in that constant's
-  comment and deliberately not answered by this script.
+  ``README.md`` are two docs one name refers to, and a reader following a link
+  cannot tell which copy is current. Every duplicate is a finding: there is no
+  allowlist to declare one as debt, because the last declared pair
+  (``project/DISPATCH/README.md`` / ``project/TRASH/README.md``) was resolved by
+  deleting a copy, and a permit that outlives its reason is how this check gets
+  switched off one line at a time.
 
 EXIT CODES
 ----------
@@ -131,40 +131,18 @@ BASELINE_VERSION = 1
 # --- duplicate basenames ---------------------------------------------------
 #
 # Two KB docs with the same basename are rot: every relative link resolves inside
-# the directory it is written in, so ``project/DISPATCH/README.md`` and
-# ``project/TRASH/README.md`` are two different docs that one name refers to,
-# and a reader cannot tell which copy is current. A duplicate is therefore a
-# FINDING - which means the pairs that cannot be fixed today have to be declared,
-# with the date attached, and be visible as debt in every report.
+# the directory it is written in, so two ``README.md`` copies are two different
+# docs that one name refers to, and a reader cannot tell which copy is current.
+# A duplicate is therefore a FINDING, full stop.
 #
-# SETTLED, and measured rather than assumed: the KB tool writes the ``personal/``
-# copy. A workspace write resolves through ``_resolve_domain_path`` - the append and
-# archive modes call it with ``for_write=True`` (``tools/knowledge_base.py``:1496,
-# :1652) - whose first step is the registry lookup ``DOMAINS.get(domain_name)``
-# (``tools/knowledge_base.py``:801), and that registry maps the bare
-# ``lessons_learned`` name to ``personal/lessons_learned.md``
-# (``tools/knowledge_base.py``:324) - and ``tools/kb_schema.py``:303 sends the bare
-# ``lessons_learned`` alias to the same ``personal/`` copy. So
-# ``personal/lessons_learned.md`` is the canonical copy; this script still only
-# records the debt and never deletes or rewrites either file to make the list
-# shorter.
-#
-# RULES FOR THIS CONSTANT, because a permit list is how a rule dies quietly:
-#   * it must be EMPTIED, never EXTENDED. A new pair is a new finding, and adding
-#     it here is how this check gets switched off one line at a time;
-#   * when the last entry goes, DELETE THIS CONSTANT AND ITS EXPIRY with it - an
-#     empty allowlist that still exists is an invitation to re-fill;
-#   * paths are kb-root-relative and include ``.md``; a pair matches only when the
-#     SET of paths matches exactly, so a third file with the same basename is a
-#     new pair, not a wider allowance;
-#   * the date is enforced: after it the pair is a finding again, because a dated
-#     permit that outlives its date is a permanent one.
-KNOWN_DUPLICATE_UNTIL = dt.date(2026, 12, 12)
-KNOWN_DUPLICATES: tuple[tuple[str, tuple[str, ...]], ...] = (
-    # Two placeholder READMEs in directories that are empty on purpose. Same rot,
-    # same open question, same rule: emptied, not extended.
-    ("README.md", ("project/DISPATCH/README.md", "project/TRASH/README.md")),
-)
+# There used to be an allowance beside this check: ``project/DISPATCH/README.md``
+# and ``project/TRASH/README.md``, two placeholder READMEs in directories that
+# were empty on purpose, declared as dated debt. The TRASH copy is gone, so the
+# pair is resolved - and the constant and its expiry went with it, exactly as the
+# rule on that constant said they must: an empty allowlist still standing is an
+# invitation to re-fill, and re-filling it is how a check gets switched off one
+# line at a time. A future duplicate is fixed by deleting or renaming a copy,
+# never by declaring it here.
 
 
 # --- documents -------------------------------------------------------------
@@ -536,7 +514,7 @@ def report_orphans(kb: dict[str, Path],
     }
 
 
-def report_duplicates(kb: dict[str, Path], today: Optional[dt.date] = None) -> dict[str, Any]:
+def report_duplicates(kb: dict[str, Path]) -> dict[str, Any]:
     """KB files that share a basename: rot, unless a dated allowance names the pair.
 
     Discovery keys are unique, so a duplicate never collides inside ``kb`` - it
@@ -544,45 +522,24 @@ def report_duplicates(kb: dict[str, Path], today: Optional[dt.date] = None) -> d
     name refers to, and a link that lands on whichever copy is nearer is not a
     pointer to a document anymore.
 
-    ``count``/``files`` are the FINDINGS (pairs nobody declared, and declared pairs
-    whose date has passed). ``known``/``known_count`` are the pairs on the
-    allowance: reported on every run as debt, never counted as clean, and never
-    resolved here. ``today`` is injectable so the expiry rule is testable without
-    waiting for the date.
+    Every such pair is a FINDING, and there is no allowance list beside the check:
+    a duplicate is fixed by deleting or renaming a copy, never by declaring it.
     """
-    today = today or dt.date.today()
     by_name: dict[str, list[str]] = {}
     for key in kb:
         rel = f"{key}.md"
         by_name.setdefault(rel.rsplit("/", 1)[-1], []).append(rel)
 
-    allowed = {name: tuple(paths) for name, paths in KNOWN_DUPLICATES}
     files: list[dict[str, Any]] = []
-    known: list[dict[str, Any]] = []
     for name in sorted(by_name):
         rels = sorted(by_name[name])
         if len(rels) < 2:
             continue
-        record = {"basename": name, "rel": rels,
-                  "paths": [kb[rel[: -len(".md")]].as_posix() for rel in rels],
-                  "bytes": [_size_of(kb[rel[: -len(".md")]]) for rel in rels]}
-        permit = allowed.get(name)
-        if permit is not None and permit == tuple(rels):
-            if today > KNOWN_DUPLICATE_UNTIL:
-                files.append({**record, "reason": "declared duplicate pair whose allowance expired on "
-                                                   f"{KNOWN_DUPLICATE_UNTIL.isoformat()}"})
-            else:
-                known.append({**record, "allowance_until": KNOWN_DUPLICATE_UNTIL.isoformat()})
-            continue
-        files.append({**record, "reason": "two KB files share this basename and no allowance names "
-                                            "this pair"})
-    return {
-        "count": len(files),
-        "files": files,
-        "known": known,
-        "known_count": len(known),
-        "allowance_until": KNOWN_DUPLICATE_UNTIL.isoformat(),
-    }
+        files.append({"basename": name, "rel": rels,
+                      "paths": [kb[rel[: -len(".md")]].as_posix() for rel in rels],
+                      "bytes": [_size_of(kb[rel[: -len(".md")]]) for rel in rels],
+                      "reason": "two KB files share this basename"})
+    return {"count": len(files), "files": files}
 
 
 def report_old_scratch(docs: Sequence[Doc], today: dt.date, max_age_days: int) -> dict[str, Any]:
@@ -793,8 +750,8 @@ def _verdict(result: dict[str, Any]) -> str:
         measured = f"stale: NOT EVALUATED ({stale['reason']}) - no tier-2 candidate to measure"
     duplicates = result["duplicates"]
     return (f"kb_audit: {measured}, {len(stale['unverified'])} unverified, {result['expired']['count']} expired, "
-            f"{result['orphans']['count']} orphans, {duplicates['count']} duplicates "
-            f"({duplicates['known_count']} known debt), {result['old_scratch']['count']} old-scratch, "
+            f"{result['orphans']['count']} orphans, {duplicates['count']} duplicates, "
+            f"{result['old_scratch']['count']} old-scratch, "
             f"{result['untiered']['count']} untiered")
 
 
@@ -869,8 +826,6 @@ def render_text(result: dict[str, Any], cwd: Path) -> str:
     out.append("== duplicates (two KB files with the same basename) ==")
     out.append(f"count: {duplicates['count']}")
     out += [f"  {_duplicate_line(i, cwd)} - {i['reason']}" for i in duplicates["files"]]
-    out += [f"  (known debt) {_duplicate_line(i, cwd)} - allowed until {i['allowance_until']}, and the "
-            f"pair must be emptied rather than re-listed" for i in duplicates["known"]]
     out.append("")
 
     scratch = result["old_scratch"]
@@ -1059,7 +1014,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "stale": report_stale(docs, kb_root, baseline["files"]),
         "expired": report_expired(docs, today),
         "orphans": report_orphans(kb, baseline["files"]),
-        "duplicates": report_duplicates(kb, today),
+        "duplicates": report_duplicates(kb),
         "old_scratch": report_old_scratch(docs, today, args.max_t3_age_days),
         "untiered": report_untiered(docs),
         "size_ratchet": report_size_ratchet(kb_root, baseline, args.free_bytes),

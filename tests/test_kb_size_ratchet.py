@@ -427,7 +427,7 @@ def test_record_honours_legacy_free_bytes_as_admission_limit(tmp_path):
     """A legacy baseline's own free_bytes still governs admission when re-recording."""
     kb = tmp_path / "kb"
     _write(kb, "small.md", _body(20))
-    _write(kb, "mid.md", _body(20000))  # over the legacy 16384, under 65536
+    _write(kb, "mid.md", _body(20000))  # 20 KB: over the legacy pin of 16384
 
     outcome = RATCHET.record(kb, {"version": 1, "free_bytes": 16384, "files": {}},
                              now="2026-01-01T00:00:00+00:00")
@@ -442,7 +442,7 @@ def test_dump_keeps_a_legacy_free_bytes_pin_and_its_tighter_limit(tmp_path):
     """Re-recording must not shed a pinned limit, and dump() is where it would be lost."""
     kb = tmp_path / "kb"
     _write(kb, "small.md", _body(20))
-    _write(kb, "mid.md", _body(20000))  # free under 65536, refused under a pinned 16384
+    _write(kb, "mid.md", _body(20000))  # 20 KB: refused by the pinned 16384, which dump() keeps
     path = tmp_path / "kb_size_baseline.json"
     path.write_text(json.dumps({"version": 1, "recorded_at": "2026-01-01T00:00:00+00:00",
                                 "free_bytes": 16384, "files": {}}), encoding="utf-8")
