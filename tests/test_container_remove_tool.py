@@ -408,6 +408,61 @@ class TestContainerRemoveToolLiveOccupant:
         assert "agent:session:sess-a" in result["reason"]
         manager.remove.assert_not_called()
 
+    def test_refusal_says_refused_occupied_and_cannot_be_removed_now(self):
+        """The refusal must describe the BLOCK, not defer to an operator.
+
+        The reported failure was a message that said the container "can only be
+        removed by the operator": it named a step that does not exist on this
+        path, so the caller could not act on it. This pins the replacement
+        wording -- refused / occupied by a live job / WHO owns it / the job
+        itself / cannot be removed NOW -- and that "operator" is gone.
+        """
+        manager = _manager(
+            lifecycle_class="persistent",
+            status="running",
+            created_by="agent:session:sess-b",
+        )
+        container = manager.client.containers.get.return_value
+        container.attrs = {"State": {"Running": True, "Status": "running", "Pid": 4711}}
+        container.labels[container_control.OCCUPANT_WORKER_LABEL] = "sess-b:w3"
+
+        result = self._run(manager, session_id="sess-a")
+
+        reason = result["reason"]
+        assert result["success"] is False
+        assert result["status"] == "refused"
+        # (a) refused, (b) occupied by a live job, (e) cannot be removed now.
+        assert "refused" in reason
+        assert "occupied by a live job" in reason
+        assert "cannot be removed now" in reason
+        # (c) the owning session, both as the stamp and as the bare session id.
+        assert "created by `agent:session:sess-b`" in reason
+        assert "not by this session (`agent:session:sess-a`)" in reason
+        # (d) the job itself, since it is reachable from the inspect payload.
+        assert "4711" in reason
+        assert "sess-b:w3" in reason
+        # The lie that started this: nothing here waits for an operator.
+        assert "operator" not in reason.lower()
+        # The envelope carries the same facts machine-readably (additive keys).
+        assert result["removal_blocked_by"] == "live_occupant"
+        assert result["occupant_session_id"] == "sess-b"
+        assert result["occupant_pid"] == 4711
+        assert result["occupant_worker"] == "sess-b:w3"
+        manager.remove.assert_not_called()
+
+    def test_refusal_omits_occupant_fields_it_cannot_read(self):
+        """Unknown occupant detail is OMITTED, never sent as ``null``."""
+        # An operator stamp has no ``agent:session:`` suffix, so no session id
+        # can be derived, and the mock carries no pid/worker.
+        manager = _manager(status="running", created_by="alice")
+        result = self._run(manager, session_id="sess-a")
+
+        assert result["status"] == "refused"
+        assert result["removal_blocked_by"] == "live_occupant"
+        assert "occupant_session_id" not in result
+        assert "occupant_pid" not in result
+        assert "occupant_worker" not in result
+
     def test_running_container_stamped_by_an_operator_is_refused(self):
         """An operator stamp is not ``agent:session:<id>``: not this session."""
         manager = _manager(status="running", created_by="alice")
