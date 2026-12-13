@@ -102,6 +102,9 @@ except Exception as exc:  # pragma: no cover - blunt by design
 # no I/O beyond the tree and the baseline, so its rules are testable without a KB.
 from tools import kb_size_ratchet  # noqa: E402 - the sys.path shim above runs first
 
+#: KB location, relative to a checkout's root. WHICH checkout is not a detail in a
+#: linked worktree: ``resolve_kb_root`` below anchors the default to the MAIN
+#: working tree, because that copy is the one the runtime reads and writes.
 DEFAULT_KB_ROOT = ".thoughtmachine/knowledge"
 DEFAULT_MAX_T3_AGE_DAYS = 14
 DEFAULT_HANDOFF_NAME = "HANDOFF.md"
@@ -288,6 +291,165 @@ def _one_path_verdict(doc: Doc, rel: str, repo: Path) -> str:
     probe["verified_against"] = [rel]
     status, _reason = kb_schema.staleness(probe, repo, runner=_git_runner)
     return status
+
+
+# --- kb-root resolution ----------------------------------------------------
+#
+# THE TWO ROOTS PROBLEM. The KB is gitignored by policy, so its files are
+# untracked, and an untracked file does not exist in a linked worktree AT ALL:
+# ``<worktree>/.thoughtmachine/knowledge`` holds only what that worktree happened
+# to create, while the runtime (``tools/knowledge_base.py``) reads and writes the
+# MAIN checkout's vault. Auditing the worktree's copy therefore measures a KB
+# nobody reads - every "baselined but not on disk" advisory it emits is an
+# artefact of which root was picked, not a fact about the KB. So the DEFAULT root
+# is the main working tree's, found through ``git rev-parse --git-common-dir``
+# (in a linked worktree the common dir IS ``<main>/.git``), and when that question
+# cannot be answered the report says so in words instead of quietly auditing the
+# wrong tree.
+#
+# An EXPLICIT ``--kb-root`` is never re-anchored: the caller named a directory,
+# and a flag that means "somewhere near what I typed" is a flag nobody can reason
+# about. It wins verbatim, and ``kb_root_source`` records that it did.
+
+#: What git is asked, exactly. ``--path-format=absolute`` matters: without it a
+#: relative answer would have to be resolved against a cwd, and that is one more
+#: root the answer could be anchored to by accident.
+COMMON_DIR_ARGV = ("rev-parse", "--path-format=absolute", "--git-common-dir")
+
+
+def _git_common_dir(argv: Sequence[str], cwd: str) -> Optional[str]:
+    """The default git runner: the common dir as git printed it, or ``None``.
+
+    ``None`` means git ran and failed. A missing binary raises
+    ``git_read.GitUnavailableError`` and a refused argv raises
+    ``git_read.GitArgRefused``: the resolver keeps those three cases apart, because
+    "git is not installed", "this is not a repository" and "our argv was denied"
+    have three different fixes. The runner is injectable so the resolution rules are
+    testable with no git on PATH - the real condition in the container, and not
+    something a fake executable on ``PATH`` can fix (an ``noexec`` temp mount makes
+    the fake invisible to ``shutil.which``).
+    """
+    return git_read.text(argv, cwd=cwd, timeout=30)
+
+
+def _main_worktree_of(common: Path) -> Optional[Path]:
+    """The working tree that owns ``common``, or ``None`` when the shape is unknown.
+
+    Two shapes are accepted, and both are git's own answer for the SAME main
+    checkout: ``<main>/.git`` (what ``--git-common-dir`` prints) and the
+    per-worktree admin dir ``<main>/.git/worktrees/<name>`` (what ``--git-dir``
+    prints inside a linked worktree). Anything else - a bare repo's ``<name>.git``,
+    a directory that is not a git dir at all - is not guessed at: ``None`` sends
+    the caller to the honest repo-root fallback.
+    """
+    if common.parent.name == "worktrees" and common.parent.parent.name == ".git":
+        common = common.parent.parent
+    if common.name == ".git":
+        return common.parent
+    return None
+
+
+def _resolve_kb_root(
+    explicit: Optional[str], repo_root: Path, *, git_runner=None
+) -> tuple[Path, str, Optional[Path], str]:
+    """``resolve_kb_root`` plus the reason the main working tree was not used."""
+    if explicit:
+        # The caller named a directory. Verbatim, always - see the section note.
+        return Path(os.path.abspath(explicit)), "explicit", None, ""
+
+    runner = git_runner if git_runner is not None else _git_common_dir
+    reason = f"git named no common directory for {repo_root.as_posix()}"
+    try:
+        answer = (runner(COMMON_DIR_ARGV, str(repo_root)) or "").strip()
+    except git_read.GitArgRefused:
+        # A refused argv is OUR bug, never a degraded measurement: GitArgRefused is
+        # a PermissionError, so the clause below would turn the loud refusal of
+        # scripts.git_read into the quiet word "not anchored".
+        raise
+    except (OSError, RuntimeError) as exc:
+        # GitUnavailableError and GitCwdError are RuntimeErrors, a spawn failure is
+        # an OSError. Nothing else is caught: a runner that raises something
+        # unforeseen is a bug, and it must stay loud.
+        answer, reason = "", f"git could not be asked ({exc})"
+    if answer:
+        common = Path(answer)
+        if not common.is_absolute():  # git answered relative to the cwd it was given
+            common = repo_root / common
+        if not common.is_dir():
+            reason = f"git named {common.as_posix()}, which is not a directory"
+        else:
+            main_worktree = _main_worktree_of(common)
+            if main_worktree is not None:
+                return main_worktree / DEFAULT_KB_ROOT, "main-worktree", main_worktree, ""
+            reason = f"{common.as_posix()} is not shaped like a git dir (<main>/.git)"
+
+    # Degrade, never raise: auditing THIS checkout's KB is still a real audit, it is
+    # just answering a different - and in a linked worktree, usually emptier -
+    # question. The reason is how the report says which question was answered.
+    return repo_root / DEFAULT_KB_ROOT, "repo-root", None, reason
+
+
+def resolve_kb_root(
+    explicit: Optional[str], repo_root: Path, *, git_runner=None
+) -> tuple[Path, str, Optional[Path]]:
+    """Where the KB is, which rule picked it, and the main working tree (or ``None``).
+
+    Rules, in order: an explicit ``--kb-root`` (verbatim); else the MAIN working
+    tree's ``.thoughtmachine/knowledge``; else this checkout's own, with
+    ``'repo-root'`` saying the anchoring failed. One pure function, so all three
+    are testable without a repository, a KB, or git.
+    """
+    kb_root, source, main_worktree, _reason = _resolve_kb_root(
+        explicit, repo_root, git_runner=git_runner)
+    return kb_root, source, main_worktree
+
+
+def linked_worktree_of(repo_root: Path) -> Optional[Path]:
+    """The MAIN working tree when ``repo_root`` is a LINKED worktree, else ``None``.
+
+    Read off the ``.git`` FILE a linked worktree carries
+    (``gitdir: <main>/.git/worktrees/<name>``) - deliberately without git, because
+    this answer is needed exactly when git is what failed. A normal checkout has a
+    ``.git`` DIRECTORY and answers ``None``: no shape, no guess, no notice.
+    """
+    marker = repo_root / ".git"
+    try:
+        if not marker.is_file():
+            return None
+        text = marker.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    for line in text.splitlines():
+        if not line.startswith("gitdir:"):
+            continue
+        target = Path(line[len("gitdir:"):].strip())
+        if not target.is_absolute():
+            target = repo_root / target
+        if target.parent.name == "worktrees" and target.parent.parent.name == ".git":
+            return target.parent.parent.parent
+    return None
+
+
+def kb_root_notice(kb_root: Path, source: str, reason: str, repo_root: Path) -> Optional[str]:
+    """The line owed to a reader whose linked-worktree run fell back to its own KB.
+
+    Only for a REAL linked worktree: a plain checkout's own root IS the main working
+    tree, so a notice there would be noise about nothing. In a worktree the fallback
+    means the audit read a KB the runtime never sees, so the "baselined but not on
+    disk" advisories it prints have no truth value - that is the cost, and it is
+    printed with the reason rather than left to be guessed from a suspiciously long
+    advisory list.
+    """
+    if source != "repo-root":
+        return None
+    main_worktree = linked_worktree_of(repo_root)
+    if main_worktree is None:
+        return None
+    return (f"kb_audit: NOTICE: kb root was NOT anchored to the main working tree "
+            f"({main_worktree.as_posix()}): {reason}. This checkout is a linked worktree, so "
+            f"the audit read {kb_root.as_posix()} - this worktree's own KB, not the copy the "
+            f"runtime reads and writes - and a 'baselined but not on disk' advisory below has "
+            f"no truth value here.")
 
 
 # --- reports --------------------------------------------------------------
@@ -664,7 +826,15 @@ def _display(path: str, cwd: Path) -> str:
 
 
 def render_text(result: dict[str, Any], cwd: Path) -> str:
-    out = [f"kb_audit: kb-root={_display(result['kb_root'], cwd)}", ""]
+    kb_root_line = f"kb_audit: kb-root={_display(result['kb_root'], cwd)}"
+    # ``.get``: a result built by a caller that predates the resolution rules (the
+    # size-ratchet tests do exactly that) still renders - the source is unknown, not
+    # fatal, and the root itself is still printed.
+    if result.get("kb_root_source"):
+        kb_root_line += f" ({result['kb_root_source']})"
+    if result.get("main_worktree"):
+        kb_root_line += f" - main working tree {_display(result['main_worktree'], cwd)}"
+    out = [kb_root_line, ""]
 
     stale = result["stale"]
     out.append("== stale (tier 2: verified_against changed since last_verified) ==")
@@ -762,7 +932,10 @@ def build_parser() -> argparse.ArgumentParser:
                                 description="stale / expired / orphans / old-scratch reports for the KB",
                                 epilog=EXIT_EPILOG,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--kb-root", default=DEFAULT_KB_ROOT, help=f"knowledge base root (default {DEFAULT_KB_ROOT})")
+    p.add_argument("--kb-root", default=None,
+                   help=f"knowledge base root (default: {DEFAULT_KB_ROOT} in the MAIN working tree, so a "
+                        "linked worktree audits the KB the runtime reads; falls back to this "
+                        "checkout's own root, and says so, when git cannot name the main work tree)")
     p.add_argument("--handoff", default=None,
                    help=f"handoff doc to check (default <kb-root>/project/{DEFAULT_HANDOFF_NAME})")
     p.add_argument("--json", action="store_true", help="emit one JSON object instead of the text report")
@@ -835,10 +1008,20 @@ def staleness_gap_message(result: dict[str, Any], kb_root_arg: str, accepted: bo
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     cwd = Path.cwd()
-    kb_root = Path(os.path.abspath(args.kb_root))
+    # WHICH KB is audited is not a detail: see ``resolve_kb_root``. An explicit
+    # --kb-root wins verbatim; otherwise the MAIN working tree's copy, because that is
+    # the one the runtime reads - and a linked worktree's own copy is not.
+    kb_root, kb_root_source, main_worktree, kb_root_reason = _resolve_kb_root(args.kb_root, REPO_ROOT)
+    # The string a reader can retype: the flag as typed, else the root actually used.
+    kb_root_arg = args.kb_root or kb_root.as_posix()
     if not kb_root.is_dir():
-        print(f"kb_audit: kb-root not found: {args.kb_root}", file=sys.stderr)
+        print(f"kb_audit: kb-root not found: {kb_root_arg}", file=sys.stderr)
         return EXIT_INCOMPLETE  # nothing could be audited: no verdict, same code as a gap
+    notice = kb_root_notice(kb_root, kb_root_source, kb_root_reason, REPO_ROOT)
+    if notice:
+        # stderr, and BEFORE the report: the audit below cannot answer the question
+        # the reader asked, and stdout stays a whole report (and valid JSON).
+        print(notice, file=sys.stderr)
     handoff = Path(os.path.abspath(args.handoff)) if args.handoff else kb_root / "project" / DEFAULT_HANDOFF_NAME
     baseline_path = Path(os.path.abspath(args.baseline)) if args.baseline else DEFAULT_BASELINE_PATH
     if args.update_baseline:
@@ -853,6 +1036,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     today = dt.date.today()
     result: dict[str, Any] = {
         "kb_root": kb_root.as_posix(),
+        "kb_root_source": kb_root_source,
+        "main_worktree": main_worktree.as_posix() if main_worktree is not None else None,
         "doc_count": len(docs),
         "handoff": {"path": handoff.as_posix(), "exists": handoff.is_file()},
         "stale": report_stale(docs, kb_root, baseline["files"]),
@@ -882,7 +1067,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     # drift alone - which is exactly how the missing git stayed invisible.
     unmeasured = staleness_gap(result)
     if unmeasured:
-        for line in staleness_gap_message(result, args.kb_root, args.accept_unmeasured_staleness):
+        for line in staleness_gap_message(result, kb_root_arg, args.accept_unmeasured_staleness):
             # stderr: the report on stdout stays a whole report (and valid JSON).
             print(line, file=sys.stderr)
 

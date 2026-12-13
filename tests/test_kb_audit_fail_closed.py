@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import datetime as dt
 import importlib.util
+import json
 import sys
 import types
 from pathlib import Path
@@ -503,3 +504,199 @@ def test_declared_pair_after_the_deadline_is_a_real_duplicate_finding(
     assert "(known debt)" not in line, line
     assert f"allowance expired on {EARLIER.isoformat()}" in line, line
     assert "project/TRASH/README.md" in line, "both copies must be named on one line"
+
+
+# --- WHICH checkout's KB is audited --------------------------------------
+#
+# The KB is gitignored by policy, so its files are untracked, and untracked
+# files do not exist in a linked worktree at all: ``<worktree>/.thoughtmachine/
+# knowledge`` holds only what that worktree happened to create, while the
+# runtime reads and writes the MAIN checkout's copy. Auditing the worktree's
+# copy measures a KB nobody reads, and its "baselined but not on disk"
+# advisories are artefacts of the root that was picked. So the default root is
+# the main working tree's, an explicit ``--kb-root`` is never re-anchored, and a
+# root that cannot be anchored is used anyway WITH the reason printed - a
+# degraded measurement, said out loud.
+
+
+def _git_answering(answer: str | None):
+    """A ``git_runner`` (``callable(argv, cwd) -> str | None``) with its call log.
+
+    The resolver takes its git seam as an argument, so the rules below are pinned
+    without a repository and without git - which is the only way to test them
+    here: the sandbox has no git on PATH and its temp mount is ``noexec``, so a
+    fake executable is never exec'able and reads as "no git" whatever it contains.
+    """
+
+    calls: list[tuple[tuple[str, ...], str]] = []
+
+    def runner(argv, cwd):
+        calls.append((tuple(argv), cwd))
+        return answer
+
+    return runner, calls
+
+
+def _git_failing(exc: BaseException):
+    """A ``git_runner`` that raises ``exc``, the way the real seam fails."""
+
+    def runner(argv, cwd):
+        raise exc
+
+    return runner
+
+
+def test_explicit_kb_root_wins_verbatim(tmp_path):
+    """``--kb-root`` is never re-anchored: the caller named a directory.
+
+    A flag that means "somewhere near what I typed" is a flag nobody can reason
+    about, so the explicit answer is used as given and no git question is asked.
+    """
+
+    kb_root = tmp_path / "somewhere" / "kb"
+    kb_root.mkdir(parents=True)
+
+    runner, calls = _git_answering((tmp_path / "other" / ".git").as_posix())
+    resolved, source, main_worktree = AUDIT.resolve_kb_root(
+        str(kb_root), tmp_path / "repo", git_runner=runner
+    )
+
+    assert resolved == kb_root
+    assert source == "explicit"
+    assert main_worktree is None
+    assert calls == [], "an explicit root must not cost a git call"
+
+
+def test_default_root_is_the_main_worktree_not_this_checkout(tmp_path):
+    """In a linked worktree the default root is the MAIN tree's KB, and it is named.
+
+    ``git rev-parse --git-common-dir`` answers ``<main>/.git`` inside a linked
+    worktree - that dir's parent is the checkout the runtime reads.
+    """
+
+    main_worktree = tmp_path / "main"
+    (main_worktree / ".git").mkdir(parents=True)
+    runner, calls = _git_answering((main_worktree / ".git").as_posix())
+    repo_root = tmp_path / ".worktrees" / "w1"
+    repo_root.mkdir(parents=True)
+
+    kb_root, source, resolved_main = AUDIT.resolve_kb_root(None, repo_root, git_runner=runner)
+
+    assert kb_root == main_worktree / ".thoughtmachine" / "knowledge"
+    assert source == "main-worktree"
+    assert resolved_main == main_worktree
+    assert calls == [(AUDIT.COMMON_DIR_ARGV, str(repo_root))], calls
+    assert "--path-format=absolute" in AUDIT.COMMON_DIR_ARGV, (
+        "a relative answer would have to be anchored to yet another cwd"
+    )
+
+
+def test_per_worktree_git_dir_is_read_as_the_main_tree_too(tmp_path):
+    """``<main>/.git/worktrees/<name>`` (what ``--git-dir`` prints) resolves the same.
+
+    Two git answers for the SAME main checkout must not disagree about which KB
+    is the runtime's, so both shapes are accepted.
+    """
+
+    admin_dir = tmp_path / "main" / ".git" / "worktrees" / "w1"
+    admin_dir.mkdir(parents=True)
+    runner, _calls = _git_answering(admin_dir.as_posix())
+    repo_root = tmp_path / ".worktrees" / "w1"
+    repo_root.mkdir(parents=True)
+
+    kb_root, source, resolved_main = AUDIT.resolve_kb_root(None, repo_root, git_runner=runner)
+
+    assert kb_root == tmp_path / "main" / ".thoughtmachine" / "knowledge"
+    assert source == "main-worktree"
+    assert resolved_main == tmp_path / "main"
+
+
+def test_unanchorable_root_degrades_to_this_checkout_and_says_why(tmp_path):
+    """No git / no answer / an answer that is no git dir: audit here, print the cost.
+
+    Degrading is the honest failure - this checkout's KB is still a real KB - but
+    only if the report says the anchor failed, and says why.
+    """
+
+    repo_root = tmp_path / ".worktrees" / "w1"
+    repo_root.mkdir(parents=True)
+    unavailable = AUDIT.git_read.GitUnavailableError("git")
+    not_a_dir = (tmp_path / "gone" / ".git").as_posix()
+
+    cases = (
+        (_git_failing(unavailable), "could not be asked"),
+        (_git_answering(None)[0], "named no common directory"),
+        (_git_answering(not_a_dir)[0], "is not a directory"),
+    )
+    for runner, expected in cases:
+        kb_root, source, main_worktree, reason = AUDIT._resolve_kb_root(
+            None, repo_root, git_runner=runner
+        )
+        assert kb_root == repo_root / ".thoughtmachine" / "knowledge", expected
+        assert source == "repo-root", expected
+        assert main_worktree is None, expected
+        assert expected in reason, (expected, reason)
+
+    # The NOTICE is owed to a REAL linked worktree only: a plain checkout's own
+    # root IS the main working tree, so a notice there would be noise about
+    # nothing.
+    kb_root = repo_root / ".thoughtmachine" / "knowledge"
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    assert AUDIT.kb_root_notice(kb_root, "repo-root", "reason text", plain) is None
+    assert AUDIT.kb_root_notice(kb_root, "main-worktree", "reason text", repo_root) is None
+    assert AUDIT.kb_root_notice(kb_root, "explicit", "reason text", repo_root) is None
+
+    (repo_root / ".git").write_text(
+        f"gitdir: {(tmp_path / 'main' / '.git' / 'worktrees' / 'w1').as_posix()}\n",
+        encoding="utf-8",
+    )
+    notice = AUDIT.kb_root_notice(kb_root, "repo-root", "reason text", repo_root)
+    assert notice is not None
+    assert "NOTICE" in notice and "reason text" in notice, notice
+    assert "no truth value" in notice, notice
+
+
+def test_report_names_the_root_it_used_in_text_and_json(tmp_path, monkeypatch, capsys):
+    """The report carries kb_root, kb_root_source and main_worktree in both formats.
+
+    Printed, not just logged: a KB that is silently the wrong one is exactly the
+    failure this resolution exists to prevent, so a reader of the text report and a
+    caller parsing the JSON must both be able to see which root was read.
+    """
+
+    main_worktree = tmp_path / "main"
+    (main_worktree / ".git").mkdir(parents=True)
+    kb_root = main_worktree / ".thoughtmachine" / "knowledge"
+    _doc(kb_root, "project/LOG.md", tier="1")
+    baseline = _baseline(tmp_path)
+
+    # Only the resolver's seam (``git_read.text``): the staleness check still goes
+    # through ``shutil.which`` / ``git_read.run``, which ``_git_absent`` pins, so
+    # the verdict does not depend on whatever git this machine has.
+    monkeypatch.setattr(
+        AUDIT.git_read,
+        "text",
+        lambda argv, *, cwd=None, timeout=None, safe_directory=False:
+            (main_worktree / ".git").as_posix(),
+    )
+    monkeypatch.setattr(AUDIT, "REPO_ROOT", tmp_path / ".worktrees" / "w1")
+    _git_absent(monkeypatch)
+
+    code = AUDIT.main(["--baseline", str(baseline)])
+    printed = capsys.readouterr()
+
+    assert code == AUDIT.EXIT_CLEAN, printed.out + printed.err
+    caption = _line_with(printed.out, "kb-root=")
+    assert "(main-worktree)" in caption, caption
+    assert "main working tree" in caption, caption
+    assert "NOTICE" not in printed.err, printed.err
+
+    AUDIT.main(["--baseline", str(baseline), "--json"])
+    payload = json.loads(capsys.readouterr().out)
+
+    assert payload["kb_root"] == kb_root.as_posix()
+    assert payload["kb_root_source"] == "main-worktree"
+    assert payload["main_worktree"] == main_worktree.as_posix()
+    assert payload["doc_count"] == 1, "the main tree's KB is what was read"
+
