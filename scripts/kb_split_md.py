@@ -61,11 +61,18 @@ THE CUT
     the ceiling unconditionally). The cut only ever moves in the safe direction
     (more moved, less kept), so the iteration cannot oscillate.
 
-    ``--target-bytes`` defaults to 65536 because that is the value of
-    ``KB_MAX_NEW_FILE_BYTES`` (``tools/kb_size_ratchet.py``), the admission limit
-    for a NEW file in the size ratchet, so a split lands inside it. The import
-    is deliberately not made: the number is what matters, and this CLI must not
-    depend on a module that may be absent.
+    ``--target-bytes`` defaults to 65536 as a deliberate, human-chosen chunk size
+    for the LIVE file. It is NOT derived from the size ratchet's admission limit
+    and cannot be: the live file already exists, so the limit for a NEW file
+    (``KB_MAX_NEW_FILE_BYTES``, ``tools/kb_size_ratchet.py``) does not bound it.
+    That limit bounds the ARCHIVE, which IS a new file -- and how many bytes the
+    archive takes depends on the input and cannot be known before the cut, so no
+    arithmetic turns the admission number into a chunk size. This module keeps a
+    local MIRROR of the admission limit (:data:`KB_MAX_NEW_FILE_BYTES`, below) and
+    uses it only to WARN when an archive would land above it. The import is
+    deliberately not made -- this CLI must not depend on a module that may be
+    absent -- so parity with the ratchet is kept by a TEST
+    (``tests/test_kb_split_md.py``), not by an import.
 
 THE POINTER LINE (the one foreign byte string)
     A trimmed file that says nothing about what left it is unusable: a reader of
@@ -115,7 +122,11 @@ OUTPUTS
       EXACTLY the moved blocks concatenated in original order and NOTHING else --
       no header, no title, no commentary. That purity is the point: the
       reassembly proof stays a pure concatenation and nothing on this path may
-      add a byte that the proof would then have to explain.
+      add a byte that the proof would then have to explain. When the moved byte
+      total exceeds :data:`KB_MAX_NEW_FILE_BYTES`, the report prints ONE advisory
+      line saying so: the archive is a new file above the admission limit and
+      needs its own split or an explicit exemption. Advisory only -- no exit code
+      changes and the split is never blocked.
     * Manifest: ``<same dir>/<stem>_<YYYY-MM-DD>.manifest.json`` -- the durable
       proof artifact: target path, original bytes + sha256, preamble length +
       sha256, per-block {index, offset, length, sha256, heading, destination},
@@ -179,9 +190,17 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 TOOL_NAME = "kb_split_md"
 TOOL_VERSION = "1.0.0"
 
-#: Default byte budget for the post-split live file. See the module docstring for
-#: the provenance of 65536 (``KB_MAX_NEW_FILE_BYTES``).
+#: Default byte budget for the post-split LIVE file: a deliberate chunk size, not
+#: a derivation. The live file already exists, so the new-file admission limit does
+#: not bound it; that limit bounds the ARCHIVE, whose size is unknown before the
+#: cut. See the module docstring (THE CUT).
 DEFAULT_TARGET_BYTES = 65536
+
+#: Local MIRROR of ``tools/kb_size_ratchet.py::KB_MAX_NEW_FILE_BYTES``, the
+#: admission limit for a NEW file. That module is never imported here on purpose
+#: (see THE CUT); parity is pinned by ``tests/test_kb_split_md.py``. The only use
+#: is the one-line advisory when a split's archive would land above it.
+KB_MAX_NEW_FILE_BYTES = 16384
 
 MANIFEST_SUFFIX = ".manifest.json"
 FENCE = "```"
@@ -843,6 +862,28 @@ def reprove(manifest: Dict[str, Any], live_data: bytes, archive_data: bytes) -> 
 # ---------------------------------------------------------------------------
 
 
+def admission_advisory(moved_bytes: int) -> Optional[str]:
+    """One advisory line for an archive above the admission limit, else ``None``.
+
+    The archive is a NEW file, so ``KB_MAX_NEW_FILE_BYTES`` governs it; nothing
+    here refuses the split, it only names the number and the remedy.
+    """
+    if moved_bytes <= KB_MAX_NEW_FILE_BYTES:
+        return None
+    return (
+        f"  ADVISORY        : the archive is a NEW file of {moved_bytes} B, above "
+        f"the {KB_MAX_NEW_FILE_BYTES} B KB_MAX_NEW_FILE_BYTES admission limit; it "
+        "will need its own split or an explicit exemption"
+    )
+
+
+def print_admission_advisory(plan: Plan) -> None:
+    """Print :func:`admission_advisory`'s line once, in either mode."""
+    line = admission_advisory(plan.moved_bytes)
+    if line is not None:
+        print(line)
+
+
 def print_plan(plan: Plan, manifest: Dict[str, Any], problems: List[str]) -> None:
     """Print the plan and the simulated proof (dry-run output)."""
     print(f"kb_split_md {TOOL_VERSION} -- DRY RUN (nothing will be written)")
@@ -883,6 +924,7 @@ def print_plan(plan: Plan, manifest: Dict[str, Any], problems: List[str]) -> Non
     else:
         print(f"  SIMULATED PROOF : PASS (live + archive reassemble to "
               f"{plan.original_bytes} B, sha256 {plan.original_sha[:16]}...)")
+    print_admission_advisory(plan)
     print("  files written   : none (dry run)")
 
 
@@ -993,6 +1035,7 @@ def apply_plan(plan: Plan) -> int:
     if plan.pointer_line:
         print(f"  pointer  : {plan.pointer_line}")
         print(f"  pointer at byte offset {plan.pointer_offset} of the live file")
+    print_admission_advisory(plan)
     print(f"PROOF: PASS (re-read from disk; live + archive == original "
           f"{manifest['original_bytes']} B, sha256 {plan.original_sha[:16]}...)")
     return EXIT_OK
@@ -1078,7 +1121,8 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=DEFAULT_TARGET_BYTES,
         help=f"byte budget for the post-split live file (default "
-        f"{DEFAULT_TARGET_BYTES}, the KB_MAX_NEW_FILE_BYTES admission limit)",
+        f"{DEFAULT_TARGET_BYTES}: a deliberate chunk size for the live file, "
+        "not the new-file admission limit, which bounds the archive)",
     )
     parser.add_argument(
         "--suffix",

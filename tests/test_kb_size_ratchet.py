@@ -487,23 +487,26 @@ def test_dump_keeps_a_legacy_free_bytes_pin_and_its_tighter_limit(tmp_path):
     """Re-recording must not shed a pinned limit, and dump() is where it would be lost."""
     kb = tmp_path / "kb"
     _write(kb, "small.md", _body(20))
-    _write(kb, "mid.md", _body(20000))  # 20 KB: refused by the pinned 16384, which dump() keeps
+    _write(kb, "mid.md", _body(20000))  # 20 KB: refused by the pinned 8192, which dump() keeps
     path = tmp_path / "kb_size_baseline.json"
     path.write_text(json.dumps({"version": 1, "recorded_at": "2026-01-01T00:00:00+00:00",
-                                "free_bytes": 16384, "files": {}}), encoding="utf-8")
+                                "free_bytes": 8192, "files": {}}), encoding="utf-8")
 
     legacy, warnings = RATCHET.load_baseline(path)
-    assert warnings == [] and legacy["free_bytes"] == 16384
+    assert warnings == [] and legacy["free_bytes"] == 8192
     outcome = RATCHET.record(kb, legacy, now="2026-02-02T00:00:00+00:00")
     assert [item["path"] for item in outcome["refused"]] == ["mid.md"]
     path.write_text(RATCHET.dump(outcome["payload"]), encoding="utf-8")
 
     reloaded, warnings = RATCHET.load_baseline(path)
     assert warnings == []
-    assert reloaded["free_bytes"] == 16384, "dump() dropped the pinned admission limit"
+    assert reloaded["free_bytes"] == 8192, "dump() dropped the pinned admission limit"
+    # The pin must be genuinely TIGHTER than the module default, else every
+    # assertion below compares 16384 with 16384 and none of them can fail.
+    assert reloaded["free_bytes"] < RATCHET.KB_MAX_NEW_FILE_BYTES
     assert "mid.md" not in reloaded["files"]
     verdict = RATCHET.evaluate(kb, reloaded, max_new=reloaded["free_bytes"])
-    assert verdict["max_new"] == 16384
+    assert verdict["max_new"] == 8192
     assert _kinds(verdict["findings"]) == {"mid.md": "oversized-new"}
 
 

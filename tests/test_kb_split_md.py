@@ -608,3 +608,71 @@ def test_real_corpus_split_fits_its_recorded_ceiling(capsys):
     assert code == mod.EXIT_OK
     assert "files written   : none" in out, "a dry run must write nothing"
     assert REAL_TARGET.read_bytes() == before
+
+
+# ---------------------------------------------------------------------------
+# the admission-limit MIRROR and its one advisory line
+# ---------------------------------------------------------------------------
+# The CLI must not import ``tools/kb_size_ratchet.py`` (it may be absent), so the
+# mirror is kept equal by these tests rather than by an import.
+
+
+def _load_ratchet_module():
+    """Load ``tools/kb_size_ratchet.py`` by path: allowed HERE, never in the CLI."""
+    path = REPO_ROOT / "tools" / "kb_size_ratchet.py"
+    spec = importlib.util.spec_from_file_location("kb_size_ratchet_for_parity", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_admission_limit_mirror_matches_the_ratchet_module():
+    """A lowered admission limit must not leave the split tool warning about a stale one."""
+    ratchet = _load_ratchet_module()
+    assert mod.KB_MAX_NEW_FILE_BYTES == ratchet.KB_MAX_NEW_FILE_BYTES, (
+        f"kb_split_md.KB_MAX_NEW_FILE_BYTES is {mod.KB_MAX_NEW_FILE_BYTES} but "
+        f"tools/kb_size_ratchet.KB_MAX_NEW_FILE_BYTES is "
+        f"{ratchet.KB_MAX_NEW_FILE_BYTES}: the archive advisory would name the "
+        "wrong admission limit. Update the mirror in scripts/kb_split_md.py (the "
+        "CLI deliberately does not import that module)."
+    )
+
+
+def _advisory_lines(out):
+    return [line for line in out.splitlines() if "ADVISORY" in line]
+
+
+def test_an_archive_above_the_admission_limit_warns_exactly_once(tmp_path, capsys):
+    """The archive IS a new file: above the limit, ONE line says so -- in both modes."""
+    _kb, target = make_kb(tmp_path, corpus(True, 4, body="x" * 30000))
+    plan = mod.compute_plan(target)  # the default --target-bytes
+    assert plan.moved_bytes > mod.KB_MAX_NEW_FILE_BYTES, (
+        "fixture precondition: the moved total must exceed the admission limit"
+    )
+
+    assert mod.main([str(target)]) == 0
+    dry = _advisory_lines(capsys.readouterr().out)
+    assert len(dry) == 1, dry
+    assert str(plan.moved_bytes) in dry[0]
+    assert str(mod.KB_MAX_NEW_FILE_BYTES) in dry[0]
+
+    assert mod.main([str(target), "--apply"]) == 0
+    applied = _advisory_lines(capsys.readouterr().out)
+    assert len(applied) == 1, applied
+    assert applied[0] == dry[0]
+
+
+def test_an_archive_inside_the_admission_limit_says_nothing(tmp_path, capsys):
+    """Below the limit there is no advice to give: no line at all, in both modes."""
+    _kb, target = make_kb(tmp_path, corpus(True, 6))
+    plan = mod.compute_plan(target, target_bytes=SPLIT_BUDGET)
+    assert 0 < plan.moved_bytes <= mod.KB_MAX_NEW_FILE_BYTES
+
+    assert mod.main([str(target), "--target-bytes", str(SPLIT_BUDGET)]) == 0
+    assert _advisory_lines(capsys.readouterr().out) == []
+
+    assert mod.main([str(target), "--apply", "--target-bytes", str(SPLIT_BUDGET)]) == 0
+    assert _advisory_lines(capsys.readouterr().out) == []
+
