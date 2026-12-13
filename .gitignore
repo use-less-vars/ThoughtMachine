@@ -295,6 +295,10 @@ web_ui/frontend/.npmrc
 !.thoughtmachine/knowledge/personal/
 .thoughtmachine/knowledge/personal/*
 !.thoughtmachine/knowledge/personal/handoffs.md
+# 2026-12-13 — frozen pre-distillation snapshot of personal/bugs_and_fixes.md, taken
+# before anyone distils it. Negated for the same reason as the files above: an archive
+# a clone cannot see is not an archive.
+!.thoughtmachine/knowledge/personal/bugs_and_fixes_archive_2026-12-13.md
 # Gen 58 (stabilization sprint) — `architecture_invariants.md` is named by
 # MANDATORY_STOP.md item 1d, so it belongs to the same onboarding contract set
 # as the files above: a read-on-entry file that does not survive a clone is a
