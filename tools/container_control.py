@@ -1132,6 +1132,100 @@ def _container_live_state(container) -> Optional[bool]:
     return None
 
 
+#: Prefix of an agent/session create stamp: the ``CREATED_BY_LABEL`` value is
+#: ``agent:session:<session_id>`` (SSOT ``thoughtmachine/container_record/hook.py``,
+#: ``_AGENT_PREFIX``).  Parsed here only to NAME the occupant in a refusal
+#: message -- never to decide one.
+AGENT_STAMP_PREFIX = "agent:session:"
+
+#: Docker label carrying a worker sub-agent's identity, ``<session>:<worker>``
+#: (stamped by ``ContainerManager.start(worker_name=...)``; SSOT
+#: ``infra/container_manager.py``'s ``_WORKER_LABEL``).  Read only to name the
+#: occupant; it is not a removability input.
+OCCUPANT_WORKER_LABEL = "thoughtmachine.worker"
+
+
+def _container_state_label(container) -> Optional[str]:
+    """The container's Docker state string (``running``/``paused``/...), or None.
+
+    ``status`` is what the Docker SDK exposes on a real ``Container``;
+    ``attrs["State"]["Status"]`` covers objects that only carry an inspect
+    payload.  Type-guarded: a partial or mocked object must not put a non-string
+    into a refusal message.
+    """
+    status = getattr(container, "status", None)
+    if isinstance(status, str) and status:
+        return status
+    attrs = getattr(container, "attrs", None)
+    state = attrs.get("State") if isinstance(attrs, dict) else None
+    label = state.get("Status") if isinstance(state, dict) else None
+    if isinstance(label, str) and label:
+        return label
+    return None
+
+
+def _occupant_identity(
+    container,
+) -> Tuple[Optional[str], Optional[int], Optional[str]]:
+    """``(session_id, pid, worker)`` of the live occupant -- each best-effort.
+
+    NAMING only: the refusal was already decided from the
+    ``thoughtmachine.created_by`` stamp, so an unreadable element here costs
+    detail, never the refusal.  ``session_id`` is the stamp's ``agent:session:``
+    suffix (absent for an operator/system stamp), ``pid`` comes from the inspect
+    payload, ``worker`` from the worker label.
+
+    Every element is type-guarded: inspect payloads are external data, and a
+    mocked or partial object must not leak a non-string or a non-int into a
+    message.
+    """
+    labels = getattr(container, "labels", None)
+    stamp = None
+    try:
+        from thoughtmachine.container_record.hook import CREATED_BY_LABEL
+    except Exception:
+        CREATED_BY_LABEL = None
+    if CREATED_BY_LABEL and hasattr(labels, "get"):
+        stamp = labels.get(CREATED_BY_LABEL)
+
+    session = None
+    if isinstance(stamp, str) and stamp.startswith(AGENT_STAMP_PREFIX):
+        session = stamp[len(AGENT_STAMP_PREFIX):].strip() or None
+
+    pid = None
+    attrs = getattr(container, "attrs", None)
+    state = attrs.get("State") if isinstance(attrs, dict) else None
+    raw_pid = state.get("Pid") if isinstance(state, dict) else None
+    # ``bool`` is an ``int`` subclass: a True/False payload is not a pid.
+    if isinstance(raw_pid, int) and not isinstance(raw_pid, bool) and raw_pid > 0:
+        pid = raw_pid
+
+    worker = labels.get(OCCUPANT_WORKER_LABEL) if hasattr(labels, "get") else None
+    if not (isinstance(worker, str) and worker.strip()):
+        worker = None
+
+    return (session, pid, worker)
+
+
+def _occupant_fields(container) -> dict:
+    """Response fields naming the live occupant of a refused container.
+
+    Additive to the refusal envelope: ``reason`` already says the container is
+    taken, and these let a caller act on (or quote) that without parsing
+    English.  Only readable elements are published -- an unknown one is omitted
+    rather than sent as ``null``, which would read as "there is none".
+    """
+    session, pid, worker = _occupant_identity(container)
+    fields = {}
+    if session is not None:
+        fields["occupant_session_id"] = session
+    if pid is not None:
+        fields["occupant_pid"] = pid
+    if worker is not None:
+        fields["occupant_worker"] = worker
+    return fields
+
+
 #: Stable, machine-readable codes for "why this session may NOT remove the
 #: container" (see :func:`_removal_refusal`).  ``ContainerStatusTool`` publishes
 #: them verbatim in ``removal_blocked_by``, so they are part of the response
@@ -1208,11 +1302,28 @@ def _occupancy_refusal(container, session_id) -> Tuple[Optional[str], Optional[s
             "session's live work and removal cannot be undone",
         )
     if str(stamp) != mine:
+        # The refusal states four facts the caller needs to ACT: it is REFUSED,
+        # the container is OCCUPIED BY A LIVE JOB, WHO owns that job, and that
+        # the removal cannot happen NOW.  It must never say "operator": nothing
+        # in this path waits for one (the pre-#668 class refusal did, and that
+        # is precisely what made it a lie about a ``persistent`` container an
+        # agent session can remove).  What unblocks this is the OWNER session
+        # stopping it, or the container reaching a stopped state -- both named,
+        # so the message points at an action that exists.
+        details = [_container_state_label(container) or "live"]
+        session, pid, worker = _occupant_identity(container)
+        if session:
+            details.append(f"session `{session}`")
+        if pid:
+            details.append(f"pid {pid}")
+        if worker:
+            details.append(f"worker `{worker}`")
         return (
             REMOVAL_BLOCKED_LIVE_OCCUPANT,
-            f"container is running and was created by `{stamp}`, not by "
-            f"this session (`{mine}`); stop it from the session that "
-            "created it, or remove it once it is stopped",
+            "refused: the container is occupied by a live job "
+            f"({'; '.join(details)}), so it cannot be removed now. It was "
+            f"created by `{stamp}`, not by this session (`{mine}`); stop it "
+            "from the session that created it, or remove it once it is stopped",
         )
     return (None, None)
 
@@ -1295,9 +1406,21 @@ class ContainerRemoveTool(_ContainerControlBase):
       "status": "removed" | "refused" | "error",
       "name": str (optional),
       "reason": str (optional),
+      "removal_blocked_by": str (optional; the stable block code -- one of
+                           "live_occupant", "unverifiable_occupancy" or
+                           "lifecycle_class:<class>"),
+      "occupant_session_id": str (optional; live_occupant only -- the session
+                           whose live job occupies the container),
+      "occupant_pid": int (optional; live_occupant only),
+      "occupant_worker": str (optional; live_occupant only),
       "error": str (optional),
       "duration": float
     }
+
+    A ``live_occupant`` refusal names the live job that blocks the removal and
+    states that the container cannot be removed NOW; it never defers the caller
+    to an operator, because no operator step exists on this path.  The unblock
+    is: the owning session stops it, or the container reaches a stopped state.
     """
     tool: Literal["ContainerRemoveTool"] = "ContainerRemoveTool"
 
@@ -1409,11 +1532,21 @@ class ContainerRemoveTool(_ContainerControlBase):
             lifecycle_class, container, getattr(self, "session_id", None)
         )
         if _refusal_code is not None:
+            # ``removal_blocked_by`` is the stable code (the same one
+            # ContainerStatusTool publishes), so a caller can branch on the
+            # block without parsing ``reason``; the occupant fields name the
+            # live job when it is reachable, and are ABSENT otherwise.
             return self._respond(
                 False,
                 container_id=self.container_id_or_name,
                 status="refused",
                 reason=_refusal_reason,
+                removal_blocked_by=_refusal_code,
+                **(
+                    _occupant_fields(container)
+                    if _refusal_code == REMOVAL_BLOCKED_LIVE_OCCUPANT
+                    else {}
+                ),
                 duration=time.time() - start_time,
             )
 
