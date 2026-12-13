@@ -380,6 +380,14 @@ export default function adaptWorkerEvent(evt) {
         role: 'user',
         content: notificationContent(resp.message || 'System notification'),
         is_system_notification: true,
+        // Carry the backend's notice tags through (agent/core/message.py:
+        // make_system_notice stamps { warning_id, system_notice: true, kind }).
+        // Without this, MessageBubble cannot raise the danger rung from
+        // noticeSeverity.kind nor route the message to PermissionsNotice, so a
+        // permission change would render as a plain grey paragraph. A payload
+        // with no metadata yields undefined (never {}), so that path stays
+        // byte-identical to before.
+        metadata: resp.metadata && typeof resp.metadata === 'object' ? resp.metadata : undefined,
       }
     }
 

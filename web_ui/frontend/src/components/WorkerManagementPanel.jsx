@@ -313,17 +313,30 @@ function definitionSource(name, definitions) {
 }
 
 // ── Status dot ─────────────────────────────────────────────────────────────
+// PAUSING and PAUSED share the amber hue (STATUS_DOT_COLORS above), so they are
+// separated by SHAPE + MOTION instead, exactly like the session StatusBar:
+// PAUSING is a hollow pulsing RING, PAUSED a solid disc. The classes live in
+// styles.css so the difference is not another inline colour.
+const STATUS_DOT_SHAPE_CLASS = {
+  pausing: 'status-dot-pausing',
+  paused: 'status-dot-paused',
+};
+
 function WorkerDot({ status }) {
   const color = STATUS_DOT_COLORS[status] || '#585b70';
   const isBusy = status === 'busy';
+  const shapeClass = STATUS_DOT_SHAPE_CLASS[status] || '';
   return (
     <span
-      className={isBusy ? 'worker-dot-busy' : ''}
+      className={[isBusy ? 'worker-dot-busy' : '', shapeClass].filter(Boolean).join(' ')}
       style={{
         width: 8,
         height: 8,
         borderRadius: '50%',
-        background: color,
+        // PAUSING is a hollow RING: its fill comes from the CSS class, so the
+        // inline background is left unset (it would paint over the centre).
+        // PAUSED keeps its inline amber — that IS its solid fill.
+        background: status === 'pausing' ? undefined : color,
         display: 'inline-block',
         flexShrink: 0,
       }}

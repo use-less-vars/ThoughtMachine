@@ -126,10 +126,45 @@ body {
   animation: none;
 }
 
+/* Worker status DOTS (WorkerOutputPanel header, WorkerManagementPanel rows)
+ * follow the SAME convention as the session StatusBar chips above: the hue is
+ * amber for both states and only fill/border/motion separate them.
+ *
+ *   PAUSING — a hollow RING: transparent centre, 1px amber border, pulsing.
+ *   PAUSED  — a SOLID amber disc: the settled, actionable state.
+ *
+ * `box-sizing: border-box` keeps the 8px dot 8px once the 1px ring is added, so
+ * every state stays the same size. The ring is declared at FULL amber (not the
+ * chip's 0.45 alpha): a 1px line at dot size carries no text to hold the shape,
+ * so a dimmed ring would all but vanish — the pulse still ramps its alpha
+ * between 0.45 and 0.9. */
+.status-dot-pausing {
+  box-sizing: border-box;
+  background-color: transparent;
+  border: 1px solid var(--warning);
+  animation: status-pausing-pulse 2s ease-in-out infinite;
+}
+
+/* PAUSED is the settled, actionable state: a full SOLID amber disc, no motion. */
+.status-dot-paused {
+  box-sizing: border-box;
+  background-color: var(--warning);
+  border: 1px solid var(--warning);
+  animation: none;
+}
+
 /* Respect a reduced-motion preference: drop the pulse, keep the outline (the
  * fill difference alone still separates PAUSING from PAUSED). */
 @media (prefers-reduced-motion: reduce) {
   .status-pausing {
+    animation: none;
+    background-color: rgba(249, 226, 175, 0.1);
+  }
+
+  /* Same treatment for the dot: the pulse goes, the ring stays. The faint 0.1
+   * fill mirrors the chip and is still nowhere near PAUSED's solid disc, so the
+   * fill difference alone keeps the two separable without motion. */
+  .status-dot-pausing {
     animation: none;
     background-color: rgba(249, 226, 175, 0.1);
   }
