@@ -80,25 +80,59 @@ body {
 .status-running {
   color: var(--success);
 }
-.status-pausing {
-  /* Transient state (mid-transition): dimmed amber — visibly not yet settled. */
-  color: var(--warning);
-  opacity: 0.7;
-}
 /*
- * PAUSED is the settled, actionable state: a full chip (tinted background,
- * border, padding) rather than plain text, so it reads as clearly different
- * from PAUSING at a glance. Amber, not red — paused is recoverable.
+ * PAUSING and PAUSED are both amber, so they are separated by SHAPE + MOTION
+ * rather than by hue:
+ *
+ *   PAUSING (transient, in-flight) — an OUTLINED amber chip on a transparent
+ *            background, with the border pulsing: visibly not settled yet.
+ *   PAUSED  (settled, actionable) — a SOLID amber chip with dark text: the
+ *            state you can act on.
+ *
+ * Both carry the same padding/border-width/border-radius, so the transition
+ * between them causes no layout jump. Amber, not red — pause is recoverable.
  * The rgba() literals below are --warning (#f9e2af) = rgb(249, 226, 175) at
  * reduced alpha, because a hex custom property cannot be split into channels.
  */
-.status-paused {
+@keyframes status-pausing-pulse {
+  0%,
+  100% {
+    border-color: rgba(249, 226, 175, 0.45);
+  }
+  50% {
+    border-color: rgba(249, 226, 175, 0.9);
+  }
+}
+
+.status-pausing {
   color: var(--warning);
-  background: rgba(249, 226, 175, 0.16);
-  border: 1px solid rgba(249, 226, 175, 0.55);
+  background-color: transparent;
+  border: 1px solid rgba(249, 226, 175, 0.45);
+  padding: 0.05rem 0.4rem;
+  border-radius: var(--radius);
+  animation: status-pausing-pulse 2s ease-in-out infinite;
+}
+
+/* PAUSED is the settled, actionable state: a full SOLID amber chip (opaque
+ * background, dark text) rather than an outline, so it is unmistakable next to
+ * the pulsing outline of PAUSING. Amber, not red — paused is recoverable. */
+.status-paused {
+  color: var(--bg-primary);
+  background-color: var(--warning);
+  border: 1px solid var(--warning);
   padding: 0.05rem 0.4rem;
   border-radius: var(--radius);
   font-weight: 600;
+  animation: none;
+}
+
+/* Respect a reduced-motion preference: drop the pulse, keep the outline (the
+ * fill difference alone still separates PAUSING from PAUSED). */
+@media (prefers-reduced-motion: reduce) {
+  .status-pausing {
+    animation: none;
+    background-color: rgba(249, 226, 175, 0.1);
+  }
 }
 
 /* PAUSED-only sub-label ("Resume to continue"): quieter than the state label. */
