@@ -92,6 +92,43 @@ def _record_log(monkeypatch):
     return events
 
 
+def _state_frames(broadcasts):
+    """The ``state_changed`` payloads, in the order a client receives them."""
+    return [payload for (_session_id, event_type, payload) in broadcasts
+            if event_type == "state_changed"]
+
+
+def _assert_park_is_final(states, *, stop_reason, label):
+    """Pin the PAUSE invariant: the park is the LAST frame, nothing un-parks it.
+
+    Deliberately NOT an exact frame list.  How many frames arrive BEFORE the
+    park is incidental: ``agent_responded`` broadcasts an IDLE of its own
+    (bridge.py:4213) on this branch, and the sibling branch
+    ``fix/bridge-pause-idle-flap`` DELETES that broadcast, so an exact list
+    (``PAUSING, IDLE, PAUSED, PAUSED`` here, ``PAUSING, PAUSED, PAUSED`` there)
+    is true on one tree only and turns CI red for whichever branch merges
+    second.  What both trees must share, and what the fix actually bought, is
+    narrower: a parked session ends on PAUSED carrying its reason, and no later
+    frame repaints it.
+    """
+    assert states, f"{label} emitted no state frames at all: {states!r}"
+
+    assert states[-1]["state"] == "PAUSED", (
+        f"{label} must end on the park, not {states[-1]['state']!r}: {states!r}"
+    )
+    assert states[-1]["stop_reason"] == stop_reason, (
+        f"the settling frame must still report {stop_reason!r}: {states[-1]!r}"
+    )
+
+    first_park = next(i for i, s in enumerate(states) if s["state"] == "PAUSED")
+    tail = [s["state"] for s in states[first_park:]]
+    assert tail == ["PAUSED"] * len(tail), (
+        "every frame from the park on must be the park -- an IDLE here is the "
+        "pre-fix behaviour (session_stop idled every reason) and repaints a "
+        f"suspended, resumable session as finished: {states!r}"
+    )
+
+
 @pytest.fixture
 def bridge(tmp_path):
     # ``WebAgentBridge.__init__`` subscribes to the *global* event bus, so a
@@ -669,22 +706,14 @@ def test_paused_turn_end_stamps_paused_and_never_settles_idle(bridge):
         "a pause is not a stop -- the reason must never be the stop vocabulary"
     )
 
-    states = [b[2] for b in forwarder.broadcasts if b[1] == "state_changed"]
-    assert states, f"the turn produced no state frames: {forwarder.broadcasts!r}"
-    # ``agent_responded`` unconditionally idles the pill (bridge.py:4213) while
-    # the turn is still being concluded, so the real sequence is
-    # PAUSING -> IDLE (the Respond) -> PAUSED -> PAUSED (the park).  The park
-    # must be LAST; nothing may un-park the session after it.
-    assert [s["state"] for s in states] == ["PAUSING", "IDLE", "PAUSED", "PAUSED"], (
-        f"a paused session must settle on PAUSED and stay there: {states!r}"
-    )
-    assert states[-1]["state"] == "PAUSED" and states[-1]["stop_reason"] == "paused", (
-        f"the last frame a client sees must be the park itself: {states!r}"
-    )
-    first_park = next(i for i, s in enumerate(states) if s["state"] == "PAUSED")
-    assert [s["state"] for s in states[first_park:]] == ["PAUSED", "PAUSED"], (
-        f"an IDLE after the park repaints a suspended session finished: {states!r}"
-    )
+    states = _state_frames(forwarder.broadcasts)
+    # INVARIANT, not an exact frame list -- see ``_assert_park_is_final``.  The
+    # IDLE ``agent_responded`` emits (bridge.py:4213) sits BEFORE the park and
+    # is deleted by the sibling branch fix/bridge-pause-idle-flap, so only the
+    # post-park property survives both merge orders.  It is also precisely the
+    # defect: before the fix the session_stop idled EVERY reason, so the park was
+    # followed by an IDLE and the client was told a suspended session finished.
+    _assert_park_is_final(states, stop_reason="paused", label="a paused session")
 
 
 def test_unpaused_turn_end_still_stamps_completed_and_idles(bridge):
@@ -704,12 +733,20 @@ def test_unpaused_turn_end_still_stamps_completed_and_idles(bridge):
         f"an ordinary turn end must keep 'completed': {stops[0]!r}"
     )
 
-    states = [b[2] for b in forwarder.broadcasts if b[1] == "state_changed"]
-    # Three IDLE frames, one per producer: the Respond itself (bridge.py:4213),
-    # the run-axis settle to READY, and the session_stop.  A paused turn must
-    # never be one of them.
-    assert [s["state"] for s in states] == ["IDLE", "IDLE", "IDLE"], (
-        f"ready + completed both settle IDLE for a finished turn: {states!r}"
+    states = _state_frames(forwarder.broadcasts)
+    # INVARIANT, not an exact frame list.  This tree emits THREE IDLE frames --
+    # the Respond's own (bridge.py:4213), the run-axis settle to READY and the
+    # session_stop -- and the sibling branch fix/bridge-pause-idle-flap deletes
+    # the first, leaving two.  Counting them would be true on one tree only (red
+    # CI for whichever branch merges second), so what is pinned here is the
+    # control property this test exists for: an ordinary turn end settles IDLE
+    # and is never parked on the resumable PAUSED.
+    assert len(states) >= 2, (
+        f"the run-axis settle and the session_stop must both settle the turn: "
+        f"{states!r}"
+    )
+    assert [s["state"] for s in states] == ["IDLE"] * len(states), (
+        f"a completed turn must never be parked on PAUSED: {states!r}"
     )
     assert states[-1]["stop_reason"] == "completed", (
         f"the settling frame reports the turn's own conclusion: {states[-1]!r}"
