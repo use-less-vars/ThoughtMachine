@@ -580,6 +580,17 @@ REAL_BASELINE = REPO_ROOT / "scripts" / "kb_size_baseline.json"
 #   ceiling: a paid debt that stays declared is how a ratchet turns into advice;
 # * the map expires as a whole on DECLARED_KB_OVERAGE_UNTIL, so "we will get to it"
 #   cannot outlive the quarter that said it.
+#
+# The numbers below are the LARGER of the two copies: the KB is ~2/3 gitignored, so
+# the two disagree: development_guides.md 68,392 (main) vs 63,067 (here),
+# and operator_observations.md 156,114 (main, exactly its ceiling) vs 162,451 (here).
+# Here development_guides carries 5,325 bytes of slack before the guard fires: a real,
+# known defect, not a tolerance policy. It cannot be tightened from this file: which copy
+# is canonical is a property of the machine, not the repo, and nothing reconciles them,
+# so a number pinned to one copy fails in the other. The durable fix is to stop
+# ratcheting what git does not carry, or give the KB one copy; this comment is the
+# receipt until then. development_guides.md is absent from a fresh clone (no .gitignore
+# negation), so that entry is inert in CI, bounded only by the expiry.
 DECLARED_KB_OVERAGE = {
     # The KB split has not reached these three. Each still carries the content the
     # baseline recorded plus the sections added since, and none has been re-recorded
