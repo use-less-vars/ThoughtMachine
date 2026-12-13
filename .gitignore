@@ -56,6 +56,12 @@ sessions/
 *.jsonl
 *.db
 *.sqlite
+# Friction ledger (2026-12-13, operator ruling): the append-only record of tool,
+# permission and protocol limitations. The `*.jsonl` catch-all above is meant for
+# scratch data exports, and it silently swallowed this ledger -- a file no clone can
+# see is a record nobody can audit. Load-bearing: this negation must stay AFTER the
+# `*.jsonl` line it overrides.
+!.thoughtmachine/knowledge/friction.jsonl
 
 # MCP configs (may contain secrets)
 mcp_config.json
