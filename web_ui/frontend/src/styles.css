@@ -702,6 +702,40 @@ body {
   border-radius: var(--radius);
 }
 
+/* ── Notice severity scale ──
+ * Exactly ONE alarming colour in the transcript, and it is reserved for
+ * security/F1: danger is the red. Everything else is grey.
+ *   danger  — a permission change (kind 'permissions_changed'). Privileges
+ *             changed hands; that must be the single thing that shouts.
+ *   warning — a degradation the operator may want to act on (token / turn /
+ *             time warnings). Grey, NOT amber: amber reads as "act now" and
+ *             would compete with danger for the same attention.
+ *   info    — lifecycle chatter (paused, stopped, resumed, report required,
+ *             worker completed, generic notices). Quieter than warning: dimmer
+ *             text, no left rule. An unrecognised notice falls here (fail
+ *             quiet), never into red.
+ * The severity is derived in components/chat/noticeSeverity.js. */
+.message-severity-danger {
+  background-color: rgba(243, 139, 168, 0.12);
+  border: 1px solid rgba(243, 139, 168, 0.3);
+  border-left: 3px solid var(--danger);
+  color: var(--danger);
+}
+
+.message-severity-warning {
+  background-color: rgba(205, 214, 244, 0.06);
+  border: 1px solid rgba(205, 214, 244, 0.24);
+  border-left: 3px solid var(--text-secondary);
+  color: var(--text-primary);
+}
+
+.message-severity-info {
+  background-color: transparent;
+  border: 1px solid rgba(205, 214, 244, 0.12);
+  color: var(--text-secondary);
+  opacity: 0.9;
+}
+
 /* Payload of a 'permissions_changed' system notice (chat/PermissionsNotice.jsx):
  * the notice's prose may precede one chip per permission grain, replacing the
  * compact JSON map the backend embeds for the MODEL (see that file's header).
