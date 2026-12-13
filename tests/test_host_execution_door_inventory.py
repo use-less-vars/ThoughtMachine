@@ -358,6 +358,49 @@ def docstring_doors() -> list[tuple[str, str, str]]:
     ]
 
 
+#: The count words a prose claim may use: ``one`` .. ``ten``.
+COUNT_WORDS = {
+    "one": 1,
+    "two": 2,
+    "three": 3,
+    "four": 4,
+    "five": 5,
+    "six": 6,
+    "seven": 7,
+    "eight": 8,
+    "nine": 9,
+    "ten": 10,
+}
+
+#: A numeric count claim about doors or kinds: ``eight doors``, ``3 kinds``.
+DOOR_COUNT_CLAIM = re.compile(
+    r"\b(" + "|".join([*COUNT_WORDS, r"\d+"]) + r")\s+(doors?|kinds?)\b"
+)
+
+
+def door_count_claims(text: str) -> list[tuple[int, str]]:
+    """Every ``<count> door(s)`` / ``<count> kind(s)`` claim in prose.
+
+    The INVENTORY block is skipped: the table states one door per line and its
+    reasons may mention doors, but a table row is not a summary -- the block is
+    pinned separately by :func:`docstring_doors`.  What this reads is the prose
+    AROUND the table, the sentence a reader takes at face value instead of
+    counting the rows.
+
+    Returns ``(count, matched phrase)`` in file order, with the count resolved
+    to an int (``"three doors"`` -> ``(3, "three doors")``).
+    """
+    claims: list[tuple[int, str]] = []
+    for line in text.splitlines():
+        if line.strip().startswith("INVENTORY |"):
+            continue
+        for match in DOOR_COUNT_CLAIM.finditer(line):
+            word = match.group(1)
+            count = int(word) if word.isdigit() else COUNT_WORDS[word]
+            claims.append((count, match.group(0)))
+    return claims
+
+
 # ═══════════════════════════════════════════════════════════════════════════
 # the predicate itself
 # ═══════════════════════════════════════════════════════════════════════════
@@ -559,6 +602,54 @@ class TestDocstringParity:
                 f"{HOST_PORT_PATH} docstring re-states the refuted claim "
                 f"{claim!r}: the tree has {len(DOORS)} inventoried doors"
             )
+
+    def test_prose_door_and_kind_counts_match_the_inventory(self) -> None:
+        """The sentence that SUMMARISES the table must count the table.
+
+        The INVENTORY block is pinned line by line, but nothing pinned the
+        prose above it -- which is how ``The tree has three doors`` outlived
+        an eight-door inventory: a reader who trusts the summary never counts
+        the rows.  A summary count is a claim like any other, so it is checked
+        against the same data (:data:`DOORS`, :data:`KINDS`).
+        """
+        source = (REPO_ROOT / HOST_PORT_PATH).read_text(encoding="utf-8")
+        doc = ast.get_docstring(ast.parse(source, filename=HOST_PORT_PATH)) or ""
+        claims = door_count_claims(doc)
+        door_claims = [c for c in claims if c[1].split()[-1].startswith("door")]
+        kind_claims = [c for c in claims if c[1].split()[-1].startswith("kind")]
+        assert door_claims, (
+            f"{HOST_PORT_PATH} docstring makes no door-count claim at all, so "
+            "this guard is blind; the summary must state how many doors there "
+            f"are (the inventory lists {len(DOORS)})"
+        )
+        for claimed, phrase in door_claims:
+            assert claimed == len(DOORS), (
+                f"{HOST_PORT_PATH} docstring says {phrase!r}, claiming {claimed} "
+                f"doors, but the inventory lists {len(DOORS)}"
+            )
+        for claimed, phrase in kind_claims:
+            assert claimed == len(KINDS), (
+                f"{HOST_PORT_PATH} docstring says {phrase!r}, claiming {claimed} "
+                f"kinds, but KINDS carries {len(KINDS)}"
+            )
+
+    def test_door_count_guard_bites_on_the_defect_it_was_written_for(self) -> None:
+        """A guard that cannot fail on its own defect is not a guard.
+
+        The pre-fix docstring read ``The tree has three doors and they do not
+        carry the same guarantees.`` over an eight-door inventory.  The helper
+        must see exactly one claim of ``3`` in that sentence, and ``3`` must
+        differ from ``len(DOORS)`` -- that difference is what makes the
+        assertion above able to fail, so it is asserted, not assumed.
+        """
+        claims = door_count_claims(
+            "The tree has three doors and they do not carry the same guarantees."
+        )
+        assert claims == [(3, "three doors")], claims
+        assert 3 != len(DOORS), (
+            f"the pre-fix claim of three doors equals len(DOORS)={len(DOORS)}; "
+            "this control no longer proves the guard bites"
+        )
 
     def test_docstring_matches_the_data_module_for_module(self) -> None:
         documented = {module for _kind, module, _why in docstring_doors()}
