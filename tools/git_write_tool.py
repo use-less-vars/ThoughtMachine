@@ -125,6 +125,14 @@ class GitWriteTool(GitReadTool):
         branch: branch name for branch_create, checkout and push.
         message: commit message (required for commit).
         clone_url / clone_target: remote URL and target directory for clone.
+        expected_branch: OPTIONAL commit guard -- the branch the caller
+            expects to be checked out. When supplied, the CURRENT branch is
+            read at commit time and a different branch REFUSES the commit
+            before anything is staged (nothing staged, no commit created, and
+            the message names both branches plus the remedy). Omitted
+            (default) or blank leaves commit behaviour unchanged. A current
+            branch that cannot be read is a refusal, never a
+            default-to-allow. Inert for every other operation.
     Commit author identity: the OPTIONAL workspace config key
         ``git_identity: {"name": ..., "email": ...}`` is pinned on every
         commit as ``-c user.name=... -c user.email=...``. Per label: an ABSENT
@@ -235,6 +243,18 @@ class GitWriteTool(GitReadTool):
         "immutable commit SHA (git rev-parse --verify <base>^{commit}) before "
         "the branch is created. None (default) pins the branch to the "
         "WORKSPACE checkout HEAD -- never the gitdir HEAD."
+    )
+
+    expected_branch: Optional[str] = Field(
+        default=None,
+        description="OPTIONAL commit guard: the branch the caller expects to "
+        "be checked out. When supplied, the current branch is read at commit "
+        "time and a different branch refuses the commit before anything is "
+        "staged -- the index and HEAD are left untouched and the refusal "
+        "names both branch names and the remedy. Omitted (default) or blank "
+        "leaves commit behaviour unchanged. A current branch that cannot be "
+        "read is a refusal (fail closed), never a default-to-allow. Inert for "
+        "every other operation."
     )
 
     def _flag_gate_error(self) -> str:
@@ -1064,6 +1084,67 @@ class GitWriteTool(GitReadTool):
         text = (output or "").lower()
         return any(marker in text for marker in _MISSING_IDENTITY_MARKERS)
 
+    def _expected_branch_error(self, repo_root: Path) -> Optional[str]:
+        """Enforce the OPTIONAL ``expected_branch`` commit guard.
+
+        ``expected_branch`` is OPTIONAL: when it is omitted (or blank
+        whitespace, which this codebase treats as absent) the guard does not
+        run at all and commit behaviour is unchanged. When it IS supplied, the
+        CURRENT branch is read at commit time (``rev-parse --abbrev-ref HEAD``)
+        and compared as a string; a different branch refuses the commit, so the
+        caller never lands a commit on a branch it did not name.
+
+        The read FAILS CLOSED: a non-zero exit, empty/error-shaped output, or
+        the literal ``HEAD`` of a detached checkout is a REFUSAL, never a
+        default-to-allow. There is no warn-and-continue path and no falling
+        back to HEAD's branch -- either would defeat the guard. The branch is
+        only ever compared as a string (it is never handed to git), so it is
+        not validated as a ref here.
+
+        Called immediately before the first write of the commit flow
+        (``git add``), so a refusal leaves the index and HEAD exactly as the
+        caller left them. Returns the refusal message, or None to proceed.
+        """
+        expected = (self.expected_branch or "").strip()
+        if not expected:
+            return None
+        try:
+            exit_code, stdout, stderr = self._run_git_raw(
+                repo_root, ["rev-parse", "--abbrev-ref", "HEAD"], timeout=30
+            )
+        except (RuntimeError, PermissionError) as e:
+            return self._truncate_output(
+                "Error: expected_branch was supplied but the current branch "
+                f"could not be read ({e}); the commit was refused so it cannot "
+                f"land on a branch other than '{expected}'. Nothing was staged "
+                "and no commit was created."
+            )
+        current = (stdout or "").strip()
+        if (
+            exit_code != 0
+            or not current
+            or current == "HEAD"
+            or not self._is_valid_branch_ref(current)
+        ):
+            detail = (stderr or stdout or "").strip() or "no output from git"
+            return self._truncate_output(
+                "Error: expected_branch was supplied but the current branch "
+                f"could not be read ({detail}); the commit was refused so it "
+                f"cannot land on a branch other than '{expected}'. Nothing was "
+                "staged and no commit was created."
+            )
+        if current != expected:
+            return self._truncate_output(
+                "Error: expected_branch mismatch: this commit was expected on "
+                f"branch '{expected}', but the checked-out branch is "
+                f"'{current}'. Nothing was staged and no commit was created. "
+                f"Remedy: create or check out branch '{expected}' first "
+                "(git_write branch_create, then checkout), then re-run the "
+                f"commit -- or re-run it with expected_branch='{current}' if "
+                "this branch is the intended target."
+            )
+        return None
+
     def _git_commit(self, repo_root: Path) -> str:
         """Run git commit (selective only).
 
@@ -1169,6 +1250,13 @@ class GitWriteTool(GitReadTool):
                 "GitWriteTool commit identity: workspace git_identity (%s)",
                 identity_config[0].split("=", 1)[-1],
             )
+        # Optional caller-supplied branch guard. Deliberately the LAST check
+        # before the first write: every gate and path validation has already
+        # run, nothing has been staged yet, so a mismatch refuses with the
+        # index and HEAD untouched. Omitted/blank -> no check at all.
+        expected_branch_error = self._expected_branch_error(repo_root)
+        if expected_branch_error:
+            return expected_branch_error
         # Stage exactly the named paths first (never ``-A``): ``git commit --
         # <paths>`` only works for files git already knows, so an untracked
         # file (e.g. the first commit of a fresh repo) must be staged first.
