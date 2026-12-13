@@ -1,8 +1,8 @@
-"""Contract tests for ``thoughtmachine.host_port`` — the single host-execution port.
+"""Contract tests for ``host_run()`` — one of the tree's host-execution doors.
 
-``thoughtmachine/host_port.py`` is the ONLY module in ``thoughtmachine/`` or
-``tools/`` permitted to import ``subprocess``; everything that wants to run a
-process on the host must go through :func:`host_run`.  These tests pin that
+The tree's door inventory is normative in the ``thoughtmachine/host_port.py``
+module docstring and is pinned by ``tests/test_host_execution_door_inventory.py``;
+``host_run()`` is *a* door, not the only one.  These tests pin that
 port's *contract* (the fixed check order, the refusal messages that matter, the
 audit JSONL shape and the timeout/kill semantics), not its implementation.
 

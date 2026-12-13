@@ -594,11 +594,10 @@ class Runner(Protocol):
 def default_runner(args: list[str], cwd: str) -> tuple[int, str]:
     """Run ``args`` under ``cwd`` with a hard timeout; return ``(rc, stdout)``.
 
-    Host execution has exactly ONE door in this repository: ``host_run()``
-    (``thoughtmachine/host_port.py``) owns the kill switch, the grant check,
-    the timeout and the audit trail, and a module that spawns processes
-    directly is a kill-switch violation.  The import is local so this module
-    stays stdlib-only at import time.
+    ``host_run()`` is *a* door to host execution, not the only one: the tree's
+    door inventory is normative in the ``thoughtmachine/host_port.py`` module
+    docstring (pinned by ``tests/test_host_execution_door_inventory.py``).  The
+    import is local so this module stays stdlib-only at import time.
 
     The bound is kept, not dropped: ``host_run`` kills the whole process group
     on timeout and reports ``TIMEOUT_EXIT_CODE`` (a non-zero code).  A missing
