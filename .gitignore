@@ -299,6 +299,10 @@ web_ui/frontend/.npmrc
 # before anyone distils it. Negated for the same reason as the files above: an archive
 # a clone cannot see is not an archive.
 !.thoughtmachine/knowledge/personal/bugs_and_fixes_archive_2026-12-13.md
+# 2026-12-13 — the distilled `personal/bugs_and_fixes.md` that archive was frozen from.
+# Negated for the same reason as the archive above: a KB file a clone cannot see is
+# a dangling instruction.
+!.thoughtmachine/knowledge/personal/bugs_and_fixes.md
 # Gen 58 (stabilization sprint) — `architecture_invariants.md` is named by
 # MANDATORY_STOP.md item 1d, so it belongs to the same onboarding contract set
 # as the files above: a read-on-entry file that does not survive a clone is a
