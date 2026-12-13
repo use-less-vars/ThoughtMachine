@@ -640,6 +640,16 @@ def report_size_ratchet(kb_root: Path, baseline: dict[str, Any],
     advisories = [{"path": item["path"],
                    "kind": {"absent": "obsolete", "shrunk": "slack"}.get(item["kind"], item["kind"]),
                    "message": item["message"]} for item in verdict["advisories"]]
+    # The absent class is ONE problem repeated: the baseline is tracked, the documents it
+    # names are not, so a worktree or a clone measures every one of them absent.
+    # Partitioned here, before any cap, for two reasons: the report prints the class as ONE
+    # line (so the number it names must be the measured total, never a truncated list's
+    # length), and its per-path detail is owed only to a reader who asks for it, so it must
+    # not crowd the classes that ARE printed one per line out of the detail cap.
+    # ``advisories`` itself keeps the shape and the cap it always had: how a report is laid
+    # out must not become a change in what is reported.
+    absent = [item for item in advisories if item["kind"] == "obsolete"]
+    other = [item for item in advisories if item["kind"] != "obsolete"]
 
     return {
         "status": verdict["status"],
@@ -651,6 +661,13 @@ def report_size_ratchet(kb_root: Path, baseline: dict[str, Any],
         # independently, so one marker cannot answer for both.
         "advisories_truncated": len(advisories) > LIST_LIMIT,
         "advisories": advisories[:LIST_LIMIT],
+        # The measured size of the absent class, uncapped, and its per-path detail (capped
+        # like every other list here) for the flag that asks for it.
+        "absent_count": len(absent),
+        "absent_entries": absent[:LIST_LIMIT],
+        # Everything that is NOT that one repeated problem: printed one line per advisory.
+        "other_advisories": other[:LIST_LIMIT],
+        "other_advisories_truncated": len(other) > LIST_LIMIT,
         "free_bytes": limit,
         "baseline_entries": verdict["baseline_entries"],
         "warnings": verdict["warnings"],
@@ -809,7 +826,45 @@ def _display(path: str, cwd: Path) -> str:
     return path if rel.startswith("..") else rel
 
 
-def render_text(result: dict[str, Any], cwd: Path) -> str:
+def absent_elsewhere(result: dict[str, Any]) -> Optional[Path]:
+    """The main working tree, when this run genuinely knows where the absent files are.
+
+    Two facts are required and neither is guessed. ``main_worktree`` is filled in only by
+    the anchoring rule (git named a common dir shaped like ``<main>/.git``), so it is
+    ``None`` for an explicit ``--kb-root`` and for a run whose anchor failed.
+    ``linked_worktree`` says this checkout is NOT that tree: in a primary checkout the main
+    working tree IS the checkout being audited, so entries absent from it are absent from
+    the only place they could be, and naming it would invent a second location.
+    """
+    if not result.get("linked_worktree"):
+        return None
+    main_worktree = result.get("main_worktree")
+    return Path(main_worktree) if main_worktree else None
+
+
+def absent_entries_line(count: int, elsewhere: Optional[Path], cwd: Path,
+                        *, verbose: bool = False) -> str:
+    """ONE line for the whole baselined-but-absent class: count, class, and the fix.
+
+    One line per file is one fact repeated, and a wall of it is how the advisories beside
+    it get ignored. ``elsewhere`` is named only when :func:`absent_elsewhere` resolved it;
+    otherwise the line states the measurement (absent from this checkout) and no location.
+    """
+    plural = "" if count == 1 else "s"
+    line = f"  (advisory) {count} path{plural} baselined-but-absent from this checkout"
+    if elsewhere is not None:
+        line += (f" - they are in the main working tree {_display(elsewhere.as_posix(), cwd)};"
+                 f" re-record there, or pass --drop-absent with --ratchet-record here to "
+                 f"delete the entries")
+    else:
+        line += (" - re-recording CARRIES them at their ceilings ('absent from this checkout'"
+                 " is not 'deleted'); --drop-absent with --ratchet-record deletes them")
+    if not verbose:
+        line += "; --verbose lists every path"
+    return line
+
+
+def render_text(result: dict[str, Any], cwd: Path, *, verbose: bool = False) -> str:
     kb_root_line = f"kb_audit: kb-root={_display(result['kb_root'], cwd)}"
     # ``.get``: a result built by a caller that predates the resolution rules (the
     # size-ratchet tests do exactly that) still renders - the source is unknown, not
@@ -874,9 +929,21 @@ def render_text(result: dict[str, Any], cwd: Path) -> str:
     # Advisories are capped at LIST_LIMIT too, and the findings marker above says nothing
     # about them: without their own total, 55 hidden advisories read as a complete list.
     out.append(f"  advisories: {ratchet['advisory_count']}")
-    if ratchet["advisories_truncated"]:
+    # The absent class prints as ONE line whatever its size (see absent_entries_line), so
+    # its 40-path detail neither prints by default nor takes the detail cap from the
+    # advisories that still print one per line.
+    if ratchet["absent_count"]:
+        elsewhere = absent_elsewhere(result)
+        out.append(absent_entries_line(ratchet["absent_count"], elsewhere, cwd, verbose=verbose))
+        if verbose:
+            out += [f"  (advisory) {_display(i['path'], cwd)} - {i['message']}"
+                    for i in ratchet["absent_entries"]]
+            if ratchet["absent_count"] > len(ratchet["absent_entries"]):
+                out.append(f"  ... first {LIST_LIMIT} absent paths shown")
+    out += [f"  (advisory) {_display(i['path'], cwd)} - {i['message']}"
+            for i in ratchet["other_advisories"]]
+    if ratchet["other_advisories_truncated"]:
         out.append(f"  ... first {LIST_LIMIT} advisories shown")
-    out += [f"  (advisory) {_display(i['path'], cwd)} - {i['message']}" for i in ratchet["advisories"]]
     out.append("")
 
     untiered = result["untiered"]
@@ -936,6 +1003,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true", help="emit one JSON object instead of the text report")
     p.add_argument("--strict", action="store_true",
                    help="exit 1 if there is any finding (exit 2 if the audit did not complete)")
+    p.add_argument("--verbose", action="store_true",
+                   help="with the text report: print every baselined-but-absent path individually "
+                        "instead of the one collapsed advisory line that names their count (the "
+                        "collapsed line always prints; this adds the paths under it)")
     p.add_argument("--accept-unmeasured-staleness", action="store_true",
                    dest="accept_unmeasured_staleness",
                    help="do not exit 2 when the stale check could not run (no git on PATH, or a "
@@ -1018,12 +1089,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not kb_root.is_dir():
         print(f"kb_audit: kb-root not found: {kb_root_arg}", file=sys.stderr)
         return EXIT_INCOMPLETE  # nothing could be audited: no verdict, same code as a gap
+    # Read once, from the ``.git`` FILE a linked worktree carries, and used for both the
+    # refusal below and the report's right to name the main working tree's KB.
+    this_checkout_is_linked = linked_worktree_of(REPO_ROOT) is not None
     notice = kb_root_notice(kb_root, kb_root_source, kb_root_reason, REPO_ROOT)
     if notice:
         # stderr, and BEFORE the report: the audit below cannot answer the question
         # the reader asked, and stdout stays a whole report (and valid JSON).
         print(notice, file=sys.stderr)
-    if kb_root_source == "repo-root" and linked_worktree_of(REPO_ROOT) is not None:
+    if kb_root_source == "repo-root" and this_checkout_is_linked:
         # ...and that is the END of the run. The notice above alone would have let the
         # audit measure this worktree's copy of a gitignored KB - the copy the runtime
         # never reads - and a --ratchet-record would then have frozen ceilings for it
@@ -1064,6 +1138,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         "kb_root": kb_root.as_posix(),
         "kb_root_source": kb_root_source,
         "main_worktree": main_worktree.as_posix() if main_worktree is not None else None,
+        # Whether the main working tree resolved above is a DIFFERENT checkout from this one
+        # (see absent_elsewhere): the report may name it only when it is.
+        "linked_worktree": this_checkout_is_linked,
         "doc_count": len(docs),
         "handoff": {"path": handoff.as_posix(), "exists": handoff.is_file()},
         "stale": report_stale(docs, kb_root, baseline["files"]),
@@ -1085,7 +1162,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     else:
         if not handoff.is_file():
             print(f"kb_audit: handoff not found at {_display(handoff.as_posix(), cwd)} - skipping that check")
-        print(render_text(result, cwd))
+        print(render_text(result, cwd, verbose=args.verbose))
 
     # A freshness count that was never taken is not a zero, and it is not "rot"
     # either: it is an audit that did not complete. That is reported as its own

@@ -508,8 +508,12 @@ def record(root: Path, baseline: Optional[Mapping[str, Any]],
     unchanged = bool(baseline) and files == previous
     recorded_at = None
     if unchanged and baseline is not None:
-        carried = baseline.get("recorded_at")
-        recorded_at = carried if isinstance(carried, str) else None
+        # The re-record changed nothing, so the stamp must not move either. Read it into
+        # its OWN name: ``carried`` below is the list of carried paths, and borrowing it
+        # as scratch made ``len(carried)`` a TypeError on an unchanged tree that had no
+        # stamp (and a string's length - a silently wrong count - on one that had).
+        kept_stamp = baseline.get("recorded_at")
+        recorded_at = kept_stamp if isinstance(kept_stamp, str) else None
     payload = {"version": BASELINE_VERSION, "recorded_at": recorded_at or _timestamp(now), "files": files}
     inherited = (baseline or {}).get("free_bytes")
     if isinstance(inherited, int) and not isinstance(inherited, bool):
