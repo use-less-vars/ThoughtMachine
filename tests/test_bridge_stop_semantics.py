@@ -30,14 +30,18 @@ level ``log`` binding is monkeypatched (the seam used by
 
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import pytest
 
 import web_ui.backend.bridge as bridge_mod
+from agent.controller import AgentController
+from agent.core.state import ExecutionState
 from web_ui.backend.bridge import WebAgentBridge
 from session.store import FileSystemSessionStore
+from tests.test_pause_winddown_delivers import _make_pausable_agent
 
 
 class _FakeController:
@@ -45,6 +49,10 @@ class _FakeController:
 
     def __init__(self, busy=False, with_halt=True):
         self.is_busy = busy
+        # ``_map_and_emit`` logs ``self._controller.is_running`` on the
+        # session_stop path, so the fake has to answer it as well: a stop lever
+        # and a turn flag.  (A real controller answers both.)
+        self.is_running = False
         self.halt_calls = 0
         self.stop_calls = 0
         if not with_halt:
@@ -521,4 +529,272 @@ def test_turn_end_without_pause_still_reports_completed(bridge):
     assert [s["state"] for s in stops] == ["IDLE", "IDLE"], (
         "the synthesized terminal and the loop exit both settle IDLE: "
         f"{broadcasts!r}"
+    )
+
+
+# ── The ROOT of the pause label: the EMITTERS, not the settling map ───────────
+#
+# ``_to_settling_state`` can only settle on what it is told: PAUSED for
+# ``stop_reason == 'paused'``, IDLE for everything else.  Both producers of that
+# reason used to say something else for a pause -- the controller stamped the
+# turn's own ``stop_reason or 'completed'`` while parking the run axis on PAUSED
+# (agent/controller/__init__.py, ``_run``'s ``finally``), and the agent's
+# checkpoint stamped a flat ``'stopped'`` (agent/core/agent.py, PAUSE CHECKPOINT
+# [1]) -- so the settling map was handed the wrong label and repainted a parked
+# session IDLE.  These tests pin the LABEL at its source, and the controller
+# ones count the frames their real ``_run`` produces through the real bridge.
+
+
+class _StubRunState:
+    """Just enough of ``AgentState`` for the controller's run-axis writes."""
+
+    def __init__(self):
+        self.execution_state = ExecutionState.READY
+        self.restriction_reason = None
+
+    def set_execution_state(self, new_state):
+        old_state = self.execution_state
+        self.execution_state = new_state
+        yield {
+            "type": "execution_state_change",
+            "old_state": old_state.value,
+            "new_state": new_state.value,
+        }
+
+
+class _ControllerStubAgent:
+    """One turn that ends the way an ordinary pause makes it end.
+
+    The pause lands mid-turn through the same entry point the Pause button uses
+    (``enter_reading_mode``, which is what ``request_pause`` calls), the turn
+    then concludes NORMALLY with a Respond and sets NO ``stop_reason`` of its
+    own -- so what the session_stop says is entirely the controller's verdict.
+    """
+
+    def __init__(self, controller, pause, stop=False):
+        self.config = SimpleNamespace(stop_check=None)
+        self.halt_check = None
+        self.conversation = []
+        self.state = _StubRunState()
+        self._controller = controller
+        self._pause = pause
+        self._stop = stop
+        # ``_run`` propagates ``self.agent.session_id`` onto every event it
+        # emits; without one, agent CREATION raises, ``self.agent`` stays None
+        # and ``_run`` drops into its agentless idle loop -- which never exits,
+        # because nothing tells it to.  That is the hang this stub used to have.
+        self.session_id = "test-controller-turn"
+
+    def enter_reading_mode(self, reason='pause'):
+        self.state.restriction_reason = reason
+        return True
+
+    def process_query(self, query, images=None):
+        # Drive exactly ONE turn, and say so BEFORE the first yield: the
+        # controller can break out of this stream without ever resuming the
+        # generator (the between-events pause break), so a flag set after a
+        # yield may never run -- and then the outer ``while _keep_alive`` loops
+        # on an empty queue forever instead of returning.
+        self._controller._keep_alive = False
+        if self._pause:
+            # ``pause()`` + reading mode, as request_pause() does them.  Reading
+            # mode is what lets the turn be CONCLUDED rather than cut: without
+            # ``restriction_reason == 'pause'`` the controller takes the
+            # between-events pause break and never reaches the turn's own end.
+            self._controller.pause_event.set()
+            self.enter_reading_mode('pause')
+            old = self.state.execution_state
+            self.state.execution_state = ExecutionState.PAUSING
+            yield {
+                "type": "execution_state_change",
+                "old_state": old.value,
+                "new_state": ExecutionState.PAUSING.value,
+            }
+        if self._stop:
+            # The Stop button: bridge.request_stop() -> controller.request_halt().
+            # It sets halt_event and deliberately does NOT clear pause_event.
+            self._controller.request_halt()
+            yield {
+                "type": "interrupted",
+                "content": "here is where I got to",
+                "stop_reason": "interrupted",
+                "turn": 1,
+            }
+            return
+        yield {"type": "turn", "turn": 1}
+        # The wind-down turn's normal conclusion: no stop_reason.
+        yield {"type": "agent_responded", "content": "here is where I got to"}
+
+
+def _drive_one_controller_turn(pause, stop=False):
+    """Run the REAL ``AgentController._run`` for one turn; return its events.
+
+    Thread-free: a query is queued and the stub clears ``_keep_alive`` before it
+    yields anything, so ``_run`` returns after the turn's own ``finally`` (which
+    is where the settling frame and the session_stop are emitted).
+    """
+    controller = AgentController()
+    controller._agent_override = _ControllerStubAgent(controller, pause, stop)
+    controller.query_queue.put("hello")
+    controller._run()
+
+    events = []
+    while not controller.event_queue.empty():
+        events.append(controller.event_queue.get_nowait())
+    return controller, events
+
+
+def test_paused_turn_end_stamps_paused_and_never_settles_idle(bridge):
+    """(a) A pause-caused turn end names 'paused', so the session stays PAUSED.
+
+    Counted as FRAMES through the real bridge: the last frame a client receives
+    must not be IDLE, and no IDLE may appear at all once the session is parked.
+    """
+    forwarder = _RecordingForwarder()
+    bridge._forwarder = forwarder
+    bridge._controller = _FakeController(busy=False)
+
+    controller, events = _drive_one_controller_turn(pause=True)
+    assert controller.pause_event.is_set(), "the premise: the pause is still in force"
+    for event in events:
+        bridge._map_and_emit(event)
+
+    stops = [e for e in events if e["type"] == "session_stop"]
+    assert len(stops) == 1, f"expected exactly one session_stop, got {stops!r}"
+    assert stops[0]["stop_reason"] == "paused", (
+        "a turn that ended because the session is paused must not report the "
+        f"turn's own conclusion: {stops[0]!r}"
+    )
+    assert stops[0]["stop_reason"] != "stopped", (
+        "a pause is not a stop -- the reason must never be the stop vocabulary"
+    )
+
+    states = [b[2] for b in forwarder.broadcasts if b[1] == "state_changed"]
+    assert states, f"the turn produced no state frames: {forwarder.broadcasts!r}"
+    # ``agent_responded`` unconditionally idles the pill (bridge.py:4213) while
+    # the turn is still being concluded, so the real sequence is
+    # PAUSING -> IDLE (the Respond) -> PAUSED -> PAUSED (the park).  The park
+    # must be LAST; nothing may un-park the session after it.
+    assert [s["state"] for s in states] == ["PAUSING", "IDLE", "PAUSED", "PAUSED"], (
+        f"a paused session must settle on PAUSED and stay there: {states!r}"
+    )
+    assert states[-1]["state"] == "PAUSED" and states[-1]["stop_reason"] == "paused", (
+        f"the last frame a client sees must be the park itself: {states!r}"
+    )
+    first_park = next(i for i, s in enumerate(states) if s["state"] == "PAUSED")
+    assert [s["state"] for s in states[first_park:]] == ["PAUSED", "PAUSED"], (
+        f"an IDLE after the park repaints a suspended session finished: {states!r}"
+    )
+
+
+def test_unpaused_turn_end_still_stamps_completed_and_idles(bridge):
+    """(b) Control: the same turn without a pause still ends 'completed' -> IDLE."""
+    forwarder = _RecordingForwarder()
+    bridge._forwarder = forwarder
+    bridge._controller = _FakeController(busy=False)
+
+    controller, events = _drive_one_controller_turn(pause=False)
+    assert not controller.pause_event.is_set(), "the premise: no pause"
+    for event in events:
+        bridge._map_and_emit(event)
+
+    stops = [e for e in events if e["type"] == "session_stop"]
+    assert len(stops) == 1, f"expected exactly one session_stop, got {stops!r}"
+    assert stops[0]["stop_reason"] == "completed", (
+        f"an ordinary turn end must keep 'completed': {stops[0]!r}"
+    )
+
+    states = [b[2] for b in forwarder.broadcasts if b[1] == "state_changed"]
+    # Three IDLE frames, one per producer: the Respond itself (bridge.py:4213),
+    # the run-axis settle to READY, and the session_stop.  A paused turn must
+    # never be one of them.
+    assert [s["state"] for s in states] == ["IDLE", "IDLE", "IDLE"], (
+        f"ready + completed both settle IDLE for a finished turn: {states!r}"
+    )
+    assert states[-1]["stop_reason"] == "completed", (
+        f"the settling frame reports the turn's own conclusion: {states[-1]!r}"
+    )
+    assert all(s["is_running"] is False for s in states), (
+        f"a finished turn must not look busy: {states!r}"
+    )
+
+
+def test_stop_while_paused_keeps_the_turns_own_reason(bridge):
+    """A Stop pressed while paused is a STOP, not a PAUSE.
+
+    ``request_halt()`` -- what ``bridge.request_stop()`` calls -- sets
+    ``halt_event`` and deliberately leaves ``pause_event`` SET: the pause is
+    still in force, it is simply no longer WHY the turn ended.  So the pause
+    flag alone cannot decide the label.  Gating the relabel on the flag alone
+    turned the turn's own ``interrupted`` into ``'paused'`` and repainted a
+    STOP as a PAUSE -- and PAUSED is the resumable token, so the client offered
+    a Resume for a turn that was truncated.
+    """
+    forwarder = _RecordingForwarder()
+    bridge._forwarder = forwarder
+    bridge._controller = _FakeController(busy=False)
+
+    controller, events = _drive_one_controller_turn(pause=True, stop=True)
+    assert controller.pause_event.is_set(), (
+        "the premise: Stop does not clear the pause event, so it is still set"
+    )
+    for event in events:
+        bridge._map_and_emit(event)
+
+    stops = [e for e in events if e["type"] == "session_stop"]
+    assert len(stops) == 1, f"expected exactly one session_stop, got {stops!r}"
+    assert stops[0]["stop_reason"] == "interrupted", (
+        "a Stop keeps the reason the turn itself produced; the still-set pause "
+        f"event must not relabel it: {stops[0]!r}"
+    )
+
+    states = [b[2] for b in forwarder.broadcasts if b[1] == "state_changed"]
+    assert states, f"the halted turn produced no state frames: {forwarder.broadcasts!r}"
+    assert states[-1]["state"] == "IDLE", (
+        "a truncated turn ends idle: the last frame must never park it on the "
+        f"resumable PAUSED: {states!r}"
+    )
+    assert states[-1]["stop_reason"] == "interrupted", (
+        f"the settling frame reports the stop: {states[-1]!r}"
+    )
+    assert [s for s in states if s.get("stop_reason") == "paused"] == [], (
+        f"no frame may call a Stop a pause: {states!r}"
+    )
+    assert states[-1]["is_running"] is False
+
+
+def test_pause_caused_agent_terminal_reports_paused_not_stopped(monkeypatch):
+    """(c) The agent's checkpoint names the pause it is honouring.
+
+    ``stop_check`` returns ``'PAUSED'`` while the pause owns the state (the same
+    predicate the controller wires in).  Discarding that return value made the
+    terminal say ``'stopped'`` -- stop vocabulary for a resumable pause.
+    """
+    agent = _make_pausable_agent("test-agent-terminal-reason-paused", monkeypatch)
+    agent.enter_reading_mode("pause")          # the Pause button
+
+    events = list(agent.process_query("hello"))
+
+    stopped = [e for e in events if e["type"] == "stopped"]
+    assert len(stopped) == 1, [e["type"] for e in events]
+    assert stopped[0]["stop_reason"] == "paused", (
+        f"a pause must not be reported as a stop: {stopped[0]!r}"
+    )
+
+
+def test_a_genuine_stop_still_reports_stopped(monkeypatch):
+    """(d) Control: a real stop keeps 'stopped' -- the label is not blurred.
+
+    ``stop_check`` returning a plain ``True`` (a Stop, not a pause) must never be
+    read as the 'PAUSED' string.
+    """
+    agent = _make_pausable_agent("test-agent-terminal-reason-stopped", monkeypatch)
+    agent.stop_check = lambda: True
+
+    events = list(agent.process_query("hello"))
+
+    stopped = [e for e in events if e["type"] == "stopped"]
+    assert len(stopped) == 1, [e["type"] for e in events]
+    assert stopped[0]["stop_reason"] == "stopped", (
+        f"a genuine stop must keep its own reason: {stopped[0]!r}"
     )
