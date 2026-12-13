@@ -447,21 +447,21 @@ class _StubAgent:
             yield event
 
 
-def _drive_one_turn(bridge, forwarder, on_event):
+def _drive_one_turn(bridge, forwarder, on_event, events=None):
     """Run exactly ONE real turn of ``_run_loop``; return its broadcasts.
 
     No ``_running = False`` short-circuit: a query is queued, the stub agent
-    replays two ``turn`` events, and ``on_event`` owns both the pause and the
-    loop exit, so the turn's own ``finally`` still synthesizes its terminal.
+    replays its events (default: two ``turn`` events), and ``on_event`` owns
+    both the pause and the loop exit, so the turn's own ``finally`` still
+    synthesizes its terminal.
     """
     bridge._forwarder = forwarder
     controller = _FakeController(busy=False)
     controller.is_running = False        # read by the session_stop log line
     bridge._controller = controller
-    bridge._agent = _StubAgent(
-        [{"type": "turn", "turn": 1}, {"type": "turn", "turn": 1}],
-        on_event=on_event,
-    )
+    if events is None:
+        events = [{"type": "turn", "turn": 1}, {"type": "turn", "turn": 1}]
+    bridge._agent = _StubAgent(events, on_event=on_event)
     bridge._paused_event.clear()
     bridge._stop_event.clear()
     bridge._running = True
@@ -521,4 +521,98 @@ def test_turn_end_without_pause_still_reports_completed(bridge):
     assert [s["state"] for s in stops] == ["IDLE", "IDLE"], (
         "the synthesized terminal and the loop exit both settle IDLE: "
         f"{broadcasts!r}"
+    )
+
+
+# ══ agent_responded: one moment, ONE state authority ══════════════════════
+#
+# ``agent_responded`` used to broadcast ``state_changed`` IDLE for every
+# non-question response.  That made an EVENT a second authority for settling the
+# run axis, and it fires BEFORE the turn loop settles (controller ``_run``
+# ``finally`` → ``execution_state_change`` PAUSED/READY, then ``session_stop``;
+# the standalone loop → its synthetic ``session_stop``).  With a pause in flight
+# the client therefore saw PAUSING → IDLE → PAUSED: the status bar flapped back
+# to Idle mid-pause and App.jsx cleared the pending pause intent on that IDLE
+# (App.jsx:584, which clears it on PAUSED **or** IDLE).
+#
+# The three tests below pin the contract: the answer case publishes no state,
+# the question case still owns WAITING_FOR_USER (its only publisher anywhere in
+# the backend), and a paused turn that answers first settles on PAUSED without
+# ever painting IDLE.
+
+
+def test_answer_response_publishes_no_state_of_its_own(bridge):
+    """A plain answer settles NOTHING: the turn loop owns that moment."""
+    forwarder = _RecordingForwarder()
+    bridge._forwarder = forwarder
+    controller = _FakeController(busy=False)
+    controller.is_running = False
+    bridge._controller = controller
+
+    bridge._map_and_emit({
+        "type": "agent_responded",
+        "content": "done",
+        "response_type": "answer",
+    })
+
+    states = [b[2] for b in forwarder.broadcasts if b[1] == "state_changed"]
+    assert states == [], (
+        "agent_responded must not invent a settling state, the turn loop "
+        f"already settles it: {forwarder.broadcasts!r}"
+    )
+
+
+def test_question_response_still_owns_waiting_for_user(bridge):
+    """The question case keeps its state: nothing else publishes this token."""
+    forwarder = _RecordingForwarder()
+    bridge._forwarder = forwarder
+    controller = _FakeController(busy=False)
+    controller.is_running = False
+    bridge._controller = controller
+
+    bridge._map_and_emit({
+        "type": "agent_responded",
+        "content": "which one?",
+        "response_type": "question",
+    })
+
+    states = [b[2] for b in forwarder.broadcasts if b[1] == "state_changed"]
+    assert [s["state"] for s in states] == ["WAITING_FOR_USER"], (
+        f"the question terminal lost its only publisher: {forwarder.broadcasts!r}"
+    )
+    assert states[0]["is_running"] is False
+
+
+def test_paused_turn_that_answers_first_never_paints_idle(bridge):
+    """The flap, end to end: PAUSING → (answer) → PAUSED, with no IDLE hole.
+
+    Real frame order of a paused turn: ``pause()`` walks the state to PAUSING,
+    the turn keeps producing events (the LAST of which is the answer), and the
+    controller's ``finally`` settles PAUSED and emits ``session_stop``.
+    """
+    forwarder = _RecordingForwarder()
+
+    def on_event(index):
+        if index == 2:
+            bridge._paused_event.set()   # pause lands after the answer is mapped
+            bridge._running = False      # this is the only turn we drive
+
+    broadcasts = _drive_one_turn(
+        bridge, forwarder, on_event,
+        events=[
+            {"type": "execution_state_change",
+             "old_state": "running", "new_state": "pausing"},
+            {"type": "agent_responded", "content": "partial",
+             "response_type": "answer"},
+            {"type": "turn", "turn": 1},
+        ],
+    )
+
+    states = [b[2] for b in broadcasts if b[1] == "state_changed"]
+    assert [s["state"] for s in states] == ["PAUSING", "PAUSED"], (
+        "a paused turn must never show an IDLE frame between PAUSING and "
+        f"PAUSED: {broadcasts!r}"
+    )
+    assert all(s["is_running"] is False for s in states), (
+        f"a parked session must never look busy: {broadcasts!r}"
     )

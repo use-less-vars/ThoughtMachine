@@ -4217,15 +4217,30 @@ class WebAgentBridge:
                 self._forwarder.broadcast(self._session_id, "conversation_changed", {
                     "messages": self._normalize_for_frontend(self._session.user_history),
                 })
-            # Then decide UI state based on response_type
+            # Then decide UI state based on response_type.
+            #
+            # ONLY the answer-a-user case publishes a state: WAITING_FOR_USER has
+            # no other publisher anywhere in the backend (the controller models
+            # no such state), so this site owns it.
+            #
+            # The non-question case deliberately publishes NOTHING. Settling the
+            # run axis is the TURN LOOP's job, not an event's: the controller's
+            # ``_run`` ``finally`` settles it unconditionally
+            # (``_set_execution_state(PAUSED if pause_event.is_set() else
+            # READY)``, agent/controller/__init__.py:921-922 → mapped here by the
+            # ``execution_state_change`` arm) and then emits ``session_stop``
+            # (:929 → the settling arm below); the standalone loop does the same
+            # through its synthetic ``session_stop`` (``_run_loop``).
+            #
+            # Broadcasting IDLE here as well made this event a SECOND authority
+            # for one moment, and it arrives BEFORE the loop settles: with a
+            # pause in flight the client saw PAUSING → IDLE → PAUSED, so the
+            # status bar flapped back to Idle mid-pause and App.jsx cleared the
+            # pending pause intent on that IDLE (App.jsx:584). One moment, one
+            # authority.
             if raw_event.get('response_type') == 'question':
                 self._forwarder.broadcast(self._session_id, "state_changed", {
                     "state": "WAITING_FOR_USER",
-                    "is_running": _is_busy,
-                })
-            else:
-                self._forwarder.broadcast(self._session_id, "state_changed", {
-                    "state": "IDLE",
                     "is_running": _is_busy,
                 })
 
