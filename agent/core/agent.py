@@ -1907,8 +1907,13 @@ class Agent:
                     # the normal stop path (clean terminal), never a second
                     # wave-through.
                     self._pause_winddown = False
-                if not _winddown and self.stop_check and self.stop_check():
+                # Keep the stop_check RETURN VALUE: it names WHY the turn is
+                # ending ('PAUSED' for a pause, ``True`` for a stop), and
+                # discarding it made a pause report stop_reason 'stopped'.
+                _stop_signal = self.stop_check() if not _winddown and self.stop_check else None
+                if _stop_signal:
                     log('DEBUG', 'core.pause', 'PAUSE CHECKPOINT [1] turn_start: DETECTED')
+                    _end_reason = 'paused' if _stop_signal == 'PAUSED' else 'stopped'
                     events = self.state.set_execution_state(ExecutionState.PAUSING)
                     for event in events:
                         for yielded_event in self._handle_state_event(event):
@@ -1918,7 +1923,7 @@ class Agent:
                         self.logger.log_system_resources()
                         self.logger.log_agent_end('stopped', 'Stop signal received')
                         self.logger.close()
-                    stopped_event = {'type': 'stopped', 'stop_reason': 'stopped', 'turn': self._display_turn, 'context_length': self.state.current_conversation_tokens, 'usage': {'input': last_input_tokens, 'output': last_output_tokens, 'total_input': self.total_input_tokens, 'total_output': self.total_output_tokens}}
+                    stopped_event = {'type': 'stopped', 'stop_reason': _end_reason, 'turn': self._display_turn, 'context_length': self.state.current_conversation_tokens, 'usage': {'input': last_input_tokens, 'output': last_output_tokens, 'total_input': self.total_input_tokens, 'total_output': self.total_output_tokens}}
                     self._add_conversation_data_to_event(stopped_event)
                     yield stopped_event
                     return

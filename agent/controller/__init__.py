@@ -917,8 +917,27 @@ class AgentController:
                     # agent on PAUSED (the wind-down has just completed); otherwise
                     # READY, so the next query triggers a proper ready→running
                     # transition.
+                    # ONE predicate for both facts: the reason stamped on the
+                    # session_stop below is what downstream settling maps
+                    # (bridge._to_settling_state) paint the session with, so
+                    # deriving it from anything else let a pause-caused end
+                    # report the turn's own reason ('completed') and be
+                    # repainted IDLE right after PAUSED.
+                    #
+                    # The relabel is guarded by the REASON, not by the flag
+                    # alone: the flag says a pause is IN FORCE, never that the
+                    # pause is WHY this turn ended.  request_halt() -- the Stop
+                    # button, via bridge.request_stop() -- sets halt_event and
+                    # deliberately leaves pause_event SET, so a Stop pressed
+                    # while paused would come out labelled 'paused' and repaint
+                    # a STOP as a resumable PAUSE.  Only a turn that ended of
+                    # its own accord ('completed', or no reason at all) is
+                    # relabelled; a reason the turn itself produced
+                    # ('interrupted', 'stopped', 'error') keeps its own
+                    # vocabulary and its own settling.
+                    _pause_in_force = self.pause_event.is_set()
                     if hasattr(self, 'agent') and self.agent is not None:
-                        settled = ExecutionState.PAUSED if self.pause_event.is_set() else ExecutionState.READY
+                        settled = ExecutionState.PAUSED if _pause_in_force else ExecutionState.READY
                         self._set_execution_state(settled)
                         log('INFO', 'core.controller',
                             f'Query finished. Agent state settled to {settled.value}. '
@@ -926,7 +945,11 @@ class AgentController:
                             f'_running={self._running} | '
                             f'thread alive={self.thread.is_alive() if self.thread else False} | '
                             f'stop_reason={stop_reason!r}')
-                    self._emit_event({'type': 'session_stop', 'stop_reason': stop_reason or 'completed'})
+                    _reason = stop_reason or 'completed'
+                    if _pause_in_force and _reason == 'completed':
+                        _reason = 'paused'
+                    self._emit_event({'type': 'session_stop',
+                                      'stop_reason': _reason})
                 if not self._keep_alive:
                     log('INFO', 'core.controller', f'_keep_alive=False, breaking outer loop')
                     break
