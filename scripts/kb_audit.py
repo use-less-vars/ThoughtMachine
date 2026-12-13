@@ -461,13 +461,14 @@ def report_friction(kb_root: Path, top_n: Optional[int] = None) -> dict[str, Any
 # --- output ---------------------------------------------------------------
 
 
-def measure_markdown(kb_root: Path) -> dict[str, dict[str, int]]:
-    """Bytes and lines for every ``.md`` file under the kb root, keys POSIX-relative.
+def measure_kb_files(kb_root: Path) -> dict[str, dict[str, int]]:
+    """Bytes and lines for every measured file under the kb root, keys POSIX-relative.
 
     Discovery is deliberately NOT ``kb_schema.discover``: that skips PRIVATE,
     ``_archive`` and dot-directories, and an archive that grows is still growth.
-    Only ``.md`` is measured: context cost is text, and a 5 MB screenshot is not
-    a KB size problem.
+    ``.md`` and ``.jsonl`` are both measured (``kb_size_ratchet.MEASURED_SUFFIXES``):
+    a ledger's bytes are context paid on every read, and a 5 MB screenshot is still
+    not a KB size problem.
     """
     measured, _warnings = kb_size_ratchet.scan(kb_root)
     return measured
@@ -699,7 +700,7 @@ def render_text(result: dict[str, Any], cwd: Path) -> str:
     out.append("")
 
     ratchet = result["size_ratchet"]
-    out.append(f"== size ratchet (frozen ceilings; unbaselined .md free up to {ratchet['free_bytes']} bytes) ==")
+    out.append(f"== size ratchet (frozen ceilings; unbaselined files free up to {ratchet['free_bytes']} bytes) ==")
     out.append(f"count: {ratchet['count']}")
     if ratchet.get("status") == "uninitialised":
         out.append("  (uninitialised) no baseline yet - nothing is frozen; create one with --ratchet-record")
@@ -781,7 +782,7 @@ def build_parser() -> argparse.ArgumentParser:
                         "other entry is left untouched (repeatable). A grown, absent or unbaselined "
                         "path is refused, and any refusal exits 1")
     p.add_argument("--free-bytes", type=int, default=None,
-                   help=f"size a .md file may reach without a baseline entry (default {DEFAULT_FREE_BYTES})")
+                   help=f"size a measured file may reach without a baseline entry (default {DEFAULT_FREE_BYTES})")
     p.add_argument("--friction", action="store_true",
                    help="report the top friction points recorded by agents in <kb-root>/friction.jsonl "
                         "(opt-in; never affects --strict)")

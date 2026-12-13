@@ -286,6 +286,91 @@ def test_legacy_entry_shape_is_still_read(tmp_path):
     assert payload["free_bytes"] == 4096
 
 
+# --- what is measured: markdown AND append-only ledgers -------------------
+#
+# A ledger is measured because it is read WHOLE into an agent's context: its bytes are
+# paid on every read, which is exactly what this ratchet prices. `.json` is deliberately
+# NOT measured, and that exclusion is itself a contract - the only `.json` in the KB is
+# a machine-generated split manifest, already byte-verified against the live file by
+# scripts/kb_split_md.py.
+
+
+def _jsonl(count: int, pad: int = 0) -> str:
+    """``count`` JSONL records: one JSON object a line, the append-only ledger shape."""
+    return "".join(json.dumps({"n": index, "pad": _body(pad)}) + "\n" for index in range(count))
+
+
+def test_a_ledger_is_measured_by_scan(tmp_path):
+    kb_root = tmp_path / "kb"
+    text = _jsonl(2, pad=8)
+    _write(kb_root, "friction.jsonl", text)
+
+    sizes, warnings = RATCHET.scan(kb_root)
+    assert warnings == []
+    assert sizes["friction.jsonl"] == {"bytes": len(text.encode("utf-8")), "lines": 2}
+
+
+def test_a_baselined_ledger_is_ratcheted_like_a_markdown_file(tmp_path):
+    kb_root = tmp_path / "kb"
+    small, big = _jsonl(2), _jsonl(2, pad=60)
+    _write(kb_root, "friction.jsonl", big)
+    grown = RATCHET.evaluate(kb_root, _baseline({"friction.jsonl": len(small.encode("utf-8"))}))
+
+    assert grown["finding_count"] == 1
+    finding = grown["findings"][0]
+    assert (finding["kind"], finding["path"]) == ("grown", "friction.jsonl")
+    assert (finding["bytes"], finding["ceiling"]) == (len(big.encode("utf-8")),
+                                                       len(small.encode("utf-8")))
+
+    # Appending is the ledger's normal motion, so it is the ADVISORY that gets reported
+    # here - the ceiling is slack, never silently followed down.
+    _write(kb_root, "friction.jsonl", small)
+    shrunk = RATCHET.evaluate(kb_root, _baseline({"friction.jsonl": len(big.encode("utf-8"))}))
+    assert shrunk["finding_count"] == 0
+    assert _kinds(shrunk["advisories"]) == {"friction.jsonl": "shrunk"}
+    assert shrunk["advisories"][0]["delta"] == (len(big.encode("utf-8"))
+                                                 - len(small.encode("utf-8")))
+
+
+def test_an_unbaselined_ledger_is_judged_by_the_admission_limit(tmp_path):
+    kb_root = tmp_path / "kb"
+    text = _jsonl(2, pad=10)
+    size = len(text.encode("utf-8"))
+    _write(kb_root, "friction.jsonl", text)
+
+    # Free AT the limit, exactly as an unbaselined markdown file is...
+    at_limit = RATCHET.evaluate(kb_root, _baseline({}), max_new=size)
+    assert at_limit["finding_count"] == 0
+    assert _kinds(at_limit["advisories"]) == {"friction.jsonl": "unbaselined"}
+
+    # ...and a finding one byte over it.
+    over = RATCHET.evaluate(kb_root, _baseline({}), max_new=size - 1)
+    assert over["advisory_count"] == 0
+    assert _kinds(over["findings"]) == {"friction.jsonl": "oversized-new"}
+    assert (over["findings"][0]["ceiling"], over["findings"][0]["delta"]) == (size - 1, 1)
+
+
+def test_json_is_deliberately_not_measured(tmp_path):
+    """The exclusion is a contract: a ``.json`` can never enter the sizes dict."""
+    kb_root = tmp_path / "kb"
+    _write(kb_root, "_archive/personal/lessons_learned.manifest.json", _body(200_000))
+    _write(kb_root, "kb_size_baseline.json", _body(50))
+
+    sizes, warnings = RATCHET.scan(kb_root)
+    assert sizes == {}
+    assert warnings == []
+
+    # ...so it cannot produce a finding either, even against an absurd 1-byte limit.
+    result = RATCHET.evaluate(kb_root, _baseline({}), max_new=1)
+    assert result["measured"] == 0
+    assert (result["finding_count"], result["advisory_count"]) == (0, 0)
+
+    # The suffix is what decides, not the tree: the ledger beside it IS measured.
+    _write(kb_root, "friction.jsonl", "{}\n")
+    sizes, _ = RATCHET.scan(kb_root)
+    assert list(sizes) == ["friction.jsonl"]
+
+
 # --- the CLI gate ---------------------------------------------------------
 
 

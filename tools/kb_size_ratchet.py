@@ -40,6 +40,8 @@ from typing import Any, Iterable, Mapping, Optional, Sequence
 
 BASELINE_VERSION = 1
 MARKDOWN_SUFFIX = ".md"
+LEDGER_SUFFIX = ".jsonl"
+MEASURED_SUFFIXES = (MARKDOWN_SUFFIX, LEDGER_SUFFIX)
 
 # A new .md above this must be reviewed before it enters the KB: four times the
 # 16 KiB free limit it replaces, and well under half the 188 KB log that motivated
@@ -56,9 +58,16 @@ def _is_archived(rel: str) -> bool:
 
 
 def scan(root: Path) -> tuple[dict[str, dict[str, int]], list[dict[str, str]]]:
-    """Bytes and lines for every ``.md`` under ``root``, keys POSIX-relative.
+    """Bytes and lines for every measured file under ``root``, keys POSIX-relative.
 
-    Only ``.md`` is measured: context cost is text, and a 5 MB screenshot is not a
+    Two suffixes are measured (``MEASURED_SUFFIXES``): ``.md``, and ``.jsonl``, because
+    an append-only ledger's bytes are context paid on EVERY read - the friction ledger is
+    read whole into an agent's context, so its size is a KB size. ``.json`` is
+    deliberately NOT measured: the ``_archive/**/*.manifest.json`` files are
+    machine-generated split manifests, already byte-verified against the live file by
+    scripts/kb_split_md.py, and archived - judging them would newly flag 129,402 bytes
+    of generated JSON against an admission limit written for human-authored files.
+    Nothing else is measured either: context cost is text, and a 5 MB screenshot is not a
     KB size problem. Archives and PRIVATE are NOT skipped - an archive that grows is
     still growth, and a hidden file is still paid for at read time. The single
     carve-out is admission: an ``_archive/`` file with NO baseline entry is not judged
@@ -78,7 +87,7 @@ def scan(root: Path) -> tuple[dict[str, dict[str, int]], list[dict[str, str]]]:
                          "message": f"{root.as_posix()}: not a directory - nothing measured"})
         return sizes, warnings
     for path in sorted(root.rglob("*")):
-        if not path.is_file() or path.suffix.lower() != MARKDOWN_SUFFIX:
+        if not path.is_file() or path.suffix.lower() not in MEASURED_SUFFIXES:
             continue
         rel = path.relative_to(root).as_posix()
         try:
