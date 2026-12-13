@@ -20,15 +20,19 @@ here was chosen because the naive alternative is worse in a specific way:
 * a non-UTF-8 or unreadable file is a named warning, never a traceback.
 
 Dependency-free beyond pytest itself: no docker, no network, no vault, no git.
-Every test works in ``tmp_path``.
+Every test but the last works in ``tmp_path``; the last measures the REAL tree the
+suite runs in, because a guard whose fixtures are all synthetic guards nothing.
 """
 
 from __future__ import annotations
 
+import datetime as dt
 import importlib.util
 import json
 import sys
 from pathlib import Path
+
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:  # so ``tools`` imports without installing
@@ -553,4 +557,113 @@ def test_ratchet_down_writes_the_lowered_entries_but_still_exits_non_zero(tmp_pa
     ]
     payload = json.loads(baseline_path.read_text(encoding="utf-8"))
     assert payload["files"] == {"project/grown.md": 100, "project/split.md": 150}
+
+
+# --- the ratchet applied to the real tree ----------------------------------
+#
+# Everything above runs on fixtures, and a guard whose fixtures are all synthetic
+# guards nothing: it fails when the tests change and never when the KB does. This
+# last block measures the KB this suite runs beside, against the baseline this
+# repository ships. It is the only part of this file that reads real content, so it
+# states its assumptions (a skip, never a silent pass) and its known debt (a literal,
+# with an expiry) out loud.
+
+REAL_KB_ROOT = REPO_ROOT / ".thoughtmachine" / "knowledge"
+REAL_BASELINE = REPO_ROOT / "scripts" / "kb_size_baseline.json"
+
+# Files that are over their frozen ceiling TODAY, with the size they are over it at.
+# These entries are IOUs, not new ceilings:
+#
+# * a declared file may not grow past the byte count written here - growth on
+#   borrowed time is still growth, and catching it is the whole point of the map;
+# * an entry must be DELETED the moment its file is back at or under its baseline
+#   ceiling: a paid debt that stays declared is how a ratchet turns into advice;
+# * the map expires as a whole on DECLARED_KB_OVERAGE_UNTIL, so "we will get to it"
+#   cannot outlive the quarter that said it.
+DECLARED_KB_OVERAGE = {
+    # The KB split has not reached these three. Each still carries the content the
+    # baseline recorded plus the sections added since, and none has been re-recorded
+    # because re-recording is a deliberate act, not a way to go green.
+    "project/PRIORITIES.md": 144_173,
+    "project/development_guides.md": 68_392,
+    "project/operator_observations.md": 162_451,
+}
+
+# A debt with no deadline is a baseline with extra steps.
+DECLARED_KB_OVERAGE_UNTIL = dt.date(2027, 3, 31)
+
+
+def _real_baseline_or_skip() -> dict:
+    """The shipped baseline, or a skip that says why there is nothing to measure.
+
+    A skip is honest where a pass would not be: a checkout that carries no KB (the
+    knowledge base is largely gitignored, so a fresh clone has far fewer files than
+    the seat that produced the baseline) is not evidence that the KB obeys its
+    ceilings. Silence there would be a green light nobody earned.
+    """
+    if not REAL_BASELINE.is_file():
+        pytest.skip(f"no baseline to ratchet against at {REAL_BASELINE}")
+    payload, warnings = RATCHET.load_baseline(REAL_BASELINE)
+    assert not warnings, (
+        "the shipped baseline does not load cleanly, so this guard would be measuring "
+        f"against a partial set of ceilings: {warnings}")
+    if payload is None:
+        pytest.skip(f"{REAL_BASELINE} is uninitialised (no ceilings recorded)")
+    if not REAL_KB_ROOT.is_dir():
+        pytest.skip(f"no knowledge base at {REAL_KB_ROOT}")
+    return payload
+
+
+def test_real_knowledge_base_is_at_or_under_its_recorded_ceilings():
+    """The KB in this tree, measured by the shipped ratchet against the shipped baseline.
+
+    Three ways to fail, all of them real:
+
+    * a file grew past its ceiling and nobody declared it - the regression;
+    * a declared file grew past its DECLARED number, or came back under its ceiling
+      while its declaration stayed behind - the debt changing without the record
+      changing;
+    * the declaration outlived its expiry - the debt becoming permanent.
+    """
+    payload = _real_baseline_or_skip()
+    result = RATCHET.evaluate(REAL_KB_ROOT, payload)
+    assert result["status"] == "measured", result
+    if result["measured"] == 0:
+        pytest.skip(f"no markdown under {REAL_KB_ROOT} - nothing to ratchet")
+
+    # The whole study in one line: no ceiling may be a stranger to this test.
+    assert result["baseline_entries"] == len(payload["files"])
+
+    today = dt.date.today()
+    assert today <= DECLARED_KB_OVERAGE_UNTIL, (
+        f"DECLARED_KB_OVERAGE expired on {DECLARED_KB_OVERAGE_UNTIL.isoformat()} and "
+        f"{len(DECLARED_KB_OVERAGE)} KB file(s) are still over their ceilings "
+        f"(today is {today.isoformat()}). Pay the debt, or re-declare with a fresh date "
+        f"AND a note saying what was tried - a deadline that can be moved is not one.")
+
+    undeclared = [f for f in result["findings"] if f["path"] not in DECLARED_KB_OVERAGE]
+    assert not undeclared, (
+        f"{len(undeclared)} KB file(s) are over their recorded ceilings and not declared:\n"
+        + "\n".join(f"  {finding['message']}" for finding in undeclared)
+        + "\nSplit them, or add them to DECLARED_KB_OVERAGE with today's byte count and a "
+          f"reason; that map expires {DECLARED_KB_OVERAGE_UNTIL.isoformat()}.")
+
+    stale = []
+    for rel, declared in sorted(DECLARED_KB_OVERAGE.items()):
+        path = REAL_KB_ROOT / rel
+        if not path.is_file():
+            # Not in this checkout. The ratchet reports that itself ('absent' advisory),
+            # and the expiry above is what stops such a declaration living forever.
+            continue
+        size = path.stat().st_size
+        ceiling = payload["files"].get(rel)
+        if ceiling is not None and size <= ceiling:
+            stale.append(
+                f"  {rel}: {size} bytes, at or under its ceiling of {ceiling} - the debt is "
+                f"paid, so its declaration is now a lie: delete the entry")
+        elif size > declared:
+            stale.append(
+                f"  {rel}: {size} bytes, past its declared {declared} - declared debt may not "
+                f"grow either; record the new size deliberately or split the file")
+    assert not stale, "DECLARED_KB_OVERAGE no longer matches the tree:\n" + "\n".join(stale)
 
