@@ -11,6 +11,9 @@
  *     Bash), canonical safe defaults when session_permissions is missing,
  *     container checkbox, legacy boolean network normalization (true → 'write',
  *     false → 'banned')
+ *   - Permissions tab: object-valued grants ({ level, policy }) — rendered at
+ *     their level (never snapped onto option 1, never '[object Object]'),
+ *     compared for dirtiness by value, and PUT back unchanged
  *   - set_default_config flow + pending/saved button states
  *   - apply_config flow + disabled state when ws is disconnected
  *   - mode badge with (locked) hint
@@ -27,6 +30,7 @@ import { render, screen, fireEvent, cleanup, waitFor, act } from '@testing-libra
 import '@testing-library/jest-dom/vitest';
 import ConfigPanel from '../ConfigPanel';
 import useStore from '../../store/useStore';
+import { SESSION_PERMISSION_OPTION_ORDER } from '../../data/permissionVocab';
 
 // The store's permissionDefaults slice is hydrated from the backend single
 // owner (GET /api/permission-defaults) and starts {} (fail-closed), so these
@@ -573,6 +577,158 @@ describe('Permissions tab — grant host_bash quick action', () => {
       name: 'Grant host_bash: allow to this session',
     });
     await waitFor(() => expect(grantButton).toBeDisabled());
+  });
+});
+
+// ==========================================================================
+// Permissions tab — object-valued grants ({ level, policy })
+// A stored permission is a canonical LEVEL *or* an object-valued grant. The tab
+// must show what is really stored (never a silent snap onto option 1, which
+// would display — and then PUT — a grant the operator never had), format it
+// from its parts, compare it by value, and send it back unchanged.
+// ==========================================================================
+describe('Permissions tab — object-valued grants', () => {
+  const OBJECT_RAW = {
+    git: { level: 'none', policy: 'deny' },
+    filesystem: { level: 'write', policy: 'ask' },
+    container: { level: true, policy: 'ask' },
+    network: 'banned',
+    mcp: 'banned',
+    host_bash: 'banned',
+    ci: 'banned',
+    credential: 'banned',
+    visual: 'banned',
+  };
+
+  function stubSessionPerms(raw = OBJECT_RAW) {
+    const calls = [];
+    globalThis.fetch.mockImplementation(async (url, init = {}) => {
+      const text = String(url);
+      if (text.includes('/api/session/s1/permissions')) {
+        const body = init.body ? JSON.parse(init.body) : null;
+        calls.push({ url: text, method: init.method || 'GET', body });
+        if (init.method === 'PUT') {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ raw: body, effective: body, resolved_at: '2024-01-01T00:00:00Z' }),
+            text: async () => '',
+          };
+        }
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ raw: { ...raw }, effective: { ...raw }, resolved_at: '2024-01-01T00:00:00Z' }),
+          text: async () => '',
+        };
+      }
+      return { ok: true, status: 200, json: async () => ({ tools: [] }), text: async () => '' };
+    });
+    return calls;
+  }
+
+  const selects = () => Array.from(document.querySelectorAll('select'));
+
+  it('shows an object-valued grant at its level, labelled with its qualifier', async () => {
+    stubSessionPerms();
+    renderPanel({ sessionId: 's1' });
+    fireEvent.click(screen.getByRole('button', { name: 'Permissions' }));
+    await waitFor(() => expect(selects()[0].value).toBe('none'));
+
+    // 'none' is NOT in the canonical git option list, so it is prepended as an
+    // explicit choice carrying the stored grant — the control must not fall back
+    // to option 1 ('write'), which would misreport the grant in both directions.
+    expect(selects()[0].options[0].value).toBe('none');
+    expect(selects()[0].options[selects()[0].selectedIndex].textContent).toBe('None (policy: deny)');
+    // A level the list DOES carry keeps its place; the qualifier rides on the
+    // selected option so 'write' is never shown for write-with-approval.
+    expect(selects()[1].value).toBe('write');
+    expect(selects()[1].options[selects()[1].selectedIndex].textContent).toBe('Write (policy: ask)');
+  });
+
+  it('never renders "[object Object]" and formats the effective profile from its parts', async () => {
+    stubSessionPerms();
+    const { container } = renderPanel({ sessionId: 's1' });
+    fireEvent.click(screen.getByRole('button', { name: 'Permissions' }));
+    await waitFor(() => expect(selects()[0].value).toBe('none'));
+    expect(container.textContent).not.toContain('[object Object]');
+    // The enforced strip goes through the same formatter (it used to coerce
+    // with String(v), which is exactly how '[object Object]' reached the DOM).
+    expect(container.textContent).toContain('git: None (policy: deny)');
+    expect(container.textContent).toContain('filesystem: Write (policy: ask)');
+  });
+
+  it('does not light the container toggle up for an object-valued grant', async () => {
+    stubSessionPerms();
+    const { container } = renderPanel({ sessionId: 's1' });
+    fireEvent.click(screen.getByRole('button', { name: 'Permissions' }));
+    const checkbox = container.querySelector('input[type="checkbox"]');
+    await waitFor(() => expect(selects()[0].value).toBe('none'));
+    // container is the boolean axis: only a literal `true` may read as enabled.
+    expect(checkbox).not.toBeChecked();
+    expect(container.textContent).toContain('stored: Enabled (policy: ask)');
+    // The toggle's own state word (the option lists now carry 'Disabled' too,
+    // since that is the shared vocabulary's word for the denial level).
+    expect(screen.getByText('Disabled', { selector: 'span' })).toBeInTheDocument();
+  });
+
+  it('treats an object-valued grant equal to the stored one as applied (not dirty)', async () => {
+    stubSessionPerms();
+    renderPanel({ sessionId: 's1' });
+    fireEvent.click(screen.getByRole('button', { name: 'Permissions' }));
+    await waitFor(() => expect(selects()[0].value).toBe('none'));
+    expect(screen.queryByText('Unsaved permission changes')).not.toBeInTheDocument();
+    // Control: the same indicator DOES fire on a real edit, so the assertion
+    // above is about the object-valued grant and not a dead indicator.
+    fireEvent.change(selects()[5], { target: { value: 'read' } });
+    expect(screen.getByText('Unsaved permission changes')).toBeInTheDocument();
+  });
+
+  it('PUTs an untouched object-valued grant back unchanged', async () => {
+    const calls = stubSessionPerms();
+    renderPanel({ sessionId: 's1' });
+    fireEvent.click(screen.getByRole('button', { name: 'Permissions' }));
+    await waitFor(() => expect(selects()[0].value).toBe('none'));
+    fireEvent.change(selects()[5], { target: { value: 'read' } }); // ci
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
+    await waitFor(() => expect(calls.filter((c) => c.method === 'PUT')).toHaveLength(1));
+    const put = calls.find((c) => c.method === 'PUT');
+    expect(put.body.ci).toBe('read');
+    // The object-valued grants ride through the PUT untouched: the tab edits a
+    // grain, it does not rewrite (or stringify) the grants it was handed.
+    expect(put.body.git).toEqual({ level: 'none', policy: 'deny' });
+    expect(put.body.filesystem).toEqual({ level: 'write', policy: 'ask' });
+    expect(put.body.container).toEqual({ level: true, policy: 'ask' });
+  });
+
+  it('preserves the qualifier when the level is changed', async () => {
+    const calls = stubSessionPerms();
+    renderPanel({ sessionId: 's1' });
+    fireEvent.click(screen.getByRole('button', { name: 'Permissions' }));
+    await waitFor(() => expect(selects()[0].value).toBe('none'));
+    // Picking a level must not silently drop the rest of an object-valued grant.
+    fireEvent.change(selects()[1], { target: { value: 'read' } }); // filesystem
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
+    await waitFor(() => expect(calls.filter((c) => c.method === 'PUT')).toHaveLength(1));
+    const put = calls.find((c) => c.method === 'PUT');
+    expect(put.body.filesystem).toEqual({ level: 'read', policy: 'ask' });
+    // A string-valued grain keeps today's exact behaviour: the bare level.
+    expect(put.body.network).toBe('banned');
+  });
+
+  it('renders its option sets from the shared vocabulary module', () => {
+    // ConfigPanel used to keep a PRIVATE copy of these <option> sets. Extending
+    // the shared table must reach the control, or the panel has drifted back to
+    // a copy of its own.
+    SESSION_PERMISSION_OPTION_ORDER.ci.push('read_logs');
+    try {
+      const { container } = renderPanel();
+      fireEvent.click(screen.getByRole('button', { name: 'Permissions' }));
+      const ciSelect = container.querySelectorAll('select')[5];
+      expect(Array.from(ciSelect.options).map((o) => o.value)).toContain('read_logs');
+    } finally {
+      SESSION_PERMISSION_OPTION_ORDER.ci.pop();
+    }
   });
 });
 

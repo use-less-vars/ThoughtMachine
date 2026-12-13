@@ -6,22 +6,16 @@ import PromptLibrary from './PromptLibrary';
 import useStore from '../store/useStore';
 import { apiUrl } from '../apiBase';
 import { activateProvider } from '../globalApi';
+// Per-grain <option> order lives in the shared vocabulary now (one source of
+// truth with the pills and the effective words). Container is a boolean toggle,
+// so it has no option list there. Canonical-only, permissive-first; no rank map
+// is needed — some canonical levels share a rank (write_on_feature_branch is a
+// write-tier grant).
+import {
+  SESSION_PERMISSION_OPTION_ORDER,
+  effectivePermissionLabel,
+} from '../data/permissionVocab';
 
-// Canonical-only option lists, permissive-first; no rank map needed — some
-// canonical levels share a rank (write_on_feature_branch is a write-tier grant).
-// Container is a boolean toggle, so it has no option list here.
-const SESSION_PERMISSION_OPTION_ORDER = {
-  git: ['write', 'write_on_feature_branch', 'read', 'ask', 'banned'],
-  filesystem: ['write', 'read', 'banned'],
-  network: ['write', 'outbound', 'ask', 'banned'],
-  mcp: ['full', 'connect', 'banned'],
-  host_bash: ['allow', 'ask', 'banned'],
-  // The remaining gate grains (thoughtmachine/security.py RESOURCE_CATALOG);
-  // they were missing here, so the tab could neither show nor set them.
-  ci: ['read', 'banned'],
-  credential: ['use', 'read', 'banned'],
-  visual: ['view', 'ask', 'banned'],
-}
 // Only these keys may be PUT to /api/session/{id}/permissions (mirrors the
 // backend session-permission store schema).
 const CANONICAL_SESSION_PERMISSION_KEYS = ['git', 'filesystem', 'container', 'network', 'mcp', 'host_bash', 'ci', 'credential', 'visual']
@@ -39,9 +33,86 @@ const canonicalPermKeySubset = (raw) =>
         CANONICAL_SESSION_PERMISSION_KEYS.filter((k) => k in raw).map((k) => [k, raw[k]])
       );
 const permissionOptionStyle = { background: '#1e1e2e', color: '#cdd6f4' }
-const permissionOptionLabel = (value) => value === 'write_on_feature_branch'
-  ? 'Write on feature branches'
-  : String(value).charAt(0).toUpperCase() + String(value).slice(1)
+// The placeholder the shared vocabulary uses for an absent/unreadable value.
+// Here it is also a real <option> value, so an object-valued grant with no
+// readable level is an EXPLICIT choice in the control instead of a blank one.
+const UNKNOWN_PERMISSION_LEVEL = '—'
+const permissionOptionLabel = (value) => {
+  // A stored permission is either a canonical LEVEL ('write'; true/false on the
+  // boolean axis) or an OBJECT-valued grant ({ level, policy }) carrying a
+  // qualifier beside its level. Stringifying the object naively prints
+  // '[object Object]', so render it from its parts: level plus every other
+  // field it carries.
+  if (value && typeof value === 'object') {
+    const levelLabel = value.level === undefined || value.level === null
+      ? UNKNOWN_PERMISSION_LEVEL
+      : permissionOptionLabel(value.level)
+    const qualifiers = Object.keys(value)
+      .filter((k) => k !== 'level' && value[k] !== undefined && value[k] !== null)
+      .sort()
+      .map((k) => `${k}: ${String(value[k])}`)
+    return qualifiers.length ? `${levelLabel} (${qualifiers.join(', ')})` : levelLabel
+  }
+  // 'banned' is an OUTCOME, not a token, and the boolean axis (container) spells
+  // that same outcome `false`. The shared vocabulary owns the one word for it
+  // (effectivePermissionLabel → 'Disabled') — the word the permission pills and
+  // the effective-permission display already use. Any value the module renames
+  // is rendered BY the module, never by a second local string here.
+  const unified = effectivePermissionLabel(value)
+  if (unified !== String(value)) return unified
+  return value === 'write_on_feature_branch'
+    ? 'Write on feature branches'
+    : String(value).charAt(0).toUpperCase() + String(value).slice(1)
+}
+
+// The <select> can only express a LEVEL, but a stored grant may be an object.
+// Read .level off it rather than leaving the control unmatched; an object with
+// no readable level becomes UNKNOWN_PERMISSION_LEVEL (never the default — the
+// panel must not claim a grant the operator never had).
+const permissionLevel = (stored, fallback) => {
+  if (stored === undefined || stored === null) return fallback
+  if (typeof stored !== 'object') return stored
+  const level = stored.level
+  return level === undefined || level === null ? UNKNOWN_PERMISSION_LEVEL : String(level)
+}
+
+// Option entries for one grain's <select>. A level the canonical table does not
+// list is PREPENDED as its own choice (carrying the true stored value), so the
+// control reports what is really stored instead of silently snapping onto the
+// first option — which would display, and then PUT, a different grant.
+const permissionSelectModel = (key, stored, fallback) => {
+  const level = permissionLevel(stored, fallback)
+  const options = (SESSION_PERMISSION_OPTION_ORDER[key] || []).map((value) => ({
+    value,
+    label: permissionOptionLabel(value),
+  }))
+  if (level !== undefined && level !== null) {
+    const known = options.find((option) => option.value === level)
+    if (known) {
+      // An object-valued grant carries more than its level: show the whole
+      // stored value on the selected option (e.g. 'Write (policy: ask)').
+      if (stored && typeof stored === 'object') known.label = permissionOptionLabel(stored)
+    } else {
+      options.unshift({
+        value: level,
+        label: permissionOptionLabel(stored && typeof stored === 'object' ? stored : level),
+      })
+    }
+  }
+  return { level, options }
+}
+
+// container is the one BOOLEAN-axis grain, and only a literal `true` enables it:
+// a level token or an object-valued grant must never light the toggle up as
+// 'Enabled'. Such a value is reported beside the toggle instead of rounded.
+const permissionToggle = (stored, fallback) => {
+  const value = stored === undefined || stored === null ? fallback : stored
+  return {
+    enabled: value === true,
+    raw: value,
+    unrepresentable: value !== undefined && value !== null && typeof value !== 'boolean',
+  }
+}
 
 //: What "applied" means for the addendum. There is no deferred-apply path here:
 //: a write is saved immediately and composed into the request built for the next
@@ -54,14 +125,25 @@ const ADDENDUM_APPLIED_LABELS = {
 const addendumAppliedLabel = (applied) =>
   ADDENDUM_APPLIED_LABELS[applied] ?? `applied ${applied ?? 'next_query'}`
 
-// Flat-map deep equality for the permissions raw maps (string/bool values).
+// Deep equality for the permissions raw maps. Values were flat tokens
+// (string/boolean), but a grant may also be an OBJECT ({ level, policy }) —
+// compared by IDENTITY that is always a fresh object, so the tab would read
+// dirty forever ('Unsaved permission changes' never clearing). Plain objects are
+// therefore compared by their own keys, recursively; every other value (string,
+// boolean, function, class instance, Date, array) keeps the historical
+// reference compare.
+const isPlainObject = (value) => {
+  if (!value || typeof value !== 'object') return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
 const isEqualRaw = (a, b) => {
   if (a === b) return true;
-  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  if (!isPlainObject(a) || !isPlainObject(b)) return false;
   const keysA = Object.keys(a);
   const keysB = Object.keys(b);
   if (keysA.length !== keysB.length) return false;
-  return keysA.every((k) => a[k] === b[k]);
+  return keysA.every((k) => k in b && isEqualRaw(a[k], b[k]));
 }
 
 // Stable empty array: a zustand selector must not return a fresh [] on every
@@ -467,6 +549,9 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
   // Display map for the Permissions tab: REST raw once loaded, otherwise a
   // normalized seed from config.session_permissions (DISPLAY ONLY).
   const permsRaw = sessionPerms?.raw ?? normalizeSessionPermissions(config?.session_permissions);
+  // container is the boolean-axis grain: only a literal `true` may read as
+  // enabled (a level token or an object-valued grant is surfaced, not rounded).
+  const containerToggle = permissionToggle(permsRaw.container, CANONICAL_PERMISSION_DEFAULTS.container)
 
   // ── Store-wide DEFAULT provider marker ─────────────────────────────
   // providers_list carries `active_profile_id` BESIDE the list (a provider's
@@ -585,9 +670,35 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
   }
 
   // ── Permissions tab: raw-map edits (tab-local state only) ──────────
+  // A stored grant may be OBJECT-valued ({ level, policy }). Choosing a level
+  // replaces the LEVEL only: writing the bare string back would silently drop the
+  // qualifier the operator never touched. Non-object values keep today's
+  // behaviour exactly (the bare level, no wrapper).
   const handlePermissionChange = (key, value) => {
     if (!sessionPerms) return; // display-only fallback (no session REST source)
-    setSessionPerms({ ...sessionPerms, raw: { ...(sessionPerms.raw ?? {}), [key]: value } });
+    const raw = sessionPerms.raw ?? {};
+    const stored = raw[key];
+    const next = isPlainObject(stored) ? { ...stored, level: value } : value;
+    setSessionPerms({ ...sessionPerms, raw: { ...raw, [key]: next } });
+  }
+
+  // One canonical <select> per LEVEL-axis grain, in one place so no grain can
+  // drift. A stored value may be object-valued ({ level, policy }): the control
+  // shows that level (and the whole stored value on the selected option), never
+  // a grant the panel invented by falling back to option 1.
+  const renderPermissionSelect = (key) => {
+    const model = permissionSelectModel(key, permsRaw[key], CANONICAL_PERMISSION_DEFAULTS[key])
+    return (
+      <select
+        value={model.level}
+        onChange={(e) => handlePermissionChange(key, e.target.value)}
+        style={inputStyle}
+      >
+        {model.options.map((option) => (
+          <option key={option.value} value={option.value} style={permissionOptionStyle}>{option.label}</option>
+        ))}
+      </select>
+    )
   }
 
   // ── Shared session-permissions save (single fetch path) ──
@@ -1663,7 +1774,7 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
                 ];
                 return pairs
                   .filter(([, v]) => v !== undefined && v !== null)
-                  .map(([k, v]) => `${k}: ${typeof v === 'boolean' ? (v ? 'Enabled' : 'Disabled') : permissionOptionLabel(String(v))}`)
+                  .map(([k, v]) => `${k}: ${permissionOptionLabel(v)}`)
                   .join(' · ');
               })()}
               {enforcedResolvedAt && (
@@ -1673,15 +1784,7 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
           )}
           <div style={{ marginBottom: '1rem' }}>
             <label style={labelStyle}><strong>Git</strong></label>
-            <select
-              value={permsRaw.git ?? CANONICAL_PERMISSION_DEFAULTS.git}
-              onChange={(e) => handlePermissionChange('git', e.target.value)}
-              style={inputStyle}
-            >
-              {SESSION_PERMISSION_OPTION_ORDER.git.map((value) => (
-                <option key={value} value={value} style={permissionOptionStyle}>{permissionOptionLabel(value)}</option>
-              ))}
-            </select>
+            {renderPermissionSelect('git')}
             <small style={{ color: '#6c7086', fontSize: '0.75rem', marginTop: '0.25rem', display: 'block' }}>
               Access level for Git operations. "Ask" prompts for approval on each write operation (commit, push, pull, etc.); "Write on feature branches" restricts writes to feature branches.
             </small>
@@ -1689,15 +1792,7 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
 
           <div style={{ marginBottom: '1rem' }}>
             <label style={labelStyle}><strong>Filesystem</strong></label>
-            <select
-              value={permsRaw.filesystem ?? CANONICAL_PERMISSION_DEFAULTS.filesystem}
-              onChange={(e) => handlePermissionChange('filesystem', e.target.value)}
-              style={inputStyle}
-            >
-              {SESSION_PERMISSION_OPTION_ORDER.filesystem.map((value) => (
-                <option key={value} value={value} style={permissionOptionStyle}>{permissionOptionLabel(value)}</option>
-              ))}
-            </select>
+            {renderPermissionSelect('filesystem')}
             <small style={{ color: '#6c7086', fontSize: '0.75rem', marginTop: '0.25rem', display: 'block' }}>
               Read/write access to the workspace filesystem.
             </small>
@@ -1709,14 +1804,19 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
               <label className="toggle-switch">
                 <input
                   type="checkbox"
-                  checked={permsRaw.container ?? CANONICAL_PERMISSION_DEFAULTS.container}
+                  checked={containerToggle.enabled}
                   onChange={(e) => handlePermissionChange('container', e.target.checked)}
                 />
                 <span className="toggle-slider"></span>
               </label>
-              <span style={{ fontSize: '0.85rem', color: permsRaw.container ? '#a6e3a1' : '#f38ba8' }}>
-                {permsRaw.container ? 'Enabled' : 'Disabled'}
+              <span style={{ fontSize: '0.85rem', color: containerToggle.enabled ? '#a6e3a1' : '#f38ba8' }}>
+                {containerToggle.enabled ? 'Enabled' : 'Disabled'}
               </span>
+              {containerToggle.unrepresentable && (
+                <span style={{ fontSize: '0.75rem', color: '#f9e2af' }}>
+                  stored: {permissionOptionLabel(containerToggle.raw)}
+                </span>
+              )}
             </div>
             <small style={{ color: '#6c7086', fontSize: '0.75rem', marginTop: '0.25rem', display: 'block' }}>
               Allow container operations.
@@ -1725,15 +1825,7 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
 
           <div style={{ marginBottom: '1rem' }}>
             <label style={labelStyle}><strong>Network</strong></label>
-            <select
-              value={permsRaw.network ?? CANONICAL_PERMISSION_DEFAULTS.network}
-              onChange={(e) => handlePermissionChange('network', e.target.value)}
-              style={inputStyle}
-            >
-              {SESSION_PERMISSION_OPTION_ORDER.network.map((value) => (
-                <option key={value} value={value} style={permissionOptionStyle}>{permissionOptionLabel(value)}</option>
-              ))}
-            </select>
+            {renderPermissionSelect('network')}
             <small style={{ color: '#6c7086', fontSize: '0.75rem', marginTop: '0.25rem', display: 'block' }}>
               Allow the agent to make network requests.
             </small>
@@ -1741,15 +1833,7 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
 
           <div style={{ marginBottom: '1rem' }}>
             <label style={labelStyle}><strong>MCP</strong></label>
-            <select
-              value={permsRaw.mcp ?? CANONICAL_PERMISSION_DEFAULTS.mcp}
-              onChange={(e) => handlePermissionChange('mcp', e.target.value)}
-              style={inputStyle}
-            >
-              {SESSION_PERMISSION_OPTION_ORDER.mcp.map((value) => (
-                <option key={value} value={value} style={permissionOptionStyle}>{permissionOptionLabel(value)}</option>
-              ))}
-            </select>
+            {renderPermissionSelect('mcp')}
             <small style={{ color: '#6c7086', fontSize: '0.75rem', marginTop: '0.25rem', display: 'block' }}>
               Allow the agent to connect to external MCP servers.
             </small>
@@ -1757,15 +1841,7 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
 
           <div style={{ marginBottom: '1rem' }}>
             <label style={labelStyle}><strong>Host Bash</strong></label>
-            <select
-              value={permsRaw.host_bash ?? CANONICAL_PERMISSION_DEFAULTS.host_bash}
-              onChange={(e) => handlePermissionChange('host_bash', e.target.value)}
-              style={inputStyle}
-            >
-              {SESSION_PERMISSION_OPTION_ORDER.host_bash.map((value) => (
-                <option key={value} value={value} style={permissionOptionStyle}>{permissionOptionLabel(value)}</option>
-              ))}
-            </select>
+            {renderPermissionSelect('host_bash')}
             <small style={{ color: '#6c7086', fontSize: '0.75rem', marginTop: '0.25rem', display: 'block' }}>
               Supervised host-shell access outside the sandbox. "Ask" prompts for approval before each command.
             </small>
@@ -1788,15 +1864,7 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
 
           <div style={{ marginBottom: '1rem' }}>
             <label style={labelStyle}><strong>CI</strong></label>
-            <select
-              value={permsRaw.ci ?? CANONICAL_PERMISSION_DEFAULTS.ci}
-              onChange={(e) => handlePermissionChange('ci', e.target.value)}
-              style={inputStyle}
-            >
-              {SESSION_PERMISSION_OPTION_ORDER.ci.map((value) => (
-                <option key={value} value={value} style={permissionOptionStyle}>{permissionOptionLabel(value)}</option>
-              ))}
-            </select>
+            {renderPermissionSelect('ci')}
             <small style={{ color: '#6c7086', fontSize: '0.75rem', marginTop: '0.25rem', display: 'block' }}>
               Read access to CI (GitHub Actions) workflow runs and logs for this workspace.
             </small>
@@ -1804,15 +1872,7 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
 
           <div style={{ marginBottom: '1rem' }}>
             <label style={labelStyle}><strong>Credential</strong></label>
-            <select
-              value={permsRaw.credential ?? CANONICAL_PERMISSION_DEFAULTS.credential}
-              onChange={(e) => handlePermissionChange('credential', e.target.value)}
-              style={inputStyle}
-            >
-              {SESSION_PERMISSION_OPTION_ORDER.credential.map((value) => (
-                <option key={value} value={value} style={permissionOptionStyle}>{permissionOptionLabel(value)}</option>
-              ))}
-            </select>
+            {renderPermissionSelect('credential')}
             <small style={{ color: '#6c7086', fontSize: '0.75rem', marginTop: '0.25rem', display: 'block' }}>
               "Use" allows using a stored credential without reading its secret; "Read" also exposes the value.
             </small>
@@ -1820,15 +1880,7 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
 
           <div style={{ marginBottom: '1rem' }}>
             <label style={labelStyle}><strong>Visual</strong></label>
-            <select
-              value={permsRaw.visual ?? CANONICAL_PERMISSION_DEFAULTS.visual}
-              onChange={(e) => handlePermissionChange('visual', e.target.value)}
-              style={inputStyle}
-            >
-              {SESSION_PERMISSION_OPTION_ORDER.visual.map((value) => (
-                <option key={value} value={value} style={permissionOptionStyle}>{permissionOptionLabel(value)}</option>
-              ))}
-            </select>
+            {renderPermissionSelect('visual')}
             <small style={{ color: '#6c7086', fontSize: '0.75rem', marginTop: '0.25rem', display: 'block' }}>
               Access to screenshot/visual rendering of workspace files. "View" allows rendering.
             </small>

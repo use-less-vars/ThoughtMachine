@@ -314,13 +314,15 @@ describe('ConfigPanel permission option drift guard', () => {
     });
   });
 
-  it('capitalises rendered option labels', () => {
+  it('renders each option label from the shared vocabulary (the denial reads Disabled)', () => {
     renderPanel();
     openPermissionsTab();
     const selects = Array.from(document.querySelectorAll('select'));
     const labels = Array.from(selects[2].options).map((o) => o.textContent.trim());
-    expect(labels).toEqual(['Write', 'Outbound', 'Ask', 'Banned']);
+    // The denial LEVEL paints with the one word the rest of the app uses for that
+    // state (effectivePermissionLabel → 'Disabled'), never the raw 'banned' token.
+    expect(labels).toEqual(['Write', 'Outbound', 'Ask', 'Disabled']);
     const gitLabels = Array.from(selects[0].options).map((o) => o.textContent.trim());
-    expect(gitLabels).toEqual(['Write', 'Write on feature branches', 'Read', 'Ask', 'Banned']);
+    expect(gitLabels).toEqual(['Write', 'Write on feature branches', 'Read', 'Ask', 'Disabled']);
   });
 });

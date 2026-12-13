@@ -4,10 +4,11 @@
 // (thoughtmachine/security.py PERMISSION_SCHEMA / SessionPermissions —
 //  and security/security_gate.py _LEVEL_MAP).
 // Consumers: SessionSidebar (effective-permission words), SessionWorkspaceTab and
-// WorkerManagementPanel (effective-permission pills), and the transcript's
-// permissions-changed notice (chat/PermissionsNotice.jsx). ConfigPanel does NOT
-// import this module: it keeps its own <option> sets and its own
-// normalizeSessionPermissions() copy.
+// WorkerManagementPanel (effective-permission pills), the transcript's
+// permissions-changed notice (chat/PermissionsNotice.jsx), and ConfigPanel's
+// Permissions tab (its per-grain <option> sets below). ConfigPanel still keeps
+// its own normalizeSessionPermissions() copy: that maps a stored map onto the
+// store's safe defaults, which is not a vocabulary concern.
 
 // Session resources are the ONLY keys a session may store / the ConfigPanel may
 // PUT: git, filesystem, container, network, mcp, host_bash, ci, credential, visual
@@ -27,6 +28,26 @@ export const SESSION_RESOURCE_VOCAB = {
   ci: ['banned', 'read'],
   credential: ['banned', 'read', 'use'],
   visual: ['banned', 'ask', 'view'],
+};
+
+// ── Rendered <option> order (permissive-first) ───────────────────────────────
+// The order ConfigPanel's per-grain <select> renders. Deliberately NOT derived
+// by rank-sorting SESSION_RESOURCE_VOCAB: the grant scale ties levels on
+// purpose (read == connect == none, write == write_on_feature_branch == use),
+// and the panel keeps `read` before `ask` and `write` before `outbound` (tiers
+// read as "broadest grant first"). Container is absent: it is a boolean toggle,
+// not a level axis. The VALUES stay pinned to SESSION_RESOURCE_VOCAB by the
+// ConfigPanel drift guard in permissionVocab.test.jsx (a rendered option set
+// must equal its grain's canonical vocab set).
+export const SESSION_PERMISSION_OPTION_ORDER = {
+  git: ['write', 'write_on_feature_branch', 'read', 'ask', 'banned'],
+  filesystem: ['write', 'read', 'banned'],
+  network: ['write', 'outbound', 'ask', 'banned'],
+  mcp: ['full', 'connect', 'banned'],
+  host_bash: ['allow', 'ask', 'banned'],
+  ci: ['read', 'banned'],
+  credential: ['use', 'read', 'banned'],
+  visual: ['view', 'ask', 'banned'],
 };
 
 export const PERMISSION_RANK_ORDER = {
