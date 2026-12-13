@@ -739,13 +739,15 @@ body {
   max-width: 90%;
 }
 
-/* System-as-user messages (distinctive, enclosed) */
+/* System-as-user messages (enclosed).
+ *
+ * STRUCTURE ONLY. The shell carries no colour of its own: every bubble also
+ * carries a .message-severity-* modifier (see the severity scale below), and
+ * that is the only place a notice colour is decided. A shell that painted
+ * itself red made every neighbouring notice shout. */
 .message-system-as-user {
   align-self: center;
   text-align: center;
-  background-color: rgba(255, 100, 100, 0.1);
-  border: 1px solid rgba(255, 100, 100, 0.3);
-  color: #c99;
   font-style: italic;
   margin: 10px auto;
   max-width: 80%;
@@ -755,15 +757,11 @@ body {
 }
 
 /* System notices flagged by the backend (metadata.system_notice === true):
- * urgent, not chatter — same enclosure/typography as the neighbouring
- * .message-* bubbles, red border-left and a red-tinted background. */
+ * same enclosure/typography as the neighbouring .message-* bubbles. Colour is
+ * NOT decided here either — see the .message-severity-* scale below. */
 .message-system-notice {
   align-self: center;
   text-align: center;
-  background-color: rgba(243, 139, 168, 0.12);
-  border: 1px solid rgba(243, 139, 168, 0.3);
-  border-left: 3px solid var(--danger);
-  color: var(--danger);
   margin: 10px auto;
   max-width: 80%;
   font-size: 0.8rem;

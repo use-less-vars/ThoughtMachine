@@ -205,9 +205,9 @@ describe('effectivePermissionLabel (one word per state)', () => {
     expect(effectivePermissionLabel(null)).toBe('\u2014');
   });
 
-  it('leaves the token pills alone: PILL_COLORS keys are tokens, not states', () => {
-    // A 'banned' CEILING/GRANT pill legitimately reads 'Banned'; only the
-    // effective-outcome label collapses to 'Disabled'.
+  it('derives the banned pill label from the effective vocabulary (one word, not two)', () => {
+    // 'banned' is a stored CEILING value, but the pill renders the effective
+    // vocabulary: one outcome word, 'Disabled'.
     expect(getPill('banned').label).toBe('Disabled');
     expect(getPill(false).label).toBe('Disabled');
   });

@@ -77,7 +77,9 @@ export function getPill(key) {
 
 // ── One word per state (the effective column) ───────────────────────────────
 // PILL_COLORS keys above are TOKENS, not states: 'banned' is a level a ceiling
-// or a grant may name, and its pill legitimately reads 'Banned'. An *effective*
+// or a grant may name. It is still a TOKEN, not a state, but its pill label is
+// DERIVED from effectivePermissionLabel below, so it reads 'Disabled' -- the
+// same word the boolean axis uses for the same denial. An *effective*
 // value is an OUTCOME instead -- the question "what does the agent actually
 // have?" -- and it has exactly two answers plus "unknown".
 //

@@ -681,8 +681,9 @@ const MessageBubble = React.memo(
   const effectiveRole = isFinalCard
     ? (msg.response_type === 'question' ? 'question' : 'final')
     : (msg.is_summary ? 'summary' : (msg.is_system_notification ? 'system' : msg.role))
-  /* Red, urgent treatment for backend-marked notices (metadata.system_notice).
-   * Ordinary system text keeps the historic message-system-as-user bubble. */
+  /* Backend-marked notices (metadata.system_notice) get their own enclosed
+   * bubble; ordinary system text keeps the historic message-system-as-user one.
+   * Neither enclosure is coloured any more — see severityClass below. */
   const isSystemNotice = !!(msg.metadata && msg.metadata.system_notice === true)
   const style = isSystemNotice
     ? { className: 'message-system-notice', label: 'System notice' }
