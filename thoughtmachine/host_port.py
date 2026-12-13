@@ -2,10 +2,11 @@
 
 ``host_run()`` is *a* door to the host process surface, **not the only one**.
 The tree has eight doors, in three kinds, and they do not carry the same
-guarantees.  Each caller of this port names the permission *grain* (a resource-catalog category)
-it is spending, and the port re-checks identity, the workspace operator kill
-switch, the effective grant, credential-shaped env, cwd containment and argv
-typing -- in that fixed order -- before anything is spawned.
+guarantees.  Each caller of this port names the permission *grain* (a
+resource-catalog category) it is spending, and the port re-checks identity,
+the workspace operator kill switch, the effective grant, credential-shaped
+env, cwd containment and argv typing -- in that fixed order -- before
+anything is spawned.
 
 The inventory below is normative.  ``tests/test_host_execution_door_inventory.py``
 parses it (``INVENTORY | <kind> | <module path> | <reason>``, one line each) and

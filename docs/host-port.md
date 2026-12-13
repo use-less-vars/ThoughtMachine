@@ -29,9 +29,11 @@ plus the migrations in section 11.
 > the kill switch at the point of action. Every prior guarantee about host access
 > depended on the tool being honest at the gate. This one doesn't.
 
-The port is one function that every command leaving the sandbox for the host must pass
-through, so the check happens at the point of action instead of at the point where each
-tool's author remembered to write it.
+`host_run()` is *a* door to host execution, not the only one; the tree's door inventory
+is normative in the `thoughtmachine/host_port.py` module docstring, pinned by
+`tests/test_host_execution_door_inventory.py`. Where a caller does pass through it, the
+check happens at the point of action instead of at the point where each tool's author
+remembered to write it.
 
 The port's guarantee is: every site is either through the chokepoint or enumerated in ALLOWED_EXCEPTIONS with a named reason. Not 'every site is through the port.' The pinning is the win; the migration is the follow-up.
 

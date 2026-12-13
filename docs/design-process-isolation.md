@@ -179,12 +179,12 @@ boundary, while the flags themselves stay per-worker objects wherever the
 worker lives."
 
 **(ii) `thoughtmachine/host_port.py` is a command launcher, not a write gate.**
-Its docstring (`:1-8`) defines it as the single *host-execution* port —
-":func:`host_run`", "the ONLY module in `thoughtmachine/` or `tools/` permitted
-to import `subprocess`", re-checking identity, the workspace operator kill
-switch, the effective grant, credential-shaped env, cwd containment and argv
-typing. It never sees a file handle. Item C therefore routes through the
-`security` gate (§9), not through `host_port`.
+`host_run()` is *a* door to host execution, not the only one; the tree's door
+inventory is normative in the module docstring (`:1-8`), pinned by
+`tests/test_host_execution_door_inventory.py`. It re-checks identity, the
+workspace operator kill switch, the effective grant, credential-shaped env, cwd
+containment and argv typing. It never sees a file handle. Item C therefore
+routes through the `security` gate (§9), not through `host_port`.
 
 **(iii) The load-bearing finding: the command channel is already
 filesystem-mediated.** `workspace_routes.py:1199` already writes a durable
@@ -673,14 +673,15 @@ to `FileEditor`, which is the point.
 
 ### 9.5 Explicitly the wrong component
 
-`thoughtmachine/host_port.py` must **not** be used here. Its docstring `:1-8`
-defines it as the single *host-execution* port (`host_run`), "the ONLY module in
-`thoughtmachine/` or `tools/` permitted to import `subprocess`", re-checking
-identity, the workspace operator kill switch, the effective grant,
-credential-shaped env, cwd containment and argv typing. It governs **spawning
-processes on the host**, never writing files. Routing the Visual artifact write
-through it would inherit none of the intended check and would misrepresent what
-the audit trail means.
+`thoughtmachine/host_port.py` must **not** be used here. `host_run()` is *a*
+door to host execution, not the only one; the tree's door inventory is
+normative in the module docstring (`:1-8`), pinned by
+`tests/test_host_execution_door_inventory.py`. It re-checks identity, the
+workspace operator kill switch, the effective grant, credential-shaped env, cwd
+containment and argv typing. It governs **spawning processes on the host**,
+never writing files. Routing the Visual artifact write through it would
+inherit none of the intended check and would misrepresent what the audit trail
+means.
 
 ---
 
