@@ -234,3 +234,39 @@ def test_real_corpus_advisory_total_is_never_hidden():
         assert text.count("  (advisory) ") == RATCHET.LIST_LIMIT
     else:
         assert "... advisories shown" not in text
+
+
+# --- the remedy line: the text report names the fix, not just the problem ---
+
+
+def test_every_finding_renders_the_archival_remedy_and_a_clean_file_none(tmp_path):
+    """A finding line gains an indented remedy with the budget in it; clean gains none.
+
+    The number is the ratchet's own derivation, printed with a path a reader can paste
+    at a shell - a reader of the text report has no other way to learn it.
+    """
+    kb_root = tmp_path / "kb"
+    _write(kb_root, "personal/lessons.md", _body(160))
+    grown = RATCHET.report_size_ratchet(
+        kb_root, _baseline({"personal/lessons.md": {"bytes": 100, "lines": 1}}))
+
+    text = RATCHET.render_text(_report_result(kb_root, grown), tmp_path)
+    tool = RATCHET.kb_size_ratchet.SPLIT_TOOL
+    remedy = f"    remedy: {tool} --apply --target-bytes 100 "
+    assert remedy in text
+    assert f"{remedy}{kb_root.as_posix()}/personal/lessons.md" in text
+    # The finding line is still there, and still the one the seam built.
+    assert grown["files"][0]["message"] in text
+    # ONCE per finding: the command lives on the ``remedy`` key alone, so the block
+    # between this finding's line and the totals names the tool exactly one time.
+    block = text.split(grown["files"][0]["message"])[1].split("\n  advisories:")[0]
+    assert block.count(tool) == 1, block
+    assert block.count("    remedy: ") == 1, block
+
+    clean_root = tmp_path / "clean"
+    _write(clean_root, "personal/lessons.md", _body(60))
+    slack = RATCHET.report_size_ratchet(
+        clean_root, _baseline({"personal/lessons.md": {"bytes": 100, "lines": 1}}))
+    assert slack["count"] == 0, "the fixture must be a compliant file"
+    assert "remedy:" not in RATCHET.render_text(_report_result(clean_root, slack), tmp_path)
+

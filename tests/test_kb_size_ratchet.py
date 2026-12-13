@@ -768,3 +768,119 @@ def test_real_knowledge_base_is_at_or_under_its_recorded_ceilings():
                 f"grow either; record the new size deliberately or split the file")
     assert not stale, "DECLARED_KB_OVERAGE no longer matches the tree:\n" + "\n".join(stale)
 
+
+
+# --- the archival remedy: one number, derived once ------------------------
+#
+# A finding that only says "too big" is a complaint. The fix is a command, and the
+# number in it is a claim about the split tool's own budget, so these guards check
+# the claim against the tool rather than against a constant copied from it.
+
+
+def _load_split_tool():
+    """Import ``scripts/kb_split_md.py`` by path (``scripts`` is not a package)."""
+    spec = importlib.util.spec_from_file_location(
+        "kb_split_md_for_ratchet_test", REPO_ROOT / "scripts" / "kb_split_md.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    # dataclasses look their defining module up in sys.modules.
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_split_target_is_the_ceiling_itself_and_none_when_it_fits():
+    """Below, exactly at, and above: only a file OVER its ceiling has a number.
+
+    ``--target-bytes`` is the ceiling for the WHOLE new live file with the pointer
+    line inside it (kb_split_md.py:54), so the budget that fits a ceiling is that
+    ceiling - nothing is subtracted, and a file already inside it has nothing to fix.
+    """
+    assert RATCHET.split_target_bytes(99, 100) is None
+    assert RATCHET.split_target_bytes(100, 100) is None, "at the ceiling is not over it"
+    assert RATCHET.split_target_bytes(101, 100) == 100
+    assert RATCHET.split_target_bytes(97891, 65336) == 65336
+
+
+def test_split_target_is_pure_and_says_nothing_for_an_impossible_ceiling():
+    """No I/O, no state; and a ceiling no budget can satisfy gets no number."""
+    ceiling = 1234
+    before = (ceiling, RATCHET.KB_MAX_NEW_FILE_BYTES)
+    assert RATCHET.split_target_bytes(2000, ceiling) == ceiling
+    assert RATCHET.split_target_bytes(1, 0) is None, "0 is not a budget the tool accepts"
+    assert (ceiling, RATCHET.KB_MAX_NEW_FILE_BYTES) == before
+
+
+def test_split_target_agrees_with_the_split_tools_own_budget_logic(tmp_path):
+    """The helper's number must make the SPLIT TOOL leave a live file inside it.
+
+    Checked on a synthetic mini KB shaped the way the tool derives its roots from,
+    and against the tool's own pure results: the live remainder fits the ceiling, the
+    pointer is inside that budget, and no byte of the original is lost.
+    """
+    split_tool = _load_split_tool()
+    kb = tmp_path / ".thoughtmachine" / "knowledge"
+    (kb / "personal").mkdir(parents=True, exist_ok=True)
+    text = ("---\ntier: 0\ntitle: synthetic\n---\n# Title\n\nintro prose\n\n"
+            + "".join(f"## 2026-11-{i + 1:02d} - entry {i}\n{'x' * 200}\n" for i in range(6)))
+    target = kb / "personal" / "big.md"
+    target.write_text(text, encoding="utf-8")
+
+    size = target.stat().st_size
+    ceiling = size // 2
+    budget = RATCHET.split_target_bytes(size, ceiling)
+    assert budget == ceiling
+
+    plan = split_tool.compute_plan(target, target_bytes=budget)
+    assert plan.target_bytes == budget
+    assert 0 < plan.split_index < len(plan.blocks), "no real split to check"
+    # The live remainder fits the ceiling the ratchet would admit it under.
+    assert plan.live_bytes <= ceiling, (plan.live_bytes, ceiling)
+    assert plan.live_bytes == len(plan.live_data)
+    # The pointer is INSIDE the budget, not on top of it.
+    assert (plan.preamble_bytes + split_tool.byte_len(plan.pointer_line) + 1
+            + plan.kept_bytes) == plan.live_bytes
+    # No byte is lost and none is invented: live + moved == the original.
+    assert plan.preamble_bytes + plan.moved_bytes + plan.kept_bytes == plan.original_bytes
+    assert plan.moved_bytes + plan.kept_bytes == sum(
+        split_tool.byte_len(block) for _heading, block in plan.blocks)
+
+
+def test_a_grown_finding_carries_the_remedy_and_not_in_its_message(tmp_path):
+    """The command lives on the ``remedy`` key only - the report prints it once.
+
+    The message says what is wrong; pasting the command into the prose as well made
+    every finding print the same line twice, so the one channel for the command is
+    ``remedy`` and the renderer is the one place it is shown.
+    """
+    kb_root = tmp_path / "kb"
+    _write(kb_root, "personal/lessons.md", _body(400))
+    result = RATCHET.evaluate(kb_root, {"version": 1, "files": {"personal/lessons.md": 100}},
+                              max_new=1000)
+
+    finding = result["findings"][0]
+    budget = RATCHET.split_target_bytes(finding["bytes"], finding["ceiling"])
+    assert budget == 100
+    assert f"{RATCHET.SPLIT_TOOL} --apply --target-bytes {budget} " in finding["remedy"]
+    assert (kb_root / "personal" / "lessons.md").as_posix() in finding["remedy"]
+    assert RATCHET.SPLIT_TOOL not in finding["message"]
+    assert "remedy" not in finding["message"]
+
+
+def test_an_admission_refusal_names_the_tool_and_the_budget(tmp_path):
+    """A refused recording is the moment the file has no ceiling at all: say the fix.
+
+    The reason token stays ``admission`` - callers and the CLI branch on it - and the
+    remedy is one copy-pasteable line naming the split tool and the computed budget.
+    """
+    kb = tmp_path / "kb"
+    _write(kb, "huge.md", _body(RATCHET.KB_MAX_NEW_FILE_BYTES + 500))
+    outcome = RATCHET.record(kb, _baseline({}), now="2026-01-01T00:00:00+00:00")
+
+    refused = outcome["refused"][0]
+    assert refused["reason"] == "admission"
+    budget = RATCHET.split_target_bytes(refused["bytes"], refused["ceiling"])
+    assert budget == RATCHET.KB_MAX_NEW_FILE_BYTES
+    assert f"{RATCHET.SPLIT_TOOL} --apply --target-bytes {budget} " in refused["remedy"]
+    assert (kb / "huge.md").as_posix() in refused["remedy"]
+

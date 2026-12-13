@@ -48,6 +48,62 @@ MEASURED_SUFFIXES = (MARKDOWN_SUFFIX, LEDGER_SUFFIX)
 # the ratchet - generous to a long design doc, hostile to an unread one.
 KB_MAX_NEW_FILE_BYTES = 65536
 
+#: The split tool the archival remedy names. ``--apply`` is what performs the split;
+#: without it the tool is a dry run and the file does not change at all.
+SPLIT_TOOL = "scripts/kb_split_md.py"
+
+
+def split_target_bytes(current_bytes: int, ceiling: int) -> Optional[int]:
+    """The ``--target-bytes`` that brings *current_bytes* back inside *ceiling*.
+
+    ``None`` when the file is already within its ceiling: there is nothing to fix, so
+    there is no number and no command to name.
+
+    The derivation is the identity, and it is the identity because ``--target-bytes``
+    is a ceiling for the WHOLE new live file: "``--target-bytes`` is the ceiling for
+    the WHOLE new live file, the pointer line included"
+    (``scripts/kb_split_md.py:54``). The cut reserves the pointer line's own span and
+    only then fits blocks into what is left (``kb_split_md.py:610-641``), and a final
+    unconditional walk enforces ``preamble + pointer + kept <= target_bytes``
+    (``kb_split_md.py:632``) - which is exactly the live file (``Plan.live_data``,
+    ``kb_split_md.py:457``, measured by ``live_bytes``, ``kb_split_md.py:482``). So the
+    budget that leaves the live file at or under a *ceiling*-byte ceiling IS the
+    ceiling: the pointer is INSIDE the budget, so nothing is subtracted for it.
+
+    The number is a budget, not a promise that a cut exists: whether a block boundary
+    fits inside it is a property of the file's own block structure, decided by the
+    split tool (``minimum_split_target``, ``kb_split_md.py:553``), which may still
+    refuse a budget that small with ``target_too_small``
+    (``kb_split_md.py:1134-1138``). Nothing here reads the file, so nothing here
+    guesses; a caller that needs the smallest workable budget asks the tool.
+
+    Pure - no I/O, no state - so the write seam and the audit report print the same
+    number for the same bytes.
+    """
+    if current_bytes <= ceiling:
+        return None
+    if ceiling <= 0:
+        # No --target-bytes can satisfy a non-positive ceiling: the split tool refuses
+        # a non-positive budget outright (``kb_split_md.py:586-587``). No number is
+        # better than a wrong one.
+        return None
+    return ceiling
+
+
+def _split_command(root: Path, rel: str, current_bytes: int, ceiling: int) -> str:
+    """The one copy-pasteable archival remedy for a file over its ceiling.
+
+    Built in one place so the write seam's message, the refusal record and the audit
+    report cannot drift into three slightly different commands. When
+    :func:`split_target_bytes` has no number for the ceiling, the line says so rather
+    than pasting a budget nothing can honour.
+    """
+    target = split_target_bytes(current_bytes, ceiling)
+    if target is None:
+        return (f"no --target-bytes is derivable from this {ceiling}-byte ceiling - raise it "
+                f"deliberately with --ratchet-record --ratchet-bless {rel}")
+    return f"{SPLIT_TOOL} --apply --target-bytes {target} {(root / rel).as_posix()}"
+
 
 def _is_archived(rel: str) -> bool:
     """True when ``rel`` sits in the KB's top-level ``_archive/`` directory."""
@@ -278,8 +334,10 @@ def evaluate(root: Path, baseline: Optional[Mapping[str, Any]],
         current = sizes[rel]["bytes"]
         if current > ceiling:
             delta = current - ceiling
+            remedy = _split_command(root, rel, current, ceiling)
             findings.append({"kind": "grown", "path": rel, "bytes": current, "lines": sizes[rel]["lines"],
                              "ceiling": ceiling, "delta": delta, "percent": _percent(delta, ceiling),
+                             "remedy": remedy,
                              "message": (f"{rel}: {current} bytes exceeds its frozen ceiling of {ceiling} "
                                          f"bytes by {delta} bytes (+{_percent(delta, ceiling)}) - split the "
                                          f"file, or raise the ceiling deliberately with --ratchet-record "
@@ -303,9 +361,10 @@ def evaluate(root: Path, baseline: Optional[Mapping[str, Any]],
                 # that does carry one.
                 continue
             delta = current - limit
+            remedy = _split_command(root, rel, current, limit)
             findings.append({"kind": "oversized-new", "path": rel, "bytes": current,
                              "lines": sizes[rel]["lines"], "ceiling": limit, "delta": delta,
-                             "percent": _percent(delta, limit), "unbaselined": True,
+                             "percent": _percent(delta, limit), "unbaselined": True, "remedy": remedy,
                              "message": (f"{rel}: {current} bytes, not in the baseline and over the "
                                          f"{limit}-byte admission limit by {delta} bytes "
                                          f"(+{_percent(delta, limit)}) - split it, or record it "
@@ -392,7 +451,9 @@ def record(root: Path, baseline: Optional[Mapping[str, Any]],
                 raised.append(item)
             else:
                 files[rel] = ceiling
-                refused.append(item)
+                # A raise that was refused leaves the file over its ceiling, so the
+                # refusal carries the same archival remedy the finding does.
+                refused.append({**item, "remedy": _split_command(root, rel, current, ceiling)})
         elif current < ceiling:
             files[rel] = current
             lowered.append({"path": rel, "ceiling": ceiling, "bytes": current, "delta": ceiling - current})
@@ -412,7 +473,8 @@ def record(root: Path, baseline: Optional[Mapping[str, Any]],
             # Refused, so the file gets NO ceiling: the next evaluate() keeps reporting
             # it as oversized-new until a human records it deliberately.
             refused.append({"path": rel, "ceiling": limit, "bytes": current,
-                            "delta": current - limit, "reason": "admission"})
+                            "delta": current - limit, "reason": "admission",
+                            "remedy": _split_command(root, rel, current, limit)})
             continue
         files[rel] = current
         added.append({"path": rel, "bytes": current})

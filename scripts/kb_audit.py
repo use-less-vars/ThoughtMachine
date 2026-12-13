@@ -675,7 +675,10 @@ def report_size_ratchet(kb_root: Path, baseline: dict[str, Any],
     for finding in verdict["findings"]:
         record = {"path": finding["path"], "bytes": finding["bytes"], "lines": finding["lines"],
                   "ceiling": finding["ceiling"], "delta": finding["delta"],
-                  "message": finding["message"]}
+                  "message": finding["message"],
+                  # The archival remedy the module computed for this finding: carried as
+                  # data so the text report prints the same command the write seam does.
+                  "remedy": finding.get("remedy")}
         if finding["kind"] == "oversized-new":
             record["unbaselined"] = True
         files.append(record)
@@ -728,6 +731,10 @@ def write_baseline(path: Path, kb_root: Path, free_bytes: Optional[int] = None,
     for item in outcome["refused"]:
         print(f"kb_audit: REFUSED {item['path']} {item['ceiling']} -> {item['bytes']} bytes (+{item['delta']}) "
               f"- re-run with --ratchet-bless {item['path']} or --ratchet-force")
+        if item.get("remedy"):
+            # Blessing the growth is one answer; making the file fit is the other, and it
+            # needs a command with the budget in it, not an adjective.
+            print(f"kb_audit:   archival remedy: {item['remedy']}")
     for warning in outcome["warnings"]:
         print(f"kb_audit: warning: {warning['message']}")
     payload = outcome["payload"]
@@ -877,7 +884,16 @@ def render_text(result: dict[str, Any], cwd: Path) -> str:
     out.append(f"count: {ratchet['count']}")
     if ratchet.get("status") == "uninitialised":
         out.append("  (uninitialised) no baseline yet - nothing is frozen; create one with --ratchet-record")
-    out += [f"  {_display(i['path'], cwd)} - {i['message']}" for i in ratchet["files"]]
+    for i in ratchet["files"]:
+        out.append(f"  {_display(i['path'], cwd)} - {i['message']}")
+        # A finding says the file is too big; only a command says what makes it fit.
+        # The number is the ratchet's own derivation (split_target_bytes), never the
+        # renderer's, and a ceiling with no derivable budget says so instead of naming
+        # a number nothing can honour.
+        remedy = i.get("remedy")
+        out.append(f"    remedy: {remedy}" if remedy else
+                   "    remedy: no --target-bytes is derivable from this ceiling - raise the "
+                   "ceiling deliberately instead")
     if ratchet["truncated"]:
         out.append(f"  ... first {LIST_LIMIT} shown")
     # Advisories are capped at LIST_LIMIT too, and the findings marker above says nothing
