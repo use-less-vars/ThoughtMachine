@@ -24,6 +24,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT_PATH = REPO_ROOT / "scripts" / "kb_audit.py"
 
@@ -57,6 +59,24 @@ def _baseline(files: dict, free_bytes: int = 1024) -> dict:
 
 def _body(size: int) -> str:
     return "x" * size
+
+
+def _report_result(kb_root: Path, ratchet: dict) -> dict:
+    """A whole result with only the size-ratchet section real.
+
+    ``render_text`` reads every section; a guard about one section supplies the rest
+    empty-but-well-shaped rather than inventing numbers for them.
+    """
+    return {
+        "kb_root": kb_root.as_posix(),
+        "stale": {"status": "ok", "count": 0, "files": [], "unverified": [], "reason": ""},
+        "expired": {"count": 0, "files": []},
+        "orphans": {"count": 0, "files": [], "truncated": False},
+        "duplicates": {"count": 0, "files": [], "known": [], "known_count": 0, "allowance_until": ""},
+        "old_scratch": {"count": 0, "files": [], "max_age_days": 14},
+        "size_ratchet": ratchet,
+        "untiered": {"count": 0, "files": [], "truncated": False},
+    }
 
 
 # --- the rules ------------------------------------------------------------
@@ -157,3 +177,60 @@ def test_findings_are_zero_without_strict_and_one_with_it(tmp_path):
     argv = ["--kb-root", str(kb_root), "--baseline", str(baseline_path)]
     assert RATCHET.main(argv) == 0
     assert RATCHET.main(argv + ["--strict"]) == 1
+
+
+# --- the advisory cap is not silent ---------------------------------------
+
+
+def test_advisory_total_is_stated_and_truncation_marked(tmp_path, capsys):
+    """More advisories than LIST_LIMIT must not read as the whole list.
+
+    The real corpus hit this silently: 95 'baselined but not on disk' advisories, 40
+    printed, no marker and no total - a reader could not tell 55 were hidden. The
+    findings marker is NOT enough: it describes a different list with its own cap.
+    """
+    kb_root = tmp_path / "kb"
+    _write(kb_root, "project/kept.md", "kept\n")
+    absent = {f"personal/gone-{i:02d}.md": {"bytes": 50, "lines": 1}
+              for i in range(RATCHET.LIST_LIMIT + 5)}
+    baseline_path = tmp_path / "kb_size_baseline.json"
+    baseline_path.write_text(json.dumps(_baseline({"project/kept.md": {"bytes": 5, "lines": 1}, **absent})),
+                             encoding="utf-8")
+    argv = ["--kb-root", str(kb_root), "--baseline", str(baseline_path)]
+
+    RATCHET.main(argv + ["--json"])
+    ratchet = json.loads(capsys.readouterr().out)["size_ratchet"]
+    assert ratchet["advisory_count"] == len(absent)
+    assert len(ratchet["advisories"]) == RATCHET.LIST_LIMIT
+    assert ratchet["advisories_truncated"] is True
+    # Findings keep their own flag: nothing here exceeds a ceiling.
+    assert ratchet["truncated"] is False
+
+    RATCHET.main(argv)
+    text = capsys.readouterr().out
+    assert f"  advisories: {len(absent)}" in text
+    assert f"  ... first {RATCHET.LIST_LIMIT} advisories shown" in text
+    assert text.count("  (advisory) ") == RATCHET.LIST_LIMIT
+    # The findings marker must not stand in for the advisories' one.
+    assert f"  ... first {RATCHET.LIST_LIMIT} shown" not in text
+
+
+def test_real_corpus_advisory_total_is_never_hidden():
+    """The REAL KB tree, with the total read from the result at run time.
+
+    Nothing is hard-coded: if the baseline grows or shrinks tomorrow this guard keeps
+    its meaning - it fails only when the report disagrees with the result it rendered.
+    """
+    kb_root = REPO_ROOT / RATCHET.DEFAULT_KB_ROOT
+    if not kb_root.is_dir():
+        pytest.skip(f"no KB tree at {kb_root}")
+    ratchet = RATCHET.report_size_ratchet(kb_root, RATCHET.load_baseline(RATCHET.DEFAULT_BASELINE_PATH))
+
+    assert ratchet["advisories_truncated"] is (ratchet["advisory_count"] > RATCHET.LIST_LIMIT)
+    text = RATCHET.render_text(_report_result(kb_root, ratchet), REPO_ROOT)
+    assert f"  advisories: {ratchet['advisory_count']}" in text
+    if ratchet["advisory_count"] > RATCHET.LIST_LIMIT:
+        assert f"  ... first {RATCHET.LIST_LIMIT} advisories shown" in text
+        assert text.count("  (advisory) ") == RATCHET.LIST_LIMIT
+    else:
+        assert "... advisories shown" not in text

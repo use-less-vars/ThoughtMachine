@@ -527,6 +527,9 @@ def report_size_ratchet(kb_root: Path, baseline: dict[str, Any],
         "files": files[:LIST_LIMIT],
         "truncated": len(files) > LIST_LIMIT,
         "advisory_count": len(advisories),
+        # Its own flag, distinct from "truncated" (findings only): the two lists are capped
+        # independently, so one marker cannot answer for both.
+        "advisories_truncated": len(advisories) > LIST_LIMIT,
         "advisories": advisories[:LIST_LIMIT],
         "free_bytes": limit,
         "baseline_entries": verdict["baseline_entries"],
@@ -707,6 +710,11 @@ def render_text(result: dict[str, Any], cwd: Path) -> str:
     out += [f"  {_display(i['path'], cwd)} - {i['message']}" for i in ratchet["files"]]
     if ratchet["truncated"]:
         out.append(f"  ... first {LIST_LIMIT} shown")
+    # Advisories are capped at LIST_LIMIT too, and the findings marker above says nothing
+    # about them: without their own total, 55 hidden advisories read as a complete list.
+    out.append(f"  advisories: {ratchet['advisory_count']}")
+    if ratchet["advisories_truncated"]:
+        out.append(f"  ... first {LIST_LIMIT} advisories shown")
     out += [f"  (advisory) {_display(i['path'], cwd)} - {i['message']}" for i in ratchet["advisories"]]
     out.append("")
 
