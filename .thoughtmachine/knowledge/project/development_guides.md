@@ -754,3 +754,60 @@ Cheapest finding tool of all: a 13-second `grep -rn "instance_id=" src --include
 Ask-him-first alternative: the operator can run `npm test` in `web_ui/frontend` in ~80 s with warm caches — if the agent has already burned one capped call, that is the faster instrument.
 
 LESSON: any change to a fetch URL needs its test assertions checked in the SAME pass, by grep for the URL fragment, before the branch is handed to the operator.
+
+## Pre-push gate for doc commits (2026-12-12, from PR #668's 8 red checks)
+
+Before pushing ANY commit that touches a doc or KB file, run in the changed tree:
+
+    python -m pytest tests/test_onboarding_bundle_contract.py \
+        tests/test_contracts_ledger_parity.py -q -p no:cacheprovider
+
+Two facts that make this non-optional:
+1. `HANDOFF.md` records a sha256 of every `MANIFEST` member's bytes. A doc edit without a
+   re-recorded digest reds `test_every_recorded_hash_matches_the_file_on_disk` — and because that
+   suite is replicated across 4 Python versions x 2 platforms + the Contract Gate, **one stale
+   digest = 8 red required checks**. It looks like an infrastructure outage; it is one line.
+2. Regenerating is not a safe blanket fix: `scripts/gen_handoff.py` and
+   `test_queue_block_names_only_items_that_are_still_open` disagree about where the live queue
+   ends (`## Archived`), so a full regeneration trades the digest failure for a queue failure.
+   Patch the digest; do not regenerate-and-commit blindly.
+
+`scripts/gen_handoff.py` runs WITHOUT a git binary via `--root/--dev-sha/--dev-subject/
+--recent-file` (C34), which is what makes it usable inside a worker container. The dev facts it
+must be given are the ones the test pins (`PINNED_DEV_SHA`/`PINNED_DEV_SUBJECT`), not the sha of
+whatever `dev` currently is — the header line is pinned, so passing the real current dev sha
+breaks `test_router_header_carries_the_pinned_git_facts`.
+
+Worked example of the whole loop without branch switching: `git_write worktree_add` the branch to
+`.worktrees/<name>`, have a worker edit + run the suite there (workers have no git binary, so they
+cannot diff against HEAD — verify the diff with `git_read diff working_dir=<worktree>` yourself),
+then `git_write commit` with `working_dir` set to the worktree. I keep HEAD and never disturb
+another lane's checkout.
+
+## 2026-12-13 — WORKER TOOLING, measured Gen 71 (2026-12-12). Four facts tha...
+
+WORKER TOOLING, measured Gen 71 (2026-12-12). Four facts that cost wall-clock and one near-miss; all observed, not inferred.
+
+1. WORKER TURNS ARE CAPPED NEAR 300 s, whatever you request. Dispatches with `timeout_seconds` 480 and 600 were both cut at ~300 s with `cut_by: "agent_turn_restriction"`, `timeout_triggered: true`, and the worker reporting "honest partial state". Asking for more than ~300 buys nothing; it does not raise the ceiling, it only makes the cut look unexpected. Budget the WORK, not the timeout: if a brief needs more than ~300 s of execution, split it.
+
+2. A WORKER INSTANCE'S TOKEN BUDGET IS CUMULATIVE ACROSS `action="query"` CALLS. The same instance that answered at ~54k tokens answered the next query at ~94k and had only Respond/SummarizeTool/WorkingDocument left — `restriction_reason: "token"`, zero tool calls possible, 18 s "work" that produced nothing but a state document. Fix: `force=True` when the next task needs tools, even for a re-run of the same measurement. Parking state in a WorkingDocument is the correct fallback when budgets are exhausted mid-task.
+
+3. BRIEF WIDTH IS THE COST DRIVER. Same worker, same repo: a narrow single-question brief cost 7 tool calls / 20.6k tokens / 142 s and returned exactly the six count lines plus status. A broad "investigate everything about X" brief cost 72-90 tool calls / 54-90k tokens and got cut. Write briefs as ONE decision or ONE measurement, with the sub-questions named so the worker cannot wander.
+
+4. CHECK FOR AN EXISTING INSTRUMENT BEFORE COMMISSIONING ONE. I dispatched "add a test that pins host-execution spawn sites" without first searching for one; the worker found the census already existed (`tests/test_host_port_kill_switch.py` — sanctioned modules, explicit path→reason offenders with an anti-rot rule, per-file pinned counts, synthetic fixtures) plus a per-file verdict layer (`tests/test_tool_host_execution_gate.py`), both green. The near-miss was a 470-line duplicate that would have rotted against the original. Ask "does this control already exist?" as phase 1 of any invariant-test ticket, and require the worker to STOP and report if it does.
+
+5. THE SHARED CHECKOUT'S HEAD MOVES UNDER YOU, INCLUDING BACKWARDS. Twice in one session a commit or a working tree was aimed at the wrong ref: once the commit landed on `dev`, once a stale instruction re-ran `git checkout -B <branch> <old-sha>` and rolled the whole working tree back to a pre-merge commit — silently removing every change merged after it. Symptoms: `git_read rev_parse HEAD` returns an unexpected sha; a test suite passes that should have been affected by newer work. Discipline: `git_read status` + `rev_parse HEAD` immediately before staging, and after any operator paste.
+
+6. `git_read diff` takes a SINGLE path string in `file_path`. A LIST of paths silently returns "identical: true" — a false negative that looks like a clean tree. Single path also gives you the hunk headers you need to prove "docstring only" claims.
+
+7. THE CLEVEREST RECEIPT AVAILABLE IS A CONTROL THAT BITES. A new pinning test that has only ever passed proves nothing. Requiring the worker to add a stub that the test MUST catch, record the failure text, then delete the stub and re-run green, is cheap (~1 min) and is the difference between "21 passed" and "21 passed and I know the pin works".
+
+## Worker/substrate facts MEASURED 2026-12-13 (Gen 71, door-inventory branch)
+
+- **Worker containers have NO `git` binary.** Both `git status` and `git check-ignore` exit 127 in the DockerCodeRunner sandbox. A worker asked to verify a working tree MUST use the `git_read`/`git_write` TOOLS; a brief that says "run git status" produces a struggle report, not a receipt.
+- **`host_bash` is `banned` for workers** in this workspace (`Permission denied, requires host_bash:allow`). Every worker turn ends with that in `tool_issues`. Workers run pytest via the DockerCodeRunner `/workspace` mount instead — same tree, so counts are still valid, but say so when the receipt matters.
+- **Turn cut is ~300 s regardless of requested timeout** (`cut_by: agent_turn_restriction`; a 300 s request was cut at 319.5 s wall). Fit the work to one turn.
+- **Brief width predicts cost far better than task size.** Measured the same session: two-file exact-substitution brief = 14 calls/21k tokens/156 s; three-files-of-markdown = 11 calls/22k/19 s; five-site prose sweep = 62 calls/34k/264 s; a doc section rewrite = 44 calls/46k/319 s (cut). Narrow beats broad by ~5x.
+- **`WorkerRuntimeLost` (`worker_runtime_process.py:1103`, process mode) recurs, and the file writes usually SURVIVE it.** Hit at `spawn_dispatch` after 62 s; the two docstring edits the worker had been asked for were already on disk and correct. Always `git_read status` + `diff` before re-dispatching a failed spawn — retrying blind can double-apply an edit.
+- **A cut/timeout worker still returns its full report.** `status: "timeout"` came with complete content and a populated `meta.needs_direction`; read `meta` before assuming the work was lost.
+- `git_read diff` takes a SINGLE path string; a LIST silently yields `identical: true`. `git_read log` rejects `format`. `git_read diff_cached` rejects `name_only`. `git_write` has no amend/reset/rebase — a wrong commit needs a follow-up commit, so VERIFY before committing, not after.
