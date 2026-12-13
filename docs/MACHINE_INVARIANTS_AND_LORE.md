@@ -239,40 +239,83 @@ ticket.
 **Bottom line:** the rule is real and binding on humans. The automation does not exist. Read the
 guard before citing it as a control, and do not cite this rule as "the linter will catch it".
 
-## 7. The host port is the chokepoint — with an exception you must know about
+## 7. The host port is one door of eight, and it is gated at every call site
 
-`thoughtmachine/host_port.py` is the single host-execution port: *"Every process that runs on the
-host (not inside a container) must go through `host_run` … the port re-checks identity, the
-workspace operator kill switch, the effective grant, credential-shaped env, cwd containment and argv
-typing — in that fixed order — before anything is spawned"* (`thoughtmachine/host_port.py:1-12`).
-The order is code, not a regex, so the guarantee is structural for every caller that uses it. It
-refuses a `host_bash` grain of `ask` by name rather than silently downgrading, because it has no
-prompt and no user (`host_port.py:13-22`; `AUTHORIZED_VALUES["host_bash"] == {"allow"}`).
+The absolute version of the claim — "`thoughtmachine/host_port.py` is the single host-execution
+port" — is contradicted by the module it is attributed to. The docstring opens the other way:
+"`host_run()` is *a* door to the host process surface, **not the only one**. The tree has eight
+doors, in three kinds, and they do not carry the same guarantees." (`thoughtmachine/host_port.py:3-5`).
 
-**The absolute version of the claim is false.** The module docstring also says `host_port.py` is
-"the ONLY module in `thoughtmachine/` or `tools/` permitted to import `subprocess` ". That is an
-*inventory* claim, and the inventory does not hold. There is a direct, self-admitted bypass:
+What the port does guarantee holds **per call site**: "Each caller of this port names the permission
+*grain* (a resource-catalog category) it is spending, and the port re-checks identity, the workspace
+operator kill switch, the effective grant, credential-shaped env, cwd containment and argv typing —
+in that fixed order — before anything is spawned" (`:5-9`). The order is code, not prose, so for a
+caller that uses the port the guarantee is structural and cannot be skipped, reordered or downgraded
+by that caller. It refuses a `host_bash` grain of `ask` by name rather than silently downgrading,
+because it has no prompt and no user (`:32-41`; `AUTHORIZED_VALUES["host_bash"] == {"allow"}`, defined
+`:104-108`).
 
-- `tools/mcp_client.py:226-240` — *"DEFERRED HOST EXECUTION — DO NOT MIGRATE YET. This stdio spawn
-  still calls `subprocess.Popen` directly and therefore **bypasses the `thoughtmachine/host_port.py`
-  chokepoint**."* The migration is blocked on an async port entry point: `host_run_async` is a
-  signature-only stub, and every `HostRunHandle` method (`poll`/`wait`/`kill`) raises
-  `NotImplementedError`. The deferral is pinned by `tests/test_mcp_client_uses_host_port.py`.
+**The inventory half is enforced, not asserted.** *"The inventory below is normative.
+`tests/test_host_execution_door_inventory.py` parses it (`INVENTORY | <kind> | <module path> |
+<reason>`, one line each) and fails if it drifts from the code in EITHER direction — a new door that
+is not listed here, or a line here that no longer describes a door."* (`:11-14`). The eight
+`INVENTORY` lines are `:16-23`. The test computes doors by AST, so an import that never spawns is not
+a door and a spawn with no line is a failure; a second guard reads the census in
+`tests/test_host_port_kill_switch.py` (`SCAN_ROOTS` `:62-70`, `SANCTIONED_MODULES` `:78`,
+`ALLOWED_OFFENDERS` `:91`) and fails on any spawn in the scanned trees that neither the inventory nor
+an allowlist entry with a reason accounts for.
 
-Other `import subprocess` sites verified in the tree — some are container paths or diagnostics, some
-are host spawns, and this list is **not** adjudicated: `tools/git_write_tool.py:6`,
-`tools/ci_read_tool.py:56`, `tools/git_info_tool.py:6`, `tools/mcp_client.py:11`,
-`tools/mcp_server_connect.py:26`, `tools/workspace/worker_execution.py:29`,
-`infra/workspace_lifecycle_manager.py:38`, `start_windows.py:27`, plus several under `scripts/`,
-plus `thoughtmachine/host_port.py:53` itself.
+| Door | Kind | Spawn site | Ruling |
+|---|---|---|---|
+| `thoughtmachine/host_port.py` | gated chokepoint | `:881` `subprocess.Popen` | the six checks in fixed order, fail-closed, with a `host_port_audit.jsonl` trail |
+| `security/sandboxed_execution.py` | gated chokepoint | `:145` `subprocess.run` | its own permission / metacharacter / timeout policy, `shell=True` never; it does **not** call `host_run()`, so the kill switch, cwd containment and host_port audit trail do not apply on that path |
+| `tools/mcp_client.py` | ungated at spawn | `:239` `subprocess.Popen` | the one named bypass; the gate is per-call and upstream (`tools/mcp_manager.py` → `agent/core/tool_executor.py`) |
+| `tools/ci_read_tool.py` | fixed argv internal | `:260` `subprocess.run` | `git remote get-url`, fixed argv, behind `workspace_allows_host_resources` (fail-closed) |
+| `tools/crash_forensics.py` | fixed argv internal | `:223` `subprocess.run` | `sysctl -n kern.boottime` probe, fixed argv, timeout, failure means unmeasurable |
+| `tools/workspace/worker_execution.py` | fixed argv internal | `:550` `subprocess.run` | `docker exec <container> kill <pid>`, fixed argv, ungated, exceptions swallowed to a warning |
+| `thoughtmachine/doctor.py` | fixed argv internal | `:47` `subprocess.run` | `thoughtmachine doctor` self-check probes through a local `_run()` helper |
+| `infra/containers/executor.py` | fixed argv internal | `:1412` `subprocess.run` | `git show HEAD:requirements.txt` while staging a build context; cwd set, no timeout |
 
-**Write it precisely.** The correct statement is: *the chokepoint is structural per call site* — for
-the tools that use it, the order of checks is enforced and cannot be bypassed by the caller. The
-wrong statement, which the code contradicts, is: *"`host_port.py` is the only module permitted to
-import `subprocess`."* A related ticket makes the general point that this class of rule must be
-expressed as a property rather than an inventory
+No literal `shell=True` appears at any of the eight spawn sites; the one spawn that can carry it
+is the `Popen` at `thoughtmachine/host_port.py:881`, which forwards the caller's `shell=` flag
+(`:883`, the `host_run` parameter declared `shell: bool = False` at `:645`). Where shell
+semantics are genuinely wanted, one caller passes `shell=True` **as an argument** to `host_run()`,
+which is the only place that reaches the spawn: `tools/host_bash_tool.py:326`. The other two
+callers of that same port, `tools/workspace/worktree_defaults.py:95` and `tools/kb_schema.py:610`,
+call it **without** the flag; all three are callers of the port, not doors (`:25-30`).
+
+**Named outside the inventory** (`:25-30`, "rather than papered over"): the top-level launch scripts
+(`start_windows.py:27`, spawning at `:54`, `:316` and `:348`, and sitting at the repo root, outside
+the census's eight scanned trees), `web_ui/backend/server.py` and the hand-run
+`mcp_examples/test_client.py`.
+
+**An import is not a spawn — that is where the earlier version of this section went wrong.** Four
+scanned modules import `subprocess` and never spawn: `tools/git_write_tool.py:6`,
+`tools/git_info_tool.py:7` and `tools/mcp_server_connect.py:26` only catch
+`subprocess.TimeoutExpired` (`tools/git_write_tool.py:457`, `tools/git_info_tool.py:1036`, `:1166`,
+`:2028`, `tools/mcp_server_connect.py:106`), and `infra/workspace_lifecycle_manager.py:38` never uses
+the name at all. Counting `import subprocess` overstates the spawn surface; counting spawns gives the
+eight above.
+
+**The one door that is ungated at spawn, and it says so.** `tools/mcp_client.py:226-240` — *"DEFERRED
+HOST EXECUTION — DO NOT MIGRATE YET. This stdio spawn still calls `subprocess.Popen` directly and
+therefore **bypasses the `thoughtmachine/host_port.py` chokepoint**."* The migration is blocked on an
+async port entry point: `host_run_async` is a signature-only stub (`thoughtmachine/host_port.py:936`,
+raising at `:959`), and every `HostRunHandle` method (`poll`/`wait`/`kill` at `:196`/`:203`/`:210` on
+the class at `:188`) raises `NotImplementedError`. The deferral is pinned by
+`tests/test_mcp_client_uses_host_port.py`. That is a **named exception held in place by a test**, not
+an unadjudicated site.
+
+**Write it precisely.** The correct statement is two-part: *the chokepoint is structural per call
+site* — for the two gated doors the checks run in a fixed order inside the door and the caller cannot
+bypass them — and *the door inventory is total and machine-checked* — every spawn in the scanned
+trees is either a listed door, an allowlisted offender with a stated reason, or a sanctioned caller.
+The wrong statement, which the code contradicts, is *"`host_port.py` is the only module permitted to
+import `subprocess`"*: eight modules in the scanned trees do spawn, and four more import the module
+without doing so. A related ticket makes the general point that this class of rule must be expressed
+as a property rather than an inventory
 (`.thoughtmachine/working_docs/ticket-hygiene-host-port-import-rule-is-inventory-not-property.md:83`).
-See section 11, item 5 — a per-site ruling is outstanding before anyone writes the absolute.
+Section 11, item 5 is resolved by the inventory above.
 
 ## 8. The control plane: four pieces, and what each one means
 
@@ -380,7 +423,7 @@ document, a ticket, or a senior engineer's summary.
 | "Thirteen files ≥100 KB, 7 under `personal/`" | **Six** are ≥100 KB — four under `project/`, one under `_archive/personal/`, one under `personal/` — and `personal/` holds exactly **two** files totalling 180.1 KB; `personal/task_tracker.md`, `parking_lot.md` and `personal/bugs_and_fixes.md` do not exist (that last one survives only under `_archive/personal/`). The index asserted the 13/7 split until this pass measured it | `.thoughtmachine/knowledge/project/INFRA_ONBOARDING.md:184-191`; `wc -c` |
 | `lessons_learned.md` is ~450 KB | It is 107,990 bytes (~105 K) | `.thoughtmachine/knowledge/project/INFRA_ONBOARDING.md:193`; `ls -l` |
 | The no-tool-wrapping guard is in CI | `tests/test_tool_no_wrapping.py` does not exist; the guard is parked at `.thoughtmachine/working_docs/tool_no_wrapping_guard.py` and would fail on an untouched checkout | `tool_no_wrapping_guard.py:2`, `:12-17`; `working_agreements.md:549` |
-| `host_port.py` is the only module permitted to import `subprocess` | `tools/mcp_client.py:226-240` bypasses it on purpose, and `import subprocess` appears at ~10 other sites | `thoughtmachine/host_port.py:4-5` vs `tools/mcp_client.py:226-240` |
+| `host_port.py` is the only module permitted to import `subprocess` | It is *a* door, not the only one: the tree has **eight** doors in **three kinds**, inventoried by name in the module docstring and enforced in both directions by `tests/test_host_execution_door_inventory.py` (§7). One of the eight, `tools/mcp_client.py:226-240`, is ungated at spawn on purpose; `start_windows.py` spawns outside the census's scanned trees; four other modules import `subprocess` and never spawn | `thoughtmachine/host_port.py:3-23` vs `tools/mcp_client.py:226-240`, `start_windows.py:27` |
 | The Contract Gate is a required check | Required-ness is **server-side and not in the repo**; the KB contradicts itself — one entry says the ruleset and required checks held (13/13 succeeded), another says `gh pr checks --required` "returns 'no required checks reported'", i.e. every check is advisory | `docs/testing/ci_process.md:35-40`; `.thoughtmachine/knowledge/project/CI_PROCESS.md:66-70` |
 | The design docs describe the shipped shape | They did not: five asserted the thread world long after the process boundary landed (`docs/agent-core-spec.md:886`, `docs/design-worker-lifecycle.md:425`, `docs/design-worker-runtime-process.md:74`, `docs/design-process-isolation.md:20`, `.thoughtmachine/knowledge/project/machine_history_and_vision.md:61`), and all five were corrected in this pass — each now says a worker body is a child OS process per worker by default (`tools/workspace/worker_runtime.py:84`). Treat them as repaired-now, not as independent corroboration of each other | as cited, now correct; `machine_history_and_vision.md:62` still says `host_bash` is, among the tools, the only one that executes on the host — the qualifier the `host_port.py` row above already supplies |
 | `docs/security_layer.md` is current | It is marked OBSOLETE on line 1: "describes a pre-migration Qt architecture" | `docs/security_layer.md:1` |
@@ -423,10 +466,15 @@ fact in a standup.
    are measured, recorded, and now quoted verbatim in `docs/BRANCH_PROTECTION.md` — which is what
    makes this a measurement rather than an attribution. Still open: whether the ruleset blocks the
    *merge button* (a bypassable direct push is a different rule). **Section 10.**
-5. **"The only chokepoint."** Contradicted for MCP stdio, and ~11 other `import subprocess` sites
-   remain unadjudicated one by one (git tools, `worker_execution.py`, `sandboxed_execution.py`,
-   `doctor.py`, `workspace_lifecycle_manager.py`, `containers/executor.py:1259`). Needs a per-site
-   host-vs-container ruling before the absolute is written anywhere. **Section 7.**
+5. **RESOLVED — adjudicated site by site, and the absolute is withdrawn.** The eight doors in three
+   kinds are enumerated in `thoughtmachine/host_port.py:16-23` and enforced in both directions by
+   `tests/test_host_execution_door_inventory.py`; the census in `tests/test_host_port_kill_switch.py`
+   (`SCAN_ROOTS` `:62-70`, `SANCTIONED_MODULES` `:78`, `ALLOWED_OFFENDERS` `:91`) accounts for every other
+   spawn in the scanned trees. Exactly one door is ungated at spawn, and it says so
+   (`tools/mcp_client.py:226-240`). The stored "~11 unadjudicated `import subprocess` sites" mixed imports
+   with spawns: `tools/git_write_tool.py`, `tools/git_info_tool.py`, `tools/mcp_server_connect.py` and
+   `infra/workspace_lifecycle_manager.py` import the module and never spawn, and
+   `infra/containers/executor.py` spawns at `:1412` now, not `:1259`. **Section 7.**
 6. **Are two `knowledge/project/` files tracked by accident?** `INFRA_ONBOARDING.md` §1 claims
    `architecture_audit_2026-09.md` and `development_guides.md` are. Not verifiable without
    `git ls-files`, which was out of scope for the recon.
@@ -479,12 +527,12 @@ the vault cannot prove anything about vault policy — the vault is not mounted
 **The async port is where the boundary is currently unproved, and the code says so.** A
 long-lived child (an MCP stdio server keeps stdin/stdout open for the whole session) cannot use
 `host_run`; it needs the async twin, and the async twin does not exist: `host_run_async`
-(`thoughtmachine/host_port.py:854-880`) and every `HostRunHandle` method — `poll` `:171`,
-`wait` `:178`, `kill` `:185` — raise `NotImplementedError`. `tools/mcp_client.py:226-240`
+(`thoughtmachine/host_port.py:936-963`, raising at `:959`) and every `HostRunHandle` method — `poll`
+`:196`, `wait` `:203`, `kill` `:210` — raise `NotImplementedError`. `tools/mcp_client.py:226-240`
 therefore keeps a hand-rolled `subprocess.Popen` and labels itself "DEFERRED HOST EXECUTION —
 DO NOT MIGRATE YET", pinned by `tests/test_mcp_client_uses_host_port.py`. **Verified.** Do not
-write "the host port is the only chokepoint" as a fact (§7, §11 item 5) while this stub is a
-stub: the chokepoint has a hole, and the hole is documented in the hole.
+write "the host port is the only chokepoint" as a fact (§7, whose door inventory resolves §11 item
+5) while this stub is a stub: the chokepoint has a hole, and the hole is documented in the hole.
 
 **Standing rule.** When any control is described as covering a boundary, name the side the
 evidence was taken from and the fields the check actually compares. "Measured inside the
