@@ -13,8 +13,10 @@ Both boundaries are guarded, and both are pinned here:
     path) -- ``Respond`` takes ``status`` from the fixed vocabulary
     ``final | progress | timeout`` where ``final`` means "task complete", so
     the *normal* claim is ``final`` and ``None``/``progress`` are the rest.
-    Only ``timeout`` (and the other genuinely terminal values) is a terminal
-    token, so the raw claim must not be echoed verbatim.
+    ``final`` and ``timeout`` (and the other genuinely terminal values) ARE
+    terminal tokens and pass through unchanged; only the still-running or
+    absent claims are normalised. Collapsing ``final`` too was a regression:
+    callers and pre-existing tests select the terminal BY that status.
   * ``tools/workspace/worker_thread.py`` (the reply envelope) -- the same
     claim arrives from the producer and used to be forwarded unchanged for
     anything but a null (the null case got its own backstop).
@@ -25,6 +27,12 @@ has already ended (each site sits on the path that publishes the finished
 reply), so the status it can *evidence* is the one it publishes, and the
 contradiction stays visible as data instead of being dropped or silently
 overwritten.
+
+A terminal status answers only ONE question -- "the job ended" -- and the
+worker envelope therefore also states the other one outright:
+``work_complete`` is ``False`` whenever the claim it rewrote said the producer
+was partway, so the caller is never told the WORK finished by an envelope
+whose own claim says it did not.
 
 Remove either guard and the corresponding table below fails.
 """
@@ -57,10 +65,13 @@ SYS_PROMPT = "You are a helpful worker assistant."
 WORKER_LOGGER = "tools.workspace.worker"
 NON_TERMINAL_WARNING = "is not terminal for a finished attempt"
 
-# Claims a producer can make that are NOT terminal: 'final' and 'progress' are
-# the Respond tool's own vocabulary for a finished-but-labelled reply, the rest
-# are the still-running words the envelope readers recognise as in-flight.
-STILL_RUNNING_CLAIMS = ("final", "progress", "partial", "running", "pending", "in_progress")
+# Claims a producer can make that the ENVELOPE cannot publish as-is: 'final'
+# and 'progress' are the Respond tool's own vocabulary for a finished reply,
+# the rest are the still-running words the envelope readers recognise as
+# in-flight. None of them is in the registry vocabulary the envelope status must
+# use -- though 'final' means the work IS complete, which is why the envelope
+# marks it ``work_complete=True`` while the still-running words get ``False``.
+NON_TERMINAL_CLAIMS = ("final", "progress", "partial", "running", "pending", "in_progress")
 TERMINAL_CLAIMS = tuple(TERMINAL_STATUSES)
 
 
@@ -114,12 +125,12 @@ class TestRespondTerminalIsTerminal:
         "claimed,expected",
         [
             ("progress", "completed"),
-            ("final", "completed"),
             (None, "completed"),
-            # Respond's own vocabulary is `final | progress | timeout`, so
-            # 'timeout' is the only terminal token a real Respond call can put
-            # here; the guard leaves it alone (the other terminal values reach
-            # this site only from a producer that is not Respond).
+            # Respond's vocabulary is `final | progress | timeout`. 'final' and
+            # 'timeout' are BOTH terminal on this surface: 'timeout' because the
+            # registry lists it, 'final' because Respond defines it as "task
+            # complete". The guard leaves both alone.
+            ("final", "final"),
             ("timeout", "timeout"),
         ],
     )
@@ -131,10 +142,30 @@ class TestRespondTerminalIsTerminal:
         terminal = _respond_terminal(arguments)
 
         assert terminal["status"] == expected, terminal
-        assert terminal["status"] in TERMINAL_STATUSES, terminal
+        # The RESPOND surface's terminal vocabulary: the registry's plus
+        # Respond's own 'final' (tools/respond.py).
+        assert terminal["status"] in TERMINAL_STATUSES + ("final",), terminal
         assert terminal["content"] == "the answer", terminal
 
-    @pytest.mark.parametrize("claimed", ["progress", "final", None])
+    def test_final_status_passes_through_unmodified(self):
+        """A Respond carrying ``final`` publishes ``final``, not 'completed'.
+
+        ``final`` is Respond's own terminal token (tools/respond.py types the
+        claim as ``Optional[Literal["final", "progress", "timeout"]]``, where
+        ``final`` means the task is complete), so it is a legitimate value for
+        the ``agent_responded`` event. Two PRE-EXISTING tests select the event
+        by exactly that status -- ``tests/test_puppet_agent_basic.py::
+        TestPuppetAgentBasic::test_tool_call_then_respond`` and
+        ``tests/integration/test_credential_e2e_trust.py::
+        TestCredentialE2ETrust::test_full_credential_flow_with_gate_enforcement``
+        -- and collapsing it to 'completed' made their terminals unfindable.
+        """
+        terminal = _respond_terminal({"content": "the answer", "status": "final"})
+
+        assert terminal["status"] == "final", terminal
+        assert "producer_status_claim" not in terminal, terminal
+
+    @pytest.mark.parametrize("claimed", ["progress", None])
     def test_rewritten_claim_is_preserved(self, claimed):
         """A normalised claim is carried, not dropped: the producer stays visible."""
         arguments = {"content": "the answer"}
@@ -145,7 +176,7 @@ class TestRespondTerminalIsTerminal:
 
         assert terminal.get("producer_status_claim") == claimed, terminal
 
-    @pytest.mark.parametrize("claimed", ["timeout"])
+    @pytest.mark.parametrize("claimed", ["timeout", "final"])
     def test_terminal_claim_passes_through_untouched(self, claimed):
         terminal = _respond_terminal({"content": "the answer", "status": claimed})
 
@@ -267,7 +298,7 @@ class TestWorkerEnvelopeIsTerminal:
         assert envelopes, f"no envelope among published payloads: {payloads!r}"
         return envelopes[-1]
 
-    @pytest.mark.parametrize("claim", STILL_RUNNING_CLAIMS)
+    @pytest.mark.parametrize("claim", NON_TERMINAL_CLAIMS)
     def test_non_terminal_claim_is_normalised_and_preserved(self, claim, caplog):
         with caplog.at_level("WARNING", logger=WORKER_LOGGER):
             envelope = self._published_envelope(_FinishedProducer(status=claim))
@@ -284,7 +315,7 @@ class TestWorkerEnvelopeIsTerminal:
         assert envelope["status"] == claim, envelope
         assert "producer_status_claim" not in envelope, envelope
 
-    @pytest.mark.parametrize("claim", STILL_RUNNING_CLAIMS + TERMINAL_CLAIMS + (None,))
+    @pytest.mark.parametrize("claim", NON_TERMINAL_CLAIMS + TERMINAL_CLAIMS + (None,))
     def test_every_published_envelope_status_is_terminal(self, claim):
         """The invariant itself, over the whole claim vocabulary."""
         envelope = self._published_envelope(_FinishedProducer(status=claim))

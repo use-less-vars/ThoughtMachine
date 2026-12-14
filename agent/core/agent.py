@@ -2548,10 +2548,22 @@ class Agent:
                         # keep genuinely terminal claims untouched, and carry
                         # any rewritten claim in 'producer_status_claim' so
                         # the contradiction stays visible rather than dropped.
+                        #
+                        # 'final' is Respond's OWN terminal token and is not a
+                        # still-running word: tools/respond.py types the claim
+                        # as Optional[Literal['final', 'progress', 'timeout']],
+                        # where 'final' means the task is complete. It is absent
+                        # from the registry-oriented TERMINAL_STATUSES, so
+                        # matching on that tuple alone collapsed it to
+                        # 'completed' -- rewriting a public value callers and
+                        # tests select the event BY. The agent-side terminal set
+                        # therefore includes it, and only genuinely non-terminal
+                        # tokens ('progress', 'partial', ...) are normalised.
                         _claimed_status = respond_result.get('status') if respond_result else None
+                        _agent_terminal_statuses = TERMINAL_STATUSES + ('final',)
                         _terminal_status = (
                             _claimed_status
-                            if _claimed_status in TERMINAL_STATUSES
+                            if _claimed_status in _agent_terminal_statuses
                             else 'completed'
                         )
                         respond_event = {

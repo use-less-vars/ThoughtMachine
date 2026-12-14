@@ -2480,6 +2480,19 @@ PAUSED_REPLY_INSTRUCTION = (
     "final answer."
 )
 
+#: Producer claims that mean "the work is FINISHED" although the token is not one
+#: the reply envelope may PUBLISH: an envelope status must be a value
+#: ``JobRegistry`` advances on (``TERMINAL_STATUSES``), while a producer may
+#: describe its own attempt in its own vocabulary. ``Respond`` types its claim as
+#: ``Optional[Literal["final", "progress", "timeout"]]`` and ``final`` there means
+#: "task complete", so a ``final`` claim rewritten to ``completed`` AGREES with the
+#: rewrite and is not an incompleteness signal. Every other non-terminal claim
+#: (``progress``, ``partial``, ``running``, ``pending``, an unrecognised token) says
+#: the producer was still partway; such an envelope carries
+#: ``work_complete=False`` so that "the job ended" is never read as "the work
+#: finished".
+WORK_COMPLETE_CLAIMS: frozenset[str] = frozenset({"final"})
+
 
 def _paused_reply_payload(response: Any) -> Optional[Dict[str, Any]]:
     """The pause payload inside a dispatch reply, or ``None`` (D4).
@@ -6931,14 +6944,28 @@ class WorkerThread(threading.Thread):
                     # here means the reply ran to its own end -- and keep the
                     # producer's claim beside it so the rewrite is visible
                     # instead of silent.
-                    envelope["producer_status_claim"] = envelope.get("status")
+                    #
+                    # The rewrite answers ONE question and must not be read as
+                    # answering the other: a terminal envelope says "the job
+                    # ENDED", never "the work FINISHED". A caller that takes
+                    # 'completed' for the second claim is told the task is done
+                    # by the very claim that says it was partway -- the mirror
+                    # image of the confusion this guard exists to remove. So
+                    # state the distinction outright in a field a machine reads,
+                    # rather than leaving it to be inferred from
+                    # producer_status_claim.
+                    _claim = envelope.get("status")
+                    envelope["producer_status_claim"] = _claim
                     envelope["status"] = "completed"
+                    envelope["work_complete"] = str(_claim) in WORK_COMPLETE_CLAIMS
                     logger.warning(
                         "worker.envelope: reply status %r is not terminal for a "
-                        "finished attempt (worker=%s); publishing 'completed' "
-                        "and preserving the claim as producer_status_claim",
-                        envelope.get("producer_status_claim"),
+                        "finished attempt (worker=%s); publishing 'completed', "
+                        "marking work_complete=%s, and preserving the claim as "
+                        "producer_status_claim",
+                        _claim,
                         self.worker_name,
+                        envelope["work_complete"],
                     )
 
                 if envelope.get("status") in ("stopped", "paused", "error", "timeout", "max_turns", "max_turns_reached"):
