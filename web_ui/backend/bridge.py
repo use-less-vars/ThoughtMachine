@@ -91,7 +91,7 @@ try:
     from agent.events import (
         global_event_bus, EventType, SecurityPromptEvent,
         WorkerSpawnedEvent, WorkerStatusEvent, WorkerCompletedEvent, WorkerErrorEvent,
-        WorkerPartialResultEvent,
+        WorkerPartialResultEvent, WorkerTimeoutEvent,
         TokenWarningEvent, BaseEvent,
         ToolCallEvent, ToolResultEvent, AssistantMessageEvent, WorkerMessageEvent,
     )
@@ -105,6 +105,7 @@ except ImportError:
     WorkerCompletedEvent = None
     WorkerErrorEvent = None
     WorkerPartialResultEvent = None
+    WorkerTimeoutEvent = None
     TokenWarningEvent = None
     ToolCallEvent = None
     ToolResultEvent = None
@@ -764,6 +765,7 @@ class WebAgentBridge:
         self._worker_status_sub = None
         self._worker_completed_sub = None
         self._worker_error_sub = None
+        self._worker_timeout_sub = None
         self._worker_partial_result_sub = None
         self._worker_token_warning_sub = None
         self._worker_message_sub = None
@@ -982,6 +984,15 @@ class WebAgentBridge:
         )
         self._worker_error_sub = _subscribe_global(
             EventType.WORKER_ERROR, self._on_worker_error
+        )
+        # WORKER_TIMEOUT is the eighth worker lifecycle event the global bus
+        # carries; the registry listens to it (job_registry._JOB_EVENT_TYPES)
+        # and this bridge did not, so a timed-out query reached the backend
+        # job store but never the tab -- the UI kept an ended job on screen as
+        # in flight. It is a TERMINAL-like event for a single worker, so it
+        # gets the same forward path as completed/error.
+        self._worker_timeout_sub = _subscribe_global(
+            EventType.WORKER_TIMEOUT, self._on_worker_timeout
         )
         self._worker_partial_result_sub = _subscribe_global(
             EventType.WORKER_PARTIAL_RESULT, _make_handler(WorkerPartialResultEvent)
@@ -1351,6 +1362,7 @@ class WebAgentBridge:
             ('_worker_status_sub',),
             ('_worker_completed_sub',),
             ('_worker_error_sub',),
+            ('_worker_timeout_sub',),
             ('_worker_partial_result_sub',),
             ('_worker_token_warning_sub',),
             ('_worker_message_sub',),
@@ -1866,6 +1878,19 @@ class WebAgentBridge:
                 _worker_instance_label(worker_name, data.get('instance_id') or 1),
                 session_id=data.get('session_id'),
             )
+
+    def _on_worker_timeout(self, event: WorkerTimeoutEvent) -> None:
+        """
+        Forward a worker TIMEOUT event to the frontend.
+
+        Same forward path as ``_on_worker_completed``/``_on_worker_error``,
+        with one deliberate difference: the per-worker EventBus is NOT torn
+        down. A timeout ends the WAIT, not necessarily the worker's work --
+        the query may still be producing tool_call/tool_result frames -- so
+        unsubscribing here would silence a worker that is still running. That
+        teardown stays on WORKER_COMPLETED / WORKER_ERROR.
+        """
+        self._forward_worker_event(event)
 
     def _event_belongs_to_this_session(self, data: Any) -> bool:
         """True only for events that provably belong to this bridge's session.

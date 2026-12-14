@@ -119,18 +119,18 @@ class WorkerJobRegistry:
                             preview=str(data.get("content") or "")[:PARTIAL_PREVIEW_CAP],
                             worker_name=worker_name, session_id=session_id)
             elif type_str == "worker_timeout":
-                self.update(job_id, status="timeout", completed_at=_now_iso(),
-                            worker_name=worker_name, session_id=session_id)
+                self._apply_terminal_event(job_id, "timeout",
+                                           worker_name=worker_name, session_id=session_id)
             elif type_str == "worker_error":
-                self.update(job_id, status="error",
-                            preview=str(data.get("error") or "")[:PARTIAL_PREVIEW_CAP],
-                            completed_at=_now_iso(),
-                            worker_name=worker_name, session_id=session_id)
+                self._apply_terminal_event(
+                    job_id, "error",
+                    preview=str(data.get("error") or "")[:PARTIAL_PREVIEW_CAP],
+                    worker_name=worker_name, session_id=session_id)
             elif type_str == "worker_completed":
-                self.update(job_id, status="completed",
-                            preview=str(data.get("content") or data.get("status") or "")[:PARTIAL_PREVIEW_CAP],
-                            completed_at=_now_iso(),
-                            worker_name=worker_name, session_id=session_id)
+                self._apply_terminal_event(
+                    job_id, "completed",
+                    preview=str(data.get("content") or data.get("status") or "")[:PARTIAL_PREVIEW_CAP],
+                    worker_name=worker_name, session_id=session_id)
         except Exception:
             pass
 
@@ -190,6 +190,50 @@ class WorkerJobRegistry:
                     job[key] = value
             job["updated_at"] = _now_iso()
             return copy.deepcopy(job)
+
+    def _apply_terminal_event(self, job_id: str, status: str, *, preview=None,
+                              worker_name=None, session_id=None) -> Optional[dict]:
+        """Write an event-fed terminal transition AND record its completion.
+
+        The WORKER_* feed used to reach these three statuses through
+        ``update()``, which is a plain field write: the record went terminal
+        while ``completions_unread()`` stayed where it was and
+        ``completions_since()`` returned nothing. Every completion reader (the
+        notice cursor, the unread badge) was therefore blind to a job that
+        ended by timeout or error -- the two endings that have NO
+        ``complete()``/``terminalize()`` call of their own. This is the
+        event-fed half of ``complete()``: the same fields, written under one
+        lock, plus exactly one ``_record_completion_locked`` for the
+        transition.
+
+        Deliberately NOT on-demand: an event for a job id this registry never
+        stored still creates nothing (``update()``'s contract). ``complete()``
+        is the only writer that mints a record from an event-free path, and
+        minting one here would let a bare event pre-empt the authoritative
+        result envelope a later ``complete()`` would then refuse to store.
+
+        An already-terminal record is re-stamped exactly as ``update()`` did
+        (status/preview/completed_at are overwritten) but is NOT counted a
+        second time: that job's completion was recorded when it first went
+        terminal.
+        """
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                return None
+            was_terminal = job.get("status") in TERMINAL_STATUSES
+            fields = {
+                "status": status,
+                "completed_at": _now_iso(),
+                "worker_name": worker_name,
+                "session_id": session_id,
+            }
+            if preview is not None:
+                fields["preview"] = preview
+            record = self.update(job_id, **fields)
+            if not was_terminal:
+                self._record_completion_locked(job, status)
+            return record
 
     def terminalize(self, job_id: str, status: str = "paused",
                     envelope=None, *, worker_name=None, session_id=None,
