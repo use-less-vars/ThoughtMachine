@@ -803,6 +803,16 @@ body {
   opacity: 0.9;
 }
 
+/* The system shells (748/762) are structure-only, so the info rung alone leaves
+   an invisible hairline on --bg-primary. Restore the muted dashed enclosure the
+   transcript notice used to carry — scoped to the info rung only, at (0,3,0)
+   specificity so it cannot bleed into the warning or danger rungs. */
+.message.message-system-as-user.message-severity-info,
+.message.message-system-notice.message-severity-info {
+  border: 1px dashed var(--border);
+  color: var(--text-secondary);
+}
+
 /* Payload of a 'permissions_changed' system notice (chat/PermissionsNotice.jsx):
  * the notice's prose may precede one chip per permission grain, replacing the
  * compact JSON map the backend embeds for the MODEL (see that file's header).
