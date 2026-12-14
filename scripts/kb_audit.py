@@ -80,7 +80,7 @@ import shutil
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Optional, Sequence
+from typing import Any, Callable, Collection, Optional, Sequence
 
 # Run as ``python3 scripts/kb_audit.py`` from a checkout: the repo root must be
 # importable without installing anything, and it is derived from ``__file__`` so
@@ -701,9 +701,116 @@ def report_size_ratchet(kb_root: Path, baseline: dict[str, Any],
     }
 
 
+#: Said, in full, whenever a NEW path's half cannot be determined - see
+#: ``_routed_record``. Spelled out rather than abbreviated because "nothing was
+#: written" is only a safe outcome if the reader knows WHAT was skipped and WHY.
+_NOTHING_RECORDED = (
+    "kb_audit: no ceilings were recorded and NOTHING was written - with the tracked "
+    "population undetermined, a NEW path's ceiling would land in a half that does not own "
+    "it (a commit-worthy ceiling in the per-checkout file, or a gitignored doc's ceiling "
+    "in the committed one), and neither is detectable later.")
+
+
+def _routed_record(kb_root: Path, previous: Optional[dict[str, Any]], outcome: dict[str, Any],
+                   local_payload: Optional[dict[str, Any]], local_corrupt: bool,
+                   assume_tracked_paths: Optional[str],
+                   bless: Sequence[str], force: bool, drop_absent: bool,
+                   ) -> tuple[Optional[int], dict[str, Any], dict[str, int]]:
+    """Route every NEWLY-SEEN path to the half that owns it, or hand the record back.
+
+    ``record`` deliberately does not decide this - it says so in as many words - so the
+    caller must, and this is the caller. A NEW path is the ONLY moment the question is
+    open: an existing ceiling already sits in a half, and moving it is
+    ``split_baseline``'s job, not a re-record's. That is why ``added`` (plus the files
+    refused for ADMISSION, which are new too and must be judged before they are
+    adopted) is the whole input to the decision.
+
+    Returns ``(exit_code, outcome, local_files)``. ``exit_code`` is ``None`` for "write
+    what you were given", and ``EXIT_INCOMPLETE`` for the one answer with no undo: when
+    the tracked population cannot be determined, a ceiling routed into the wrong half is
+    undetectable afterwards (a clone silently loses the guard, or commits one for a
+    document it does not carry), so NOTHING is written - not the tracked half either.
+
+    CASE A, and it is the common one: no NEW path at all means no half is being chosen,
+    so this returns immediately - no lister, no git, no read of the local file, no local
+    file created. A re-record on an unchanged tree costs exactly what it always did.
+
+    CASE B routes by ``_local_bound`` - the same predicate ``split_baseline`` uses - and
+    then re-runs ``record`` with the local half named, so a path just routed there is not
+    ALSO adopted into the tracked half: one ceiling, in the half that owns it, and the
+    next audit has no ``conflict`` to arbitrate. ``local_files`` is the full local half
+    as it should stand (existing entries plus the ones added here); the caller writes it.
+    """
+    admitted: dict[str, int] = {str(item["path"]): int(item["bytes"])
+                                for item in outcome["added"]}
+    # A file refused for ADMISSION is as new as an adopted one - it is over the limit,
+    # not baselined - so it is routed too. Its half decides which file the refusal will
+    # be reported against on the next run.
+    seen: list[str] = list(admitted) + [str(item["path"]) for item in outcome["refused"]
+                                        if item.get("reason") == "admission"]
+    existing_local: dict[str, int] = dict((local_payload or {}).get("files") or {})
+    if not seen:
+        # CASE A. Nothing is being routed, so nothing is looked up.
+        return None, outcome, existing_local
+
+    assume_list: Optional[list[str]] = None
+    assume_label: Optional[str] = None
+    if assume_tracked_paths:
+        assume_file = Path(os.path.abspath(assume_tracked_paths))
+        assume_label = assume_file.as_posix()
+        try:
+            assume_list = read_tracked_list(assume_file)
+        except kb_size_ratchet.TrackedPathsError as exc:
+            # Read BEFORE anything is written, and refused here too: an empty list is
+            # 'wrong list', not 'nothing is tracked', and routing on that guess is the
+            # exact rot the split exists to stop.
+            print(f"kb_audit: {exc}", file=sys.stderr)
+            print(_NOTHING_RECORDED, file=sys.stderr)
+            return EXIT_INCOMPLETE, outcome, existing_local
+    try:
+        tracked, source = _tracked_population(kb_root, assume_list, assume_label)
+    except kb_size_ratchet.TrackedPathsError as exc:
+        print(f"kb_audit: {exc}", file=sys.stderr)
+        print(_NOTHING_RECORDED, file=sys.stderr)
+        return EXIT_INCOMPLETE, outcome, existing_local
+
+    bound_local: list[str] = [rel for rel in seen if _local_bound(rel, tracked, kb_root)]
+    if not bound_local:
+        # Every new path is tracked: the committed half owns all of them, so the record
+        # stands as it was and the local half is neither read nor written.
+        return None, outcome, existing_local
+    if local_corrupt:
+        # The local half exists and could not be read. Extending it would write what
+        # this run BELIEVES it holds over what it actually holds - the one way a
+        # per-checkout write can loose a ceiling - so this stops instead.
+        print(f"kb_audit: the local half at "
+              f"{kb_size_ratchet.local_baseline_path(kb_root).as_posix()} could not be read, "
+              f"so it cannot be extended", file=sys.stderr)
+        print(_NOTHING_RECORDED, file=sys.stderr)
+        return EXIT_INCOMPLETE, outcome, existing_local
+
+    held: dict[str, int] = dict(existing_local)
+    held.update({rel: admitted[rel] for rel in bound_local if rel in admitted})
+    outcome = kb_size_ratchet.record(kb_root, previous, bless=bless, force=force,
+                                     drop_absent=drop_absent, local={"files": held})
+
+    local_files: dict[str, int] = dict(existing_local)
+    for rel in bound_local:
+        if rel not in admitted:
+            # Refused for admission: it gets NO ceiling anywhere this run, so the local
+            # half does not gain an entry it would then be holding unmeasured.
+            continue
+        local_files[rel] = admitted[rel]
+        print(f"kb_audit: NEW {rel} {admitted[rel]} bytes -> "
+              f"{kb_size_ratchet.local_baseline_path(kb_root).as_posix()} "
+              f"(not tracked by {source})")
+    return None, outcome, local_files
+
+
 def write_baseline(path: Path, kb_root: Path, free_bytes: Optional[int] = None,
                    bless: Sequence[str] = (), force: bool = False,
-                   drop_absent: bool = False) -> int:
+                   drop_absent: bool = False,
+                   assume_tracked_paths: Optional[str] = None) -> int:
     """Record the live tree as the new ceilings, atomically, and report refusals.
 
     Asymmetric on purpose: adopting a new file and lowering a shrunken ceiling are
@@ -725,11 +832,31 @@ def write_baseline(path: Path, kb_root: Path, free_bytes: Optional[int] = None,
     worktree sees only the KB files it created). Carried entries are persisted like any
     other - ``dump`` writes ``payload['files']`` wholesale and never asks the disk - and
     the run says how many it carried, as an ordinary note rather than a failure.
+
+    WHICH HALF a ceiling joins is decided here, because ``record`` refuses to decide it
+    and a re-record is the only moment the question is open: a NEW path the tracked
+    population does not carry moves to the LOCAL half (``_routed_record``), everything
+    else is recorded exactly as before. ``assume_tracked_paths`` names a list to answer
+    "what does git carry" with, and it is read ONLY when some new path actually needs
+    routing - a re-record that adopts nothing still costs no subprocess.
     """
     _ = free_bytes
     previous, _warnings = kb_size_ratchet.load_baseline(path)
+    # The OTHER half: this checkout's ceilings for the documents git does not carry.
+    # Absent is silent and ordinary; unreadable is a named warning AND a refusal to
+    # extend it - a write that cannot see what it is extending can lose a guard.
+    local_payload, local_warnings = load_local_baseline(kb_root)
+    for message in local_warnings:
+        print(f"kb_audit: warning: {message}", file=sys.stderr)
     outcome = kb_size_ratchet.record(kb_root, previous, bless=bless, force=force,
-                                     drop_absent=drop_absent)
+                                     drop_absent=drop_absent, local=local_payload)
+    exit_code, outcome, local_files = _routed_record(
+        kb_root, previous, outcome, local_payload, bool(local_warnings),
+        assume_tracked_paths, bless, force, drop_absent)
+    if exit_code is not None:
+        # The routing ran BEFORE the first write, so this is "neither file touched",
+        # not a half-applied record.
+        return exit_code
     for item in outcome["added"]:
         print(f"kb_audit: NEW {item['path']} {item['bytes']} bytes")
     for item in outcome["lowered"]:
@@ -759,6 +886,26 @@ def write_baseline(path: Path, kb_root: Path, free_bytes: Optional[int] = None,
     for warning in outcome["warnings"]:
         print(f"kb_audit: warning: {warning['message']}")
     payload = outcome["payload"]
+    local_path = kb_size_ratchet.local_baseline_path(kb_root)
+    existing_local: dict[str, int] = dict((local_payload or {}).get("files") or {})
+    if local_files != existing_local:
+        # LOCAL FIRST, and ONLY when it actually gained an entry: an interrupted run
+        # then leaves the ceiling in BOTH halves (a conflict whose effect is min():
+        # tighter, never lost) instead of in neither - and a local half this run did not
+        # change is never rewritten, because an untouched file is the only diff a
+        # reviewer can trust.
+        local_new: dict[str, Any] = dict(local_payload or {})
+        local_new["files"] = local_files
+        if local_payload is None:
+            local_new.setdefault("version", BASELINE_VERSION)
+            local_new["recorded_at"] = dt.datetime.now(dt.timezone.utc).replace(
+                microsecond=0).isoformat()
+        local_tmp = local_path.with_name(local_path.name + ".tmp")
+        local_path.parent.mkdir(parents=True, exist_ok=True)
+        local_tmp.write_text(kb_size_ratchet.dump(local_new), encoding="utf-8")
+        os.replace(local_tmp, local_path)
+        print(f"kb_audit: wrote {local_path.as_posix()} ({len(local_files)} entries, "
+              f"{sum(local_files.values())} bytes)")
     tmp = path.with_name(path.name + ".tmp")
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp.write_text(kb_size_ratchet.dump(payload), encoding="utf-8")
@@ -855,6 +1002,39 @@ def _listed_paths_lister(items: Sequence[str]) -> Callable[[Path], list[str]]:
     return lister
 
 
+def _tracked_population(kb_root: Path,
+                        assume_tracked: Optional[Sequence[str]] = None,
+                        assume_label: Optional[str] = None) -> tuple[set[str], str]:
+    """The tracked population for ``kb_root``, and the SOURCE it was taken from.
+
+    ONE seam for the two commands that both have to decide who OWNS a path:
+    ``--split-baseline`` asks where an EXISTING ceiling belongs, ``--ratchet-record``
+    where a NEW one does. Sharing the question is what stops them disagreeing - the
+    split moves an entry out of the committed half and the next record moves it back
+    would be a loop nobody can see in a diff.
+
+    ``assume_tracked`` is a list of paths, never git, which is also how both are
+    exercised without a subprocess. A population that cannot be determined raises
+    ``TrackedPathsError``: each caller prints its own consequence and writes nothing.
+    """
+    source = "git ls-files" if assume_tracked is None else (
+        f"the list {assume_label}" if assume_label else "the given path list")
+    lister = _listed_paths_lister(assume_tracked) if assume_tracked is not None else None
+    return set(kb_size_ratchet.tracked_paths(kb_root, lister=lister)), source
+
+
+def _local_bound(rel: Any, tracked: Collection[str], kb_root: Path) -> bool:
+    """Whether ``rel``'s ceiling belongs in this checkout's LOCAL half.
+
+    THE answer to "who owns this path", and the reason it lives here rather than in
+    either command: a path the tracked population does not carry is one no clone
+    receives, so its ceiling belongs in the per-checkout file. Both sides go through
+    the module's single normalisation point, so a repo-root-relative listing and a
+    kb-root-relative key are the same key and the two writers cannot disagree.
+    """
+    return kb_size_ratchet.normalise_key(rel, kb_root) not in tracked
+
+
 def split_baseline(baseline_path: Path, kb_root: Path,
                    assume_tracked: Optional[Sequence[str]] = None,
                    assume_label: Optional[str] = None) -> int:
@@ -886,11 +1066,8 @@ def split_baseline(baseline_path: Path, kb_root: Path,
     TIGHTER of the two ceilings, because a split is bookkeeping and bookkeeping may
     tighten a guard but may never loosen one.
     """
-    source = "git ls-files" if assume_tracked is None else (
-        f"the list {assume_label}" if assume_label else "the given path list")
-    lister = _listed_paths_lister(assume_tracked) if assume_tracked is not None else None
     try:
-        tracked = set(kb_size_ratchet.tracked_paths(kb_root, lister=lister))
+        tracked, source = _tracked_population(kb_root, assume_tracked, assume_label)
     except kb_size_ratchet.TrackedPathsError as exc:
         print(f"kb_audit: {exc}", file=sys.stderr)
         print(f"kb_audit: no split was performed and NOTHING was written - with the tracked "
@@ -934,7 +1111,7 @@ def split_baseline(baseline_path: Path, kb_root: Path,
     for rel in sorted(tracked_payload.get("files") or {}):
         size = tracked_payload["files"][rel]
         key = kb_size_ratchet.normalise_key(rel, kb_root)
-        if key in tracked:
+        if not _local_bound(rel, tracked, kb_root):
             kept[rel] = size
             continue
         # NOT tracked, so the entry leaves the committed half. The key it is written
@@ -1365,8 +1542,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             # it stays silent rather than narrating the obvious.
             print(f"kb_audit: kb-root={kb_root.as_posix()} (main-worktree) - recording "
                   f"ceilings for the MAIN working tree's KB, not this checkout's")
+        # ``assume_tracked_paths`` is handed over as the STRING it was given: it is read
+        # inside, and only if this record actually has a NEW path to route, so a
+        # re-record that adopts nothing never reads the list and never runs git.
         return write_baseline(baseline_path, kb_root, args.free_bytes,
-                              args.ratchet_bless or (), args.ratchet_force, args.drop_absent)
+                              args.ratchet_bless or (), args.ratchet_force, args.drop_absent,
+                              args.assume_tracked_paths)
     if args.ratchet_down:
         return lower_baseline(baseline_path, kb_root, args.ratchet_down)
     # The tracked population, when it is named by hand rather than asked of git. Read

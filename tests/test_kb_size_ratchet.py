@@ -424,7 +424,14 @@ def test_cli_records_lowers_and_only_raises_with_bless(tmp_path, capsys):
     kb_root = tmp_path / "kb"
     _write(kb_root, "project/one.md", _body(100))
     baseline_path = tmp_path / "kb_size_baseline.json"
-    record_argv = ["--kb-root", str(kb_root), "--baseline", str(baseline_path), "--ratchet-record"]
+    # ``project/one.md`` is NEW on the first record, so the record has to decide which
+    # half owns it - and this suite has no git. The list says tracked, which is exactly
+    # where this ceiling went before the split existed. Later records adopt nothing and
+    # never read it.
+    tracked = tmp_path / "tracked-path-list.txt"
+    tracked.write_text("project/one.md\n", encoding="utf-8")
+    record_argv = ["--kb-root", str(kb_root), "--baseline", str(baseline_path), "--ratchet-record",
+                   "--assume-tracked-paths", str(tracked)]
 
     assert audit.main(record_argv) == 0
     assert json.loads(baseline_path.read_text(encoding="utf-8"))["files"] == {"project/one.md": 100}
@@ -574,7 +581,12 @@ def test_cli_record_carries_unseen_entries_by_default_and_says_so(tmp_path, caps
     baseline_path = tmp_path / "kb_size_baseline.json"
     baseline_path.write_text(json.dumps(_baseline({"project/split-away.md": 999})),
                              encoding="utf-8")
-    record_argv = ["--kb-root", str(kb_root), "--baseline", str(baseline_path), "--ratchet-record"]
+    # ``project/kept.md`` is NEW, so it must be routed, and there is no git here: the
+    # list says tracked, so the committed baseline is the half it lands in.
+    tracked = tmp_path / "tracked-path-list.txt"
+    tracked.write_text("project/kept.md\n", encoding="utf-8")
+    record_argv = ["--kb-root", str(kb_root), "--baseline", str(baseline_path), "--ratchet-record",
+                   "--assume-tracked-paths", str(tracked)]
 
     assert audit.main(record_argv) == 0
     out = capsys.readouterr().out
@@ -601,7 +613,13 @@ def test_cli_record_exits_non_zero_when_a_path_is_refused(tmp_path, capsys):
     kb = tmp_path / "kb"
     _write(kb, "small.md", _body(20))
     baseline_path = tmp_path / "kb_size_baseline.json"
-    record_argv = ["--kb-root", str(kb), "--baseline", str(baseline_path), "--ratchet-record"]
+    # BOTH files are NEW at some point, and each must be routed: there is no git here,
+    # so the list says tracked for both and the refusals below stay where they were - a
+    # tracked half that refuses the file, not a local half that never sees it.
+    tracked = tmp_path / "tracked-path-list.txt"
+    tracked.write_text("huge.md\nsmall.md\n", encoding="utf-8")
+    record_argv = ["--kb-root", str(kb), "--baseline", str(baseline_path), "--ratchet-record",
+                   "--assume-tracked-paths", str(tracked)]
 
     assert audit.main(record_argv) == 0
     capsys.readouterr()

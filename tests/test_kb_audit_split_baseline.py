@@ -20,7 +20,12 @@ Every rule here was chosen because the naive alternative lies in a specific way:
   determined, because routing a committed document's ceiling into the local half
   ships a baseline that guards nothing in any clone, and there is no undo;
 * an EMPTY ``--assume-tracked-paths`` list is refused for the same reason git's
-  empty listing is: "nothing is tracked" and "wrong list" look identical.
+  empty listing is: "nothing is tracked" and "wrong list" look identical;
+* RECORDING routes too, and it is the only moment the question is open: a NEW
+  path's ceiling joins the half that owns it (``_routed_record``), while an
+  existing one is moved by the SPLIT and never re-routed. A re-record that adopts
+  nothing must consult no lister at all, and one that cannot tell who is tracked
+  writes NEITHER half - see the recording section at the foot of this file.
 
 Dependency-free beyond pytest itself: no docker, no network, no vault, and no git -
 the tracked population is named by a list, never asked of a subprocess.
@@ -336,3 +341,154 @@ def test_a_path_already_in_the_local_half_keeps_the_tighter_ceiling(tmp_path):
         "project/both.md": 5}
     assert _local_path(kb_root).read_bytes() == local_before
     assert json.loads(baseline_path.read_text(encoding="utf-8"))["files"] == {}
+
+
+# --- recording: routing a NEW ceiling to the half that owns it ------------
+#
+# ``record`` refuses to decide WHICH HALF a newly-seen path belongs to, so the
+# caller does (``_routed_record``). These are the cases that decision has to get
+# right, and the one it must refuse.
+
+
+def _record_argv(kb_root: Path, baseline_path: Path, list_path: Path | None = None) -> list[str]:
+    argv = ["--kb-root", str(kb_root), "--baseline", str(baseline_path),
+            "--update-baseline"]
+    if list_path is not None:
+        argv += ["--assume-tracked-paths", str(list_path)]
+    return argv
+
+
+def test_a_new_untracked_path_is_recorded_in_the_local_half(tmp_path, capsys):
+    kb_root = tmp_path / "kb"
+    _write(kb_root, "project/tracked.md", _body(10))
+    _write(kb_root, "personal/private.md", _body(20))
+    baseline_path = tmp_path / "kb_size_baseline.json"
+    baseline_path.write_text(_baseline_text({"project/tracked.md": 10}), encoding="utf-8")
+    list_path = tmp_path / "tracked.txt"
+    list_path.write_text("project/tracked.md\n", encoding="utf-8")
+
+    rc = RATCHET.main(_record_argv(kb_root, baseline_path, list_path))
+    captured = capsys.readouterr()
+
+    assert rc == RATCHET.EXIT_CLEAN
+    tracked = json.loads(baseline_path.read_text(encoding="utf-8"))
+    local = json.loads(_local_path(kb_root).read_text(encoding="utf-8"))
+    # A clone never receives personal/private.md, so its ceiling is not committed.
+    assert tracked["files"] == {"project/tracked.md": 10}
+    assert local["files"] == {"personal/private.md": 20}
+    assert "personal/private.md 20 bytes ->" in captured.out
+    assert "not tracked by the list" in captured.out
+    assert f"wrote {_local_path(kb_root).as_posix()}" in captured.out
+
+
+def test_a_new_tracked_path_stays_in_the_tracked_half_alone(tmp_path, capsys):
+    kb_root = tmp_path / "kb"
+    _write(kb_root, "project/tracked.md", _body(10))
+    _write(kb_root, "project/newer.md", _body(15))
+    baseline_path = tmp_path / "kb_size_baseline.json"
+    baseline_path.write_text(_baseline_text({"project/tracked.md": 10}), encoding="utf-8")
+    list_path = tmp_path / "tracked.txt"
+    list_path.write_text("project/tracked.md\nproject/newer.md\n", encoding="utf-8")
+
+    rc = RATCHET.main(_record_argv(kb_root, baseline_path, list_path))
+    captured = capsys.readouterr()
+
+    assert rc == RATCHET.EXIT_CLEAN
+    tracked = json.loads(baseline_path.read_text(encoding="utf-8"))
+    assert tracked["files"] == {"project/tracked.md": 10, "project/newer.md": 15}
+    # Nothing was routed, so the per-checkout file is never even created.
+    assert not _local_path(kb_root).exists()
+    assert "not tracked by" not in captured.out
+
+
+def test_a_re_record_with_no_new_path_never_asks_who_is_tracked(tmp_path, capsys, monkeypatch):
+    kb_root = tmp_path / "kb"
+    _write(kb_root, "project/tracked.md", _body(10))
+    baseline_path = tmp_path / "kb_size_baseline.json"
+    baseline_path.write_text(_baseline_text({"project/tracked.md": 10}), encoding="utf-8")
+
+    def _boom(*args, **kwargs):
+        raise AssertionError("a re-record that adopts nothing must not consult a lister")
+
+    monkeypatch.setattr(RATCHET.kb_size_ratchet, "tracked_paths", _boom)
+
+    rc = RATCHET.main(_record_argv(kb_root, baseline_path))
+    captured = capsys.readouterr()
+
+    assert rc == RATCHET.EXIT_CLEAN
+    assert json.loads(baseline_path.read_text(encoding="utf-8"))["files"] == {
+        "project/tracked.md": 10}
+    assert not _local_path(kb_root).exists()
+    assert "Traceback" not in captured.err
+
+
+def test_a_new_path_with_undeterminable_trackedness_writes_neither_half(tmp_path, capsys,
+                                                                        monkeypatch):
+    kb_root = tmp_path / "kb"
+    _write(kb_root, "project/tracked.md", _body(10))
+    _write(kb_root, "personal/private.md", _body(20))
+    baseline_path = tmp_path / "kb_size_baseline.json"
+    baseline_path.write_text(_baseline_text({"project/tracked.md": 10}), encoding="utf-8")
+    before = baseline_path.read_bytes()
+
+    def _boom(*args, **kwargs):
+        raise RATCHET.kb_size_ratchet.TrackedPathsError("no tracked population here")
+
+    monkeypatch.setattr(RATCHET.kb_size_ratchet, "tracked_paths", _boom)
+
+    rc = RATCHET.main(_record_argv(kb_root, baseline_path))
+    captured = capsys.readouterr()
+
+    # The one wrong answer with no undo: a commit-worthy ceiling in the local file
+    # (or a gitignored doc's in the committed one) is undetectable afterwards.
+    assert rc == RATCHET.EXIT_INCOMPLETE
+    assert baseline_path.read_bytes() == before
+    assert not _local_path(kb_root).exists()
+    assert "NOTHING was written" in captured.err
+
+
+def test_a_new_untracked_path_over_the_admission_limit_gains_no_local_entry(tmp_path, capsys):
+    kb_root = tmp_path / "kb"
+    too_big = RATCHET.kb_size_ratchet.KB_MAX_NEW_FILE_BYTES + 1
+    _write(kb_root, "project/tracked.md", _body(10))
+    _write(kb_root, "personal/huge.md", _body(too_big))
+    baseline_path = tmp_path / "kb_size_baseline.json"
+    baseline_path.write_text(_baseline_text({"project/tracked.md": 10}), encoding="utf-8")
+    list_path = tmp_path / "tracked.txt"
+    list_path.write_text("project/tracked.md\n", encoding="utf-8")
+
+    rc = RATCHET.main(_record_argv(kb_root, baseline_path, list_path))
+    captured = capsys.readouterr()
+
+    # A file that gets no ceiling anywhere must not be held unmeasured in the local
+    # half either - the refusal is the whole record's, not the tracked half's.
+    assert rc == 1
+    assert "REFUSED personal/huge.md" in captured.out
+    assert not _local_path(kb_root).exists()
+    assert json.loads(baseline_path.read_text(encoding="utf-8"))["files"] == {
+        "project/tracked.md": 10}
+
+
+def test_an_existing_local_ceiling_is_never_adopted_into_the_tracked_half(tmp_path, capsys):
+    kb_root = tmp_path / "kb"
+    _write(kb_root, "project/tracked.md", _body(10))
+    _write(kb_root, "personal/private.md", _body(20))
+    _write(kb_root, "personal/other.md", _body(30))
+    baseline_path = tmp_path / "kb_size_baseline.json"
+    baseline_path.write_text(_baseline_text({"project/tracked.md": 10}), encoding="utf-8")
+    local_path = _local_path(kb_root)
+    local_path.parent.mkdir(parents=True, exist_ok=True)
+    local_path.write_text(_baseline_text({"personal/private.md": 20}), encoding="utf-8")
+    list_path = tmp_path / "tracked.txt"
+    list_path.write_text("project/tracked.md\n", encoding="utf-8")
+
+    rc = RATCHET.main(_record_argv(kb_root, baseline_path, list_path))
+    capsys.readouterr()
+
+    assert rc == RATCHET.EXIT_CLEAN
+    tracked = json.loads(baseline_path.read_text(encoding="utf-8"))
+    local = json.loads(local_path.read_text(encoding="utf-8"))
+    # One ceiling, in the half that owns it: the known local entry is kept where it
+    # is and only the genuinely new one joins it.
+    assert tracked["files"] == {"project/tracked.md": 10}
+    assert local["files"] == {"personal/private.md": 20, "personal/other.md": 30}
