@@ -667,3 +667,13 @@ web_ui/frontend/.dist-build-stamp
 # while the work it specifies goes on citing it.
 !docs/mac-hardening-campaign.md
 
+# Agent handoff scratch (operator ruling 2026-12-14): the working state a seat
+# leaves behind, never knowledge. Without this line it appears as untracked work
+# in every shared checkout, where a `git add .` would commit it.
+.thoughtmachine/handoffs/
+# Architecture spine (branch docs/architecture-spine): the router document that says
+# which document is authoritative for what. `docs/*` above is a catch-all, so this
+# negation is required or the file is never versioned, never committed, and vanishes
+# on the next clone -- while every pointer to it survives. That is the exact mechanism
+# that deleted KB_SCHEMA_V2.md. This line must stay AFTER the `docs/*` rule.
+!docs/ARCHITECTURE_SPINE.md
