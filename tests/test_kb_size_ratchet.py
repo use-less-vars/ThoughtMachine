@@ -971,3 +971,310 @@ def test_an_admission_refusal_names_the_tool_and_the_budget(tmp_path):
     assert f"{RATCHET.SPLIT_TOOL} --apply --target-bytes {budget} " in refused["remedy"]
     assert (kb / "huge.md").as_posix() in refused["remedy"]
 
+
+# --- the baseline split: a TRACKED half and a LOCAL half -------------------
+#
+# ``scripts/kb_size_baseline.json`` is TRACKED but most of the KB it measures is
+# GITIGNORED, so a clone inherits ceilings for documents it does not have and the
+# documents it has go unguarded. The split fixes that by custody: the tracked half
+# freezes what git carries, the local half freezes the rest, per checkout. Reading
+# never needs git; only a caller recording the tracked half asks, and it asks through
+# ``tracked_paths``. Every test below injects a ``lister`` (or fakes the module's git
+# seam), so this file spawns no process at all.
+
+
+def _raised(kb_root, lister):
+    with pytest.raises(RATCHET.TrackedPathsError):
+        RATCHET.tracked_paths(kb_root, lister=lister)
+
+
+def test_local_half_path_is_derived_from_the_kb_root(tmp_path):
+    kb_root = tmp_path / ".thoughtmachine" / "knowledge"
+    local = RATCHET.local_baseline_path(kb_root)
+
+    assert local == tmp_path / ".thoughtmachine" / RATCHET.LOCAL_BASELINE_NAME
+    # Beside the KB, not inside it: bookkeeping, not a knowledge document. And derived
+    # from the root the caller resolved, so no absolute path is pinned anywhere.
+    assert local.parent == kb_root.parent
+    assert not local.is_relative_to(kb_root)
+
+
+def test_normalise_key_is_the_one_idempotent_normalisation_point(tmp_path):
+    kb_root = tmp_path / ".thoughtmachine" / "knowledge"
+
+    # repo-root-relative, the shape ``git ls-files`` speaks...
+    assert RATCHET.normalise_key(".thoughtmachine/knowledge/project/status.md", kb_root) == (
+        "project/status.md")
+    # ...and KB-root-relative, the shape a baseline stores, is already the key.
+    assert RATCHET.normalise_key("project/status.md", kb_root) == "project/status.md"
+
+    once = RATCHET.normalise_key(".thoughtmachine/knowledge/personal/a.md", kb_root)
+    assert once == "personal/a.md"
+    assert RATCHET.normalise_key(once, kb_root) == once, "normalisation is not idempotent"
+
+    for spelling in ("project\\status.md", "./project/status.md", "/project/status.md"):
+        assert RATCHET.normalise_key(spelling, kb_root) == "project/status.md"
+
+    # A path that IS the KB root is left alone rather than blanked into "".
+    assert RATCHET.normalise_key(".thoughtmachine/knowledge", kb_root) == (
+        ".thoughtmachine/knowledge")
+
+
+def test_tracked_paths_keeps_what_lies_under_the_kb_and_drops_the_rest(tmp_path):
+    kb_root = tmp_path / ".thoughtmachine" / "knowledge"
+    kb_root.mkdir(parents=True)
+    seen = []
+
+    def lister(cwd):
+        seen.append(cwd)
+        return [".thoughtmachine/knowledge/project/status.md",
+                ".thoughtmachine/knowledge/friction.jsonl",
+                ".gitignore",
+                "tools/kb_size_ratchet.py"]
+
+    # KEYS, not git's repo-root-relative spelling: they compare directly with either
+    # baseline's ``files`` map, which is the whole point of routing.
+    assert RATCHET.tracked_paths(kb_root, lister=lister) == ["friction.jsonl",
+                                                             "project/status.md"]
+    # The lister was handed the KB root, and nothing was spawned.
+    assert seen == [kb_root]
+
+
+def test_tracked_paths_fails_closed_on_every_untrustworthy_listing(tmp_path):
+    kb_root = tmp_path / ".thoughtmachine" / "knowledge"
+
+    def boom(cwd):
+        raise OSError("the listing died")
+
+    _raised(kb_root, boom)                                            # the lister raised
+    _raised(kb_root, lambda cwd: ".thoughtmachine/knowledge/a.md")    # one string, not a list
+    _raised(kb_root, lambda cwd: b".thoughtmachine/knowledge/a.md")   # bytes are no better
+    _raised(kb_root, lambda cwd: None)                                # not iterable at all
+    _raised(kb_root, lambda cwd: 42)                                  # not iterable either
+    _raised(kb_root, lambda cwd: [])                                  # EMPTY: 'wrong tree'
+    _raised(kb_root, lambda cwd: [".gitignore", "tools/x.py"])         # nothing under the KB
+
+
+def test_the_git_seam_is_fixed_argv_and_never_a_shell(tmp_path, monkeypatch):
+    kb_root = tmp_path / ".thoughtmachine" / "knowledge"
+    calls = []
+
+    class Done:
+        returncode = 0
+        stdout = (b".thoughtmachine/knowledge/project/a.md\0"
+                  b".thoughtmachine/knowledge/friction.jsonl\0")
+        stderr = b""
+
+    def fake(argv, **kwargs):
+        calls.append((argv, kwargs))
+        return Done()
+
+    monkeypatch.setattr(RATCHET.subprocess, "run", fake)
+    assert RATCHET.tracked_paths(kb_root) == ["friction.jsonl", "project/a.md"]
+    ((argv, kwargs),) = calls
+    assert argv == ["git", "ls-files", "-z", "--full-name"], "the git argv is not fixed"
+    assert not kwargs.get("shell"), "git was invoked through a shell"
+
+
+def test_tracked_paths_fails_closed_when_git_is_missing_or_refuses(tmp_path, monkeypatch):
+    kb_root = tmp_path / ".thoughtmachine" / "knowledge"
+
+    def missing(*args, **kwargs):
+        raise FileNotFoundError("no git on this machine")
+
+    monkeypatch.setattr(RATCHET.subprocess, "run", missing)
+    with pytest.raises(RATCHET.TrackedPathsError):
+        RATCHET.tracked_paths(kb_root)  # lister omitted: the real seam, faked
+
+    class Refused:
+        returncode = 128
+        stdout = b""
+        stderr = b"fatal: not a git repository"
+
+    monkeypatch.setattr(RATCHET.subprocess, "run", lambda *a, **k: Refused())
+    with pytest.raises(RATCHET.TrackedPathsError):
+        RATCHET.tracked_paths(kb_root)
+
+
+def test_evaluate_reads_the_union_of_both_halves(tmp_path):
+    kb = tmp_path / "kb"
+    _write(kb, "project/tracked.md", _body(100))
+    _write(kb, "personal/local.md", _body(50))
+    _write(kb, "personal/grown-locally.md", _body(90))
+
+    result = RATCHET.evaluate(kb, _baseline({"project/tracked.md": 100}),
+                              local=_baseline({"personal/local.md": 50,
+                                               "personal/grown-locally.md": 60}))
+    assert result["status"] == "measured"
+    assert result["baseline_entries"] == 3, "the union of both halves is not policed"
+    # A ceiling that lives only in the local half still bites.
+    assert _kinds(result["findings"]) == {"personal/grown-locally.md": "grown"}
+    assert result["advisory_count"] == 0
+
+
+def test_a_path_in_both_halves_is_a_min_ceiling_and_an_advisory(tmp_path):
+    kb = tmp_path / "kb"
+    _write(kb, "project/both.md", _body(120))
+
+    tracked_tighter = RATCHET.evaluate(kb, _baseline({"project/both.md": 100}),
+                                       local=_baseline({"project/both.md": 200}))
+    assert [finding["kind"] for finding in tracked_tighter["findings"]] == ["grown"]
+    assert tracked_tighter["findings"][0]["ceiling"] == 100
+    # A conflict is an ADVISORY, never an error: two records for one file is a
+    # bookkeeping problem, and only min() may fail the guard.
+    conflict = [item for item in tracked_tighter["advisories"] if item["kind"] == "conflict"]
+    assert len(conflict) == 1
+    assert (conflict[0]["tracked"], conflict[0]["local"], conflict[0]["ceiling"]) == (100, 200, 100)
+
+    # The other direction: LOCAL tighter, and then it is the local number that bites.
+    local_tighter = RATCHET.evaluate(kb, _baseline({"project/both.md": 200}),
+                                     local=_baseline({"project/both.md": 100}))
+    assert [finding["ceiling"] for finding in local_tighter["findings"]] == [100], (
+        "a conflict relaxed a guard")
+
+    # min() never relaxes: 120 bytes fits under both, so nothing fails - and the
+    # disagreement is still reported rather than silently resolved.
+    fitting = RATCHET.evaluate(kb, _baseline({"project/both.md": 400}),
+                               local=_baseline({"project/both.md": 300}))
+    assert fitting["finding_count"] == 0
+    assert sorted(item["kind"] for item in fitting["advisories"]) == ["conflict", "shrunk"]
+    assert [item["ceiling"] for item in fitting["advisories"] if item["kind"] == "conflict"] == [300]
+
+
+def test_a_missing_local_half_is_empty_not_an_error(tmp_path):
+    kb = tmp_path / "kb"
+    _write(kb, "project/a.md", _body(10))
+    local_path = RATCHET.local_baseline_path(kb)
+    assert not local_path.exists()
+
+    payload, warnings = RATCHET.load_baseline(local_path)
+    assert payload is None and warnings == [], "an absent local half is not a warning"
+    assert not local_path.exists(), "reading conjured a local baseline"
+
+    result = RATCHET.evaluate(kb, _baseline({"project/a.md": 10}), local=payload)
+    assert (result["finding_count"], result["advisory_count"]) == (0, 0)
+    assert result["baseline_entries"] == 1
+
+
+def test_record_without_local_is_byte_identical_to_before(tmp_path):
+    kb = tmp_path / "kb"
+    _write(kb, "project/added.md", _body(30))
+    _write(kb, "personal/lowered.md", _body(60))
+    _write(kb, "personal/grown.md", _body(200))
+    baseline = _baseline({"personal/lowered.md": 100, "personal/grown.md": 50,
+                          "project/split-away.md": 999})
+
+    plain = RATCHET.record(kb, baseline, now="2026-01-01T00:00:00+00:00")
+    explicit = RATCHET.record(kb, baseline, local=None, now="2026-01-01T00:00:00+00:00")
+
+    # Omitting ``local`` is the unchanged path: same keys, same values, same text.
+    assert plain == explicit
+    assert set(plain) == {"payload", "added", "lowered", "raised", "refused", "absent",
+                          "carried", "carried_count", "dropped", "dropped_count", "warnings"}
+    assert RATCHET.dump(plain["payload"]) == RATCHET.dump(explicit["payload"])
+    # ...with every behaviour it already had, still in place.
+    assert [item["path"] for item in plain["added"]] == ["project/added.md"]
+    assert [item["path"] for item in plain["lowered"]] == ["personal/lowered.md"]
+    assert [item["path"] for item in plain["refused"]] == ["personal/grown.md"]
+    assert plain["carried"] == ["project/split-away.md"] and plain["carried_count"] == 1
+    assert plain["dropped"] == [] and plain["dropped_count"] == 0
+
+
+def test_record_does_not_adopt_a_path_the_local_half_holds(tmp_path):
+    kb = tmp_path / "kb"
+    _write(kb, "project/tracked.md", _body(40))
+    _write(kb, "personal/local-only.md", _body(50))
+    _write(kb, "project/new.md", _body(60))
+    tracked = _baseline({})
+    local = _baseline({"personal/local-only.md": 50})
+
+    told = RATCHET.record(kb, tracked, local=local, now="2026-01-01T00:00:00+00:00")
+    assert "personal/local-only.md" not in told["payload"]["files"], (
+        "the tracked half stole an entry the local half holds")
+    assert [item["path"] for item in told["added"]] == ["project/new.md", "project/tracked.md"]
+
+    # Untold, the module cannot know custody and must not guess it: routing is the
+    # CALLER's decision, so the old adopt-everything behaviour stands untouched.
+    untold = RATCHET.record(kb, tracked, now="2026-01-01T00:00:00+00:00")
+    assert "personal/local-only.md" in untold["payload"]["files"]
+    assert len(untold["added"]) == 3
+
+
+@pytest.mark.parametrize("drop_absent", [False, True])
+def test_a_local_half_does_not_disturb_carrying_or_dropping(tmp_path, drop_absent):
+    kb = tmp_path / "kb"
+    _write(kb, "project/kept.md", _body(10))
+    _write(kb, "personal/local-only.md", _body(50))
+    tracked = _baseline({"project/split-away.md": 999, "project/kept.md": 10})
+    local = _baseline({"personal/local-only.md": 50})
+
+    outcome = RATCHET.record(kb, tracked, local=local, drop_absent=drop_absent,
+                             now="2026-01-01T00:00:00+00:00")
+
+    # ``absent`` is filled in BOTH modes; only carried/dropped say what happened.
+    assert [item["path"] for item in outcome["absent"]] == ["project/split-away.md"]
+    assert outcome["carried"] == ([] if drop_absent else ["project/split-away.md"])
+    assert outcome["dropped"] == (["project/split-away.md"] if drop_absent else [])
+    assert outcome["carried_count"] == len(outcome["carried"])
+    assert outcome["dropped_count"] == len(outcome["dropped"])
+    assert "personal/local-only.md" not in outcome["payload"]["files"]
+
+
+def test_an_unchanged_tree_keeps_its_stamp_with_a_local_half_in_play(tmp_path):
+    """The unchanged-tree branch, reached WITH a local half: no churn, no shadowing."""
+    kb = tmp_path / "kb"
+    _write(kb, "project/a.md", _body(20))
+    _write(kb, "personal/local-only.md", _body(50))
+    tracked = _baseline({"project/a.md": 20})
+    local = _baseline({"personal/local-only.md": 50})
+
+    outcome = RATCHET.record(kb, tracked, local=local, now="2026-06-06T06:06:06+00:00")
+    # Nothing changed, so the stamp must not move...
+    assert outcome["payload"]["recorded_at"] == "2026-01-01T00:00:00+00:00"
+    assert RATCHET.dump(outcome["payload"]) == RATCHET.dump(tracked)
+    # ...and the kept-stamp path must not have borrowed ``carried`` as scratch: a
+    # string's length used to answer ``carried_count``, which is a real shipped bug.
+    assert outcome["carried"] == [] and outcome["carried_count"] == 0
+    assert outcome["payload"]["files"] == {"project/a.md": 20}
+
+
+def test_recording_never_writes_or_conjures_the_local_half(tmp_path):
+    kb = tmp_path / "kb"
+    _write(kb, "personal/local-only.md", _body(50))
+    local_path = RATCHET.local_baseline_path(kb)
+    local = _baseline({})
+
+    outcome = RATCHET.record(kb, _baseline({}), local=local, now="2026-01-01T00:00:00+00:00")
+
+    assert outcome["payload"]["files"] == {"personal/local-only.md": 50}
+    assert not local_path.exists(), "record conjured a local baseline file"
+    assert local == _baseline({}), "record mutated the local payload it was handed"
+
+
+def test_an_injected_lister_routes_each_path_into_the_right_half(tmp_path):
+    """End to end: the lister decides custody, and the union is what gets policed."""
+    kb = tmp_path / ".thoughtmachine" / "knowledge"
+    _write(kb, "project/tracked.md", _body(40))
+    _write(kb, "personal/gitignored.md", _body(50))
+
+    tracked_keys = RATCHET.tracked_paths(
+        kb, lister=lambda cwd: [".thoughtmachine/knowledge/project/tracked.md"])
+    assert tracked_keys == ["project/tracked.md"]
+
+    sizes, _ = RATCHET.scan(kb)
+    local_half = _baseline({rel: sizes[rel]["bytes"] for rel in sizes
+                            if rel not in tracked_keys})
+    tracked_half = RATCHET.record(kb, _baseline({}), local=local_half,
+                                  now="2026-01-01T00:00:00+00:00")["payload"]
+
+    assert list(tracked_half["files"]) == ["project/tracked.md"], (
+        "the tracked half adopted a document git does not carry")
+    assert sorted(local_half["files"]) == ["personal/gitignored.md"]
+    # Nothing wrote the local half; the caller owns that file.
+    assert not RATCHET.local_baseline_path(kb).exists()
+
+    # Reading both halves back is the union: two ceilings, no findings, no conflicts.
+    union = RATCHET.evaluate(kb, tracked_half, local=local_half)
+    assert union["baseline_entries"] == 2
+    assert (union["finding_count"], union["advisory_count"]) == (0, 0)
+
