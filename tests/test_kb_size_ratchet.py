@@ -38,6 +38,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:  # so ``tools`` imports without installing
     sys.path.insert(0, str(REPO_ROOT))
 
+from scripts import git_read as GIT_READ  # noqa: E402 - path shim above runs first
 from tools import kb_size_ratchet as RATCHET  # noqa: E402 - path shim above runs first
 
 AUDIT_SCRIPT = REPO_ROOT / "scripts" / "kb_audit.py"
@@ -1077,41 +1078,55 @@ def test_the_git_seam_is_fixed_argv_and_never_a_shell(tmp_path, monkeypatch):
     kb_root = tmp_path / ".thoughtmachine" / "knowledge"
     calls = []
 
-    class Done:
-        returncode = 0
-        stdout = (b".thoughtmachine/knowledge/project/a.md\0"
-                  b".thoughtmachine/knowledge/friction.jsonl\0")
-        stderr = b""
-
     def fake(argv, **kwargs):
         calls.append((argv, kwargs))
-        return Done()
+        return GIT_READ.GitResult(
+            returncode=0,
+            stdout=(".thoughtmachine/knowledge/project/a.md\0"
+                    ".thoughtmachine/knowledge/friction.jsonl\0"),
+            stderr="",
+            argv=("git", *argv),
+        )
 
-    monkeypatch.setattr(RATCHET.subprocess, "run", fake)
+    # The seam is ``scripts.git_read``: the ratchet binds from that module at call
+    # time, so patching it here intercepts without this module owning a spawner.
+    monkeypatch.setattr(GIT_READ, "run", fake)
     assert RATCHET.tracked_paths(kb_root) == ["friction.jsonl", "project/a.md"]
     ((argv, kwargs),) = calls
-    assert argv == ["git", "ls-files", "-z", "--full-name"], "the git argv is not fixed"
-    assert not kwargs.get("shell"), "git was invoked through a shell"
+    assert not isinstance(argv, (str, bytes)), "the argv was handed over as one string"
+    # ``git`` itself is ``scripts.git_read.run``'s token now; the caller owns the rest.
+    assert tuple(argv) == ("ls-files", "-z", "--full-name"), "the git argv is not fixed"
+    # No shell: ``scripts.git_read.run`` takes no ``shell`` parameter at all, so the
+    # only keywords this call may carry are that signature's own - there is nothing
+    # here to hand the argv to, which is what the old ``shell=True`` guard meant.
+    assert set(kwargs) <= {"cwd", "timeout", "safe_directory"}, (
+        "the git seam took a keyword outside its own argv-only signature")
 
 
 def test_tracked_paths_fails_closed_when_git_is_missing_or_refuses(tmp_path, monkeypatch):
     kb_root = tmp_path / ".thoughtmachine" / "knowledge"
 
-    def missing(*args, **kwargs):
-        raise FileNotFoundError("no git on this machine")
+    def missing(argv, **kwargs):
+        raise GIT_READ.GitUnavailableError("the git binary is not installed")
 
-    monkeypatch.setattr(RATCHET.subprocess, "run", missing)
-    with pytest.raises(RATCHET.TrackedPathsError):
+    monkeypatch.setattr(GIT_READ, "run", missing)
+    with pytest.raises(RATCHET.TrackedPathsError) as no_git:
         RATCHET.tracked_paths(kb_root)  # lister omitted: the real seam, faked
+    assert kb_root.as_posix() in str(no_git.value), "the failure does not name the cwd"
 
-    class Refused:
-        returncode = 128
-        stdout = b""
-        stderr = b"fatal: not a git repository"
+    def refuses(argv, **kwargs):
+        return GIT_READ.GitResult(
+            returncode=128,
+            stdout="",
+            stderr="fatal: not a git repository",
+            argv=("git", *argv),
+        )
 
-    monkeypatch.setattr(RATCHET.subprocess, "run", lambda *a, **k: Refused())
-    with pytest.raises(RATCHET.TrackedPathsError):
+    monkeypatch.setattr(GIT_READ, "run", refuses)
+    with pytest.raises(RATCHET.TrackedPathsError) as refused:
         RATCHET.tracked_paths(kb_root)
+    assert kb_root.as_posix() in str(refused.value), "the failure does not name the cwd"
+    assert "128" in str(refused.value), "git's exit status is not reported"
 
 
 def test_evaluate_reads_the_union_of_both_halves(tmp_path):

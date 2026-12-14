@@ -40,7 +40,6 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
-import subprocess
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
 
@@ -420,36 +419,66 @@ _GIT_LS_FILES = ("git", "ls-files", "-z", "--full-name")
 
 
 def _run_git_ls_files(cwd: Path) -> list[str]:
-    """``git ls-files -z`` in *cwd*: fixed argv, no shell, and no guessing."""
+    """``git ls-files -z`` in *cwd*: fixed argv, no shell, and no guessing.
+
+    The spawn itself belongs to ``scripts/git_read.py`` -- the one place repository
+    tooling is permitted to run ``git`` -- so this module carries no host-process
+    surface of its own. The import is FUNCTION-LOCAL on purpose: ``scripts/
+    kb_audit.py`` imports this module, so a module-scope import would close that
+    cycle, and importing the ratchet must never run anything.
+    """
     try:
-        completed = subprocess.run(list(_GIT_LS_FILES), cwd=str(cwd),
-                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                   check=False)
+        from scripts.git_read import GitArgRefused, GitCwdError, GitUnavailableError
+        from scripts.git_read import run as _git_read_run
+    except ImportError as exc:
+        raise TrackedPathsError(
+            f"scripts.git_read is unavailable from {Path(cwd).as_posix()} "
+            f"({exc.__class__.__name__}: {exc}) - the tracked half cannot be determined, "
+            f"so nothing may be recorded") from exc
+
+    # ``run()`` owns the ``git`` token; the caller owns only the argv.
+    try:
+        completed = _git_read_run(_GIT_LS_FILES[1:], cwd=str(cwd))
+    except GitUnavailableError as exc:
+        raise TrackedPathsError(
+            f"git is unusable from {Path(cwd).as_posix()} ({exc.__class__.__name__}: {exc}) - "
+            f"the tracked half cannot be determined, so nothing may be recorded") from exc
+    except GitCwdError as exc:
+        raise TrackedPathsError(
+            f"the tracked-half cwd {Path(cwd).as_posix()} does not exist "
+            f"({exc.__class__.__name__}: {exc}) - the tracked half cannot be determined, "
+            f"so nothing may be recorded") from exc
+    except GitArgRefused as exc:
+        raise TrackedPathsError(
+            f"git refused the fixed ls-files argv in {Path(cwd).as_posix()} "
+            f"({exc.__class__.__name__}: {exc}) - the tracked half cannot be determined, "
+            f"so nothing may be recorded") from exc
     except (OSError, ValueError) as exc:
         raise TrackedPathsError(
             f"git is unusable from {Path(cwd).as_posix()} ({exc.__class__.__name__}: {exc}) - "
             f"the tracked half cannot be determined, so nothing may be recorded") from exc
     if completed.returncode != 0:
-        detail = (completed.stderr or b"").decode("utf-8", errors="replace").strip()
+        detail = (completed.stderr or "").strip()
         raise TrackedPathsError(
             f"git ls-files exited {completed.returncode} in {Path(cwd).as_posix()}"
             f"{f' ({detail})' if detail else ''} - the tracked half cannot be determined, "
             f"so nothing may be recorded")
-    return [chunk for chunk in completed.stdout.decode("utf-8", errors="replace").split("\0") if chunk]
+    return [chunk for chunk in completed.stdout.split("\0") if chunk]
 
 
 def tracked_paths(kb_root: Path,
                   lister: Optional[Callable[[Path], Iterable[str]]] = None) -> list[str]:
     """KB-root-relative keys git TRACKS under ``kb_root`` - or fail closed.
 
-    This is the only place in the module that shells out, and it is only ever called
-    when a caller RECORDS the tracked half: reading (``evaluate``) never needs git, so
-    an audit on a machine without git still works.
+    This is the only place in the module that asks git anything, and it is only ever
+    called when a caller RECORDS the tracked half: reading (``evaluate``) never needs
+    git, so an audit on a machine without git still works. It does not spawn anything
+    itself - ``scripts/git_read.py`` owns the ``git`` process.
 
     ``lister`` is the seam. It is handed the KB root and returns tracked paths as git
     speaks them (repo-root-relative); given one, NOTHING is spawned, which is how the
-    test suite stays free of subprocesses. ``None`` runs the fixed-argv, no-shell
-    ``git ls-files -z`` above.
+    test suite stays free of subprocesses. ``None`` runs the fixed-argv
+    ``git ls-files -z`` above through ``scripts/git_read.py``.
 
     FAIL CLOSED - ``TrackedPathsError``, never a shorter list - when the lister
     raises, git is missing or exits non-zero, the result is a string or is otherwise
