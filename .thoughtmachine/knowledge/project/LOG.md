@@ -32,3 +32,4 @@ was measured.
 - 2026-12-02 - infra 68 - engineer's grand-unifying map accepted into PRIORITIES.md C133-C140 and v3_roadmap.md - direction was previously spread over three files
 - 2026-12-03 - housekeeping 037 - four-tier KB paradigm specified in docs/DESIGN_KNOWLEDGE_BASE.md - the KB had ~100k tokens of append-only logs and nothing said which file was current truth
 - 2026-12-03 - housekeeping 037 - skeleton created (ORIENTATION, RULES, LORE, LOG, CONTRACTS, DISPATCH/, TRASH/, PRIVATE/) and scripts/kb_audit.py added - nothing expired or checked for orphans before this
+- 2026-12-14 - Gen 71/72 handoff - [ARCHITECTURE_HANDOFF_GEN71.md](ARCHITECTURE_HANDOFF_GEN71.md) added: measured claims only, §0 corrects the Gen 70 draft's four failed claims and §3 is the interrupt bug - supersedes the draft, read it before trusting the machine model

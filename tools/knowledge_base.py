@@ -1167,6 +1167,17 @@ class KnowledgeBaseTool(ToolBase):
             if file_path.exists():
                 return f"Domain '{domain_name}' already exists at `{rel_path}`."
 
+            # The caller-supplied description is the only claim in a new domain;
+            # the front matter and headings below are tool-generated boilerplate.
+            # With no description there is no claim to classify, and the domain
+            # is born a skeleton -- which is not a statement about the world.
+            if self.description:
+                refusal = self._require_evidence_class(
+                    self.description, mode="create_domain", rel_path=rel_path
+                )
+                if refusal:
+                    return refusal
+
 
         # Create the file with a template header
         title = domain_name.replace("_", " ").title()
@@ -1474,6 +1485,71 @@ class KnowledgeBaseTool(ToolBase):
 
         return "\n".join(lines)
 
+    # ------------------------------------------------------------------
+    # KB evidence gate
+    # ------------------------------------------------------------------
+    def _require_evidence_class(self, entry_text, *, mode: str, rel_path: str) -> str | None:
+        """Refuse an entry that names no evidence class; ``None`` when compliant.
+
+        A claim that does not say how it was established is a rumour with a
+        filing date, so ``append``, ``update`` and ``create_domain`` call this
+        before any byte is written -- a refusal leaves the file byte-identical.
+
+        The rule is the whole gate: at least one line must OPEN with a known
+        class in brackets, followed by whitespace and the claim.  A class inside
+        a sentence, inside backticks, with nothing after it, or naming a class
+        that does not exist classifies nothing.
+
+        Escape hatch: ``TM_KB_EVIDENCE_OFF=1`` (or ``true``) skips the gate for
+        emergencies.  The default is ENFORCE.  There is deliberately no
+        workspace-config key: an operator switching this off for a minute and a
+        workspace never enforcing it are different decisions.
+
+        ``report_friction`` and ``archive`` deliberately do NOT call this -- a
+        friction-log line is not knowledge.
+        """
+        if os.environ.get("TM_KB_EVIDENCE_OFF", "").strip().lower() in ("1", "true"):
+            return None
+        if kb_schema is None:  # pragma: no cover - fail-soft, as everywhere here
+            return None
+
+        text = entry_text if isinstance(entry_text, str) else ""
+        if kb_schema.parse_evidence_tag(text):
+            return None
+
+        prefix = f"Error: refusing to {mode} '{rel_path}': KB evidence gate"
+        allowed = ", ".join(kb_schema.EVIDENCE_CLASSES)
+
+        # A bracket that opens a line is the only place a class can sit, so any
+        # line-start bracket that is not a working tag says which defect this is.
+        for match in _re.finditer(r"^\[([^\]\n]*)\](.*)$", text, _re.MULTILINE):
+            token = match.group(1).strip()
+            if not token or token in kb_schema.EVIDENCE_CLASSES:
+                return (
+                    f"{prefix} found the class tag but no claim after it -- write "
+                    f"[CLASS] followed by a space and the claim it applies to; "
+                    f"nothing was written."
+                )
+            return (
+                f"{prefix} does not know the class {token!r} -- allowed: {allowed} "
+                f"(upper case, in brackets); nothing was written."
+            )
+
+        # No tag opens a line. If a class sits among the words, the author meant
+        # to classify and put it where it classifies nothing.
+        for token in _re.findall(r"\[([^\]\n]*)\]", text):
+            if token.strip() in kb_schema.EVIDENCE_CLASSES:
+                return (
+                    f"{prefix} requires the tag to begin a line -- a class inside a "
+                    f"sentence or in backticks classifies nothing; nothing was written."
+                )
+
+        return (
+            f"{prefix} requires the entry to start with an evidence class -- one of "
+            f"[MEASURED] [INFERRED] [PLAN] [REFUTED] [UNVERIFIED] followed by a "
+            f"space and the claim; nothing was written."
+        )
+
     def _mode_append(self, kb_root: Path) -> str:
         """Append a timestamped entry to the specified domain file.
 
@@ -1532,6 +1608,12 @@ class KnowledgeBaseTool(ToolBase):
                         f"{', '.join(keys) or 'front matter'} ({'; '.join(errors)}). "
                         f"Fix the front matter in {rel_path} before appending."
                     )
+                # The file itself is sound, so the incoming claim is checked
+                # before a single byte is written. The front-matter check above
+                # comes first: a broken file is the more urgent thing to fix.
+                refusal = self._require_evidence_class(self.entry, mode="append", rel_path=rel_path)
+                if refusal:
+                    return refusal
                 legacy_no_meta = kb_schema is not None and not meta
                 if self.append_section:
                     # Section-aware append: insert under a named ## heading
@@ -1777,6 +1859,14 @@ class KnowledgeBaseTool(ToolBase):
 
         if not file_path.exists():
             return f"File not found for domain '{domain_name}'. Try `mode=list` to see available domains."
+
+        # The replacement text is a claim too, so it is classified before the
+        # file is opened for writing.
+        refusal = self._require_evidence_class(
+            self.new_content, mode="update", rel_path=rel_path
+        )
+        if refusal:
+            return refusal
 
         lock = _get_file_lock(str(file_path))
         with lock:

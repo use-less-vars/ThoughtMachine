@@ -495,6 +495,11 @@ web_ui/frontend/.npmrc
 !docs/W11_NORTH_STAR.md
 !.thoughtmachine/knowledge/project/HANDOFF.md
 !.thoughtmachine/knowledge/project/MACHINERY_NOTES.md
+# Gen 71/72 architecture handoff (2026-12-14): the measured architecture record the
+# next seat reads before trusting the machine model. `project/**/*.md` is ignored
+# wholesale, so without this negation the file is never staged, never committed, and
+# gone on the next clone -- while the floor docs that cite it survive.
+!.thoughtmachine/knowledge/project/ARCHITECTURE_HANDOFF_GEN71.md
 
 # Gen 61 control plane design pass (2026-11): the Pause/Stop/Timeout
 # state-machine contract, public tier, ships with the repo. `docs/*` above is a
