@@ -24,9 +24,11 @@ __all__ = [
     "LEGACY_ALIASES",
     "LINK_RE",
     "PRIORITY_KEYS",
+    "EVIDENCE_CLASSES",
     "DEFAULT_ROOTS",
     "Runner",
     "parse_front_matter",
+    "parse_evidence_tag",
     "render_front_matter",
     "validate",
     "parse_date",
@@ -61,6 +63,7 @@ PRIORITY_KEYS: tuple[str, ...] = (
     "owner",
     "last_verified",
     "verified_against",
+    "evidence",
     "expires_when",
 )
 
@@ -71,6 +74,25 @@ _KV_RE = re.compile(r"^([^:]+):(.*)$")
 _NULLS = ("", "null", "~")
 
 _TIER_VALUES = (0, 1, 2, 3)
+
+#: The closed set of evidence classes an entry may declare.  Case-sensitive:
+#: ``[measured]`` is not a class, it is a near-miss.
+EVIDENCE_CLASSES: tuple[str, ...] = (
+    "MEASURED",
+    "INFERRED",
+    "PLAN",
+    "REFUTED",
+    "UNVERIFIED",
+)
+
+#: A class tag that actually classifies: it opens a line, closes in brackets,
+#: and is followed by whitespace and real content.  A tag inside a sentence, in
+#: backticks, or with nothing after it names a class but says nothing about a
+#: claim, so it does not match.
+_EVIDENCE_TAG_RE = re.compile(
+    r"^\[(" + "|".join(EVIDENCE_CLASSES) + r")\][ \t]+\S",
+    re.MULTILINE,
+)
 
 
 def _unquote(value: str) -> str:
@@ -279,7 +301,32 @@ def validate(meta: dict) -> list[str]:
                 f"invalid expires_when {expires!r}: must be a date or the string 'never'"
             )
 
+    # Absent ``evidence`` is NOT an error here: every field above is optional and
+    # this one stays optional too.  Requiring the classification of a *write* is
+    # the caller's job (``tools/knowledge_base.py``'s evidence gate); this check
+    # only rejects a value that names no class at all.
+    if meta.get("evidence") is not None:
+        evidence = meta["evidence"]
+        if evidence not in EVIDENCE_CLASSES:
+            errors.append(
+                f"invalid evidence {evidence!r}: must be one of "
+                + ", ".join(EVIDENCE_CLASSES)
+            )
+
     return errors
+
+
+def parse_evidence_tag(text: str) -> str | None:
+    """Return the evidence class of the first properly-tagged line, else ``None``.
+
+    "Properly-tagged" is narrow on purpose: the class must open its own line and
+    be followed by whitespace and content.  The first match wins -- an entry that
+    opens with ``[MEASURED]`` and later quotes ``[INFERRED]`` is MEASURED.
+    """
+    if not isinstance(text, str):
+        return None
+    match = _EVIDENCE_TAG_RE.search(text)
+    return match.group(1) if match else None
 
 
 # ---------------------------------------------------------------------------

@@ -92,7 +92,7 @@ def test_workspace_read_and_write_allowed_when_filesystem_full(tmp_path):
     assert MARKER in read
 
     write = _workspace_tool(
-        tmp_path, mode="append", domain="notes", entry=ENTRY,
+        tmp_path, mode="append", domain="notes", entry=f"[MEASURED] {ENTRY}",
         effective_permissions={"filesystem": "full"},
     ).execute()
     assert "appended" in write.lower()
@@ -109,7 +109,7 @@ def test_workspace_allowed_when_filesystem_key_absent(tmp_path):
         assert MARKER in read
 
     write = _workspace_tool(
-        tmp_path, mode="append", domain="notes", entry=ENTRY,
+        tmp_path, mode="append", domain="notes", entry=f"[MEASURED] {ENTRY}",
         effective_permissions={},
     ).execute()
     assert ENTRY in _notes_file(tmp_path).read_text(encoding="utf-8")

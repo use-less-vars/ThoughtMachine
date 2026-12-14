@@ -107,17 +107,17 @@ def test_append_refuses_invalid_front_matter_without_touching_file(tmp_path):
 def test_append_legacy_doc_returns_write_only_hint(tmp_path):
     path = _write(tmp_path, LEGACY)
 
-    result = _run(tmp_path, mode="append", entry="new entry text")
+    result = _run(tmp_path, mode="append", entry="[MEASURED] new entry text")
 
     assert "(hint: personal/test_notes.md has no front matter;" in result
     assert "(hint:" not in path.read_text(encoding="utf-8")
-    assert "new entry text" in path.read_text(encoding="utf-8")
+    assert "[MEASURED] new entry text" in path.read_text(encoding="utf-8")
 
 
 def test_append_front_matter_doc_gets_no_hint(tmp_path):
     _write(tmp_path, VALID_FM)
 
-    result = _run(tmp_path, mode="append", entry="new entry text")
+    result = _run(tmp_path, mode="append", entry="[MEASURED] new entry text")
 
     assert "(hint:" not in result
     assert "Entry appended" in result
@@ -149,16 +149,18 @@ def test_create_domain_births_front_matter(tmp_path):
 def test_update_preserves_front_matter(tmp_path):
     path = _write(tmp_path, VALID_FM)
 
-    result = _run(tmp_path, mode="update", section="Alpha", new_content="new body")
+    result = _run(
+        tmp_path, mode="update", section="Alpha", new_content="[MEASURED] new body"
+    )
 
     assert "✅" in result
     text = path.read_text(encoding="utf-8")
     assert text.startswith("---\ntier: 1\n")
-    assert "## Alpha\nnew body\n" in text
+    assert "## Alpha\n[MEASURED] new body\n" in text
     assert "alpha body" not in text
     meta, body = kb_schema.parse_front_matter(text)
     assert str(meta["tier"]) == "1"
-    assert body == "# Notes\n\n## Alpha\nnew body\n"
+    assert body == "# Notes\n\n## Alpha\n[MEASURED] new body\n"
 
 
 # ---------------------------------------------------------------------------
