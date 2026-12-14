@@ -11,8 +11,13 @@ degrading toward success:
 
 A null therefore makes every reader guess, and the guesses only agree by
 accident. These tests pin the envelope layer's half of the fix: it refuses to
-publish a null, names itself in the warning, and never rewrites a real status it
-was handed (a genuine ``timeout`` stays ``timeout``).
+publish a null, names itself in the warning, and never rewrites a status it was
+handed that IS terminal (a genuine ``timeout`` stays ``timeout``).
+
+A non-null claim that is NOT terminal ('progress', 'final', ...) is the other
+half of the same invariant: an attempt that has finished must not hand the
+caller a still-running verdict. That claim is normalised to ``completed`` and
+kept beside it as ``producer_status_claim``, so the rewrite is visible.
 
 Hermetic: mocks only, no real LLM, no Docker, no ~/.thoughtmachine.
 """
@@ -121,19 +126,22 @@ class TestNullProducerStatusIsRefused(_EnvelopeCase):
         )
 
 
-class TestRealStatusesAreNotRewritten(_EnvelopeCase):
+class TestTerminalClaimsSurviveTheEnvelope(_EnvelopeCase):
     def test_timeout_is_not_rewritten(self):
         envelope = self._envelope_for("w-timeout", "timeout")
         self.assertEqual(envelope["status"], "timeout")
 
-    def test_non_terminal_producer_claim_is_forwarded_and_named(self):
+    def test_non_terminal_producer_claim_is_normalised_and_named(self):
         with self.assertLogs(_WORKER_LOGGER, level="WARNING") as logs:
             envelope = self._envelope_for("w-progress", "progress")
-        self.assertEqual(envelope["status"], "progress",
-                         "the envelope layer rewrote a status the producer claimed")
+        self.assertIn(envelope["status"], TERMINAL_STATUSES,
+                      f"envelope published a non-terminal status {envelope['status']!r}")
+        self.assertEqual(envelope["status"], "completed")
+        self.assertEqual(envelope["producer_status_claim"], "progress",
+                         "the producer's own claim was dropped, not preserved")
         self.assertTrue(
             any("is not terminal for a finished attempt" in line for line in logs.output),
-            f"a non-terminal claim was forwarded silently: {logs.output!r}",
+            f"a non-terminal claim was rewritten silently: {logs.output!r}",
         )
 
     def test_completed_producer_status_is_untouched(self):

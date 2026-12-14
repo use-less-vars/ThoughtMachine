@@ -57,7 +57,7 @@ if TYPE_CHECKING:
     from session.models import Session
 
 from .debug_context import PAUSE_DEBUG, pause_debug
-from agent.config.defaults import DEFAULT_RESPONSE_TOKENS
+from agent.config.defaults import DEFAULT_RESPONSE_TOKENS, TERMINAL_STATUSES
 from agent.config.audit import log_config_audit
 from agent.config.models import normalize_base_url
 
@@ -2554,17 +2554,51 @@ class Agent:
                         # committed above and after the summary branch, so a Respond
                         # tool call never produces a terminal before its own result
                         # is in history (and never twice).
+                        # The status this event carries is a terminal claim, and
+                        # every reader downstream trusts it: the job registry
+                        # only advances on TERMINAL_STATUSES, the dispatch
+                        # _JOB_TERMINAL check skips a null status, and
+                        # _reply_terminal_status() falls back to 'completed'.
+                        # A producer that names a still-running value here
+                        # ('progress', 'partial', ...) therefore publishes a
+                        # turn that has already ended claiming it is still in
+                        # flight. This event is only emitted on the path that
+                        # returns below, so the attempt has finished either
+                        # way: normalise the claim instead of forwarding it,
+                        # keep genuinely terminal claims untouched, and carry
+                        # any rewritten claim in 'producer_status_claim' so
+                        # the contradiction stays visible rather than dropped.
+                        #
+                        # 'final' is Respond's OWN terminal token and is not a
+                        # still-running word: tools/respond.py types the claim
+                        # as Optional[Literal['final', 'progress', 'timeout']],
+                        # where 'final' means the task is complete. It is absent
+                        # from the registry-oriented TERMINAL_STATUSES, so
+                        # matching on that tuple alone collapsed it to
+                        # 'completed' -- rewriting a public value callers and
+                        # tests select the event BY. The agent-side terminal set
+                        # therefore includes it, and only genuinely non-terminal
+                        # tokens ('progress', 'partial', ...) are normalised.
+                        _claimed_status = respond_result.get('status') if respond_result else None
+                        _agent_terminal_statuses = TERMINAL_STATUSES + ('final',)
+                        _terminal_status = (
+                            _claimed_status
+                            if _claimed_status in _agent_terminal_statuses
+                            else 'completed'
+                        )
                         respond_event = {
                             'type': 'agent_responded',
                             'response_type': respond_result['response_type'] if respond_result else 'answer',
                             'content': respond_result['content'] if respond_result else content,
-                            'status': respond_result.get('status') if respond_result else None,
+                            'status': _terminal_status,
                             'confidence': respond_result.get('confidence') if respond_result else None,
                             'meta': respond_result.get('meta') if respond_result else None,
                             'turn': self._display_turn,
                             'context_length': self.state.current_conversation_tokens,
                             'usage': {'input': last_input_tokens, 'output': last_output_tokens, 'total_input': self.total_input_tokens, 'total_output': self.total_output_tokens}
                         }
+                        if _claimed_status != _terminal_status:
+                            respond_event['producer_status_claim'] = _claimed_status
                         if reasoning is not None:
                             respond_event['reasoning'] = reasoning
                         elif tool_calls:

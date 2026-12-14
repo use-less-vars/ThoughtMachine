@@ -36,6 +36,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from agent.config.defaults import TERMINAL_STATUSES  # noqa: E402
 from tools.workspace.worker import (  # noqa: E402
     Worker,
     WorkerThread,
@@ -205,7 +206,19 @@ class TestStatusOverrideTruth(_RunSafetyPatches):
             self.assertEqual(envelope["status"], "timeout")
             self.assertIs(envelope["telemetry"]["timeout_triggered"], True)
 
-    def test_progress_status_kept_without_timeout(self):
+    def test_progress_claim_reports_ended_job_but_unfinished_work(self):
+        """Renamed from ``test_progress_status_kept_without_timeout``.
+
+        That test was not wrong about what it measured -- without a timeout the
+        worker must not report 'timeout' -- but it pinned the producer's
+        'progress' claim straight onto the ENVELOPE STATUS, and that is the half
+        of the contract that changed: an envelope is terminal by construction, so
+        a 'progress' status left the caller waiting on a job that had already
+        ended. The claim is now published as a terminal status with the producer's
+        own word kept in ``producer_status_claim``, and the distinction the old
+        status carried is stated explicitly as ``work_complete is False`` -- the
+        job ended, the work did not finish.
+        """
         with tempfile.TemporaryDirectory() as tmp:
             thread = self._make_thread(tmp)
             thread._agent = make_fake_agent("LOW", None)
@@ -225,7 +238,13 @@ class TestStatusOverrideTruth(_RunSafetyPatches):
 
             raw = thread._output_queue.get_nowait()
             envelope = json.loads(raw)
-            self.assertEqual(envelope["status"], "progress")
+            # The envelope status must be terminal: the job is over.
+            self.assertIn(envelope["status"], TERMINAL_STATUSES)
+            self.assertEqual(envelope["status"], "completed")
+            # ...the producer's own word survives...
+            self.assertEqual(envelope["producer_status_claim"], "progress")
+            # ...and the WORK is explicitly reported unfinished.
+            self.assertIs(envelope["work_complete"], False)
             self.assertIs(envelope["telemetry"]["timeout_triggered"], False)
 
 
