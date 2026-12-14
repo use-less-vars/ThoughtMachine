@@ -24,6 +24,7 @@
 
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { MessageBubble } from './chat/MessageBubble'
+import WaitingOnWorkers from './WaitingOnWorkers'
 import { useStickToBottom } from '../hooks/useStickToBottom'
 
 // Fix 3a: "at bottom" window (~50px). Wider than the old 20px so a user
@@ -184,6 +185,10 @@ function ChatPanel({ messages, loadMore, hasMore, scrollToBottomKey = 0, session
         {messages && messages.map((msg, i) => (
           <MessageBubble key={i} msg={msg} index={i} sessionId={sessionId} />
         ))}
+        {/* Agent-is-waiting strip: last flow item of the transcript column, so it
+            sits between the transcript and the composer rendered below this
+            panel. Derived from `messages` alone — no extra state here. */}
+        <WaitingOnWorkers messages={messages} />
         {/* "New messages below" offer.  A real <button>, so it is keyboard
             reachable in DOM order; it reuses the floating-pill styling the
             worker panel already uses for its "New events" badge. */}
