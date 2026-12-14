@@ -446,6 +446,10 @@ web_ui/frontend/.npmrc
 !docs/pr-ownership.md
 !docs/gen79-tooling-handoff.md
 .worktrees/
+# Embedded container worktrees also use the short name `wt/`; the `.worktrees/`
+# rule above covers one spelling only, and a `git add .` here once swept 6,578 files
+# from twelve of these nested checkouts into a local commit (never pushed).
+/wt/
 
 # Internal audit working documents -- deliberately NOT published to docs/.
 # These nine untracked files are under a pending tier ruling; named explicitly
