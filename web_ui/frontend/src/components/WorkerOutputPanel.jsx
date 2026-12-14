@@ -29,6 +29,15 @@ const STATUS_DOT = {
 
 const STATUS_DOT_FALLBACK = { color: '#585b70', busy: false, label: 'Idle', title: 'Worker is idle' };
 
+// PAUSING and PAUSED share the amber hue above (the colour vocabulary must not
+// change), so they are separated by SHAPE + MOTION instead, exactly like the
+// session StatusBar: PAUSING is a hollow pulsing RING, PAUSED a solid disc.
+// Both live in styles.css so the difference is not another inline colour.
+const STATUS_DOT_SHAPE_CLASS = {
+  pausing: 'status-dot-pausing',
+  paused: 'status-dot-paused',
+};
+
 // Suffix component for the backend tool_call_id.  Only a non-empty string
 // participates; anything else yields '' so keys stay byte-identical to before.
 function toolCallIdKeyPart(toolCallId) {
@@ -235,6 +244,11 @@ function WorkerOutputPanel({
   // isRunning flag — a session can be running while its worker is paused,
   // idle, or stopped, and vice versa. See STATUS_DOT above.
   const dot = STATUS_DOT[runtimeStatus] || STATUS_DOT_FALLBACK;
+  // PAUSING renders as a hollow RING, so its fill comes from the CSS class — an
+  // inline background would paint over the transparent centre. PAUSED keeps its
+  // inline amber (that IS its solid fill); the class only adds border + motion's
+  // absence, which it cannot fight.
+  const dotShapeClass = STATUS_DOT_SHAPE_CLASS[runtimeStatus] || '';
 
   // Worker info is updated via WebSocket incomingEvents (no polling)
 
@@ -775,8 +789,8 @@ function WorkerOutputPanel({
               amber while paused/pausing, red on error. Independent of the
               owning session's isRunning flag (F5). */}
           <span
-            className={'worker-status-dot' + (dot.busy ? ' worker-status-dot-busy' : '')}
-            style={{ background: dot.color }}
+            className={'worker-status-dot' + (dot.busy ? ' worker-status-dot-busy' : '') + (dotShapeClass ? ' ' + dotShapeClass : '')}
+            style={{ background: runtimeStatus === 'pausing' ? undefined : dot.color }}
             title={dot.title}
           />
           <span className="worker-status-label">

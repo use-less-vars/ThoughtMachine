@@ -26,7 +26,7 @@ from thoughtmachine.workspace_registry import (
 from thoughtmachine.validation import validate_single_path_segment
 
 # Minimal validation for template workers (avoids circular import via agent.__init__)
-_REQUIRED_WORKER_FIELDS = {"name", "description", "system_prompt", "tools", "permission_footprint"}
+_REQUIRED_WORKER_FIELDS = {"name", "description", "system_prompt", "tools"}
 
 
 def _validate_worker_dict(data: dict) -> dict | None:
@@ -36,8 +36,6 @@ def _validate_worker_dict(data: dict) -> dict | None:
     if missing:
         return None
     if not isinstance(data.get("tools"), list):
-        return None
-    if not isinstance(data.get("permission_footprint"), dict):
         return None
     return data
 
@@ -583,7 +581,6 @@ def _build_default_workers() -> list[dict]:
                 "Do not ask the user for clarification — the main agent already understood the request."
             ),
             "tools": [],
-            "permission_footprint": {},
         })
 
     return result

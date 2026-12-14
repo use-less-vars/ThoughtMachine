@@ -50,6 +50,10 @@ class EventType(enum.Enum):
     PAUSED = 'paused'
     STOPPED = 'stopped'
     THREAD_FINISHED = 'thread_finished'
+    # Exactly one TURN_ENDED is published per process_query call: WHY the
+    # turn ended plus counters -- never any user content.  Deliberately
+    # persisted (it is NOT stream-only): see PERSISTED_EVENT_TYPES.
+    TURN_ENDED = 'turn_ended'
     SESSION_STOP = 'session_stop'
     ERROR = 'error'
     FILE_ACCESS = 'file_access'
@@ -155,6 +159,7 @@ PERSISTED_EVENT_TYPES = frozenset({
     EventType.PAUSED,
     EventType.STOPPED,
     EventType.THREAD_FINISHED,
+    EventType.TURN_ENDED,
     EventType.SESSION_STOP,
     EventType.ERROR,
     EventType.FILE_ACCESS,

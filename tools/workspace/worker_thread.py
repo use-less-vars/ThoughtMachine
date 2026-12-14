@@ -229,9 +229,10 @@ except Exception:
 # raise and take the whole module down.
 _EXECUTION_STATE_IMPORT_ERROR: Optional[str] = None
 try:
-    from agent.core.state import ExecutionState, TurnState, TimeState
+    from agent.core.state import ExecutionState, TokenState, TurnState, TimeState
 except ImportError as _exec_state_exc:
     ExecutionState = None
+    TokenState = None
     TurnState = None
     TimeState = None
     _EXECUTION_STATE_IMPORT_ERROR = f"{type(_exec_state_exc).__name__}: {_exec_state_exc}"
@@ -273,39 +274,6 @@ from tools.workspace.worker_execution import (
     WorkerHandleRegistrationError,
 )
 
-# Fail-closed default levels for permission categories a session profile does
-# not explicitly expose.  Used by _restrictive_merge() so a worker can never
-# fill in a missing category with its own (potentially permissive) footprint
-# value.  Imported LAZILY (not at module import time): a module-level
-# ``from thoughtmachine.security import SAFE_DEFAULTS`` triggered
-# thoughtmachine/security.py's try/except ImportError during pytest
-# collection — while agent.events was mid-load — permanently pinning its
-# EventType to None and breaking security-prompt tests later in the session.
-_SAFE_DEFAULTS_CACHE: Optional[Dict[str, Any]] = None
-
-
-def _load_safe_defaults() -> Dict[str, Any]:
-    """Return the fail-closed SAFE_DEFAULTS map, importing it lazily.
-
-    Cached after the first successful import so the cost is paid once.
-    Falls back to an empty dict (with a warning) if thoughtmachine.security
-    is unavailable; callers then resolve missing categories to ``None``.
-    """
-    global _SAFE_DEFAULTS_CACHE
-    if _SAFE_DEFAULTS_CACHE is None:
-        try:
-            from thoughtmachine.security import SAFE_DEFAULTS
-
-            _SAFE_DEFAULTS_CACHE = SAFE_DEFAULTS
-        except ImportError:
-            log(
-                "WARN",
-                "worker.permissions",
-                "thoughtmachine.security unavailable; "
-                "worker safe-defaults fall back to an empty dict",
-            )
-            _SAFE_DEFAULTS_CACHE = {}
-    return _SAFE_DEFAULTS_CACHE
 
 try:
     from agent.events import EventBus, create_event, EventType, global_event_bus
@@ -1187,7 +1155,7 @@ def _list_entry_for(
 # NOT hard-blocked: DockerCodeRunner requires filesystem:write + container:true
 # (docker_code_runner.py:56) and the ToolExecutor enforces those categories via
 # check_required_categories, so a worker can only reach them when its effective
-# (session × footprint) profile allows it. Only the tools below are hard-blocked
+# session profile allows it. Only the tools below are hard-blocked
 # (recursion, MCP server management, system/infrastructure discovery, persistent
 # knowledge store). This is defense-in-depth: the blocklist is enforced at two
 # separate points (enabled_tools filtering and tool class resolution).
@@ -1755,91 +1723,6 @@ def _forget_manual_only_pause(
         )
 
 
-# ---------------------------------------------------------------------------
-# Restrictive merge for permission ceiling enforcement
-# ---------------------------------------------------------------------------
-
-# Session permissions act as the ceiling — worker can only reduce strictness
-_STRICTNESS_ORDER: dict[str, int] = {
-    "container": 0,
-    "filesystem": 1,
-    "network": 2,
-}
-
-# Value ordering within each category: stricter = lower index
-# "deny" is stricter than "allow", "none" is stricter than "read".  The maps
-# cover the legacy string vocabularies only; canonical category values outside
-# this vocab fall out of the map and merge session-wins (the session is the
-# ceiling, so a worker may never raise a level above it).
-_PERMISSION_ORDER: dict[str, dict[str, int]] = {
-    "container": {"deny": 0, "allow": 1},
-    "filesystem": {"none": 0, "read": 1, "write": 2},
-    "network": {"deny": 0, "allow": 1},
-}
-
-def _restrictive_merge(
-    session_perms: dict[str, Any],
-    worker_perms: dict[str, Any],
-) -> dict[str, Any]:
-    """
-    Merge worker permissions into session permissions, picking the *more
-    restrictive* (stricter) value for each key.
-
-    The session acts as the ceiling — a worker cannot exceed the session's
-    permission level for any category.  Values may be booleans (``False`` =
-    deny, ``True`` = allow) or strings whose strictness order is defined
-    by ``_PERMISSION_ORDER``.
-
-    Examples
-    --------
-    # The session is the ceiling: the merged result may never exceed the
-    # session level, and unmapped (canonical) values merge session-wins.
-    >>> _restrictive_merge({"filesystem": "read"}, {"filesystem": "write"})
-    {'filesystem': 'read'}
-    >>> _restrictive_merge({"git": "read"}, {"git": "write"})
-    {'git': 'read'}
-    >>> _restrictive_merge({"network": "banned"}, {"network": "ask"})
-    {'network': 'banned'}
-    >>> _restrictive_merge({"container": False}, {"container": True})
-    {'container': False}
-
-    Runtime note
-    ------------
-    This helper only builds the worker's *spawn-time* ``session_permissions``
-    mirror -- the ``SessionPermissions`` snapshot its ``AgentConfig`` is
-    constructed with.  It is NOT the runtime cap: the declared worker footprint
-    is passed separately to ``AgentConfig.permission_footprint`` and applied by
-    the security gate on top of the grants re-read from disk on every tool
-    call, so a grant written after spawn takes effect without respawning the
-    worker.  Never treat this function's result as the authority for what a
-    running worker may do.
-    """
-    result = {}
-    all_keys = set(session_perms) | set(worker_perms)
-    for key in all_keys:
-        s_val = session_perms.get(key)
-        w_val = worker_perms.get(key)
-
-        if s_val is None:
-            # Fail-closed: the session does not expose this category, so the
-            # worker may NOT fill it in with its own (potentially permissive)
-            # footprint value.  Resolve to the safe-default level instead.
-            result[key] = _load_safe_defaults().get(key)
-        elif w_val is None:
-            result[key] = s_val  # session provides
-        elif isinstance(s_val, bool) or isinstance(w_val, bool):
-            # Boolean case: False (deny) is stricter than True (allow)
-            result[key] = False if (s_val is False or w_val is False) else True
-        else:
-            # Both are strings — pick the stricter one by order map
-            order = _PERMISSION_ORDER.get(key, {})
-            s_rank = order.get(s_val, 99)
-            w_rank = order.get(w_val, 99)
-            # Lower rank = stricter
-            result[key] = s_val if s_rank <= w_rank else w_val
-    return result
-
-
 def _canonicalize_session_permissions(
     permissions: Optional[Dict[str, Any]],
 ) -> Optional[Dict[str, Any]]:
@@ -1862,62 +1745,6 @@ def _canonicalize_session_permissions(
         result.pop(legacy, None)
     return result
 
-
-#: Legacy permission grains dropped from a worker definition's declared
-#: footprint (same four keys ``_canonicalize_session_permissions`` strips).
-_LEGACY_FOOTPRINT_KEYS: tuple = ("git_read", "git_write", "system", "execution")
-
-
-def _canonicalize_worker_footprint(
-    footprint: Optional[Dict[str, Any]],
-) -> Dict[str, Any]:
-    """Canonicalize a worker definition's DECLARED permission footprint.
-
-    Runs at the definition LOAD boundary (``WorkerThread.__init__``), before
-    the footprint is used as the spawn-time ``_restrictive_merge`` input or
-    handed to ``AgentConfig.permission_footprint``.  The security gate itself
-    stays strict -- it never learns the legacy vocabulary.
-
-    * the legacy ``git_read`` / ``git_write`` / ``system`` / ``execution``
-      grains are stripped, exactly as ``_canonicalize_session_permissions``
-      strips them from the merged session dict;
-    * the one documented legacy *value* form -- ``network`` persisted as a
-      boolean -- is folded onto the canonical level, mirroring
-      ``SessionPermissions.coerce_legacy_network_permission`` (``True`` ->
-      ``write``, ``False`` -> ``banned``);
-    * canonical footprints are returned unchanged (idempotent), so re-loading
-      a definition is a no-op;
-    * any other unknown category raises ``ValueError`` naming the key AND its
-      value: an unresolvable definition is a loud load error, not a silent
-      deny.
-
-    Values that are neither canonical nor the legacy bool form are passed
-    through untouched -- the gate's strict membership test still hard-denies
-    them, and callers rely on the merge-only string vocabulary (``"none"`` /
-    ``"deny"`` / ``"allow"``) surviving verbatim.
-    """
-    from security.resource_catalog import RESOURCE_CATALOG
-
-    if not footprint:
-        return {}
-    if not isinstance(footprint, dict):
-        raise ValueError(
-            "worker permission footprint must be a mapping, got "
-            f"{type(footprint).__name__}: {footprint!r}"
-        )
-    canonical: Dict[str, Any] = {}
-    for key, value in footprint.items():
-        if key in _LEGACY_FOOTPRINT_KEYS:
-            continue
-        if key not in RESOURCE_CATALOG:
-            raise ValueError(
-                f"worker permission footprint declares unknown category {key!r} "
-                f"= {value!r}; canonical categories are {sorted(RESOURCE_CATALOG)}"
-            )
-        if key == "network" and isinstance(value, bool):
-            value = "write" if value else "banned"
-        canonical[key] = value
-    return canonical
 
 
 # ---------------------------------------------------------------------------
@@ -2654,6 +2481,19 @@ PAUSED_REPLY_INSTRUCTION = (
     "final answer."
 )
 
+#: Producer claims that mean "the work is FINISHED" although the token is not one
+#: the reply envelope may PUBLISH: an envelope status must be a value
+#: ``JobRegistry`` advances on (``TERMINAL_STATUSES``), while a producer may
+#: describe its own attempt in its own vocabulary. ``Respond`` types its claim as
+#: ``Optional[Literal["final", "progress", "timeout"]]`` and ``final`` there means
+#: "task complete", so a ``final`` claim rewritten to ``completed`` AGREES with the
+#: rewrite and is not an incompleteness signal. Every other non-terminal claim
+#: (``progress``, ``partial``, ``running``, ``pending``, an unrecognised token) says
+#: the producer was still partway; such an envelope carries
+#: ``work_complete=False`` so that "the job ended" is never read as "the work
+#: finished".
+WORK_COMPLETE_CLAIMS: frozenset[str] = frozenset({"final"})
+
 
 def _paused_reply_payload(response: Any) -> Optional[Dict[str, Any]]:
     """The pause payload inside a dispatch reply, or ``None`` (D4).
@@ -2859,6 +2699,11 @@ class WorkerThread(threading.Thread):
         container_manager: Optional[Any] = None,
         *,
         max_container_count: Optional[int] = None,
+        # A CONTEXT-SIZE cap (max tokens allowed in the conversation), NOT a
+        # spend cap: it is compared against ``get_current_context_tokens()``,
+        # which falls after compaction. The name is historical; read it as
+        # ``max_context_tokens``. It cuts nothing today
+        # (``WORKER_DEFAULT_MAX_TOKENS`` is None).
         max_token_usage: Optional[int] = None,
         max_runtime_s: Optional[float] = None,
         frame_sink: Optional[Callable[[Any], None]] = None,
@@ -2932,13 +2777,6 @@ class WorkerThread(threading.Thread):
 
         # Session permissions for gate-checking tool calls
         self._session_permissions: Dict[str, Any] = session_permissions or {}
-        # Worker-level permission footprint from definition.  Canonicalized
-        # once here (definition LOAD boundary): legacy bool ``network`` and
-        # legacy grains never reach the security gate.
-        self._permission_footprint: Dict[str, Any] = _canonicalize_worker_footprint(
-            definition.get("permission_footprint") or definition.get("worker_permissions", {})
-        )
-
         # Project root from the session (resolved from workspace config)
         self._project_root: Optional[str] = project_root
 
@@ -2997,6 +2835,9 @@ class WorkerThread(threading.Thread):
                 except (TypeError, ValueError):
                     self._max_container_count = WORKER_DEFAULT_MAX_CONTAINERS
 
+        # CONTEXT-SIZE cap, not a spend cap (see the ``max_token_usage``
+        # constructor argument): ``_budget_check`` compares it against the
+        # conversation's current length, a level that compaction lowers.
         self._max_token_usage: Optional[int] = WORKER_DEFAULT_MAX_TOKENS
         if max_token_usage is not None:
             self._max_token_usage = max_token_usage
@@ -3041,7 +2882,17 @@ class WorkerThread(threading.Thread):
         # run() teardown and _action_stop finally paths.
         self._containers_cleaned: bool = False
         self._wlm_soft_warning_received: bool = False
+        # NOTE ON NAMES: this is the conversation's CONTEXT LENGTH after the
+        # turn (a level, re-measured every turn -- it falls after compaction),
+        # NOT a cumulative spend figure. It is published in telemetry as
+        # ``context_tokens``; ``token_usage`` is kept beside it as a deprecated
+        # alias for consumers that already read that key.
         self._final_token_usage: Optional[int] = None
+        # Whether the restriction this turn ran under was ALREADY active when
+        # the turn started (True = 'carried' in from the previous turn/job,
+        # False = the turn hit the wall itself). Captured by run()'s per-query
+        # reset, BEFORE that reset clears the restriction it is measuring.
+        self._restriction_carried_in: bool = False
         self._respond_metadata: Dict[str, Any] = {}  # captures status/confidence/meta from last Respond call
         # Legacy query id of the in-flight attempt (set by run() when it
         # dequeues a (query_id, query) tuple; None for plain-string producers
@@ -3275,9 +3126,10 @@ class WorkerThread(threading.Thread):
         """Return a fail-closed error payload when a per-worker budget is exceeded.
 
         Checks the runtime budget first (monotonic elapsed time vs
-        ``_max_runtime_s``), then the current context-token count vs
-        ``_max_token_usage``. Returns ``None`` while both budgets are within
-        limits (or unset). Never raises.
+        ``_max_runtime_s``), then the current CONTEXT LENGTH vs
+        ``_max_token_usage`` (a context-size cap wearing a legacy name -- it
+        is not cumulative spend). Returns ``None`` while both budgets are
+        within limits (or unset). Never raises.
         """
         if self._max_runtime_s is not None:
             if time.monotonic() - self._budget_started_at > self._max_runtime_s:
@@ -4590,6 +4442,7 @@ class WorkerThread(threading.Thread):
         self._last_reasoning = None
         self._respond_metadata = {}
         self._final_token_usage = None
+        self._restriction_carried_in = False
         self._cached_context_tokens = None
         self._tool_call_count = 0
         self._timeout_triggered = False
@@ -5278,7 +5131,7 @@ class WorkerThread(threading.Thread):
         "not shippable by this build".
 
         ``permission_veto=None`` is deliberate: the registry says which tools
-        EXIST, the footprint gate in ``Worker._action_spawn`` says which of them
+        EXIST, the category filter in ``Worker._action_spawn`` says which of them
         may RUN (design doc §7.2).
         """
         if self._capability_registry is not None:
@@ -5465,25 +5318,20 @@ class WorkerThread(threading.Thread):
         worker_cfg["time_monitor_enabled"] = True
         worker_cfg["stop_check"] = self._stop_event.is_set
 
-        # ── Inject session permissions (restrictive merge — session is ceiling) ──
-        merged = _restrictive_merge(self._session_permissions, self._permission_footprint)
-        # Canonicalize: drop any legacy permission grains that survived the
-        # merge (stale worker definitions).  The AgentConfig-bound dict uses
-        # the canonical six-category schema, with write_on_feature_branch
-        # carried on the ``git`` channel.
-        worker_cfg["session_permissions"] = _canonicalize_session_permissions(merged)
-
-        # ── Inject the DECLARED worker cap separately (do NOT collapse it) ──
-        # ``permission_footprint`` is the cap written in the worker definition,
-        # unmerged and un-canonicalized.  It is passed to the worker config as
-        # its own field so the tool executor can apply it as a cap on top of the
-        # session permissions re-read from disk at every tool call.  Folding it
-        # into ``session_permissions`` here would re-freeze the session snapshot
-        # for the worker's whole lifetime: a grant written to disk after spawn
-        # could then never take effect until the worker was respawned.
-        # Copy it: the definition dict must not be shared into a live config,
-        # where a later mutation of the definition would silently change the cap.
-        worker_cfg["permission_footprint"] = dict(self._permission_footprint)
+        # ── Inject session permissions ──────────────────────────────────
+        # The session profile IS the worker's permission profile: a worker
+        # carries no permissions of its own (the declared worker footprint was
+        # deleted), so nothing is merged on top of the session dict here.  It
+        # is COPIED into the config (``_canonicalize_session_permissions``
+        # returns a new dict) so a later mutation of the session's own dict
+        # cannot silently re-permission a live worker.
+        # Canonicalize: drop any legacy permission grains that survived (stale
+        # session dicts).  The AgentConfig-bound dict uses the canonical
+        # six-category schema, with write_on_feature_branch carried on the
+        # ``git`` channel.
+        worker_cfg["session_permissions"] = _canonicalize_session_permissions(
+            self._session_permissions
+        )
 
         # ── Safety net: inject workspace_path if missing ────────────────
         # Worker._build_agent_config (the Tool-class method) now injects
@@ -6717,6 +6565,16 @@ class WorkerThread(threading.Thread):
                         self._agent.state.last_turn_warning_state = TurnState.LOW
                     _cp_before_restrictions_active = getattr(self._agent.state, 'restrictions_active', None)
                     _cp_before_restriction_reason = getattr(self._agent.state, 'restriction_reason', None)
+                    # RESTRICTION ORIGIN -- measured, not guessed. Was the
+                    # restriction ALREADY on when this turn began? Read here,
+                    # before the clearing below destroys the evidence, and
+                    # published as ``telemetry.restriction_origin`` so a reader
+                    # can tell 'new' (this turn hit the wall) from 'carried'
+                    # (the turn inherited a wall it never touched).
+                    self._restriction_carried_in = bool(
+                        _cp_before_restrictions_active
+                        or _cp_before_restriction_reason is not None
+                    )
                     self._agent.state.restrictions_active = False
                     self._agent.state.restrictions_pending = False
                     self._agent.state.restriction_reason = None
@@ -6725,6 +6583,23 @@ class WorkerThread(threading.Thread):
                     self._agent.state.time_start = time.time()
                     if TimeState is not None:
                         self._agent.state.last_time_warning_state = TimeState.LOW
+                    # TOKEN LADDER, refreshed from the LEVEL (Finding A). The
+                    # clearing above resets ``restrictions_active`` and
+                    # ``restriction_reason`` but left ``token_state`` and
+                    # ``last_token_warning_state`` at CRITICAL from the previous
+                    # query. The next ``update_token_state`` then saw
+                    # CRITICAL -> CRITICAL: no upward transition, so NO
+                    # ``token_warning`` event was emitted, while the immediate-
+                    # activation branch re-armed the restriction anyway. A
+                    # re-query of a still-critical worker was therefore
+                    # re-restricted in TOTAL SILENCE. Reset the two gauges and
+                    # the fired flag so the ladder re-derives from the
+                    # conversation's real size on the next update -- and says
+                    # so when it does.
+                    if TokenState is not None:
+                        self._agent.state.token_state = TokenState.LOW
+                        self._agent.state.last_token_warning_state = TokenState.LOW
+                    self._agent.state._token_warning_has_fired = False
                 # A soft timeout is per-query: clear the sticky flag so the
                 # next query starts fresh (same per-query reset semantics as
                 # the turn/time state above, but independent of the agent).
@@ -6994,8 +6869,23 @@ class WorkerThread(threading.Thread):
                 # so a value here IS this turn's restriction -- no extra
                 # "was it active?" guess is needed (and a duck-typed state that
                 # only carries the reason still reports it).
+                #
+                # ``restriction_origin`` is the DISCRIMINATOR that a bare
+                # reason cannot give: 'new' when this turn crossed the line
+                # itself, 'carried' when the restriction was already on when
+                # the turn started (run()'s per-query reset captured that before
+                # clearing the state), None when there was no restriction at
+                # all. It is derived from a measurement, never inferred from
+                # the reason's value.
                 _turn_state = getattr(getattr(self, "_agent", None), "state", None)
                 _restriction_reason = getattr(_turn_state, "restriction_reason", None)
+                _restriction_origin = None
+                if _restriction_reason is not None:
+                    _restriction_origin = (
+                        "carried"
+                        if getattr(self, "_restriction_carried_in", False)
+                        else "new"
+                    )
                 _cut = None
                 if self._timeout_triggered or _restriction_reason is not None:
                     # The ONE clock: the budget resolved at dispatch and stored
@@ -7028,13 +6918,29 @@ class WorkerThread(threading.Thread):
                             if _restriction_reason is not None
                             else "unknown"
                         ),
+                        # Same discriminator as the envelope's telemetry, put
+                        # WHERE THE READER LOOKS: consumers of a cut read the
+                        # cut block, and 'cut_by: agent_turn_restriction' alone
+                        # cannot say whether the wall was hit here or inherited.
+                        "restriction_origin": _restriction_origin,
                     }
                 telemetry = {
                     "elapsed_seconds": round(self._last_elapsed_val, 1) if self._last_elapsed_val else None,
                     "tool_call_count": self._tool_call_count,
                     "timeout_triggered": self._timeout_triggered,
+                    # CONTEXT LENGTH: how big the conversation was when this
+                    # turn ended. A LEVEL, re-measured every turn and lowered by
+                    # compaction -- NOT cumulative and NOT spend. It can (and
+                    # does) go DOWN between turns of one session.
+                    "context_tokens": self._final_token_usage,
+                    # DEPRECATED ALIAS of ``context_tokens``, kept populated for
+                    # consumers that already read ``token_usage`` (the main
+                    # agent's Worker envelope, older UIs). Same number, same
+                    # meaning: CONTEXT LENGTH, not spend. Do not add a second
+                    # meaning to it.
                     "token_usage": self._final_token_usage,
                     "restriction_reason": _restriction_reason,
+                    "restriction_origin": _restriction_origin,
                     "cut": _cut,
                 }
 
@@ -7106,16 +7012,39 @@ class WorkerThread(threading.Thread):
                     )
                     envelope["status"] = "completed"
                 elif envelope.get("status") not in TERMINAL_STATUSES:
-                    # A real producer claim that is not terminal. It is not this
-                    # layer's to rewrite, and it is not silently acceptable
-                    # either: name it so the producer is the thing that gets
-                    # fixed.
+                    # A real producer claim that is not terminal ('progress',
+                    # 'partial', ...) for an attempt that has already finished.
+                    # Forwarding it unchanged hands the caller a still-running
+                    # verdict for a reply that will never be followed by
+                    # another: the job never advances past it, so the caller
+                    # waits on an attempt that is over. Normalise to the status
+                    # this path can evidence -- the timeout override above has
+                    # already forced 'timeout' wherever it applied, so reaching
+                    # here means the reply ran to its own end -- and keep the
+                    # producer's claim beside it so the rewrite is visible
+                    # instead of silent.
+                    #
+                    # The rewrite answers ONE question and must not be read as
+                    # answering the other: a terminal envelope says "the job
+                    # ENDED", never "the work FINISHED". A caller that takes
+                    # 'completed' for the second claim is told the task is done
+                    # by the very claim that says it was partway -- the mirror
+                    # image of the confusion this guard exists to remove. So
+                    # state the distinction outright in a field a machine reads,
+                    # rather than leaving it to be inferred from
+                    # producer_status_claim.
+                    _claim = envelope.get("status")
+                    envelope["producer_status_claim"] = _claim
+                    envelope["status"] = "completed"
+                    envelope["work_complete"] = str(_claim) in WORK_COMPLETE_CLAIMS
                     logger.warning(
                         "worker.envelope: reply status %r is not terminal for a "
-                        "finished attempt (worker=%s); forwarding the producer's "
-                        "claim unchanged",
-                        envelope.get("status"),
+                        "finished attempt (worker=%s); publishing 'completed', "
+                        "marking work_complete=%s, and preserving the claim as "
+                        "producer_status_claim",
+                        _claim,
                         self.worker_name,
+                        envelope["work_complete"],
                     )
 
                 if envelope.get("status") in ("stopped", "paused", "error", "timeout", "max_turns", "max_turns_reached"):
@@ -9973,29 +9902,16 @@ class Worker(ToolBase):
         # Declared tool names.  An empty list is the implicit "all simplified
         # tools" default; the capability registry below owns that meaning.
         tool_names = list(definition.get("tools") or [])
-        worker_perms = definition.get("permission_footprint") or definition.get("worker_permissions", {})
-        # ── Fail-closed spawn guard ────────────────────────────────────
-        # The worker footprint may only RESTRICT categories the session
-        # explicitly exposes.  A footprint that requests a category absent
-        # from the session profile is rejected outright: the worker can never
-        # grant itself access to a category the session does not expose.
-        session_perms = self.effective_permissions or self.session_permissions or {}
-        denied_categories = sorted(set(worker_perms) - set(session_perms))
-        if denied_categories:
-            return {
-                "error": (
-                    "Cannot create worker: permission footprint requests "
-                    "category/categories not exposed by the session: "
-                    f"{', '.join(denied_categories)} (fail-closed \u2014 workers "
-                    "may only use categories the session explicitly exposes)."
-                ),
-                "worker_name": self.worker_name,
-            }
-        # Effective worker profile: session (ceiling) intersected with the
-        # worker footprint.  Used for spawn-time tool validation below.
-        spawn_effective = _restrictive_merge(session_perms, worker_perms)
+        # ── Spawn-time profile ─────────────────────────────────────────
+        # The SESSION profile is the ONE authority for spawn-time category
+        # validation: a worker carries no permissions of its own (its declared
+        # footprint was deleted), so there is nothing to intersect into it.
+        # Copied, because the check below must not alias a live session dict.
+        spawn_session_permissions = dict(
+            self.effective_permissions or self.session_permissions or {}
+        )
         # ── Capability resolution (fail loud, before the thread is built) ──
-        # The registry says which tools EXIST for this build; the footprint gate
+        # The registry says which tools EXIST for this build; the category
         # below says which of them may RUN (§7.2).  A name this build cannot
         # ship aborts the spawn here, before any worker object is constructed,
         # so no half-capable worker can ever start.
@@ -10031,6 +9947,8 @@ class Worker(ToolBase):
             cls.__name__: cls for cls in capability_registry.resolved.values()
         }
         missing_tools: list[str] = []
+        # The same removals in structured form, for the spawn RESULT envelope.
+        removed_tools: list[dict] = []
 
         if not tool_names:
             # Implicit "all simplified tools" default: report the privilege,
@@ -10053,29 +9971,36 @@ class Worker(ToolBase):
                     self.worker_name, excluded_name,
                 )
             for tool_name, cls in capability_registry.resolved.items():
-                # Spawn-time footprint validation: check tool categories against
-                # the worker's declared permission footprint.
+                # Spawn-time category filter (FAIL CLOSED): a tool needing a
+                # category the SESSION does not expose is removed from THIS
+                # worker's tool set.  Removals are never silent — each one is
+                # carried into the spawn result (``removed_tools``) and into
+                # the warning logged once the thread has been started.
                 tool_cats = cls.get_required_categories({})
                 if tool_cats and GATE_AVAILABLE and check_required_categories is not None:
                     ok, _err = check_required_categories(
                         required=tool_cats,
-                        effective=spawn_effective,
+                        effective=spawn_session_permissions,
                         tool_name=tool_name,
                         tool_args={},
                         description=(
-                            f"Worker '{self.worker_name}' footprint validation"
-                            f" for {tool_name}"
+                            f"Worker '{self.worker_name}' spawn-time category"
+                            f" check for {tool_name}"
                         ),
-                        # Footprint already intersected into spawn_effective
-                        # via _restrictive_merge — pass None so the gate does
-                        # not re-apply the raw footprint on top.
-                        permission_footprint=None,
                         is_worker_context=True,
                     )
                     if not ok:
-                        missing_tools.append(
-                            f"{tool_name} (permission denied by worker footprint)"
+                        _reason = (
+                            f"requires {', '.join(tool_cats)}, not available "
+                            "in this session"
                         )
+                        removed_tools.append({
+                            "tool": tool_name,
+                            "reason": _reason,
+                            "required": list(tool_cats),
+                            "detail": _err,
+                        })
+                        missing_tools.append(f"{tool_name} ({_reason})")
                         tool_classes.pop(tool_name, None)
 
         # Resolve project root from workspace config so tools get the right
@@ -10394,8 +10319,10 @@ class Worker(ToolBase):
         thread.start()
 
         if missing_tools:
+            # Kept as a log line (operators watch it) AND surfaced in the
+            # result envelope below as ``removed_tools``.
             logger.warning(
-                "Worker '%s' spawned but tool(s) not found: %s",
+                "Worker '%s' spawned but tool(s) removed at spawn: %s",
                 self.worker_name, missing_tools,
             )
 
@@ -10547,6 +10474,11 @@ class Worker(ToolBase):
             parsed.setdefault("spawned", True)
             parsed.setdefault("instance_id", thread.instance_id)
             parsed.setdefault("instance_label", thread.instance_label)
+            # Declared tools this session could not support are reported in the
+            # RESULT, not only in the log: the envelope the caller reads must
+            # say which tool was dropped and why.
+            if removed_tools:
+                parsed.setdefault("removed_tools", removed_tools)
             elapsed = thread._last_elapsed()
             if elapsed is not None:
                 parsed["elapsed_seconds"] = round(elapsed, 1)
@@ -10572,6 +10504,9 @@ class Worker(ToolBase):
                 "instance_label": thread.instance_label,
                 "spawned": True,
                 "status": "ready",
+                # Declared tools the session profile could not support travel
+                # in the RESULT too: the caller must see WHY a tool is absent.
+                **({"removed_tools": removed_tools} if removed_tools else {}),
                 # Commit 8: worker reported nothing yet (no query ran).
                 "worker_self_reported": None,
                 "spawn_started_at": spawn_started_at,
@@ -11470,6 +11405,7 @@ class Worker(ToolBase):
                 "completed_at": rec.get("completed_at"),
                 "has_result": rec.get("result") is not None,
                 "preview": rec.get("preview", ""),
+                "unread_completions": registry.completions_unread(),
             }
             paused_report = _paused_job_report(rec)
             if paused_report is not None:
@@ -11507,6 +11443,7 @@ class Worker(ToolBase):
             "worker_name": self.worker_name,
             "jobs": jobs,
             "count": len(jobs),
+            "unread_completions": registry.completions_unread(),
             "filters": filters,
         }
 

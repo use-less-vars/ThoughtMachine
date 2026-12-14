@@ -17,10 +17,13 @@ on a terminal prompt that, on a host with no interactive user, nobody can answer
 
 This module is deliberately PURE: it builds and returns a ``dict`` of ``str``
 to ``str``, touches no filesystem, spawns no process and imports no
-``subprocess`` (``thoughtmachine/host_port.py`` is the only module allowed to
-do that -- see ``tests/test_tool_import_declaration_match.py``).  Writing the
-askpass script, choosing the grain and calling ``host_run`` belong to the
-caller; this function only answers "what should the child's environment be".
+``subprocess`` (only ``thoughtmachine/host_port.py`` may import it without a
+pinned exception -- see ``tests/test_tool_import_declaration_match.py``).
+``host_run()`` is *a* door to host execution, not the only one; the tree's door
+inventory is normative in the ``thoughtmachine/host_port.py`` module docstring,
+pinned by ``tests/test_host_execution_door_inventory.py``.  Writing the askpass
+script, choosing the grain and calling ``host_run`` belong to the caller; this
+function only answers "what should the child's environment be".
 
 The environment names an askpass program but does not supply one;
 :func:`askpass_path` returns the path of the script that ships in this package

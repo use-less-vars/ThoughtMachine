@@ -57,7 +57,7 @@ if TYPE_CHECKING:
     from session.models import Session
 
 from .debug_context import PAUSE_DEBUG, pause_debug
-from agent.config.defaults import DEFAULT_RESPONSE_TOKENS
+from agent.config.defaults import DEFAULT_RESPONSE_TOKENS, TERMINAL_STATUSES
 from agent.config.audit import log_config_audit
 from agent.config.models import normalize_base_url
 
@@ -186,8 +186,9 @@ def config_field_tiers(base_config=None) -> Dict[str, str]:
 #: What is deliberately NOT here, because the fold does not carry it:
 #: ``tools`` (``enabled_tools`` is resolved through the capability registry, not
 #: from the definition), ``max_tokens``/``truncation_limit`` (no ``AgentConfig``
-#: field exists), ``permission_footprint`` (its own alias) and ``description``
-#: (no runtime counterpart).
+#: field exists) and ``description`` (no runtime counterpart).  Permissions are
+#: absent on purpose: a worker inherits the live session grant, so no definition
+#: field maps to a config field for them.
 DEFINITION_CONFIG_FIELD_MAP: Dict[str, str] = {
     'system_prompt': 'system_prompt',
     'temperature': 'temperature',
@@ -1737,6 +1738,14 @@ class Agent:
         # spin the turn loop; the second context error is terminal.
         self._context_overflow_pruned = False
         final_pending = False
+        # TURN-END RECORD: these are LOCALS (not attributes) so nothing from an
+        # earlier query can leak into this one, and the ONE publish lives in the
+        # ``finally`` at the bottom of this method -- so every exit path,
+        # including a consumer that closes this generator, records exactly one
+        # termination reason (see ``_record_turn_end``).
+        _turn_end_started_at = time.time()
+        _turn_end_reason = None
+        _turn_end_stop_signal = None
         # TURN CANCELLATION: this thread is about to run a turn, so it needs a
         # token of its own.  Bind a FRESH event for the whole turn (binding also
         # drops any stale reason, so the turn starts clear) and publish it on the
@@ -1794,6 +1803,7 @@ class Agent:
                 notif_msg = Message(role='user', content=error_message, is_system_notification=True)
                 self._add_to_conversation(notif_msg)
     
+                _turn_end_reason = 'invalid_config'
                 event_dict = {
                     'type': 'error',
                     'error_type': 'invalid_config',
@@ -1906,8 +1916,15 @@ class Agent:
                     # the normal stop path (clean terminal), never a second
                     # wave-through.
                     self._pause_winddown = False
-                if not _winddown and self.stop_check and self.stop_check():
+                # Keep the stop_check RETURN VALUE: it names WHY the turn is
+                # ending ('PAUSED' for a pause, ``True`` for a stop), and
+                # discarding it made a pause report stop_reason 'stopped'.
+                _stop_signal = self.stop_check() if not _winddown and self.stop_check else None
+                if _stop_signal:
                     log('DEBUG', 'core.pause', 'PAUSE CHECKPOINT [1] turn_start: DETECTED')
+                    _end_reason = 'paused' if _stop_signal == 'PAUSED' else 'stopped'
+                    _turn_end_reason = 'stopped_at_turn_start'
+                    _turn_end_stop_signal = _stop_signal
                     events = self.state.set_execution_state(ExecutionState.PAUSING)
                     for event in events:
                         for yielded_event in self._handle_state_event(event):
@@ -1917,7 +1934,7 @@ class Agent:
                         self.logger.log_system_resources()
                         self.logger.log_agent_end('stopped', 'Stop signal received')
                         self.logger.close()
-                    stopped_event = {'type': 'stopped', 'stop_reason': 'stopped', 'turn': self._display_turn, 'context_length': self.state.current_conversation_tokens, 'usage': {'input': last_input_tokens, 'output': last_output_tokens, 'total_input': self.total_input_tokens, 'total_output': self.total_output_tokens}}
+                    stopped_event = {'type': 'stopped', 'stop_reason': _end_reason, 'turn': self._display_turn, 'context_length': self.state.current_conversation_tokens, 'usage': {'input': last_input_tokens, 'output': last_output_tokens, 'total_input': self.total_input_tokens, 'total_output': self.total_output_tokens}}
                     self._add_conversation_data_to_event(stopped_event)
                     yield stopped_event
                     return
@@ -2203,6 +2220,8 @@ class Agent:
                         # ToolCallStart / ToolCallArgumentsDelta are progress signals
                         # only (no UI event).
                     if paused_midstream:
+                        _turn_end_reason = 'paused_midstream'
+                        _turn_end_stop_signal = 'PAUSE'
                         yield from self._finalize_paused_stream(
                             content=content,
                             reasoning=reasoning,
@@ -2229,6 +2248,8 @@ class Agent:
                                 continue
                             log('WARNING', 'core.agent', 'HALT: a report is owed but no turn remains - report turn not granted (last allowed turn)')
                             self._report_required_detail = None
+                        _turn_end_reason = 'halted_midstream'
+                        _turn_end_stop_signal = 'STOP'
                         return
                     llm_duration_ms = (time.time() - llm_start_time) * 1000
                     log('DEBUG', 'core.pause', f'LLM CALL END (duration_ms={llm_duration_ms:.0f})')
@@ -2292,6 +2313,7 @@ class Agent:
                         self._emergency_retries = 0
                         log('ERROR', 'core.agent', 'Context length exceeded and no further pruning possible',
                             {'error': str(e), 'pruned_this_turn': self._context_overflow_pruned})
+                        _turn_end_reason = 'context_overflow'
                         yield {
                             'type': 'error',
                             'error_type': 'CONTEXT_OVERFLOW',
@@ -2304,6 +2326,7 @@ class Agent:
                         }
                         return
                     # For any other LLMError, yield a detailed error event (same pattern as line 1002)
+                    _turn_end_reason = 'llm_error'
                     error_type = e.error_type.upper()
                     if self.logger:
                         self.logger.log_error(error_type, str(e))
@@ -2342,6 +2365,7 @@ class Agent:
                     yield event_dict
                     return
                 except RateLimitExceeded as e:
+                    _turn_end_reason = 'rate_limit'
                     self.rate_limit_count += 1
                     self.rate_limit_active = True
                     if self.rate_limit_count > 1:
@@ -2363,6 +2387,7 @@ class Agent:
                     yield stop_reason_event
                     return
                 except (ProviderError, LLMError) as e:
+                    _turn_end_reason = 'provider_error'
                     error_type = 'PROVIDER_ERROR'
                     if isinstance(e, LLMError):
                         error_type = e.error_type.upper()
@@ -2378,6 +2403,7 @@ class Agent:
                     yield event_dict
                     return
                 except Exception as e:
+                    _turn_end_reason = 'unexpected_error'
                     log('ERROR', 'core.agent', f'[Agent] Unexpected exception in process_query: {e}')
                     if self.logger:
                         self.logger.log_error('UNEXPECTED_ERROR', str(e))
@@ -2528,21 +2554,56 @@ class Agent:
                         # committed above and after the summary branch, so a Respond
                         # tool call never produces a terminal before its own result
                         # is in history (and never twice).
+                        # The status this event carries is a terminal claim, and
+                        # every reader downstream trusts it: the job registry
+                        # only advances on TERMINAL_STATUSES, the dispatch
+                        # _JOB_TERMINAL check skips a null status, and
+                        # _reply_terminal_status() falls back to 'completed'.
+                        # A producer that names a still-running value here
+                        # ('progress', 'partial', ...) therefore publishes a
+                        # turn that has already ended claiming it is still in
+                        # flight. This event is only emitted on the path that
+                        # returns below, so the attempt has finished either
+                        # way: normalise the claim instead of forwarding it,
+                        # keep genuinely terminal claims untouched, and carry
+                        # any rewritten claim in 'producer_status_claim' so
+                        # the contradiction stays visible rather than dropped.
+                        #
+                        # 'final' is Respond's OWN terminal token and is not a
+                        # still-running word: tools/respond.py types the claim
+                        # as Optional[Literal['final', 'progress', 'timeout']],
+                        # where 'final' means the task is complete. It is absent
+                        # from the registry-oriented TERMINAL_STATUSES, so
+                        # matching on that tuple alone collapsed it to
+                        # 'completed' -- rewriting a public value callers and
+                        # tests select the event BY. The agent-side terminal set
+                        # therefore includes it, and only genuinely non-terminal
+                        # tokens ('progress', 'partial', ...) are normalised.
+                        _claimed_status = respond_result.get('status') if respond_result else None
+                        _agent_terminal_statuses = TERMINAL_STATUSES + ('final',)
+                        _terminal_status = (
+                            _claimed_status
+                            if _claimed_status in _agent_terminal_statuses
+                            else 'completed'
+                        )
                         respond_event = {
                             'type': 'agent_responded',
                             'response_type': respond_result['response_type'] if respond_result else 'answer',
                             'content': respond_result['content'] if respond_result else content,
-                            'status': respond_result.get('status') if respond_result else None,
+                            'status': _terminal_status,
                             'confidence': respond_result.get('confidence') if respond_result else None,
                             'meta': respond_result.get('meta') if respond_result else None,
                             'turn': self._display_turn,
                             'context_length': self.state.current_conversation_tokens,
                             'usage': {'input': last_input_tokens, 'output': last_output_tokens, 'total_input': self.total_input_tokens, 'total_output': self.total_output_tokens}
                         }
+                        if _claimed_status != _terminal_status:
+                            respond_event['producer_status_claim'] = _claimed_status
                         if reasoning is not None:
                             respond_event['reasoning'] = reasoning
                         elif tool_calls:
                             respond_event['reasoning'] = ''
+                        _turn_end_reason = 'respond'
                         self._add_conversation_data_to_event(respond_event)
                         yield respond_event
                         turn_duration = time.time() - turn_start_time
@@ -2610,6 +2671,7 @@ class Agent:
                         self.logger.log_system_resources()
                         self.logger.log_agent_end('completed', 'Assistant provided direct answer with no tool calls')
                         self.logger.close()
+                    _turn_end_reason = 'no_tool_calls'
                     final_event = {'type': 'agent_responded', 'response_type': 'answer', 'content': content, 'status': 'completed', 'confidence': None, 'meta': None, 'turn': self._display_turn, 'context_length': self.state.current_conversation_tokens, 'usage': {'input': last_input_tokens, 'output': last_output_tokens, 'total_input': self.total_input_tokens, 'total_output': self.total_output_tokens}}
                     if reasoning is not None:
                         final_event['reasoning'] = reasoning
@@ -2652,6 +2714,7 @@ class Agent:
                 'context_length': self.state.current_conversation_tokens,
                 'usage': {'input': last_input_tokens, 'output': last_output_tokens, 'total_input': self.total_input_tokens, 'total_output': self.total_output_tokens}
             }
+            _turn_end_reason = 'max_turns'
             self._add_conversation_data_to_event(max_turns_event)
             yield max_turns_event
             return
@@ -2667,6 +2730,52 @@ class Agent:
             self._turn_cancel_event = None
             self.state.execution_state = ExecutionState.READY
             log('DEBUG', 'core.agent', 'process_query finished, reset execution_state to READY')
+            # TURN-END RECORD: the single funnel.  Every `return` above named its
+            # reason; a reason of None here means the generator was closed by its
+            # consumer (GeneratorExit) or an exception escaped the turn loop, so
+            # name that too rather than leaving the turn unexplained.
+            if _turn_end_reason is None:
+                _turn_end_exc = sys.exc_info()[1]
+                _turn_end_reason = (
+                    'abandoned' if _turn_end_exc is None or isinstance(_turn_end_exc, GeneratorExit)
+                    else 'unexpected_error'
+                )
+            self._record_turn_end(
+                reason=_turn_end_reason,
+                stop_signal=_turn_end_stop_signal,
+                turn=self._display_turn,
+                tokens=getattr(self.state, 'current_conversation_tokens', None),
+                duration_ms=(time.time() - _turn_end_started_at) * 1000,
+            )
+    def _record_turn_end(self, *, reason, stop_signal, turn, tokens, duration_ms):
+        """Publish the ONE record of why this turn ended.
+
+        Bounded by construction: one event per ``process_query`` call, carrying
+        only a reason string, the stop signal (if any) and three counters -- no
+        prompt, no model output, no tool arguments.  It rides the existing event
+        bus, so the EventLogger's rotation (5 MB + one 5 MB backup) bounds it on
+        disk; there is no second sink and no new I/O.
+
+        This must never change the outcome of a turn, so it swallows its own
+        failures: a turn that ran fine cannot fail because bookkeeping did.
+        """
+        try:
+            event = ev.create_event(
+                ev.EventType.TURN_ENDED,
+                {
+                    'reason': reason,
+                    'stop_signal': stop_signal,
+                    'tokens': tokens,
+                    'duration_ms': round(duration_ms, 1),
+                },
+                source='agent.core.agent',
+                session_id=self.session_id,
+                turn=turn,
+            )
+            global_event_bus.publish(event)
+        except Exception as e:
+            log('WARNING', 'core.agent', f'could not record turn end ({reason}): {e}')
+
     def _report_turn_tool_definitions(self):
         """The tool definitions a report turn may offer.
 

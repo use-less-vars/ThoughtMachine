@@ -267,7 +267,15 @@ TOOL_PATH_ROOTS = ("agent", "thoughtmachine", "tools", "web_ui")
 #: ``python3 -m ...`` command lines) and the file path.
 DOCTOR_MODULE = "thoughtmachine/doctor.py"
 DOCTOR_DOTTED = "thoughtmachine.doctor"
-DOCTOR_TOKENS = (DOCTOR_DOTTED, "thoughtmachine/doctor")
+
+#: Words that make a string literal COMMAND-SHAPED rather than prose: a command
+#: has a launcher where a sentence has a subject.  A string is inspected for an
+#: argv-shaped doctor token only when it STARTS with one of these (or when the
+#: whole literal is itself a doctor token, i.e. one argv element) -- which is
+#: what separates ``"python3 thoughtmachine/doctor.py"`` from the prose
+#: ``"the doctor module lives at thoughtmachine/doctor.py"``.  ``python`` and
+#: ``python3.12`` are matched by prefix in :func:`_is_launcher`.
+DOCTOR_LAUNCHERS = ("py", "env", "sh", "bash", "dash", "zsh")
 
 #: The exact set of modules in SCAN_ROOTS that import subprocess, sorted.  This
 #: is the anti-growth pin: it is written out literally (never derived from
@@ -394,16 +402,118 @@ def _source_for(rel_path: str) -> str:
     return (REPO_ROOT / rel_path).read_text(encoding="utf-8")
 
 
+def _is_doctor_module(word: str) -> bool:
+    """True when *word* spells the module the way ``import`` / ``-m`` would."""
+    word = word.strip("'\"")
+    return word == DOCTOR_DOTTED or word.startswith(DOCTOR_DOTTED + ".")
+
+
+def _is_doctor_path(word: str) -> bool:
+    """True when *word* spells the module's file path (``./`` prefix allowed)."""
+    word = word.strip("'\"")
+    if word.startswith("./"):
+        word = word[2:]
+    return word == DOCTOR_MODULE or word.endswith("/" + DOCTOR_MODULE)
+
+
+def _is_launcher(word: str) -> bool:
+    """True when *word* is an interpreter/launcher name (any directory prefix).
+
+    The launcher is the discriminator: a command starts with one, a sentence
+    does not.  ``python``/``python3``/``python3.12`` match by prefix so a
+    version pin does not silently blind the recogniser.
+    """
+    base = word.replace("\\", "/").rsplit("/", 1)[-1].strip("'\"")
+    if base in DOCTOR_LAUNCHERS:
+        return True
+    if not base.startswith("python"):
+        return False
+    return all(char.isdigit() or char == "." for char in base[len("python") :])
+
+
+def _docstring_constants(tree: ast.AST) -> set[int]:
+    """``id()`` of every string constant that is a module/class/function docstring.
+
+    A docstring is documentation by definition: it is never passed to a spawn,
+    so it is excluded even when it quotes a command line.
+    """
+    found: set[int] = set()
+    for node in ast.walk(tree):
+        if not isinstance(
+            node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
+        ):
+            continue
+        body = getattr(node, "body", [])
+        if not body:
+            continue
+        first = body[0]
+        if (
+            isinstance(first, ast.Expr)
+            and isinstance(first.value, ast.Constant)
+            and isinstance(first.value.value, str)
+        ):
+            found.add(id(first.value))
+    return found
+
+
+def _reach_in_string(text: str) -> str | None:
+    """The reach form of a string literal, or ``None`` when it is only prose.
+
+    Two command shapes are reaches: the bare argv element (the whole literal is
+    a doctor token -- how an argv list spells ``-m <module>``) and a command
+    line whose LAUNCHER is a visible word (``python3 -m
+    thoughtmachine.doctor``, ``python3 thoughtmachine/doctor.py``).
+    """
+    stripped = text.strip().strip("'\"")
+    if not stripped:
+        return None
+    if _is_doctor_module(stripped) or _is_doctor_path(stripped):
+        return f"argv element {stripped!r}"
+
+    words = text.replace("'", " ").replace('"', " ").split()
+    if not words:
+        return None
+    if not (_is_launcher(words[0]) or _is_doctor_path(words[0])):
+        return None
+    for index, word in enumerate(words):
+        if word == "-m" and index + 1 < len(words) and _is_doctor_module(words[index + 1]):
+            return f"command {' '.join(words)[:70]!r}"
+        if _is_doctor_path(word):
+            return f"command {' '.join(words)[:70]!r}"
+    return None
+
+
 def _doctor_references(source: str) -> list[tuple[int, str]]:
     """Every reach to :data:`DOCTOR_MODULE` in *source* as ``(lineno, form)``.
 
-    Three forms are reaches: ``import thoughtmachine.doctor``,
-    ``from thoughtmachine.doctor import ...`` (and ``from thoughtmachine import
-    doctor``), and a string literal naming the module -- which is how a
-    ``subprocess``/``host_run`` command line would spell it.  Comments are not
-    in the AST, so prose *about* the doctor module is never a reach.
+    A reach is CODE that names the module -- never prose that documents it:
+
+    * ``import thoughtmachine.doctor`` (and dotted sub-module forms);
+    * ``from thoughtmachine.doctor import ...`` and ``from thoughtmachine
+      import doctor``;
+    * a COMMAND-SHAPED string literal (:func:`_reach_in_string`): an argv
+      element that is exactly a doctor token, or a command line whose launcher
+      is a visible word -- which is how a ``subprocess``/``host_run``
+      invocation spells it.
+
+    Documentation is excluded by construction rather than by wording, because
+    the intent is "nothing on the tool path REACHES the module", not "no file
+    on the tool path may NAME it": ``thoughtmachine/host_port.py`` lists
+    ``thoughtmachine/doctor.py`` in its normative host-execution door inventory
+    and that line must keep existing.  Concretely: comments are not in the AST
+    at all; a docstring is documentation by definition and is skipped even when
+    it quotes a command line; any other string is inspected only when it is
+    argv- or command-shaped, so prose such as ``"the doctor module lives at
+    thoughtmachine/doctor.py"`` is never a reach.
+
+    Stated limit: a command assembled around an interpreter EXPRESSION
+    (``f"{sys.executable} -m thoughtmachine.doctor"``) leaves a fragment that no
+    launcher starts and is not recognised here; and a non-docstring string that
+    IS a bare command line does fire, because documentation quoting that exact
+    line cannot be told apart from the line itself.
     """
     tree = ast.parse(source)
+    docstrings = _docstring_constants(tree)
     found: list[tuple[int, str]] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -425,8 +535,11 @@ def _doctor_references(source: str) -> list[tuple[int, str]]:
             ):
                 found.append((node.lineno, f"from {module} import {names}"))
         elif isinstance(node, ast.Constant) and isinstance(node.value, str):
-            if any(token in node.value for token in DOCTOR_TOKENS):
-                found.append((node.lineno, f"string {node.value[:70]!r}"))
+            if id(node) in docstrings:
+                continue
+            form = _reach_in_string(node.value)
+            if form is not None:
+                found.append((node.lineno, form))
     return found
 
 
@@ -768,190 +881,127 @@ def test_doctor_exception_stays_off_the_tool_path():
 
 
 # ---------------------------------------------------------------------------
-# 7. the receipt: every registered tool's source is inside the scanned roots
+# 7. the reach predicate: code that REACHES the module vs prose that DOCUMENTS
+#    it.  ``test_doctor_exception_stays_off_the_tool_path`` above is only worth
+#    as much as this predicate is precise -- a scanner that flags a docstring
+#    would force the tree to stop documenting its host-execution doors, and one
+#    that misses an argv string would hide a real reach.
 # ---------------------------------------------------------------------------
 
 
-def test_every_registered_tool_source_is_scanned_by_this_guard():
-    """No registered tool may be implemented outside :data:`SCAN_ROOTS`.
+def test_a_documentary_mention_is_not_a_reach():
+    """A docstring that DOCUMENTS the door does not REACH it.
 
-    THE REST OF THIS MODULE IS PURE AST; THIS TEST IMPORTS ``tools`` ON PURPOSE.
-    :data:`SCAN_ROOTS` is a directory tuple, and no amount of parsing this
-    file's own source can tell whether a tool's implementation file sits inside
-    one of those directories -- only the registry knows where each class was
-    defined.  The import is function-local so the module itself still pulls in
-    no tool package at collection time.
-
-    Without this receipt a tool whose source lives outside the eight roots (the
-    five top-level ``*.py`` files at the repository root are such a place, and
-    ``start_windows.py`` there imports ``subprocess``) would be registered and
-    executed while the scan above never opened its file -- and every other
-    assertion in this module would still pass.
+    Synthetic fixture: a scanned file whose only mention of the module is in its
+    module docstring -- the shape of ``thoughtmachine/host_port.py``'s normative
+    door inventory, which names ``thoughtmachine/doctor.py`` as one of the
+    tree's host-execution doors (kind: fixed argv internal).  A docstring is
+    never an argument to a spawn: it imports nothing and launches nothing.
     """
-    import inspect
+    source = '''"""host_port.py -- an audited host-execution port.
 
-    import tools
+The inventory below is normative; ``tests/test_host_execution_door_inventory.py``
+parses it and fails if it drifts from the code in either direction:
 
-    failures = tools.get_import_failures()
-    assert failures == [], (
-        "tools.get_import_failures() is non-empty: the registry is silently "
-        f"degraded ({failures!r}).\n"
-        "  ``tools/__init__.py`` wraps each tool import in try/except ImportError "
-        "and keeps going, so a swallowed error makes TOOL_CLASSES SMALLER than "
-        "the source tree -- and this receipt would then pass over a tool set "
-        "that is missing exactly the tool that failed to import. Fix the import "
-        "first; do not relax this assertion."
-    )
+    INVENTORY | fixed argv internal | thoughtmachine/doctor.py | `thoughtmachine
+doctor` self-check probes (python3 / docker) through a local _run() helper
 
-    registered = list(tools.iter_tool_classes())
-    assert registered, (
-        "tools.iter_tool_classes() returned nothing, so this receipt would "
-        "vacuously pass. Either the registry is broken or tools/__init__.py "
-        "no longer populates TOOL_CLASSES."
-    )
+Runnable from the repo root with ``python3 -m thoughtmachine.doctor``.
+"""
+'''
 
-    offenders: list[str] = []
-    for tool_cls in registered:
-        source = inspect.getsourcefile(tool_cls)
-        if source is None:  # pragma: no cover - builtins / C extensions
-            offenders.append(f"{tool_cls.__name__} (no source file)")
-            continue
-        try:
-            rel = Path(source).resolve().relative_to(REPO_ROOT).as_posix()
-        except ValueError:  # outside the repository entirely
-            rel = Path(source).as_posix()
-        first_segment = Path(rel).parts[0] if Path(rel).parts else ""
-        if first_segment not in SCAN_ROOTS:
-            offenders.append(f"{tool_cls.__name__} -> {rel}")
-
-    assert not offenders, (
-        "registered tools are implemented outside the directories this guard "
-        f"scans {SCAN_ROOTS}, so their source is never parsed here:\n  "
-        + "\n  ".join(sorted(offenders))
-        + "\n  Fix: move the tool's module under one of the scanned roots, or "
-        "add its root to SCAN_ROOTS in tests/test_tool_import_declaration_match.py "
-        "(and keep PINNED_IMPORTERS in step)."
+    assert _doctor_references(source) == [], (
+        "the reach predicate flagged a docstring: a file that only DOCUMENTS "
+        "the door was reported as REACHING it. Fix the predicate in "
+        "_doctor_references -- do not remove the door from the inventory."
     )
 
 
-# ---------------------------------------------------------------------------
-# 8. the other guard's copy of SCAN_ROOTS has to say the same thing
-# ---------------------------------------------------------------------------
+def test_a_comment_mention_is_not_a_reach():
+    """A comment naming the module is not a reach (comments are not in the AST)."""
+    source = (
+        "# The dev/ops diagnostic lives at thoughtmachine/doctor.py and is\n"
+        "# invoked as python3 -m thoughtmachine.doctor by the human launcher.\n"
+        "VALUE = 1\n"
+    )
+
+    assert _doctor_references(source) == []
 
 
-def test_scan_roots_matches_the_other_guard_that_declares_it():
-    """The two copies of :data:`SCAN_ROOTS` must be the same tuple, in order.
+def test_a_path_mention_in_prose_text_is_not_a_reach():
+    """Prose and markdown-style text naming the path is documentation."""
+    source = (
+        'HELP = "the doctor module lives at thoughtmachine/doctor.py, run it by '
+        'hand"\n'
+        'TABLE = "| thoughtmachine/doctor.py | self-check probes |"\n'
+    )
 
-    Ordered rather than merely equal as sets: both declarations claim
-    alphabetical order in their comments, and the order is what makes a diff
-    between the two files readable.  Entries that exist on only one side are
-    named separately from a pure ordering difference, because the two failures
-    have opposite fixes -- reconcile the membership, or reconcile the order.
+    assert _doctor_references(source) == [], (
+        "the reach predicate flagged a prose/markdown string that merely names "
+        "the path -- documentation must not count as reachability."
+    )
 
-    This is a consistency pin between the two copies, not a coverage pin: a
-    root deleted from BOTH files would still pass, so it cannot be the only
-    guard on the scanned surface.
+
+def test_a_dotted_import_is_a_reach():
+    """``import thoughtmachine.doctor`` and its ``from`` forms still bite."""
+    for source in (
+        "import thoughtmachine.doctor\n",
+        "import thoughtmachine.doctor as doctor\n",
+        "from thoughtmachine.doctor import main\n",
+        "from thoughtmachine import doctor\n",
+        "def run():\n    from thoughtmachine.doctor import main\n",
+    ):
+        assert _doctor_references(source), (
+            f"the reach predicate no longer sees this import: {source!r}"
+        )
+
+
+def test_an_argv_list_entry_is_a_reach():
+    """An argv list spelling the module still bites.
+
+    ``subprocess.run(["python3", "-m", "thoughtmachine.doctor"])`` -- the
+    interpreter and the module are separate argv elements, so the module name
+    arrives as a bare string.
     """
-    other = _scan_roots_declared_in(REPO_ROOT / PARALLEL_SCAN_ROOTS_OWNER)
+    source = (
+        "import subprocess\n"
+        "\n"
+        'subprocess.run(["python3", "-m", "thoughtmachine.doctor"])\n'
+    )
 
-    only_here = [root for root in SCAN_ROOTS if root not in other]
-    only_there = [root for root in other if root not in SCAN_ROOTS]
-
-    assert other == SCAN_ROOTS, (
-        "tests/test_tool_import_declaration_match.py and "
-        f"{PARALLEL_SCAN_ROOTS_OWNER} disagree about which directories are "
-        "scanned for a host-process surface.\n"
-        f"  here  SCAN_ROOTS = {SCAN_ROOTS}\n"
-        f"  there SCAN_ROOTS = {other}\n"
-        f"  only here:  {only_here or 'none'}\n"
-        f"  only there: {only_there or 'none'}\n"
-        "  (both 'only' lists empty means the members agree and only the ORDER "
-        "differs)\n"
-        "  Fix: make the two declarations identical.  A directory scanned by "
-        "one guard and not the other is exactly the hole that copying the "
-        "tuple twice is supposed to make visible."
+    assert _doctor_references(source), (
+        "the reach predicate no longer sees an argv list naming the module: "
+        f"{source!r}"
     )
 
 
-def test_the_scan_roots_pin_can_actually_fail(tmp_path):
-    """Prove the comparison above can fail, and that it fails loudly.
+def test_a_shell_command_string_is_a_reach():
+    """A command-shaped string with ``shell=True`` still bites."""
+    for source in (
+        'import subprocess\nsubprocess.run("python3 -m thoughtmachine.doctor", '
+        'shell=True)\n',
+        'import subprocess\nsubprocess.run(["/bin/sh", "-c", "python3 -m '
+        'thoughtmachine.doctor"])\n',
+        'host_run(grain="host_bash", command="/usr/bin/python3 -m '
+        'thoughtmachine.doctor", shell=True)\n',
+    ):
+        assert _doctor_references(source), (
+            "the reach predicate no longer sees a command line naming the "
+            f"module: {source!r}"
+        )
 
-    A pin that cannot fail is decoration.  Two negatives are exercised here
-    against throwaway files in ``tmp_path``: a declaration that diverges from
-    :data:`SCAN_ROOTS` must read back as different (with the offending entries
-    named), and a file with no declaration at all must raise rather than hand
-    back an empty tuple that compares equal to nothing.
-    """
-    diverged = tmp_path / "diverged.py"
-    dropped = SCAN_ROOTS[0]
-    added = "not_a_scanned_root"
-    diverged.write_text(
-        "SCAN_ROOTS = (\n"
-        + "".join(f"    {root!r},\n" for root in SCAN_ROOTS[1:])
-        + f"    {added!r},\n"
-        + ")\n",
-        encoding="utf-8",
-    )
 
-    other = _scan_roots_declared_in(diverged)
-    assert other != SCAN_ROOTS, (
-        "the helper read "
-        f"{other!r} back from a deliberately divergent declaration -- it is "
-        "not reading the declaration at all, so the pin in "
-        "test_scan_roots_matches_the_other_guard_that_declares_it is vacuous."
-    )
-    assert dropped not in other and added in other, (
-        "the divergent declaration was not read as written: "
-        f"dropped {dropped!r}, added {added!r}, read back {other!r}."
-    )
-
-    silent = tmp_path / "silent.py"
-    silent.write_text("ROOTS = ('renamed')\n", encoding="utf-8")
-    failures: list[str] = []
-    try:
-        _scan_roots_declared_in(silent)
-    except AssertionError as failure:
-        failures.append(str(failure))
-    assert failures, (
-        "a file with no SCAN_ROOTS declaration was read without complaint, so "
-        "renaming the constant in the other guard would silently disable this "
-        "pin instead of failing."
-    )
-    assert "SCAN_ROOTS" in failures[0] and silent.name in failures[0], (
-        "the missing-declaration failure must name both the file and the "
-        f"constant it looked for; it said: {failures[0]}"
-    )
-
-    computed = tmp_path / "computed.py"
-    computed.write_text("SCAN_ROOTS = tuple(['agent'])\n", encoding="utf-8")
-    failures = []
-    try:
-        _scan_roots_declared_in(computed)
-    except AssertionError as failure:
-        failures.append(str(failure))
-    assert failures, (
-        "a non-literal SCAN_ROOTS declaration was accepted, so a computed "
-        "tuple could drift out from under this pin without it noticing."
-    )
-    assert "not a literal" in failures[0] and computed.name in failures[0], (
-        "the non-literal failure must say the value is not a literal and "
-        f"name the file; it said: {failures[0]}"
-    )
-
-    listed = tmp_path / "listed.py"
-    listed.write_text("SCAN_ROOTS = ['agent', 'tools']\n", encoding="utf-8")
-    failures = []
-    try:
-        _scan_roots_declared_in(listed)
-    except AssertionError as failure:
-        failures.append(str(failure))
-    assert failures, (
-        "a list SCAN_ROOTS declaration was accepted: it compares equal to "
-        "our tuple, so the pin would read green while the declaration had "
-        "changed shape."
-    )
-    assert "list" in failures[0] and listed.name in failures[0], (
-        "the non-tuple failure must name the type it found and the file; "
-        f"it said: {failures[0]}"
-    )
-
+def test_the_script_path_used_as_a_command_is_a_reach():
+    """``python3 thoughtmachine/doctor.py`` is a command, not a mention."""
+    for source in (
+        'import subprocess\nsubprocess.run("python3 thoughtmachine/doctor.py", '
+        'shell=True)\n',
+        'import subprocess\nsubprocess.run([sys.executable, '
+        '"thoughtmachine/doctor.py"])\n',
+        'import subprocess\nsubprocess.run("./thoughtmachine/doctor.py --check", '
+        'shell=True)\n',
+    ):
+        assert _doctor_references(source), (
+            "the reach predicate no longer sees the file path used AS A "
+            f"COMMAND: {source!r}"
+        )

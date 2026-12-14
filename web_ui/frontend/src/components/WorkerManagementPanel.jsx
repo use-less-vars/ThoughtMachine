@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { getPill } from '../data/permissionVocab';
+import WorkerInstanceConfigModal from './WorkerInstanceConfigModal';
 
 // ── Inline Catppuccin palette (matching the shared config palette) ──────────
 const inputStyle = {
@@ -276,46 +276,72 @@ function queuedQueryCount(w, ids) {
   return typeof n === 'number' && Number.isFinite(n) && n > 0 ? n : ids.length;
 }
 
+// ── Helper: latest DISPATCH of one instance (read-only hierarchy) ────────────
+// `/workers/active` reports NO dispatch identity and NO dispatch terminality:
+// the only dispatch-shaped fields are `queued_query_ids` / `queued_query_count`
+// — the queries the thread has ACCEPTED but not yet dequeued, FIFO order
+// (web_ui/backend/workspace_routes.py:_worker_queued_queries). So the latest
+// accepted dispatch is the LAST id of that deque, and `queued` is the only
+// state this payload can honestly name for it.
+function latestDispatch(w) {
+  const ids = queuedQueryIds(w);
+  if (ids.length === 0) return null;
+  return {
+    query_id: ids[ids.length - 1],
+    state: 'queued',
+    queued_count: queuedQueryCount(w, ids),
+  };
+}
+
+// ── Helper: spawn age of one instance, RELATIVE ─────────────────────────────
+// `/workers/active` carries `elapsed` (seconds since the thread started; None
+// when the start timestamp is missing) and never an absolute started_at, so
+// "spawned at" is expressed as an age. Missing elapsed is said in words rather
+// than rendered as a blank/NaN/undefined cell.
+function spawnAge(elapsed) {
+  const d = formatDuration(elapsed);
+  return d ? `spawned ${d} ago` : 'spawned at unknown time';
+}
+
+// ── Helper: SOURCE of a worker definition ──────────────────────────────────
+// Definitions come from the workspace's workers.json through
+// `GET /api/workspace/{ws_id}/workers` (already loaded into `definitions`).
+// `definitions === null` means "not read yet" — a distinct state from "absent"
+// and it says so instead of claiming the definition does not exist.
+function definitionSource(name, definitions) {
+  if (definitions === null || definitions === undefined) return 'reading workers.json…';
+  return definitions[name] ? 'workers.json' : 'not in workers.json';
+}
+
 // ── Status dot ─────────────────────────────────────────────────────────────
+// PAUSING and PAUSED share the amber hue (STATUS_DOT_COLORS above), so they are
+// separated by SHAPE + MOTION instead, exactly like the session StatusBar:
+// PAUSING is a hollow pulsing RING, PAUSED a solid disc. The classes live in
+// styles.css so the difference is not another inline colour.
+const STATUS_DOT_SHAPE_CLASS = {
+  pausing: 'status-dot-pausing',
+  paused: 'status-dot-paused',
+};
+
 function WorkerDot({ status }) {
   const color = STATUS_DOT_COLORS[status] || '#585b70';
   const isBusy = status === 'busy';
+  const shapeClass = STATUS_DOT_SHAPE_CLASS[status] || '';
   return (
     <span
-      className={isBusy ? 'worker-dot-busy' : ''}
+      className={[isBusy ? 'worker-dot-busy' : '', shapeClass].filter(Boolean).join(' ')}
       style={{
         width: 8,
         height: 8,
         borderRadius: '50%',
-        background: color,
+        // PAUSING is a hollow RING: its fill comes from the CSS class, so the
+        // inline background is left unset (it would paint over the centre).
+        // PAUSED keeps its inline amber — that IS its solid fill.
+        background: status === 'pausing' ? undefined : color,
         display: 'inline-block',
         flexShrink: 0,
       }}
     />
-  );
-}
-
-// ── Permission pill ────────────────────────────────────────────────────────
-function PermissionPill({ name, value }) {
-  const pill = getPill(value);
-  return (
-    <span
-      style={{
-        display: 'inline-flex',
-        alignItems: 'center',
-        gap: '0.25rem',
-        background: pill.bg,
-        color: pill.fg,
-        borderRadius: '10px',
-        padding: '0.1rem 0.5rem',
-        fontSize: '0.7rem',
-        fontWeight: 600,
-        whiteSpace: 'nowrap',
-      }}
-      title={`${name}: ${value}`}
-    >
-      {name}:{pill.label}
-    </span>
   );
 }
 
@@ -521,9 +547,6 @@ export function WorkerFormModal({ worker, templates, configTiers = {}, onSave, o
   const [toolsText, setToolsText] = useState(
     Array.isArray(worker?.tools) ? worker.tools.join('\n') : ''
   );
-  const [permFootprint, setPermFootprint] = useState(
-    worker?.permission_footprint ? JSON.stringify(worker.permission_footprint, null, 2) : '{}'
-  );
   const [timeoutSeconds, setTimeoutSeconds] = useState(worker?.timeout_seconds ?? '');
   const [maxContextTokens, setMaxContextTokens] = useState(worker?.max_tokens ?? '');
   const [warningThresholdTokens, setWarningThresholdTokens] = useState(worker?.warning_threshold_tokens ?? '');
@@ -536,7 +559,7 @@ export function WorkerFormModal({ worker, templates, configTiers = {}, onSave, o
     setSaveError('');
     setSaving(true);
 
-    // Validate: name, tools parsing, perm footprint parsing
+    // Validate: name and tools parsing
     if (!name.trim()) {
       setSaveError('Name is required.');
       setSaving(false);
@@ -555,21 +578,11 @@ export function WorkerFormModal({ worker, templates, configTiers = {}, onSave, o
       return;
     }
 
-    let footprint;
-    try {
-      footprint = permFootprint.trim() ? JSON.parse(permFootprint) : {};
-    } catch {
-      setSaveError('Permission footprint must be valid JSON (e.g. {"filesystem": "write"}).');
-      setSaving(false);
-      return;
-    }
-
     const payload = {
       name: name.trim(),
       description: description.trim(),
       system_prompt: systemPrompt,
       tools,
-      permission_footprint: footprint,
     };
 
     // Only include optional fields if they have a value
@@ -643,20 +656,6 @@ export function WorkerFormModal({ worker, templates, configTiers = {}, onSave, o
             value={toolsText}
             onChange={(e) => setToolsText(e.target.value)}
             placeholder="ApplyEdits&#10;CodeModifier&#10;FileEditor"
-          />
-        </div>
-
-        {/* Permission footprint (JSON) */}
-        <div style={formRow}>
-          <label style={labelStyle}>
-            Permission Footprint{' '}
-            <span style={{ color: '#6c7086', fontSize: '0.75rem' }}>(JSON)</span>
-          </label>
-          <textarea
-            style={{ ...inputStyle, minHeight: '48px', resize: 'vertical', fontFamily: 'monospace' }}
-            value={permFootprint}
-            onChange={(e) => setPermFootprint(e.target.value)}
-            placeholder='{"filesystem": "write", "container": true}'
           />
         </div>
 
@@ -774,6 +773,8 @@ export default function WorkerManagementPanel({
   const [stopAllError, setStopAllError] = useState('');
   // { name, instanceId, label, queuedCount } for the kill confirmation dialog
   const [killTarget, setKillTarget] = useState(null);
+  // { name, instanceId, label } for the per-instance configuration cogwheel
+  const [configTarget, setConfigTarget] = useState(null);
 
   // ── Auto-open logic (from old WorkersSection) ────────────────────────────
   const prevStatusMapRef = useRef(new Map());
@@ -842,7 +843,11 @@ export default function WorkerManagementPanel({
             container_id: e.container_id,
             description: e.description ?? '',
             tools: e.tools ?? [],
-            permission_footprint: e.permission_footprint ?? {},
+            // Whether the payload ACTUALLY carried a tool list: `?? []` turns
+            // an absence into a fabricated "0 tools", so presence is recorded
+            // separately and the Tools cell renders an em dash when it is
+            // absent (a runtime row does not carry the tool list).
+            tools_reported: Array.isArray(e.tools),
             current_context_tokens: e.current_context_tokens,
             max_context_tokens: e.max_context_tokens,
             paused_manually: e.paused_manually,
@@ -1321,7 +1326,6 @@ export default function WorkerManagementPanel({
       description: template.description || '',
       system_prompt: template.system_prompt || '',
       tools: template.tools || [],
-      permission_footprint: template.permission_footprint || {},
       timeout_seconds: template.timeout_seconds,
       max_tokens: template.max_tokens,
       warning_threshold_tokens: template.warning_threshold_tokens,
@@ -1345,6 +1349,26 @@ export default function WorkerManagementPanel({
       <div style={{ color: '#6c7086', fontSize: '0.85rem' }}>Loading workers…</div>
     );
   }
+
+  // ── Hierarchy grouping (READ-ONLY) ───────────────────────────────────────
+  // docs/DESIGN_WORKERS.md:32,34 — the definition's identity is a plain
+  // `name`; every live instance carries `(worker_name, instance_id, …)`.
+  // Grouping is therefore by `worker_name`: one template row per name, its
+  // live instances nested under it. `workers` order (worker_name, instance_id
+  // — backend sort, workspace_routes.py:_collect_active_workers) is preserved.
+  const workerGroups = (() => {
+    const order = [];
+    const byName = new Map();
+    workers.forEach((w) => {
+      const name = w.name || '';
+      if (!byName.has(name)) {
+        byName.set(name, []);
+        order.push(name);
+      }
+      byName.get(name).push(w);
+    });
+    return order.map((name) => ({ name, instances: byName.get(name) }));
+  })();
 
   return (
     <>
@@ -1436,20 +1460,90 @@ export default function WorkerManagementPanel({
             <span style={{ flex: '0 0 130px', minWidth: 0 }}>Name</span>
             <span style={{ flex: 1, minWidth: 0 }}>Description</span>
             <span style={{ flex: '0 0 60px', textAlign: 'center' }}>Tools</span>
-            <span style={{ flex: '0 0 150px', textAlign: 'center' }}>Status</span>
+            <span style={{ flex: '0 0 168px', textAlign: 'center' }}>Status</span>
+            <span style={{ flex: '0 0 150px', textAlign: 'center' }}>Spawned</span>
             <span style={{ flex: '0 0 92px', textAlign: 'center' }}>Queue</span>
             <span style={{ flex: '0 0 80px', textAlign: 'right' }}>Actions</span>
           </div>
 
-          {/* Rows */}
-          {workers.map((w, i) => {
+          {/* Rows — a HIERARCHY, not a flat list: one DEFINITION (template)
+              row per worker name, then one row per LIVE INSTANCE under it.
+              Read-only surface: neither row kind adds a verb or a button. */}
+          {workerGroups.map((group) => (
+            <React.Fragment key={`template-${group.name}`}>
+              <div
+                data-testid="worker-template-row"
+                data-worker-name={group.name}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '0.4rem',
+                  padding: '0.3rem 0.5rem',
+                  background: '#181825',
+                  borderBottom: '1px solid #45475a',
+                  fontSize: '0.8rem',
+                  color: '#cdd6f4',
+                }}
+              >
+                <span style={{ width: 8, flexShrink: 0 }} />
+                <span
+                  data-testid="worker-template-name"
+                  style={{
+                    flex: '0 0 130px',
+                    fontWeight: 600,
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    minWidth: 0,
+                  }}
+                  title={`${group.name} — worker definition`}
+                >
+                  {group.name}
+                </span>
+                {/* The row KIND is its own muted node too: the name keeps
+                    reading as exactly the definition's name. */}
+                <span
+                  data-testid="worker-template-kind"
+                  style={{
+                    color: '#6c7086',
+                    fontSize: '0.68rem',
+                    letterSpacing: '0.04em',
+                    whiteSpace: 'nowrap',
+                  }}
+                  title={`${group.name} is a worker definition (template); the rows under it are its live instances`}
+                >
+                  template
+                </span>
+                {/* The definition's SOURCE is its own node, not glued onto the
+                    name: the name is the definition's identity and must read as
+                    exactly its name, so neither element's text depends on the
+                    other's presence. */}
+                <span
+                  data-testid="worker-template-source"
+                  style={{ color: '#6c7086', fontSize: '0.72rem', whiteSpace: 'nowrap' }}
+                  title={`definition source for ${group.name}`}
+                >
+                  {definitionSource(group.name, definitions)}
+                </span>
+                <span style={{ color: '#6c7086', fontSize: '0.72rem', whiteSpace: 'nowrap' }}>
+                  {group.instances.length} live {group.instances.length === 1 ? 'instance' : 'instances'}
+                </span>
+              </div>
+              {group.instances.map((w, i) => {
             const isRunning = canStop(w.runtime_status);
             const queuedIds = queuedQueryIds(w);
             const queuedCount = queuedQueryCount(w, queuedIds);
+            const dispatch = latestDispatch(w);
             const toolsList = Array.isArray(w.tools) ? w.tools : [];
-            const perms = w.permission_footprint || {};
+            // A MISSING tool list is not an EMPTY tool list (see fetchWorkers).
+            const toolsReported = w.tools_reported ?? Array.isArray(w.tools);
             const instKey = workerInstanceKey(w);
             const dispLabel = w.instance_label || w.name;
+            // The displayed label may ALREADY carry the instance number (the
+            // backend derives 'coder#2' for instance 2), so the chip is only for
+            // labels that do not: the number must never appear twice on one row.
+            const showInstanceChip =
+              w.instance_id != null && !String(dispLabel).trim().endsWith(`#${w.instance_id}`);
             // One plan drives the button AND the click that follows it: the
             // label, the title, whether it is clickable at all, and whether
             // the handler kills afterwards.
@@ -1466,14 +1560,20 @@ export default function WorkerManagementPanel({
             return (
               <div
                 key={w.name ? instKey : i}
+                data-testid="worker-instance-row"
+                data-worker-name={w.name}
+                data-instance-id={w.instance_id}
                 style={{
                   display: 'flex',
                   alignItems: 'center',
                   gap: '0.4rem',
-                  padding: '0.45rem 0.5rem',
+                  // Instance rows sit UNDER their definition row: indented one
+                  // step and rule-marked, so the nesting is visible below.
+                  padding: '0.45rem 0.5rem 0.45rem 1.1rem',
+                  borderLeft: '2px solid #45475a',
                   fontSize: '0.85rem',
                   color: '#cdd6f4',
-                  borderBottom: i < workers.length - 1 ? '1px solid #45475a' : 'none',
+                  borderBottom: i < group.instances.length - 1 ? '1px solid #45475a' : 'none',
                   cursor: 'pointer',
                   borderRadius: '0',
                   transition: 'background 0.15s',
@@ -1497,15 +1597,43 @@ export default function WorkerManagementPanel({
                 <span
                   style={{
                     flex: '0 0 130px',
-                    fontWeight: 600,
-                    whiteSpace: 'nowrap',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
+                    display: 'flex',
+                    alignItems: 'baseline',
+                    gap: '0.3rem',
                     minWidth: 0,
                   }}
-                  title={dispLabel}
                 >
-                  {dispLabel}
+                  <span
+                    style={{
+                      fontWeight: 600,
+                      whiteSpace: 'nowrap',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      minWidth: 0,
+                    }}
+                    title={dispLabel}
+                  >
+                    {dispLabel}
+                  </span>
+                  {/* The instance NUMBER is its own muted node: the label still
+                      reads as exactly the label, whatever the number is. Hidden
+                      when the label already ends in '#'+instance_id, so
+                      'coder#2' does not read 'coder#2 #2'. */}
+                  {showInstanceChip && (
+                    <span
+                      data-testid="worker-instance-number"
+                      style={{
+                        color: '#6c7086',
+                        fontSize: '0.72rem',
+                        fontWeight: 400,
+                        whiteSpace: 'nowrap',
+                        flexShrink: 0,
+                      }}
+                      title={`instance #${w.instance_id}`}
+                    >
+                      #{w.instance_id}
+                    </span>
+                  )}
                 </span>
 
                 {/* Description */}
@@ -1524,7 +1652,10 @@ export default function WorkerManagementPanel({
                   {truncate(w.description, 50) || <span style={{ color: '#6c7086' }}>—</span>}
                 </span>
 
-                {/* Tools count */}
+                {/* Tools count. The runtime row does NOT carry the tool list:
+                    an absent field renders an em dash rather than a fabricated
+                    "0 tools", while a payload that DOES send a list (even an
+                    empty one) is reported as its real count. */}
                 <span
                   style={{
                     flex: '0 0 60px',
@@ -1533,15 +1664,21 @@ export default function WorkerManagementPanel({
                     fontSize: '0.78rem',
                     cursor: 'help',
                   }}
-                  title={toolsList.join(', ')}
+                  title={
+                    toolsReported
+                      ? toolsList.length
+                        ? toolsList.join(', ')
+                        : 'this instance reports no tools'
+                      : 'the runtime row does not expose the tool list'
+                  }
                 >
-                  {toolsList.length}
+                  {toolsReported ? toolsList.length : '—'}
                 </span>
 
                 {/* Status + runtime info */}
                 <div
                   style={{
-                    flex: '0 0 150px',
+                    flex: '0 0 168px',
                     textAlign: 'center',
                     display: 'flex',
                     alignItems: 'center',
@@ -1776,7 +1913,10 @@ export default function WorkerManagementPanel({
                           manual pause
                         </span>
                       )}
-                      {/* compact token indicator */}
+                      {/* compact token indicator — /workers/active does not
+                          send current_context_tokens or max_context_tokens, so
+                          this renders only when a payload really carries them
+                          (never a fabricated 0). */}
                       {w.current_context_tokens != null && (
                         <span style={{ color: '#a6adc8', fontSize: '0.65rem' }} title="Context tokens">
                           ctx: {formatTokens(w.current_context_tokens)}
@@ -1785,7 +1925,13 @@ export default function WorkerManagementPanel({
                             : ''}
                         </span>
                       )}
-                      {/* time since last query (falls back to heartbeat) */}
+                      {/* time since last query, falling back to the heartbeat
+                          (`last_heartbeat` IS in the /workers/active row — see
+                          _worker_active_entry in workspace_routes.py). Of the two
+                          keys this cell consumes, only `last_heartbeat` is sent:
+                          `time_since_last_query` is never. A heartbeat age shows
+                          whenever the thread has one; no node at all is
+                          invented when it has neither. */}
                       {(w.time_since_last_query != null && w.time_since_last_query >= 0) ||
                       w.last_heartbeat ? (
                         <span
@@ -1800,6 +1946,88 @@ export default function WorkerManagementPanel({
                     </>
                   ) : (
                     <span style={{ color: '#6c7086' }}>—</span>
+                  )}
+                  {/* Per-INSTANCE configuration cogwheel: opens the
+                      live/template/definition split for THIS instance. It sits
+                      on instance rows only (a definition is configured by
+                      editing the definition), and the row's own click means
+                      SELECT, so this click stops here. */}
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setConfigTarget({
+                        name: w.name,
+                        instanceId: w.instance_id,
+                        label: dispLabel,
+                      });
+                    }}
+                    style={{
+                      background: 'transparent',
+                      color: '#a6adc8',
+                      border: '1px solid #45475a',
+                      borderRadius: '3px',
+                      padding: '0.1rem 0.35rem',
+                      cursor: 'pointer',
+                      fontWeight: 600,
+                      fontSize: '0.65rem',
+                      lineHeight: '1.4',
+                      marginLeft: '4px',
+                    }}
+                    title="Instance configuration"
+                    aria-label={`Configure ${dispLabel}`}
+                  >
+                    ⚙
+                  </button>
+                </div>
+
+                {/* Spawned-at + latest-dispatch badge — THIS instance's own
+                    detail. Both read only fields the payload actually carries
+                    (see spawnAge/latestDispatch above): no absolute started_at
+                    and no dispatch terminality exist here, so neither is
+                    invented. An instance with no accepted dispatch renders the
+                    spawn age alone — no badge, no placeholder text. */}
+                <div
+                  data-testid="worker-instance-detail"
+                  data-instance-id={w.instance_id}
+                  style={{
+                    flex: '0 0 150px',
+                    textAlign: 'center',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: '0.25rem',
+                    fontSize: '0.68rem',
+                    color: '#6c7086',
+                    whiteSpace: 'nowrap',
+                    overflow: 'hidden',
+                  }}
+                >
+                  <span data-testid="worker-instance-spawned" title={`Uptime ${formatDuration(w.elapsed) || 'unknown'}`}>
+                    {spawnAge(w.elapsed)}
+                  </span>
+                  {dispatch && (
+                    <span
+                      data-testid="worker-dispatch-badge"
+                      data-dispatch-id={dispatch.query_id}
+                      data-dispatch-state={dispatch.state}
+                      title={
+                        `latest dispatch ${dispatch.query_id}: ${dispatch.state}` +
+                        (dispatch.queued_count > 1
+                          ? ` (${dispatch.queued_count} dispatches accepted, none dequeued yet)`
+                          : ' (accepted, not yet dequeued)')
+                      }
+                      style={{
+                        background: '#89b4fa',
+                        color: '#1e1e2e',
+                        borderRadius: '3px',
+                        padding: '0.1rem 0.3rem',
+                        fontSize: '0.6rem',
+                        fontWeight: 600,
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {dispatch.state}
+                    </span>
                   )}
                 </div>
 
@@ -1876,7 +2104,9 @@ export default function WorkerManagementPanel({
                 </div>
               </div>
             );
-          })}
+              })}
+            </React.Fragment>
+          ))}
         </div>
       )}
 
@@ -1958,33 +2188,6 @@ export default function WorkerManagementPanel({
         </div>
       )}
 
-      {/* ── Permission pills for running worker ───────────────────────── */}
-      {workers
-        .filter((w) => w.runtime_status && w.runtime_status !== 'stopped')
-        .map((w) => {
-          const perms = w.permission_footprint || {};
-          const permEntries = Object.entries(perms);
-          if (permEntries.length === 0) return null;
-          return (
-            <div
-              key={`perms-${workerInstanceKey(w)}`}
-              style={{
-                display: 'flex',
-                gap: '0.3rem',
-                flexWrap: 'wrap',
-                marginTop: '0.3rem',
-              }}
-            >
-              <span style={{ color: '#6c7086', fontSize: '0.7rem', marginRight: '0.2rem' }}>
-                {w.instance_label || w.name}:
-              </span>
-              {permEntries.map(([k, v]) => (
-                <PermissionPill key={k} name={k} value={v} />
-              ))}
-            </div>
-          );
-        })}
-
       {/* ── Modals ────────────────────────────────────────────────────── */}
 
       {/* Create / Edit form */}
@@ -2040,6 +2243,23 @@ export default function WorkerManagementPanel({
           templates={templates}
           onSelect={openNewFromTemplate}
           onCancel={() => setShowTemplatePicker(false)}
+        />
+      )}
+
+      {/* Per-instance configuration (live / template / definition split).
+          onApplied re-reads the active rows but does NOT close the modal: the
+          modal owns its own close, and the panel must never pretend an apply
+          finished before it did. */}
+      {configTarget && (
+        <WorkerInstanceConfigModal
+          workspaceId={workspaceId}
+          workerName={configTarget.name}
+          instanceId={configTarget.instanceId}
+          instanceLabel={configTarget.label}
+          sessionId={sessionId}
+          configTiers={configTiers}
+          onClose={() => setConfigTarget(null)}
+          onApplied={() => fetchWorkers()}
         />
       )}
     </>

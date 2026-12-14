@@ -24,14 +24,6 @@
       "title": "Tools",
       "type": "array"
     },
-    "worker_permissions": {
-      "additionalProperties": {
-        "type": "string"
-      },
-      "description": "Permission categories required by this worker, e.g. ``{\"filesystem\": \"read\"}``.",
-      "title": "Worker Permissions",
-      "type": "object"
-    },
     "timeout_seconds": {
       "anyOf": [
         {
@@ -180,8 +172,7 @@
     "name",
     "description",
     "system_prompt",
-    "tools",
-    "worker_permissions"
+    "tools"
   ],
   "title": "WorkerDefinition",
   "type": "object"

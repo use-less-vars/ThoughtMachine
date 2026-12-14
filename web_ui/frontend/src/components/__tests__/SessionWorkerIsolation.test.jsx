@@ -217,15 +217,25 @@ async function mountFirstTab() {
 
 // Click a worker row in the (always-mounted) WorkerManagementPanel of the
 // active SessionTab — the real UI path that sets App's workerPanelState.
-// NOTE: once a worker is selected, the WorkerOutputPanel bottom bar renders a
-// second element with the exact worker name (span.worker-output-bottom-name,
-// also titled). getAllByText + closest('.worker-output-panel') scopes the click
-// to the row name span, which lives outside the panel.
+// NOTE: the panel renders a HIERARCHY: one READ-ONLY definition row
+// ([data-testid="worker-template-row"], bare `<name>` text, no onClick) plus one
+// clickable row per live instance ([data-testid="worker-instance-row"],
+// data-worker-name=<name>). The bare name is therefore NOT a unique text query
+// — it also appears in the definition row and in the WorkerOutputPanel bottom
+// bar — so the click MUST target the instance row itself. The keep-mounted deck
+// also keeps every visited session's pane mounted (hidden via
+// .session-tab-pane-hidden), so scope to the VISIBLE pane.
+const visiblePane = () =>
+  document.querySelector('.session-tab-pane:not(.session-tab-pane-hidden)') || document.body
+
+const workerInstanceRow = (name) =>
+  Array.from(visiblePane().querySelectorAll('[data-testid="worker-instance-row"]')).find(
+    (el) => el.getAttribute('data-worker-name') === name
+  ) || null
+
 async function selectWorker(name) {
-  await waitFor(() => expect(screen.getAllByText(name).length).toBeGreaterThan(0))
-  const row = screen.getAllByText(name).find((el) => !el.closest('.worker-output-panel'))
-  expect(row).toBeTruthy()
-  fireEvent.click(row)
+  await waitFor(() => expect(workerInstanceRow(name)).toBeTruthy())
+  fireEvent.click(workerInstanceRow(name))
   await waitFor(() => expect(panelHeader()).toBe(`Worker: ${name}`))
 }
 

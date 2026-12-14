@@ -88,7 +88,7 @@ Fixing them is separate work and belongs to nobody in this ledger until someone 
 
 - Agent 1 owns frontend/UI, CI and macOS failures, and KB structure.
 - Main agent owns backend transactions, container exec/kill mechanics, protocol instrumentation, and sha-pinned ledgers.
-- The operator owns everything an agent cannot do: pushes (agents have no credentials or egress), merges, removing operator-grain containers, and the UI presses for protocol steps 1, 2, 6 and 7.
+- The operator owns everything an agent cannot do: pushes (agents have no credentials or egress), merges, removing `resource` containers (an agent session may remove its own `ephemeral`/`persistent` ones), and the UI presses for protocol steps 1, 2, 6 and 7.
 
 ## Triage
 

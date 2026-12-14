@@ -77,7 +77,10 @@ describe('effective-permission pill follows the store', () => {
       })
     })
 
-    expect(screen.getByTitle('Host Bash: banned').textContent).toContain('Banned')
+    // The pill label is DERIVED (effectivePermissionLabel): a level-axis `banned`
+    // and a boolean-axis `false` are one denial, so both pills read 'Disabled' --
+    // the same word the effective column prints. `title` keeps the raw token.
+    expect(screen.getByTitle('Host Bash: banned').textContent).toContain('Disabled')
     expect(screen.queryByTitle('Host Bash: allow')).toBeNull()
     // The repaint came from the store patch alone: the element is still the same
     // mount, no new props, no refetch (fetch count is unchanged).

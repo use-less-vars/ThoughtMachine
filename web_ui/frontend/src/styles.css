@@ -80,11 +80,103 @@ body {
 .status-running {
   color: var(--success);
 }
+/*
+ * PAUSING and PAUSED are both amber, so they are separated by SHAPE + MOTION
+ * rather than by hue:
+ *
+ *   PAUSING (transient, in-flight) — an OUTLINED amber chip on a transparent
+ *            background, with the border pulsing: visibly not settled yet.
+ *   PAUSED  (settled, actionable) — a SOLID amber chip with dark text: the
+ *            state you can act on.
+ *
+ * Both carry the same padding/border-width/border-radius, so the transition
+ * between them causes no layout jump. Amber, not red — pause is recoverable.
+ * The rgba() literals below are --warning (#f9e2af) = rgb(249, 226, 175) at
+ * reduced alpha, because a hex custom property cannot be split into channels.
+ */
+@keyframes status-pausing-pulse {
+  0%,
+  100% {
+    border-color: rgba(249, 226, 175, 0.45);
+  }
+  50% {
+    border-color: rgba(249, 226, 175, 0.9);
+  }
+}
+
 .status-pausing {
   color: var(--warning);
+  background-color: transparent;
+  border: 1px solid rgba(249, 226, 175, 0.45);
+  padding: 0.05rem 0.4rem;
+  border-radius: var(--radius);
+  animation: status-pausing-pulse 2s ease-in-out infinite;
 }
+
+/* PAUSED is the settled, actionable state: a full SOLID amber chip (opaque
+ * background, dark text) rather than an outline, so it is unmistakable next to
+ * the pulsing outline of PAUSING. Amber, not red — paused is recoverable. */
 .status-paused {
-  color: var(--warning);
+  color: var(--bg-primary);
+  background-color: var(--warning);
+  border: 1px solid var(--warning);
+  padding: 0.05rem 0.4rem;
+  border-radius: var(--radius);
+  font-weight: 600;
+  animation: none;
+}
+
+/* Worker status DOTS (WorkerOutputPanel header, WorkerManagementPanel rows)
+ * follow the SAME convention as the session StatusBar chips above: the hue is
+ * amber for both states and only fill/border/motion separate them.
+ *
+ *   PAUSING — a hollow RING: transparent centre, 1px amber border, pulsing.
+ *   PAUSED  — a SOLID amber disc: the settled, actionable state.
+ *
+ * `box-sizing: border-box` keeps the 8px dot 8px once the 1px ring is added, so
+ * every state stays the same size. The ring is declared at FULL amber (not the
+ * chip's 0.45 alpha): a 1px line at dot size carries no text to hold the shape,
+ * so a dimmed ring would all but vanish — the pulse still ramps its alpha
+ * between 0.45 and 0.9. */
+.status-dot-pausing {
+  box-sizing: border-box;
+  background-color: transparent;
+  border: 1px solid var(--warning);
+  animation: status-pausing-pulse 2s ease-in-out infinite;
+}
+
+/* PAUSED is the settled, actionable state: a full SOLID amber disc, no motion. */
+.status-dot-paused {
+  box-sizing: border-box;
+  background-color: var(--warning);
+  border: 1px solid var(--warning);
+  animation: none;
+}
+
+/* Respect a reduced-motion preference: drop the pulse, keep the outline (the
+ * fill difference alone still separates PAUSING from PAUSED). */
+@media (prefers-reduced-motion: reduce) {
+  .status-pausing {
+    animation: none;
+    background-color: rgba(249, 226, 175, 0.1);
+  }
+
+  /* Same treatment for the dot: the pulse goes, the ring stays. The faint 0.1
+   * fill mirrors the chip and is still nowhere near PAUSED's solid disc, so the
+   * fill difference alone keeps the two separable without motion. */
+  .status-dot-pausing {
+    animation: none;
+    background-color: rgba(249, 226, 175, 0.1);
+  }
+}
+
+/* PAUSED-only sub-label ("Resume to continue"): quieter than the state label. */
+.status-hint {
+  margin-left: 0.4rem;
+  font-family: var(--font-sans);
+  font-size: 0.8rem;
+  font-weight: 400;
+  opacity: 0.85;
 }
 .status-waiting {
   color: var(--accent);
@@ -647,13 +739,15 @@ body {
   max-width: 90%;
 }
 
-/* System-as-user messages (distinctive, enclosed) */
+/* System-as-user messages (enclosed).
+ *
+ * STRUCTURE ONLY. The shell carries no colour of its own: every bubble also
+ * carries a .message-severity-* modifier (see the severity scale below), and
+ * that is the only place a notice colour is decided. A shell that painted
+ * itself red made every neighbouring notice shout. */
 .message-system-as-user {
   align-self: center;
   text-align: center;
-  background-color: rgba(255, 100, 100, 0.1);
-  border: 1px solid rgba(255, 100, 100, 0.3);
-  color: #c99;
   font-style: italic;
   margin: 10px auto;
   max-width: 80%;
@@ -663,20 +757,100 @@ body {
 }
 
 /* System notices flagged by the backend (metadata.system_notice === true):
- * urgent, not chatter — same enclosure/typography as the neighbouring
- * .message-* bubbles, red border-left and a red-tinted background. */
+ * same enclosure/typography as the neighbouring .message-* bubbles. Colour is
+ * NOT decided here either — see the .message-severity-* scale below. */
 .message-system-notice {
   align-self: center;
   text-align: center;
-  background-color: rgba(243, 139, 168, 0.12);
-  border: 1px solid rgba(243, 139, 168, 0.3);
-  border-left: 3px solid var(--danger);
-  color: var(--danger);
   margin: 10px auto;
   max-width: 80%;
   font-size: 0.8rem;
   padding: 0.5rem 1rem;
   border-radius: var(--radius);
+}
+
+/* ── Notice severity scale ──
+ * Exactly ONE alarming colour in the transcript, and it is reserved for
+ * security/F1: danger is the red. Everything else is grey.
+ *   danger  — a permission change (kind 'permissions_changed'). Privileges
+ *             changed hands; that must be the single thing that shouts.
+ *   warning — a degradation the operator may want to act on (token / turn /
+ *             time warnings). Grey, NOT amber: amber reads as "act now" and
+ *             would compete with danger for the same attention.
+ *   info    — lifecycle chatter (paused, stopped, resumed, report required,
+ *             worker completed, generic notices). Quieter than warning: dimmer
+ *             text, no left rule. An unrecognised notice falls here (fail
+ *             quiet), never into red.
+ * The severity is derived in components/chat/noticeSeverity.js. */
+.message-severity-danger {
+  background-color: rgba(243, 139, 168, 0.12);
+  border: 1px solid rgba(243, 139, 168, 0.3);
+  border-left: 3px solid var(--danger);
+  color: var(--danger);
+}
+
+.message-severity-warning {
+  background-color: rgba(205, 214, 244, 0.06);
+  border: 1px solid rgba(205, 214, 244, 0.24);
+  border-left: 3px solid var(--text-secondary);
+  color: var(--text-primary);
+}
+
+.message-severity-info {
+  background-color: transparent;
+  border: 1px solid rgba(205, 214, 244, 0.12);
+  color: var(--text-secondary);
+  opacity: 0.9;
+}
+
+/* The system shells (748/762) are structure-only, so the info rung alone leaves
+   an invisible hairline on --bg-primary. Restore the muted dashed enclosure the
+   transcript notice used to carry — scoped to the info rung only, at (0,3,0)
+   specificity so it cannot bleed into the warning or danger rungs. */
+.message.message-system-as-user.message-severity-info,
+.message.message-system-notice.message-severity-info {
+  border: 1px dashed var(--border);
+  color: var(--text-secondary);
+}
+
+/* Payload of a 'permissions_changed' system notice (chat/PermissionsNotice.jsx):
+ * the notice's prose may precede one chip per permission grain, replacing the
+ * compact JSON map the backend embeds for the MODEL (see that file's header).
+ * Chip COLOURS are deliberately not here — they come from
+ * data/permissionVocab PILL_COLORS via an inline style, the same map the
+ * permission pills use, so the transcript and the pills can never drift. */
+.permissions-notice {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.permission-chips {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.3rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.permission-chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.3rem;
+  padding: 0.1rem 0.45rem;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 600;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.permission-chip-grain {
+  font-weight: 500;
+  opacity: 0.75;
 }
 
 /* Ephemeral (client-only) system bubbles.

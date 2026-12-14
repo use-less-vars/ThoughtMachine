@@ -56,11 +56,12 @@ sessions/
 *.jsonl
 *.db
 *.sqlite
-# Friction ledger (2026-12-13, operator ruling): the append-only record of tool,
-# permission and protocol limitations. The `*.jsonl` catch-all above is meant for
-# scratch data exports, and it silently swallowed this ledger -- a file no clone can
-# see is a record nobody can audit. Load-bearing: this negation must stay AFTER the
-# `*.jsonl` line it overrides.
+# Friction ledger: `.thoughtmachine/knowledge/friction.jsonl` is the record of
+# what actually went wrong for a seat, and it ships with the repo by operator
+# ruling 2026-12-13. Load-bearing: the `*.jsonl` catch-all above excludes it
+# wholesale, so this negation MUST stay AFTER that rule -- without it the ledger
+# lives only on the machine that wrote it, and a ledger nobody can review never
+# gets fixed. Do not delete it as "another user-generated data file".
 !.thoughtmachine/knowledge/friction.jsonl
 
 # MCP configs (may contain secrets)
@@ -660,18 +661,31 @@ web_ui/frontend/.dist-build-stamp
 # tier", and that is a ruling, not a housekeeping decision.
 !docs/security-ticket-git-info-validator.md
 
-# Mac hardening campaign ledger (2026-12-12): a time-boxed KB file, but one that
-# must survive a clone. `.thoughtmachine/knowledge/project/**/*.md` above ignores
-# it wholesale, so without this negation it is never staged, never committed and
-# vanishes on the next clone -- while `scripts/kb_size_baseline.json` keeps a
-# ceiling for a file nobody has. Delete this line together with the file when the
-# campaign closes.
-!.thoughtmachine/knowledge/project/mac_hardening_campaign.md
+# Worker-panel payload spec (branch feat/worker-hierarchy-panel, Gen 70): the field
+# contract for GET .../workers/active -- the chokepoint that makes the hierarchy
+# panel's claims measurable. Public tier, ships with the repo. The `docs/*` rule above
+# is a catch-all, so this negation is required: without it the document is never
+# versioned, never committed, and vanishes on the next clone -- while the panel code
+# that depends on it survives.
+!docs/spec-workers-active-payload.md
+!docs/signalling-state-2026-12-11.md
+!docs/gen70-dispatch-triage-2026-12-11.md
+!docs/anchor-verification-2026-12-11.md
+!docs/anchor-verification-2026-12-11.md
 
-# Mac first-run guide (2026-12-12): the operator-facing entry document for a Mac
-# that has never run this. `docs/*` above is a catch-all, so the negation is
-# required or the file is never versioned, never committed, and vanishes on the
-# next clone -- and a guide written for the next person is the worst thing to
-# lose that way. Any flag named in it must exist in start_thoughtmachine.sh; the
-# file's own "Keeping this file honest" section states that rule.
-!docs/mac_first_run.md
+# Honesty ticket (branch fix/dead-hub-relay-ticket): the record that the hub's
+# `state_changed` relay is dead code -- no backend producer stamps `session_id`
+# on that frame, so `is_running` never reaches the store and the QueryBar's
+# busy-aware controls never bind. The `docs/*` rule above is a catch-all, so the
+# negation is required: without it the ticket is never versioned, never
+# committed, and vanishes on the next clone -- while the annotated tests it
+# names stay skipped in the tree. Public tier, ships with the repo.
+!docs/ticket-dead-hub-relay-state-changed.md
+
+# macOS hardening campaign (branch docs/mac-hardening-campaign, Gen 71): the
+# measured install/launch blocker survey that B1-B7 and the D1/D2 decisions are
+# cited from. `docs/*` above is a catch-all, so the negation is required or the
+# file is never versioned, never committed, and vanishes on the next clone --
+# while the work it specifies goes on citing it.
+!docs/mac-hardening-campaign.md
+

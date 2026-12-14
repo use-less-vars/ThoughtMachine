@@ -43,16 +43,31 @@ def test_unknown_level_on_network_denies_instead_of_leaving_grant(caplog):
     assert "write" not in result.values()
 
 
-def test_unknown_resource_is_still_fail_open(caplog):
-    """An unknown ceiling RESOURCE is logged and ignored -- the session value stands."""
-    session = {"filesystem": "write"}
-    with caplog.at_level(logging.WARNING):
+def test_unknown_resource_fails_closed_denying_every_grain(caplog):
+    """An unknown ceiling RESOURCE denies EVERY grain -- not just its own key.
+
+    New policy (resource-KEY direction): the ceiling cannot be evaluated, so
+    the WHOLE effective set is denied -- ``banned`` on every level-string axis
+    and ``False`` on the boolean ``container`` axis -- and the refusal is
+    logged at ERROR naming the offending key.  Scope note: this denies MORE
+    than the value-direction policy above, which denies only the one grain.
+
+    Previously fail-OPEN for forward compatibility: a ceiling key from a
+    newer/older build was logged and ignored so session resolution never
+    broke.  Reversed because the price of ignoring was a ceiling that
+    silently stopped applying, and the loader/PUT path already prevents
+    unknown keys from arriving legitimately.
+    """
+    session = {"filesystem": "write", "container": True}
+    with caplog.at_level(logging.ERROR):
         result = apply_workspace_ceiling({"not_a_resource": "banned"}, session)
-    assert result == {"filesystem": "write"}
+    assert result == {"filesystem": "banned", "container": False}
     assert result is not session
-    assert any(
-        "unknown resource 'not_a_resource'" in r.message for r in caplog.records
-    ), [r.message for r in caplog.records]
+    assert session == {"filesystem": "write", "container": True}
+    errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
+    assert any("not_a_resource" in r.getMessage() for r in errors), [
+        r.message for r in caplog.records
+    ]
 
 
 def test_empty_ceiling_map_leaves_session_untouched(caplog):

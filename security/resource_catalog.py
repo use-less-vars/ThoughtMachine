@@ -27,7 +27,10 @@ denies it).  The ceiling surface is exactly the keys of
 ``git_read``/``git_write``/``system``/``execution`` were removed from it
 -- legacy stored values are folded onto ``git`` or dropped by the
 workspace-permission loader, and workspace-permission PUT validation
-rejects the names.  The ceiling is enforced separately by the security
+rejects the names.  A ceiling map keyed on anything outside that surface
+cannot be evaluated at all, so ``apply_workspace_ceiling`` denies EVERY
+grain for that workspace (fail-closed) instead of applying only the keys it
+recognises.  The ceiling is enforced separately by the security
 gate; ``thoughtmachine/permission_store.workspace_ceiling`` is therefore
 NOT coerced by :func:`coerce_resource_permissions`.
 
@@ -69,7 +72,7 @@ because each answers a different question:
   request requiring grant B?"):
 
       banned(0) < read(1) < ask(2) < write(3) == write_on_feature_branch(3)
-          < outbound(3.5) < full(4)
+          < outbound(3.5) < full(4) == allow(4)
 
   ``read`` ranks strictly BELOW ``ask`` because read is a strict subset of
   ask: a read grant performs read-only work silently, while ask additionally
@@ -155,7 +158,7 @@ canonical_resource_keys = set(RESOURCE_CATALOG)
 #: helpers in ``security.gate_helpers`` / ``security.security_gate``).
 #:
 #:     banned(0) < read(1) < ask(2) < view(2.5) < write(3)
-#:         == write_on_feature_branch(3) < outbound(3.5) < full(4)
+#:         == write_on_feature_branch(3) < outbound(3.5) < full(4) == allow(4)
 #:
 #: ``read`` ranks strictly BELOW ``ask`` because read is a strict subset of
 #: ask (read-only work needs no prompt; ask additionally authorises the write
@@ -178,6 +181,13 @@ GRANT_LEVEL_RANKS: Dict[str, float] = {
     "use": 3,
     "outbound": 3.5,
     "full": 4,
+    # host_bash's TOP tier (banned < ask < allow) was missing from this table:
+    # absent from GRANT_LEVEL_RANKS, `_level('allow')` fell through to the
+    # undocumented 2.0 default -- identical to `ask` -- so a worker footprint
+    # restricting host_bash from allow to ask was discarded (2.0 < 2.0 is
+    # False) and the worker executed on the host unprompted.  4.0 is the top of
+    # the scale; no grain carries both `allow` and `full`.
+    "allow": 4.0,
 }
 
 #: Workspace-ceiling level ranks (``apply_workspace_ceiling`` ordering).
@@ -208,7 +218,8 @@ WORKSPACE_CEILING_LEVELS_RANKS: Dict[str, float] = {
 
 #: Per-session-key whitelist of workspace-ceiling levels that may ever be
 #: applied to that key (validation vocab used by ``apply_workspace_ceiling``;
-#: a ceiling level outside the key's vocabulary is ignored fail-open).  The
+#: a ceiling level outside the key's vocabulary FAILS CLOSED -- the grain is
+#: denied, never silently ignored.  The
 #: ceiling surface is exactly the canonical session-grant resources listed
 #: below (every catalog key except the boolean-only ``container``); the
 #: legacy ceiling grains ``git_read``/``git_write``/``system``/``execution``
@@ -217,11 +228,16 @@ WORKSPACE_CEILING_LEVELS_RANKS: Dict[str, float] = {
 #: NOT a string vocabulary key: its ceiling is boolean-only (dedicated gate
 #: branch), and legacy string ceilings are normalised to booleans by the
 #: workspace-permission loader; a stray string that still reaches the gate is
-#: ranked or warned about fail-open.  ``full`` is likewise not a ceiling
+#: ranked on the generic scale, or -- when it is no level at all -- DENIED
+#: (fail-closed), never ignored.  ``full`` is likewise not a ceiling
 #: level for ``git``/``filesystem`` -- legacy stored ``full`` ceilings are
-#: loader-normalised to ``write``; a stray runtime ``full`` ceiling ranks
-#: 4.0 (unlimited) so it is behaviourally identical to fail-open (session
-#: value stands).
+#: loader-normalised to ``write``; a stray runtime ``full`` ceiling is
+#: translated onto ``write`` where that level is legal (so it CAPS the grain),
+#: left intact where ``full`` itself is legal (``mcp``: unlimited) and fails
+#: CLOSED on the grains that have no ``write`` level.  This whitelist governs
+#: LEVELS on a recognised ceiling resource; an unrecognised ceiling RESOURCE
+#: KEY is a broader refusal -- the whole effective set is denied (see
+#: ``apply_workspace_ceiling``).
 WORKSPACE_CEILING_VOCAB: Dict[str, tuple] = {
     "git": ("banned", "ask", "read", "write_on_feature_branch", "write"),
     "filesystem": ("banned", "ask", "read", "write"),

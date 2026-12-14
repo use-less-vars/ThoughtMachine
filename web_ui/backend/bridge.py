@@ -91,7 +91,7 @@ try:
     from agent.events import (
         global_event_bus, EventType, SecurityPromptEvent,
         WorkerSpawnedEvent, WorkerStatusEvent, WorkerCompletedEvent, WorkerErrorEvent,
-        WorkerPartialResultEvent,
+        WorkerPartialResultEvent, WorkerTimeoutEvent,
         TokenWarningEvent, BaseEvent,
         ToolCallEvent, ToolResultEvent, AssistantMessageEvent, WorkerMessageEvent,
     )
@@ -105,6 +105,7 @@ except ImportError:
     WorkerCompletedEvent = None
     WorkerErrorEvent = None
     WorkerPartialResultEvent = None
+    WorkerTimeoutEvent = None
     TokenWarningEvent = None
     ToolCallEvent = None
     ToolResultEvent = None
@@ -186,6 +187,7 @@ from tools.workspace.notice_delivery import (
     DELIVERED as _NOTICE_DELIVERED,
     NoticeOutcome,
     NoticeUndeliverable,
+    deliver_completion_notices,
     deliver_system_notice,
     drain_notices,
 )
@@ -763,6 +765,7 @@ class WebAgentBridge:
         self._worker_status_sub = None
         self._worker_completed_sub = None
         self._worker_error_sub = None
+        self._worker_timeout_sub = None
         self._worker_partial_result_sub = None
         self._worker_token_warning_sub = None
         self._worker_message_sub = None
@@ -981,6 +984,15 @@ class WebAgentBridge:
         )
         self._worker_error_sub = _subscribe_global(
             EventType.WORKER_ERROR, self._on_worker_error
+        )
+        # WORKER_TIMEOUT is the eighth worker lifecycle event the global bus
+        # carries; the registry listens to it (job_registry._JOB_EVENT_TYPES)
+        # and this bridge did not, so a timed-out query reached the backend
+        # job store but never the tab -- the UI kept an ended job on screen as
+        # in flight. It is a TERMINAL-like event for a single worker, so it
+        # gets the same forward path as completed/error.
+        self._worker_timeout_sub = _subscribe_global(
+            EventType.WORKER_TIMEOUT, self._on_worker_timeout
         )
         self._worker_partial_result_sub = _subscribe_global(
             EventType.WORKER_PARTIAL_RESULT, _make_handler(WorkerPartialResultEvent)
@@ -1350,6 +1362,7 @@ class WebAgentBridge:
             ('_worker_status_sub',),
             ('_worker_completed_sub',),
             ('_worker_error_sub',),
+            ('_worker_timeout_sub',),
             ('_worker_partial_result_sub',),
             ('_worker_token_warning_sub',),
             ('_worker_message_sub',),
@@ -1865,6 +1878,19 @@ class WebAgentBridge:
                 _worker_instance_label(worker_name, data.get('instance_id') or 1),
                 session_id=data.get('session_id'),
             )
+
+    def _on_worker_timeout(self, event: WorkerTimeoutEvent) -> None:
+        """
+        Forward a worker TIMEOUT event to the frontend.
+
+        Same forward path as ``_on_worker_completed``/``_on_worker_error``,
+        with one deliberate difference: the per-worker EventBus is NOT torn
+        down. A timeout ends the WAIT, not necessarily the worker's work --
+        the query may still be producing tool_call/tool_result frames -- so
+        unsubscribing here would silence a worker that is still running. That
+        teardown stays on WORKER_COMPLETED / WORKER_ERROR.
+        """
+        self._forward_worker_event(event)
 
     def _event_belongs_to_this_session(self, data: Any) -> bool:
         """True only for events that provably belong to this bridge's session.
@@ -3850,20 +3876,43 @@ class WebAgentBridge:
         )
 
     def drain_pending_notices(self):
-        """Deliver every notice queued for this session -- the next turn's step.
+        """Deliver this session's notices -- the next turn's first step.
 
-        Called when the bridge binds to a session and at the top of
-        :meth:`continue_session`, so a notice queued while no bridge could
-        append it is in the transcript BEFORE the next turn's query is read.
+        Two things are delivered, at ONE boundary and before the next turn's
+        query is read:
+
+        * every notice queued while no bridge could append it
+          (:func:`drain_notices`), and
+        * ONE notice naming the worker jobs that finished since the last turn
+          (:func:`deliver_completion_notices`), which is the only place a
+          background completion is ever announced.
+
+        Called at the TURN BOUNDARY, at the top of :meth:`continue_session` and
+        immediately before the next turn's query is read -- its only call site in
+        production code (tests call it directly).  Returns the combined outcomes;
+        a failure of the completion projection is logged and never costs the
+        queued notices their delivery.
         """
         if not isinstance(self._session_id, str) or not self._session_id.strip():
             return []
-        return drain_notices(
+        outcomes = drain_notices(
             self._session_id,
             workspace_id=self._workspace_id,
             deliver=self.append_system_notice,
             actor='operator',
         )
+        try:
+            outcomes = list(outcomes) + deliver_completion_notices(
+                self._session_id,
+                workspace_id=self._workspace_id,
+                deliver=self.append_system_notice,
+                actor='worker',
+            )
+        except Exception as exc:
+            log('ERROR', 'server.bridge',
+                f'drain_pending_notices: completion projection failed for '
+                f'session {self._session_id}: {type(exc).__name__}: {exc}')
+        return outcomes
 
     def _on_controller_event(self, event: Dict[str, Any]) -> None:
         """
@@ -4312,6 +4361,14 @@ class WebAgentBridge:
 
                         # Check pause after each event
                         if self._paused_event.is_set():
+                            # This break PRE-EMPTS the agent's own terminal
+                            # session_stop, which would have carried stop_reason
+                            # 'paused'.  Name the reason here, where the decision
+                            # is made: the synthetic terminal emitted by this
+                            # turn's `finally` otherwise defaults to 'completed',
+                            # and the client paints a resumable parked session as
+                            # finished (IDLE).
+                            turn_stop_reason = 'paused'
                             break
 
                         # If the agent yielded a stop_reason, break

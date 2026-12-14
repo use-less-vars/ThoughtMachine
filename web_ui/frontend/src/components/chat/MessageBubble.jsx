@@ -21,7 +21,9 @@ import remarkGfm from 'remark-gfm'
  * and a Respond report. See components/chat/CodeBlock.jsx. The two icons are
  * shared so the answer-level footer action uses the same glyph set. */
 import { markdownComponents, CopyIcon, CheckIcon } from './CodeBlock'
+import PermissionsNotice from './PermissionsNotice'
 import { copyText } from '../../utils/clipboard'
+import { noticeSeverityClass } from './noticeSeverity'
 
 /* ── Copy-to-clipboard button ──
  *
@@ -449,9 +451,19 @@ function stripSystemNoticeWrapper(text) {
   return text
 }
 
-/* Muted system-notice paragraph; exposes the unstripped text on hover. */
-function SystemNoticeText({ content }) {
+/* Muted system-notice paragraph; exposes the unstripped text on hover.
+ *
+ * ONE notice carries a payload instead of a sentence: a permissions change
+ * (metadata.kind === 'permissions_changed') embeds the effective grant map as
+ * compact JSON, which is model-facing and reads as machine noise to the
+ * operator. That kind — and ONLY that kind, never "the text contains a brace"
+ * — is handed to PermissionsNotice, which re-renders the map as chips. Every
+ * other notice keeps this paragraph verbatim. */
+function SystemNoticeText({ content, metadata }) {
   const text = stripSystemNoticeWrapper(content)
+  if (metadata && metadata.kind === 'permissions_changed') {
+    return <PermissionsNotice text={text} metadata={metadata} />
+  }
   return (
     <p className="system-text" title={text === content ? undefined : content}>
       {text}
@@ -633,7 +645,7 @@ function MessageContent({ msg, sessionId }) {
     case 'tool_result':
       return <TruncatableContent text={msg.content} />
     case 'system':
-      return <SystemNoticeText content={msg.content} />
+      return <SystemNoticeText content={msg.content} metadata={msg.metadata} />
     case 'paused_draft':
       /* A resumable partial: the user watched this text stream in, but the
          answer was never finished, so it must read as PROVISIONAL (the muted
@@ -641,13 +653,12 @@ function MessageContent({ msg, sessionId }) {
          never as a final assistant message. */
       return <p className="message-text">{msg.content}</p>
     default:
-      /* System notification messages with role 'user' render as system style */
+      /* System notification messages with role 'user' render as system style.
+       * How LOUD they read is not decided here: MessageBubble puts every notice
+       * on the severity scale (chat/noticeSeverity.js) and the colours live in
+       * .message-severity-* in styles.css. */
       if (msg.is_system_notification) {
-        /* Token warnings use the same muted style as other system notifications */
-        if (msg.content && (msg.content.toLowerCase().includes('token') || msg.content.includes('⚠️'))) {
-          return <SystemNoticeText content={msg.content} />
-        }
-        return <SystemNoticeText content={msg.content} />
+        return <SystemNoticeText content={msg.content} metadata={msg.metadata} />
       }
       return (
         <>
@@ -670,8 +681,9 @@ const MessageBubble = React.memo(
   const effectiveRole = isFinalCard
     ? (msg.response_type === 'question' ? 'question' : 'final')
     : (msg.is_summary ? 'summary' : (msg.is_system_notification ? 'system' : msg.role))
-  /* Red, urgent treatment for backend-marked notices (metadata.system_notice).
-   * Ordinary system text keeps the historic message-system-as-user bubble. */
+  /* Backend-marked notices (metadata.system_notice) get their own enclosed
+   * bubble; ordinary system text keeps the historic message-system-as-user one.
+   * Neither enclosure is coloured any more — see severityClass below. */
   const isSystemNotice = !!(msg.metadata && msg.metadata.system_notice === true)
   const style = isSystemNotice
     ? { className: 'message-system-notice', label: 'System notice' }
@@ -681,6 +693,12 @@ const MessageBubble = React.memo(
    * replace. They get an extra modifier class so the transcript can tell them
    * apart from the enclosed, persisted system notices above. */
   const isEphemeral = msg.client_only === true
+  /* ── Notice severity ──
+   * ONE alarming colour, reserved for security (kind 'permissions_changed');
+   * warnings are grey, info a quieter grey, an unknown kind is info. The scale
+   * itself lives in chat/noticeSeverity.js; only notices take part. */
+  const isNotice = effectiveRole === 'system' || isSystemNotice
+  const severityClass = isNotice ? ` ${noticeSeverityClass(msg)}` : ''
 
   /* ── Where the copy action lives ──
    * An answer gets the footer action, copying the DISPLAYED answer only. Its
@@ -704,7 +722,7 @@ const MessageBubble = React.memo(
     ? `${msg.reasoning_content}\n\n---\n\n${msg.content}`
     : msg.content
   return (
-    <div className={`message ${style.className}${isEphemeral ? ' message-ephemeral' : ''}`} key={index}>
+    <div className={`message ${style.className}${severityClass}${isEphemeral ? ' message-ephemeral' : ''}`} key={index}>
       <div className="message-sender">
         {style.label}
         {showAnswerActions ? null : <CopyButton text={headerCopyText} label="📋" />}
@@ -740,7 +758,21 @@ const MessageBubble = React.memo(
     // conversation replace, previews once the paste registry matches them), so
     // an un-compared field would leave the bubble permanently image-less.
     prev.msg.images === next.msg.images &&
-    prev.msg.localImagePreviews === next.msg.localImagePreviews
+    prev.msg.localImagePreviews === next.msg.localImagePreviews &&
+    // Metadata is compared through the PRIMITIVES it contributes to the DOM,
+    // never by object identity: callers rebuild the message object (metadata
+    // included) on every store update, so `prev.msg.metadata ===
+    // next.msg.metadata` would be false on almost every render and the memo
+    // would re-render every bubble in the transcript. Only two rendered values
+    // read metadata -- the bubble family (metadata.system_notice, i.e.
+    // isSystemNotice above) and the severity rung (metadata.kind, via
+    // noticeSeverityClass) -- so exactly those two resolved values are
+    // compared. A metadata-only change (a notice re-tagged, or a kind that
+    // escalates info -> warning/danger) must re-render, or the bubble keeps
+    // its old class forever.
+    !!(prev.msg.metadata && prev.msg.metadata.system_notice === true)
+      === !!(next.msg.metadata && next.msg.metadata.system_notice === true) &&
+    noticeSeverityClass(prev.msg) === noticeSeverityClass(next.msg)
 )
 
 export {

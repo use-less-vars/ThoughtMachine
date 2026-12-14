@@ -29,9 +29,11 @@ plus the migrations in section 11.
 > the kill switch at the point of action. Every prior guarantee about host access
 > depended on the tool being honest at the gate. This one doesn't.
 
-The port is one function that every command leaving the sandbox for the host must pass
-through, so the check happens at the point of action instead of at the point where each
-tool's author remembered to write it.
+`host_run()` is *a* door to host execution, not the only one; the tree's door inventory
+is normative in the `thoughtmachine/host_port.py` module docstring, pinned by
+`tests/test_host_execution_door_inventory.py`. Where a caller does pass through it, the
+check happens at the point of action instead of at the point where each tool's author
+remembered to write it.
 
 The port's guarantee is: every site is either through the chokepoint or enumerated in ALLOWED_EXCEPTIONS with a named reason. Not 'every site is through the port.' The pinning is the win; the migration is the follow-up.
 
@@ -161,11 +163,13 @@ Everything before step 9 is a refusal or a raise, never a silent widening.
 9. **argv must be well-formed.** `_build_argv` normalises the command and raises
    `TypeError` on an insane `shell`/`command` pair.
 
-Refusals raise `PermissionError` with the reason as the message, and write one audit line
-each (section 9). They do not return a typed result -- the earlier design sketch in this
-document proposed one, and the shipped code chose an exception so that a refusal cannot be
-mistaken for a result by a caller that forgets to check. A permitted call proceeds to
-audit-PRE, spawn, audit-POST.
+Refusals raise `PermissionError` with the reason as the message, and are audited on a
+best-effort basis: one `refused` line when an audit destination resolves, nothing when it
+does not (section 9.1). They do not return a typed result -- the earlier design sketch in
+this document proposed one, and the shipped code chose an exception so that a refusal
+cannot be mistaken for a result by a caller that forgets to check. A permitted call
+proceeds to audit-PRE, spawn, audit-POST when a destination resolves; with none it is
+executed unrecorded (section 9.1), because a missing destination never fails a call.
 
 ## 4. The grain is a category name
 

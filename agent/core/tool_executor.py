@@ -839,32 +839,6 @@ class ToolExecutor:
                     event_bus=self._event_bus or global_event_bus,
                     agent_id=str(agent_id),
                     session_id=session_id,
-                    # Worker context: cap the disk-effective permissions with
-                    # the DECLARED worker footprint from the worker definition
-                    # (agent_config.permission_footprint) -- never with the
-                    # spawn-time snapshot of the session's permissions
-                    # (session_perms_obj), which would pin the worker to the
-                    # permissions the session happened to hold at spawn and
-                    # make a later grant ineffective until respawn.
-                    #
-                    # Authority model:
-                    #   * the session's live on-disk record (minus the
-                    #     workspace ceiling) is the ONLY grant authority;
-                    #   * the declared footprint is the ONLY worker cap.
-                    # Composition is therefore
-                    #   effective = min(declared_footprint,
-                    #                   live_session_minus_ceiling),
-                    # so a revocation on disk still narrows the worker
-                    # immediately and a grant on disk widens it immediately,
-                    # up to whatever the worker definition declared.
-                    # An empty/absent footprint means "no declared cap": the
-                    # gate iterates ``(permission_footprint or {}).items()``,
-                    # so None/{} caps nothing and the live resolution stands.
-                    permission_footprint=(
-                        (getattr(self.config, 'permission_footprint', None) or None)
-                        if self._is_worker_context
-                        else None
-                    ),
                     is_worker_context=self._is_worker_context,
                 )
 
@@ -875,14 +849,14 @@ class ToolExecutor:
                 # post-spawn GRANT: the resolution above is re-read from disk,
                 # so a grant written between two tool calls shows up here as a
                 # rank increase even though the worker was never respawned.
-                # Observe the POST-cap dict: ``check_required_categories``
-                # applies the declared footprint in place, so what comes back is
-                # what this worker can actually do.  The event reports a change
-                # in EFFECTIVE authority, therefore a grant that the declared
-                # footprint swallows is deliberately silent -- a capped grant is
-                # not a widening.  Storing the baseline from the same post-cap
-                # point keeps consecutive observations comparable.  Runs before
-                # the ``if not ok`` early return so a denied call also refreshes
+                # Observe the resolved dict: ``effective`` is the live session ∩
+                # workspace-ceiling resolution the gate just authorised — a
+                # worker declares no permissions of its own and inherits the
+                # session grant — so what is compared is what this worker can
+                # actually do.  The event reports a change in EFFECTIVE
+                # authority.  Storing the baseline from the same point keeps
+                # consecutive observations comparable.  Runs before the
+                # ``if not ok`` early return so a denied call also refreshes
                 # the baseline.
                 if self._is_worker_context:
                     self._record_permission_widening(effective, session_id)
@@ -908,9 +882,8 @@ class ToolExecutor:
             # to decide container network/filesystem modes).
             if self._is_worker_context and effective is not None:
                 # Worker context: hand the tool the SAME live resolution the
-                # gate just authorised (on-disk session permissions, capped by
-                # the workspace ceiling and the declared worker footprint --
-                # the gate applies that cap in place), not the spawn-time
+                # gate just authorised (on-disk session permissions capped by
+                # the workspace ceiling), not the spawn-time
                 # ``self.config.session_permissions`` snapshot.  A plain dict
                 # copy is injected so no gate-private dict attributes leak
                 # into tool code.

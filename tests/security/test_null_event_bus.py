@@ -174,27 +174,34 @@ class TestNullEventBusIntegration:
         assert "filesystem:write" in msg
         assert "network:true" in msg
 
-    def test_permission_footprint_still_apply_before_null_bus_check(self):
+    def test_unsatisfiable_requirement_denied_before_null_bus_check(self):
         """
-        Worker permissions are applied *before* the NullEventBus early-exit,
-        so if permission_footprint makes the required access impossible, the
-        gate returns a plain deny (not the NullEventBus message).
+        The plain deny branch is reached *before* the NullEventBus early-exit.
+
+        This test used to prove the same ordering via the (now deleted)
+        worker ``permission_footprint`` overlay: a footprint narrowed the
+        effective grant so the requirement became impossible, and the gate
+        returned a plain deny instead of the ask/NullEventBus message.  With
+        the overlay gone the pre-bus deny branch is still reachable -- by an
+        unanswerable requirement in the effective dict itself.
         """
-        eff = {"network": "write"}  # normally fine
+        # A bare "write" network grant ranks BELOW "outbound" (3.5), so the
+        # requirement is impossible outright: plain deny, no ask, no bus.
+        eff = {"network": "write"}
         bus = NullEventBus()
 
         ok, msg = check_required_categories(
-            ["network:write"],
+            ["network:outbound"],
             eff,
             "WriteTool",
             {},
             "",
             bus,
-            permission_footprint={"network": "read"},
         )
-        # network:write is narrowed to read → denied straight away
+        # Denied straight away, by the deny branch rather than the ask branch.
         assert ok is False
         assert "denied" in msg.lower()
+        assert "ask" not in msg.lower()
 
     def test_existing_callers_still_work(self):
         """

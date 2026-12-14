@@ -8,9 +8,56 @@ can be spawned as a background agent. Optional fields default to
 
 from __future__ import annotations
 
-from typing import Optional
+import logging
+from typing import Any, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+
+#: The single definition of the ``permission_footprint`` deprecation message.
+_PERMISSION_FOOTPRINT_DEPRECATION = (
+    "The 'permission_footprint' field (on-disk alias 'worker_permissions')="
+    "%r is DEPRECATED and IGNORED: workers inherit the session grant, so "
+    "neither a worker definition nor an agent config may declare permissions "
+    "of its own.  The declared value is DISCARDED -- it caps nothing -- and "
+    "the field no longer exists on either model (WorkerDefinition or "
+    "AgentConfig)."
+)
+
+_logger = logging.getLogger(__name__)
+
+
+def ignore_permission_footprint(data: Any, *keys: str) -> Any:
+    """Warn once, then DROP the removed field from the RAW input.
+
+    Presence is decided on the RAW input, never on a resolved value: an
+    explicitly supplied ``{}`` IS a declaration and warns, while the defaulted
+    empty dict no longer exists at all (the field is gone) and a ``null`` -- the
+    serialised form of "not declared" -- logs nothing.
+
+    The value itself is always DISCARDED: a worker inherits the session grant,
+    so a definition that declares permissions caps nothing.
+
+    Dropping the key HERE is what keeps legacy data loading.  One of the two
+    models forbids extra keys (``AgentConfig``), so leaving the key in the
+    payload would turn every existing ``workers.json`` / config file that still
+    carries it into a validation error.  A fresh dict is returned, so the
+    caller's own mapping is never mutated.
+
+    Every model that used to carry the field routes through this helper, once
+    per load (never once per key), so both the message and the presence rule
+    have exactly one definition.
+    """
+    if not isinstance(data, dict):
+        return data
+    supplied = [key for key in keys if key in data]
+    for key in supplied:
+        if data[key] is not None:
+            _logger.warning(_PERMISSION_FOOTPRINT_DEPRECATION, data[key])
+            break
+    if not supplied:
+        return data
+    return {key: value for key, value in data.items() if key not in supplied}
 
 
 class WorkerDefinition(BaseModel):
@@ -37,13 +84,6 @@ class WorkerDefinition(BaseModel):
     )
     tools: list[str] = Field(
         description="List of tool names this worker is allowed to call."
-    )
-    permission_footprint: dict[str, str] = Field(
-        alias="worker_permissions",
-        description=(
-            'Permission categories required by this worker, e.g. '
-            '``{"filesystem": "read"}``.'
-        )
     )
     timeout_seconds: Optional[int] = Field(
         default=None,
@@ -132,3 +172,17 @@ class WorkerDefinition(BaseModel):
             'itself. An explicit value here always wins.'
         )
     )
+
+    @model_validator(mode='before')
+    @classmethod
+    def _ignore_permission_footprint(cls, data: Any) -> Any:
+        """Warn once and DISCARD the removed field from the RAW input.
+
+        ``permission_footprint`` is the Python name, ``worker_permissions`` the
+        on-disk alias; whichever is present, the load is tolerated -- the key is
+        dropped, exactly one warning names it as IGNORED -- and the model no
+        longer carries, exposes or serialises a footprint at all.
+        """
+        return ignore_permission_footprint(
+            data, 'permission_footprint', 'worker_permissions'
+        )

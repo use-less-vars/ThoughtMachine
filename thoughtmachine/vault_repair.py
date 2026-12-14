@@ -57,18 +57,23 @@ from agent.config.vault_drift import (
     _SEED_MAP,
     _resources_dir,
 )
-from security.resource_catalog import GRANT_LEVEL_RANKS, GIT_BREADTH_RANKS
+from security.resource_catalog import GRANT_LEVEL_RANKS, GIT_BREADTH_RANKS, RESOURCE_CATALOG
 
 __version__ = "0.2.0"
 TOOL_VERSION = "thoughtmachine.vault_repair 0.2.0"
 DEFAULT_VAULT_ROOT = "~/.thoughtmachine"
 
 # ---------------------------------------------------------------------------
-# Permission vocabulary (mirrored verbatim from
-# scripts/vault_permission_cleanup_dryrun.py -- the source of truth for the
-# phase-later cleanup; this module only reports).
+# Permission vocabulary, derived from the authoritative
+# ``RESOURCE_CATALOG`` (security/resource_catalog.py) -- exactly as
+# scripts/vault_permission_cleanup_dryrun.py:140 does, so the reporting
+# vocabulary here and the cleanup dry-run can never drift apart again (this
+# module only reports; the dry-run is the source of truth for the phase-later
+# removal).  A frozen copy of the six pre-unification grains is what silently
+# downgraded valid ``ci``/``credential``/``visual`` grants to
+# ``unknown_nested_key`` + ``machine_apply``, i.e. to deletion under --apply.
 # ---------------------------------------------------------------------------
-SESSION_VOCAB = ("git", "filesystem", "container", "network", "mcp", "host_bash")
+SESSION_VOCAB = tuple(RESOURCE_CATALOG)
 SESSION_VOCAB_SET = frozenset(SESSION_VOCAB)
 CEILING_EXTRA = ("system",)
 CEILING_VOCAB = SESSION_VOCAB_SET | set(CEILING_EXTRA)

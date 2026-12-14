@@ -1,22 +1,23 @@
 """
-Tests for restrictive permission merge in WorkerThread._build_agent_config().
+Worker permission pass-through in WorkerThread._build_agent_config().
 
-Verifies that worker-level permissions are merged *restrictively* with
-session permissions — the session acts as a ceiling that the worker
-cannot exceed, though the worker may impose stricter limits.
+The SESSION permission profile IS the worker's permission profile: the worker
+carries no permissions of its own (the declared worker footprint layer was
+deleted), so the session dict is copied verbatim into the AgentConfig-bound
+``session_permissions`` -- nothing is merged on top of it.  A declared
+``permission_footprint`` / ``worker_permissions`` in a worker definition is
+dead config: it can neither narrow a wider session grant nor widen a narrower
+one, and it can never fill in a category the session does not expose (the gate
+resolves an absent category fail-closed).
 
 Canonical permission schema (permission-schema unification):
   Exactly the ``security.resource_catalog.RESOURCE_CATALOG`` categories:
   container | network | filesystem | git | mcp | host_bash | ci | credential
   | visual.  The legacy ``system``/``execution`` categories and the split
-  ``git_read``/``git_write`` grains no longer exist; worker definitions
-  that still request them are merged fail-closed (a canonical category
-  absent from the session resolves to its SAFE_DEFAULTS level) and any
-  legacy grain is stripped at the AgentConfig boundary.
-
-Key behavioural change (2025-04):
-  Old: union merge (worker could elevate, e.g. container: true over false)
-  New: restrictive merge (session is ceiling — the strictest value wins)
+  ``git_read``/``git_write`` grains no longer exist; any legacy grain is
+  stripped at the AgentConfig boundary
+  (``_canonicalize_session_permissions``), which still canonicalises the
+  SESSION dict.
 """
 
 from __future__ import annotations
@@ -30,159 +31,12 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from tools.workspace.worker import (
-    _restrictive_merge,
     _WORKER_BLOCKLIST,
     DEFAULT_WORKER_SYSTEM_PROMPT,
     WorkerThread,
 )
 from tools.workspace.worker_thread import _canonicalize_session_permissions
 from tools import SIMPLIFIED_TOOL_CLASSES
-
-
-class TestRestrictiveMerge:
-    """Direct tests of the _restrictive_merge helper."""
-
-    def test_session_ceiling_wins_string(self):
-        """When session is stricter than worker, session value prevails."""
-        # Canonical values outside the legacy strictness maps merge
-        # session-wins: the session is the ceiling.
-        result = _restrictive_merge(
-            {"git": "read"},
-            {"git": "write"},
-        )
-        assert result == {"git": "read"}
-
-    def test_worker_can_be_stricter_string(self):
-        """Worker can reduce a permission (make it stricter)."""
-        result = _restrictive_merge(
-            {"filesystem": "write"},
-            {"filesystem": "read"},
-        )
-        assert result == {"filesystem": "read"}
-
-    def test_equal_values_string(self):
-        """Equal values are preserved."""
-        result = _restrictive_merge(
-            {"filesystem": "read"},
-            {"filesystem": "read"},
-        )
-        assert result == {"filesystem": "read"}
-
-    def test_filesystem_hierarchy(self):
-        """'none' < 'read' < 'write'; the stricter of any pair wins."""
-        pairs = [
-            ({"filesystem": "none"}, {"filesystem": "read"}, "none"),
-            ({"filesystem": "none"}, {"filesystem": "write"}, "none"),
-            ({"filesystem": "read"}, {"filesystem": "write"}, "read"),
-            ({"filesystem": "write"}, {"filesystem": "none"}, "none"),
-        ]
-        for session, worker, expected in pairs:
-            result = _restrictive_merge(session, worker)
-            assert result == {"filesystem": expected}, (
-                f"Expected filesystem={expected} for session={session}, worker={worker}"
-            )
-
-    def test_container_string_values(self):
-        """String 'deny'/'allow' for container."""
-        result = _restrictive_merge(
-            {"container": "deny"},
-            {"container": "allow"},
-        )
-        assert result == {"container": "deny"}
-
-    def test_session_false_ceiling_bool(self):
-        """Session False (deny) overrides worker True (allow)."""
-        result = _restrictive_merge(
-            {"container": False},
-            {"container": True},
-        )
-        assert result == {"container": False}
-
-    def test_worker_false_overrides_session_true(self):
-        """Worker False (deny) overrides session True (allow)."""
-        result = _restrictive_merge(
-            {"container": True},
-            {"container": False},
-        )
-        assert result == {"container": False}
-
-    def test_both_true(self):
-        """Both True -> True."""
-        result = _restrictive_merge(
-            {"container": True},
-            {"container": True},
-        )
-        assert result == {"container": True}
-
-    def test_both_false(self):
-        """Both False -> False."""
-        result = _restrictive_merge(
-            {"container": False},
-            {"container": False},
-        )
-        assert result == {"container": False}
-
-    def test_session_bool_worker_string(self):
-        """Session bool False overrides worker string 'allow'."""
-        result = _restrictive_merge(
-            {"container": False},
-            {"container": "allow"},
-        )
-        assert result == {"container": False}
-
-    def test_session_string_worker_bool(self):
-        """Session string 'deny' / worker bool True -> True."""
-        result = _restrictive_merge(
-            {"container": "deny"},
-            {"container": True},
-        )
-        assert result == {"container": True}
-
-    def test_session_missing_key(self):
-        """Key only in worker falls back to the category's safe default."""
-        # NOTE: a canonical category absent from the session never takes the
-        # worker value directly — it falls back to the fail-closed safe
-        # default (host_bash -> "banned"), so a worker cannot grant itself a
-        # category the session does not expose.
-        result = _restrictive_merge(
-            {"filesystem": "read"},
-            {"host_bash": "ask"},
-        )
-        assert result == {"filesystem": "read", "host_bash": "banned"}
-
-    def test_legacy_worker_only_key_resolves_none(self):
-        """Legacy category only in worker has no safe default -> None.
-
-        The SAFE_DEFAULTS map only covers the six canonical categories, so a
-        stale legacy grain (``execution``) requested by a worker resolves to
-        ``None`` in the raw merge; _canonicalize_session_permissions then
-        strips it at the AgentConfig boundary.
-        """
-        result = _restrictive_merge(
-            {"filesystem": "read"},
-            {"execution": "deny"},
-        )
-        assert result == {"filesystem": "read", "execution": None}
-
-    def test_worker_missing_key(self):
-        """Key only in session is used as-is."""
-        result = _restrictive_merge(
-            {"filesystem": "read"},
-            {},
-        )
-        assert result == {"filesystem": "read"}
-
-    def test_both_empty(self):
-        """Empty inputs -> empty result."""
-        assert _restrictive_merge({}, {}) == {}
-
-    def test_unknown_key_passthrough(self):
-        """Unmapped canonical key (e.g. 'git', 'mcp') passes through session-wins."""
-        result = _restrictive_merge(
-            {"git": "read", "mcp": "banned"},
-            {"git": "write", "mcp": "connect"},
-        )
-        assert result == {"git": "read", "mcp": "banned"}
 
 
 class TestCanonicalizeSessionPermissions:
@@ -271,11 +125,13 @@ class TestWorkerPermissionsMergeIntegration:
     """Integration tests via _build_agent_config."""
 
     def test_session_ceiling_enforced(self, tmp_path, _mock_agent_config):
-        """Session False denies even if worker requests True.
+        """The SESSION profile is passed through verbatim -- nothing is merged in.
 
-        Canonical category the session does not expose (network) is filled
-        with its fail-closed safe default; a legacy worker grain (execution)
-        is stripped at the AgentConfig boundary.
+        INVERTED, not weakened: the worker's declared ``permission_footprint``
+        (container=True, network=write) used to be merged in; it is dead config
+        now, so the AgentConfig-bound dict is exactly the session dict.  A
+        category the session does not expose is NEVER invented, and the
+        worker cannot widen ``container`` to True.
         """
         session_perms = {"container": False, "filesystem": "read"}
         definition = {
@@ -296,13 +152,18 @@ class TestWorkerPermissionsMergeIntegration:
         assert merged == {
             "container": False,
             "filesystem": "read",
-            # network absent from the session -> fail-closed safe default
-            "network": "banned",
-        }, f"Expected container=False (ceiling), got {merged}"
+        }, f"Expected the session profile unchanged, got {merged}"
+        # The footprint can neither widen (container) nor fill a gap (network).
+        assert "network" not in merged
         assert "execution" not in merged
 
     def test_worker_can_strengthen(self, tmp_path, _mock_agent_config):
-        """Worker can make a permission stricter than the session."""
+        """A footprint cannot make the worker STRICTER than the session either.
+
+        INVERTED, not weakened: the worker has no permission profile of its
+        own, so a ``filesystem: read`` footprint on a ``write`` session leaves
+        the SESSION value in place.
+        """
         session_perms = {"container": True, "filesystem": "write", "git": "write"}
         definition = {
             "name": "test-worker",
@@ -317,13 +178,18 @@ class TestWorkerPermissionsMergeIntegration:
         merged = call_kwargs.get("session_permissions", {})
         assert merged == {
             "container": True,
-            "filesystem": "read",
+            "filesystem": "write",
             "git": "write",
-        }, f"Expected filesystem=read (worker stricter), got {merged}"
+        }, f"Expected the session profile unchanged, got {merged}"
         assert "execution" not in merged
 
     def test_backward_compat_worker_permissions_key(self, tmp_path, _mock_agent_config):
-        """'worker_permissions' key (backward compat) is used when 'permission_footprint' not present."""
+        """The legacy 'worker_permissions' key is accepted but has NO effect.
+
+        INVERTED, not weakened: the alias used to be merged in when
+        ``permission_footprint`` was absent; it is dead config now, so the
+        SESSION value survives.
+        """
         session_perms = {"container": False, "filesystem": "read"}
         definition = {
             "name": "test-worker",
@@ -338,8 +204,8 @@ class TestWorkerPermissionsMergeIntegration:
         merged = call_kwargs.get("session_permissions", {})
         assert merged == {
             "container": False,
-            "filesystem": "none",
-        }, f"Expected filesystem=none (worker stricter), got {merged}"
+            "filesystem": "read",
+        }, f"Expected the session profile unchanged, got {merged}"
         assert "execution" not in merged
 
     def test_no_permission_footprint(self, tmp_path, _mock_agent_config):
@@ -359,11 +225,12 @@ class TestWorkerPermissionsMergeIntegration:
         }, f"Expected unchanged session permissions, got {merged}"
 
     def test_worker_cannot_fill_gap(self, tmp_path, _mock_agent_config):
-        """Worker requesting a category not in session permissions is fail-closed.
+        """A category absent from the session is never invented by a footprint.
 
-        A canonical category (network) absent from the session resolves to its
-        safe default rather than the worker's own permissive value; a legacy
-        grain (execution) is stripped entirely.
+        INVERTED, not weakened: ``network`` is absent from the session, so the
+        worker config carries no ``network`` key at all (the gate resolves it
+        fail-closed); the footprint's ``network: write`` is dead config and the
+        legacy ``execution`` grain is stripped.
         """
         session_perms = {"filesystem": "read"}
         definition = {
@@ -379,8 +246,7 @@ class TestWorkerPermissionsMergeIntegration:
         merged = call_kwargs.get("session_permissions", {})
         assert merged == {
             "filesystem": "read",
-            "network": "banned",
-        }, f"Expected network to fall back to safe default, got {merged}"
+        }, f"Expected no invented category, got {merged}"
         assert "execution" not in merged
 
     def test_default_tool_set(self, tmp_path, _mock_agent_config):

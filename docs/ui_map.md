@@ -101,7 +101,7 @@ All DEAD/PARTIAL rows from chunks A/B/C/D/E, sorted by view, plus the two shared
 | truncation number | Logging panel (A) | LoggingPanel.jsx:320 | PARTIAL | Local state only; needs Apply |
 | hostResources checkbox | Onboarding wizard (A) | OnboardingWizard.jsx:485 | PARTIAL | Sets local state; **never sent/persisted** |
 | config API_BASE | Prompt library (A) | PromptLibrary.jsx:3 | PARTIAL | Absolute `http://${hostname}:${port}` bypasses the proxy |
-| TTY informational card | Workspace detail (B) | WorkspaceDetailPage.jsx:189-190 | DEAD | Static "No ceiling control." copy; no handler |
+| TTY informational card | Workspace detail (B) | WorkspaceDetailPage.jsx:189-190 | DEAD | Static "Not editable here." copy, no gating-status badge; no handler |
 | JTAG informational card | Workspace detail (B) | WorkspaceDetailPage.jsx:189-190 | DEAD | Static copy; no handler |
 | Session Defaults tab body | Workspace detail (B) | WorkspaceDetailPage.jsx:44,49-56 | DEAD | Pure placeholder ("configurable here soon"), no controls |
 | Credentials tab body | Workspace detail (B) | WorkspaceDetailPage.jsx:45,49-56 | DEAD | Pure placeholder ("coming soon"), no controls |
@@ -644,8 +644,8 @@ No interactive controls. Root path `:722`, Security posture string `:732` (exact
 | 20 | MCP toggle switch | WorkspaceDetailPage.jsx:207-218 | button role=switch onClick | same | local update | PUT …/permissions :1466 | WIRED | — |
 | 21 | Host bash toggle switch | WorkspaceDetailPage.jsx:207-218 | button role=switch onClick | same | local update | PUT …/permissions :1466 | WIRED | — |
 | 22 | Container toggle (boolean ceiling) | WorkspaceDetailPage.jsx:177-186 | button role=switch onClick | `onPermissionChange(name, !enabled)` | real boolean (true/false), not a string (local) | PUT …/permissions :1466 | WIRED | `containerCeilingEnabled` :128-130; test :234-252 asserts `container:true` |
-| 23 | TTY informational card ("No ceiling control.") | WorkspaceDetailPage.jsx:189-190 | card, no control | — | renders static copy only; no handler | NONE (validator rejects tty as a ceiling key) | DEAD | :258-272; test Permission :206-209 |
-| 24 | JTAG informational card ("No ceiling control.") | WorkspaceDetailPage.jsx:189-190 | card, no control | — | renders static copy only; no handler | NONE | DEAD | :258-272; test Permission :208-209 |
+| 23 | TTY informational card ("Not editable here.") | WorkspaceDetailPage.jsx:189-190 | card, no control | — | renders static copy only, no gating-status badge; no handler | NONE (validator rejects tty as a ceiling key) | DEAD | :258-272; test Permission :206-209 |
+| 24 | JTAG informational card ("Not editable here.") | WorkspaceDetailPage.jsx:189-190 | card, no control | — | renders static copy only, no gating-status badge; no handler | NONE | DEAD | :258-272; test Permission :208-209 |
 | 25 | Apply Permissions | WorkspaceDetailPage.jsx:287-289 | button onClick, `disabled={!dirty||saving}` | `onApply`=`handleApply` (:589) | same handler as row 5 → PUT merged permissions → refetch | PUT /api/workspace/{id}/permissions workspace_routes.py:1466 | WIRED | test :228,243,278,318 |
 
 ---
@@ -701,7 +701,7 @@ Read-only. Worker templates `:378-393` and active workers `:402-418` (`normalize
 - **Workspace stop/pause/resume controls: NONE in this layer.**
 
 ## DEAD / PARTIAL / ORPHANED rows (complete)
-- DEAD — TTY informational card — WorkspaceDetailPage.jsx:189-190 — renders "No ceiling control." with **no** handler; validator rejects `tty` as a ceiling key (intentional/ informational, but non-functional).
+- DEAD — TTY informational card — WorkspaceDetailPage.jsx:189-190 — renders "Not editable here." and no gating-status badge, with **no** handler. Informational only in **this panel**: `tty` has no backend ceiling key at all, while grains the backend ceiling vocabulary **does** cover but this panel has no editor for (`ci`, `credential`, `visual`) still have a ceiling that is enforced — so the card makes no gating claim either way.
 - DEAD — JTAG informational card — WorkspaceDetailPage.jsx:189-190 — as above.
 - DEAD — Session Defaults tab body — WorkspaceDetailPage.jsx:44,49-56 — static placeholder copy, no controls, no backend.
 - DEAD — Credentials tab body — WorkspaceDetailPage.jsx:45,49-56 — static placeholder copy, no controls, no backend.

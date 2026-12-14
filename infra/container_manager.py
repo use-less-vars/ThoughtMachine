@@ -4145,9 +4145,21 @@ class ContainerManager:
         exactly ONE lifecycle decision.
 
         Stops the container first (best-effort) then removes it with
-        ``force=True``. Returns one of:
+        ``force=True``. Returns one of THREE statuses:
             {"status": "removed", "container_id": ...}
+            {"status": "refused", "container_id": ..., "reason": ...}
             {"status": "error", "container_id": ..., "error": ...}
+
+        ``refused`` is a POLICY refusal, not an infrastructure failure: the
+        lifecycle funnel (``ContainerLifecycle.reconcile``) declined to destroy
+        the container, so nothing was stopped and nothing was deleted. The
+        ``reason`` is the funnel's own decision reason, carried verbatim so a
+        caller can tell a denial apart from a failure and map it to a 403
+        (``permission_denied``) instead of a 5xx. ``removed`` = destroyed (or
+        already gone — the call is idempotent); ``error`` = Docker/the daemon
+        failed, or the agent-access allow-list denied the class before the
+        funnel ever ran (that denial is also a policy answer, but it is raised
+        as ``error`` with the denial text, since it is checked first).
 
         ``keep_record`` (keyword-only, default False) PRESERVES the durable
         container record bound to the removed container instead of reaping it,
@@ -5269,14 +5281,16 @@ class ContainerManager:
 
         Fail-closed: an unknown lifecycle class (no policy) is denied with the
         ``REASON_UNKNOWN_LIFECYCLE_CLASS`` code; a class whose policy is not
-        ``agent_reachable`` is denied with the standard resource message.
+        ``agent_reachable`` is denied with a message that NAMES that class, so
+        a denied ``service`` container no longer reports itself as a resource
+        one (the caller cannot fix what the message misidentifies).
         """
         try:
             policy = policy_for(lifecycle_class)
         except UnknownLifecycleClass:
             return REASON_UNKNOWN_LIFECYCLE_CLASS
         if not policy.agent_reachable:
-            return "Resource container access denied"
+            return f"{policy.class_name.capitalize()} container access denied"
         return None
 
     @staticmethod

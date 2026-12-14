@@ -24,7 +24,7 @@
  */
 import React from 'react'
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { render, screen, cleanup, act } from '@testing-library/react'
+import { render, screen, cleanup, act, within } from '@testing-library/react'
 import '@testing-library/jest-dom/vitest'
 import WorkerManagementPanel from '../WorkerManagementPanel'
 
@@ -107,9 +107,13 @@ describe('WorkerManagementPanel — failed polls are visible, never silent', () 
     })
     renderPanel()
 
-    // First poll succeeds: the row is on screen.
+    // First poll succeeds: the row is on screen. Scoped to an INSTANCE row:
+    // 'coder' also names the definition (template) row, so an unscoped lookup
+    // matches more than one node.
     await act(async () => {})
-    expect(screen.getByText('coder')).toBeInTheDocument()
+    const rows = screen.getAllByTestId('worker-instance-row')
+    expect(rows).toHaveLength(1)
+    expect(within(rows[0]).getByText('coder')).toBeInTheDocument()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
 
     // Next poll (the 3s interval) fails: the loaded row must survive it.
@@ -119,7 +123,7 @@ describe('WorkerManagementPanel — failed polls are visible, never silent', () 
     })
     await act(async () => {})
 
-    expect(screen.getByText('coder')).toBeInTheDocument()
+    expect(within(rows[0]).getByText('coder')).toBeInTheDocument()
     const alert = screen.getByRole('alert')
     expect(alert.textContent).toContain('Refresh failed')
     expect(alert.textContent).toContain('backend lock stall')

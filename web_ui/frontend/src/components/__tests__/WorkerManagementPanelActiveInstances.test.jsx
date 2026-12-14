@@ -24,7 +24,7 @@
  */
 import React from 'react'
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react'
+import { render, screen, fireEvent, cleanup, waitFor, within } from '@testing-library/react'
 import '@testing-library/jest-dom/vitest'
 import WorkerManagementPanel from '../WorkerManagementPanel'
 
@@ -115,8 +115,15 @@ describe('WorkerManagementPanel — active instances', () => {
     expect(urls.some((u) => u.includes('/workers/active'))).toBe(true)
 
     // Rows: instance labels (coder / coder#2), runtime status, elapsed.
-    expect(await screen.findByText('coder')).toBeInTheDocument()
-    expect(screen.getByText('coder#2')).toBeInTheDocument()
+    // SCOPED to the instance rows: the read-only definition (template) row above
+    // them renders the same worker name in its own node, so an unscoped
+    // getByText('coder') is ambiguous by construction. Scoping to the instance
+    // rows is the fix — not loosening to getAllByText, and not deleting the
+    // assertion.
+    const instanceRows = await screen.findAllByTestId('worker-instance-row')
+    expect(instanceRows).toHaveLength(2)
+    expect(within(instanceRows[0]).getByText('coder')).toBeInTheDocument()
+    expect(within(instanceRows[1]).getByText('coder#2')).toBeInTheDocument()
     expect(screen.getByText('busy')).toBeInTheDocument()
     expect(screen.getByText('ready')).toBeInTheDocument()
     expect(screen.getByText('2m 10s')).toBeInTheDocument()
@@ -269,8 +276,12 @@ describe('WorkerManagementPanel — active instances', () => {
       />
     )
 
-    expect(await screen.findByText('coder')).toBeInTheDocument()
-    expect(screen.getByText('doc')).toBeInTheDocument()
+    // Scoped to the instance rows for the same reason as above: 'coder' and
+    // 'doc' each also name a definition (template) row.
+    const rows2 = await screen.findAllByTestId('worker-instance-row')
+    expect(rows2).toHaveLength(2)
+    expect(within(rows2[0]).getByText('coder')).toBeInTheDocument()
+    expect(within(rows2[1]).getByText('doc')).toBeInTheDocument()
     // The only "Time since last query" span is the one with a heartbeat.
     expect(screen.getByTitle('Time since last query').textContent).toBe('just now')
   })

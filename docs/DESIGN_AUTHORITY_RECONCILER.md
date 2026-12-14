@@ -9,8 +9,9 @@ implemented. Anything prefixed `Proposed:` is not in the tree.
 **A snapshot of authority may not be read as authority.**
 
 Authority is what the gate will accept at the moment of a call. It is stored on disk and
-re-read on every call: `agent/core/tool_executor.py:757-790` reads it and delegates to
-`security/security_gate.py:1221-1240`. Every other surface — the pill the operator sees,
+re-read on every call: `agent/core/tool_executor.py:815`, `:829` read it and delegate to
+`security/security_gate.py:1133`, whose disk read is `:1072` (invoked `:1220`,
+fail-closed at `:1223-1241`). Every other surface — the pill the operator sees,
 the JSON schema handed to the model, the tool list, the system notice — is a **rendering**
 of that store. A rendering is a photograph. The gate does not consult photographs.
 

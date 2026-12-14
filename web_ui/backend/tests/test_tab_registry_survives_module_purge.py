@@ -33,7 +33,7 @@ class _Tab:
 
     def __init__(self):
         self.frames = []
-        self._session_id = "tab-purge"
+        self._session_id = "sess-purge"
         self._forwarder = forwarder.EventForwarder(owner=self)
         self._forwarder.register_websocket(id(self), self.frames.append)
 

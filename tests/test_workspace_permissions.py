@@ -316,9 +316,29 @@ class TestApplyWorkspaceCeiling:
         result = apply_workspace_ceiling({"filesystem": "mega"}, {"filesystem": "write"})
         assert result == {"filesystem": "banned"}
 
-    def test_unknown_resource_ignored(self):
-        result = apply_workspace_ceiling({"not_a_resource": "banned"}, {"filesystem": "write"})
-        assert result == {"filesystem": "write"}
+    def test_unknown_resource_fails_closed_denying_every_grain(self, caplog):
+        """An unknown ceiling RESOURCE denies EVERY grain -- not just its own key.
+
+        New policy (resource-KEY direction): the ceiling cannot be evaluated,
+        so the WHOLE effective set is denied -- ``banned`` on every
+        level-string axis and ``False`` on the boolean ``container`` axis --
+        and the refusal is logged at ERROR naming the offending key.
+
+        Previously fail-OPEN for forward compatibility: a ceiling key from a
+        newer/older build was logged and ignored so session resolution never
+        broke.  Reversed because the price of ignoring was a ceiling that
+        silently stopped applying, and the loader/PUT path already prevents
+        unknown keys from arriving legitimately.
+        """
+        caplog.set_level("ERROR")
+        result = apply_workspace_ceiling(
+            {"not_a_resource": "banned"}, {"filesystem": "write", "container": True}
+        )
+        assert result == {"filesystem": "banned", "container": False}
+        assert any(
+            r.levelname == "ERROR" and "not_a_resource" in r.getMessage()
+            for r in caplog.records
+        ), [r.getMessage() for r in caplog.records]
 
     def test_fail_policy_unknown_ceiling_value_fails_closed(self):
         # B4 fail-policy, *value* direction -- REVERSED to fail-CLOSED: an
@@ -390,16 +410,34 @@ class TestApplyWorkspaceCeiling:
         )
         assert result == {"git": "write_on_feature_branch"}
 
-    def test_unknown_resource_git_write_grain_ignored_fail_open(self):
-        # ``git_write`` is no longer a recognised ceiling RESOURCE (the catalog
-        # keeps the single ``git`` grain), so a ceiling stored under it is an
-        # unknown resource: logged and IGNORED (fail-OPEN, forward
-        # compatibility for maps written by a newer/older build) with a WARN,
-        # and the session entry stands untouched.
+    def test_unknown_resource_git_write_grain_denies_the_whole_effective_set(
+        self, caplog
+    ):
+        """The legacy ``git_write`` ceiling key denies the WHOLE effective set.
+
+        New policy (resource-KEY direction): ``git_write`` is no longer a
+        recognised ceiling RESOURCE (the catalog keeps the single ``git``
+        grain), so a ceiling stored under it cannot be evaluated and EVERY
+        grain is denied -- ``banned`` on each level-string axis, ``False`` for
+        ``container`` -- logged at ERROR naming ``git_write``.  Note the
+        session key itself is the same legacy non-catalog spelling, so it is
+        denied like everything else rather than left standing.
+
+        Previously fail-OPEN for forward compatibility: a ceiling key from a
+        newer/older build was logged at WARNING and ignored, and the session
+        entry stood untouched.  Reversed because the price of ignoring was a
+        ceiling that silently stopped applying, and the loader/PUT path
+        already prevents unknown keys from arriving legitimately.
+        """
+        caplog.set_level("ERROR")
         result = apply_workspace_ceiling(
             {"git_write": "write_on_feature_branch"}, {"git_write": "write"}
         )
-        assert result == {"git_write": "write"}
+        assert result == {"git_write": "banned"}
+        assert any(
+            r.levelname == "ERROR" and "git_write" in r.getMessage()
+            for r in caplog.records
+        ), [r.getMessage() for r in caplog.records]
 
     def test_read_ceiling_caps_write_on_feature_branch_grant(self):
         result = apply_workspace_ceiling({"git": "read"}, {"git": "write_on_feature_branch"})

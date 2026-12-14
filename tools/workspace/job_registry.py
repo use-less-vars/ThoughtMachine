@@ -18,6 +18,7 @@ from __future__ import annotations
 import copy
 import logging
 import threading
+from collections import deque
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -30,6 +31,7 @@ except ImportError:  # pragma: no cover - event stack unavailable
 # Centralized literal defaults (Phase A consolidation). Re-exported here so
 # existing importers/tests keep seeing the same names on this module.
 from agent.config.defaults import (
+    COMPLETION_LOG_CAP,
     JOB_REGISTRY_MAX_JOBS,
     PREVIEW_CAP,
     PARTIAL_PREVIEW_CAP,
@@ -68,6 +70,15 @@ class WorkerJobRegistry:
         self._lock = threading.RLock()
         self._jobs: dict = {}
         self._subscribed = False
+        # Completions recorded by complete()/terminalize() that no reader has
+        # consumed yet.
+        self._completions_unread = 0
+        # Bounded, monotonically sequenced log of terminal transitions. The
+        # sequence number is the cursor token for completions_since(); an
+        # entry evicted from the deque is counted as declared loss.
+        self._completion_seq = 0
+        self._completion_log = deque(maxlen=COMPLETION_LOG_CAP)
+        self._completions_dropped = 0
 
     # -- subscription --------------------------------------------------
 
@@ -108,18 +119,18 @@ class WorkerJobRegistry:
                             preview=str(data.get("content") or "")[:PARTIAL_PREVIEW_CAP],
                             worker_name=worker_name, session_id=session_id)
             elif type_str == "worker_timeout":
-                self.update(job_id, status="timeout", completed_at=_now_iso(),
-                            worker_name=worker_name, session_id=session_id)
+                self._apply_terminal_event(job_id, "timeout",
+                                           worker_name=worker_name, session_id=session_id)
             elif type_str == "worker_error":
-                self.update(job_id, status="error",
-                            preview=str(data.get("error") or "")[:PARTIAL_PREVIEW_CAP],
-                            completed_at=_now_iso(),
-                            worker_name=worker_name, session_id=session_id)
+                self._apply_terminal_event(
+                    job_id, "error",
+                    preview=str(data.get("error") or "")[:PARTIAL_PREVIEW_CAP],
+                    worker_name=worker_name, session_id=session_id)
             elif type_str == "worker_completed":
-                self.update(job_id, status="completed",
-                            preview=str(data.get("content") or data.get("status") or "")[:PARTIAL_PREVIEW_CAP],
-                            completed_at=_now_iso(),
-                            worker_name=worker_name, session_id=session_id)
+                self._apply_terminal_event(
+                    job_id, "completed",
+                    preview=str(data.get("content") or data.get("status") or "")[:PARTIAL_PREVIEW_CAP],
+                    worker_name=worker_name, session_id=session_id)
         except Exception:
             pass
 
@@ -179,6 +190,50 @@ class WorkerJobRegistry:
                     job[key] = value
             job["updated_at"] = _now_iso()
             return copy.deepcopy(job)
+
+    def _apply_terminal_event(self, job_id: str, status: str, *, preview=None,
+                              worker_name=None, session_id=None) -> Optional[dict]:
+        """Write an event-fed terminal transition AND record its completion.
+
+        The WORKER_* feed used to reach these three statuses through
+        ``update()``, which is a plain field write: the record went terminal
+        while ``completions_unread()`` stayed where it was and
+        ``completions_since()`` returned nothing. Every completion reader (the
+        notice cursor, the unread badge) was therefore blind to a job that
+        ended by timeout or error -- the two endings that have NO
+        ``complete()``/``terminalize()`` call of their own. This is the
+        event-fed half of ``complete()``: the same fields, written under one
+        lock, plus exactly one ``_record_completion_locked`` for the
+        transition.
+
+        Deliberately NOT on-demand: an event for a job id this registry never
+        stored still creates nothing (``update()``'s contract). ``complete()``
+        is the only writer that mints a record from an event-free path, and
+        minting one here would let a bare event pre-empt the authoritative
+        result envelope a later ``complete()`` would then refuse to store.
+
+        An already-terminal record is re-stamped exactly as ``update()`` did
+        (status/preview/completed_at are overwritten) but is NOT counted a
+        second time: that job's completion was recorded when it first went
+        terminal.
+        """
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                return None
+            was_terminal = job.get("status") in TERMINAL_STATUSES
+            fields = {
+                "status": status,
+                "completed_at": _now_iso(),
+                "worker_name": worker_name,
+                "session_id": session_id,
+            }
+            if preview is not None:
+                fields["preview"] = preview
+            record = self.update(job_id, **fields)
+            if not was_terminal:
+                self._record_completion_locked(job, status)
+            return record
 
     def terminalize(self, job_id: str, status: str = "paused",
                     envelope=None, *, worker_name=None, session_id=None,
@@ -241,6 +296,7 @@ class WorkerJobRegistry:
                 )
             job["completed_at"] = _now_iso()
             job["updated_at"] = job["completed_at"]
+            self._record_completion_locked(job, job["status"])
             return copy.deepcopy(job)
 
     def complete(self, job_id: str, envelope, *, worker_name=None,
@@ -292,6 +348,7 @@ class WorkerJobRegistry:
             )
             job["completed_at"] = _now_iso()
             job["updated_at"] = job["completed_at"]
+            self._record_completion_locked(job, job["status"])
             return copy.deepcopy(job)
 
     # -- reads ---------------------------------------------------------
@@ -349,6 +406,58 @@ class WorkerJobRegistry:
                 out.append(copy.deepcopy(job))
             return out
 
+    def completions_unread(self) -> int:
+        """Completions recorded by ``complete()``/``terminalize()`` since the
+        last clear."""
+        with self._lock:
+            return self._completions_unread
+
+    def clear_completions_unread(self) -> int:
+        """Reset the unread-completion counter; returns the previous value."""
+        with self._lock:
+            unread = self._completions_unread
+            self._completions_unread = 0
+            return unread
+
+    def completion_seq(self) -> int:
+        """Sequence number of the most recent completion record (0 if none)."""
+        with self._lock:
+            return self._completion_seq
+
+    def completions_since(self, seq: int, *, session_id=None) -> list:
+        """Completion records whose sequence number is greater than ``seq``.
+
+        Returns deep copies in ascending sequence order. The read is PURE: it
+        never advances or stores a cursor, so several readers can page
+        independently and repeating the same call returns the same answer.
+
+        ``session_id`` is applied ONLY when supplied, with the ``jobs()``
+        rule: the caller's own records plus unattributed ones are kept, another
+        session's records are dropped.
+
+        Durability is deliberately honest: this log lives in process memory
+        only. It does not survive a restart and is not shared between
+        registry instances, so a gap in sequence numbers means either a
+        declared eviction (see ``completions_dropped()``) or a different
+        process -- never that a record was silently lost.
+        """
+        with self._lock:
+            out = []
+            for entry in self._completion_log:
+                if entry["seq"] <= seq:
+                    continue
+                if session_id is not None:
+                    rec_session = entry.get("session_id") or ""
+                    if rec_session and rec_session != session_id:
+                        continue
+                out.append(copy.deepcopy(entry))
+            return out
+
+    def completions_dropped(self) -> int:
+        """Completion records evicted from the bounded log (declared loss)."""
+        with self._lock:
+            return self._completions_dropped
+
     # -- internals -----------------------------------------------------
 
     def _adopt_identity_locked(self, job: dict, worker_name, session_id,
@@ -368,6 +477,35 @@ class WorkerJobRegistry:
         ):
             if not job.get(key) and value:
                 job[key] = value
+
+    def _record_completion_locked(self, job: dict, status: str) -> int:
+        """Record one terminal transition in the bounded completion log.
+
+        Caller must hold ``self._lock``. The sequence number is monotonic and
+        never rewinds: it keeps increasing even while the log is full, so a
+        cursor that misses an entry can attribute the gap to eviction rather
+        than to a lost write. Eviction is therefore DECLARED loss -- the
+        oldest entry is dropped, ``_completions_dropped`` moves up, and the
+        gap stays visible in the surviving sequence numbers.
+
+        The unread counter is incremented here (and only here) so the counter
+        and the log cannot drift apart. Returns the entry sequence number.
+        """
+        self._completion_seq += 1
+        at_capacity = len(self._completion_log) == self._completion_log.maxlen
+        self._completion_log.append({
+            "seq": self._completion_seq,
+            "job_id": job.get("job_id"),
+            "worker_name": job.get("worker_name"),
+            "instance_id": job.get("instance_id"),
+            "session_id": job.get("session_id") or "",
+            "status": status,
+            "completed_at": job.get("completed_at"),
+        })
+        if at_capacity:
+            self._completions_dropped += 1
+        self._completions_unread += 1
+        return self._completion_seq
 
     def _evict_if_needed_locked(self) -> None:
         """Evict oldest jobs (by created_at) when the store is at capacity."""

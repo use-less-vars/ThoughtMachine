@@ -80,11 +80,14 @@ class HostBashTool(ToolBase):
     # requirement against the effective host_bash grain.  The value part is
     # mandatory: ``check_required_categories`` SKIPS any entry lacking ``":"``
     # (security_gate.py:1483-1485), so a bare ``["host_bash"]`` would gate
-    # nothing.  ``host_bash`` is absent from the shared rank tables
-    # (``GRANT_LEVEL_RANKS``, ``WORKSPACE_CEILING_LEVELS_RANKS``), so the value
-    # must be the literal ``"allow"``: required ``"allow"`` resolves via the
-    # gate's exact-string-match fallback -- banned denies, ask prompts, allow
-    # passes.  See ``TestCheckRequiredCategoriesHostBash`` in
+    # nothing.  The value is the literal ``"allow"`` because that is the grain's
+    # TOP tier (``GRANT_LEVEL_RANKS["allow"] == 4.0``): requiring it means "only
+    # an outright allow satisfies this", so banned denies, ask reaches the
+    # prompt path (and is denied there in worker context), and allow passes.
+    # ``host_bash`` deliberately has NO ``WORKSPACE_CEILING_LEVELS_RANKS``
+    # entry: ceilings rank it on their own banned < ask < allow scale in
+    # ``security_gate._HOST_BASH_CEILING_RANKS``.
+    # See ``TestCheckRequiredCategoriesHostBash`` in
     # tests/security/test_security_gate.py.
     required_categories: ClassVar[List[str]] = ["host_bash:allow"]
 

@@ -650,6 +650,29 @@ describe('system_notification', () => {
       const result = adaptWorkerEvent(evt);
       expect(result.content).toBe(`System notification`);
     });
+
+    it('passes the backend metadata through so the notice rung and routing can read it', () => {
+      const evt = makeEvent({
+        event: 'system_notification',
+        response: {
+          message: 'Permissions changed',
+          metadata: { system_notice: true, kind: 'permissions_changed' },
+        },
+      });
+      const result = adaptWorkerEvent(evt);
+      expect(result.is_system_notification).toBe(true);
+      expect(result.metadata).toEqual({ system_notice: true, kind: 'permissions_changed' });
+    });
+
+    it('leaves metadata undefined when the payload carries none (not an empty object)', () => {
+      const evt = makeEvent({
+        event: 'system_notification',
+        response: { message: 'Something happened' },
+      });
+      const result = adaptWorkerEvent(evt);
+      expect(result.content).toBe(`Something happened`);
+      expect(result.metadata).toBeUndefined();
+    });
   });
 });
 

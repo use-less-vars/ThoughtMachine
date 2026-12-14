@@ -159,6 +159,14 @@ from thoughtmachine.workspace_registry import (
 )
 import thoughtmachine.vault as _vault
 
+# ONE definition of "which lifecycle classes may be removed" for the whole
+# agent-facing removal surface: this module's routes, the manager's own funnel
+# and ``ContainerRemoveTool`` all read the shared lifecycle-policy constant
+# instead of keeping a private copy that could drift.
+from thoughtmachine.container_record.lifecycle_policy import (
+    REMOVABLE_LIFECYCLE_CLASSES as _CONTAINER_REMOVE_ALLOWED_CLASSES,
+)
+
 # ── Shared session store singleton ────────────────────────────────────────────
 # All WebSocket connections and bridges share ONE FileSystemSessionStore so that
 # the in-memory list_sessions() cache is coherent across concurrent connections.
@@ -3793,7 +3801,13 @@ async def websocket_endpoint(ws: WebSocket, project: Optional[str] = None):
                             # callback keyed by ws id — see the load_session reuse path).
                             # The requesting socket is one of them, so this doubles as its
                             # success ack — no separate reply is needed.
-                            bridge._forwarder.broadcast(session_id, "session_renamed", {
+                            # GLOBAL, not scoped: a rename is a cross-session
+                            # UI fact (every tab's session list shows it), and
+                            # the requesting tab's own session may legitimately
+                            # be undiscoverable (register_websocket runs before
+                            # the bridge knows its session). Published with ""
+                            # so it reaches every tab, as it always has.
+                            bridge._forwarder.broadcast("", "session_renamed", {
                                 "session_id": session_id,
                                 "new_name": new_name,
                             })
@@ -3811,7 +3825,7 @@ async def websocket_endpoint(ws: WebSocket, project: Optional[str] = None):
                             # exists; otherwise fall back to acking only the requesting socket.
                             rename_bridge = bridge if bridge is not None else _session_bridges.get(session_id)
                             if rename_bridge is not None:
-                                rename_bridge._forwarder.broadcast(session_id, "session_renamed", {
+                                rename_bridge._forwarder.broadcast("", "session_renamed", {
                                     "session_id": session_id,
                                     "new_name": new_name,
                                 })
@@ -5975,11 +5989,38 @@ def workspace_container_stop(request: Request, workspace_id: str,
         return _json_error(str(exc), status_code=503)
 
 
+def _live_container_lifecycle_class(manager, container_id: str) -> str:
+    """Lifecycle class of the LIVE container *container_id*, or ``""``.
+
+    A removal decision must be taken about the container that actually exists,
+    not about a record: a record can outlive its container, and a container can
+    exist with no record at all.  The class is therefore resolved from the
+    Docker object through the manager's canonical classifier (``class_of``),
+    the same one the container views use.
+
+    Fail-closed: an unreadable container, a manager that cannot resolve it, or
+    a classifier that raises all yield the empty string, which no allow-list
+    can contain.
+    """
+    try:
+        container = manager.client.containers.get(container_id)
+        return manager.class_of(container) or ""
+    except Exception:
+        return ""
+
+
 @app.delete("/api/workspace/{workspace_id}/containers/{container_name}")
 def workspace_container_delete(request: Request, workspace_id: str,
                                container_name: str,
                                workspace_path: str = ""):
-    """Remove the named container in the workspace."""
+    """Remove the named container in the workspace.
+
+    The order of the two gates below is DELIBERATE: authorisation (the
+    workspace container-write ceiling) runs FIRST, before any Docker verb, so
+    no container lookup is ever issued on behalf of a caller who may not
+    write.  Only then is the live container's lifecycle class resolved and
+    checked against the shared ``REMOVABLE_LIFECYCLE_CLASSES`` allow-list.
+    """
     try:
         manager = _make_container_manager(workspace_id, workspace_path)
     except WorkspacePathForbiddenError as exc:
@@ -5994,6 +6035,13 @@ def workspace_container_delete(request: Request, workspace_id: str,
         return _json_error(
             f"workspace '{workspace_id}' not found or path unresolvable",
             status_code=404)
+    # AUTHORISATION FIRST (see the docstring): a caller who may not write this
+    # workspace's containers is refused before the container is looked up, so
+    # the denial never costs a Docker verb.
+    allowed, deny_reason = _container_write_allowed(workspace_id)
+    if not allowed:
+        return JSONResponse({"error": deny_reason,
+                             "code": "permission_denied"}, status_code=403)
     try:
         container_id = _find_container_id(manager, container_name)
     except Exception as exc:
@@ -6003,12 +6051,37 @@ def workspace_container_delete(request: Request, workspace_id: str,
     if container_id is None:
         return _json_error(f"container '{container_name}' not found",
                            status_code=404)
+    # Same fence as the record-action route, and for the same reason: an
+    # agent-facing removal may never reap a class that owns its own lifecycle.
+    # Refused BEFORE ``manager.remove`` is called, so no Docker verb is issued.
+    lifecycle = _live_container_lifecycle_class(manager, container_id)
+    if lifecycle not in _CONTAINER_REMOVE_ALLOWED_CLASSES:
+        return JSONResponse({
+            "error": "removing a container with lifecycle class "
+                     f"'{lifecycle or 'unclassified'}' is not permitted",
+            "code": "permission_denied",
+        }, status_code=403)
     try:
         result = manager.remove(container_id)
         if result.get("status") == "missing":
             return _json_error(result.get("error", "container not found"),
                                status_code=404)
+        if result.get("status") == "refused":
+            # The manager's own funnel declined to destroy the container. That
+            # is a POLICY refusal, distinguishable from an infrastructure
+            # failure, so it gets the same 403 the route's gates above return.
+            return JSONResponse({
+                "error": result.get("reason", "removal refused"),
+                "code": "permission_denied",
+            }, status_code=403)
         if result.get("status") == "error":
+            # TODO(container-remove): ``ContainerManager.remove`` reports BOTH
+            # an access denial and a genuine Docker failure as
+            # ``status="error"``, so a denial raised inside the manager can
+            # only be surfaced as a 503 here. Reporting it as a 403 needs the
+            # manager to distinguish the two (e.g. carry the denial code on the
+            # result); the class gate above is what keeps the HTTP contract
+            # correct for the classes this route may not remove.
             return _json_error(result.get("error", "remove failed"),
                                status_code=503)
         return result
@@ -6356,7 +6429,10 @@ _CONTAINER_VIEW_ACTIONS = {
 #: route, ``service`` has no producers yet, and an unknown / blank class is
 #: refused rather than guessed at. Anything absent from this set is refused
 #: BEFORE a manager is built, so no Docker verb is ever reached.
-_CONTAINER_REMOVE_ALLOWED_CLASSES = frozenset({"ephemeral", "persistent"})
+#:
+#: The set itself is ``REMOVABLE_LIFECYCLE_CLASSES`` from
+#: ``thoughtmachine.container_record.lifecycle_policy`` (imported above), which
+#: the DELETE route below and ``ContainerRemoveTool`` share.
 
 
 def _delete_container_record_if_present(cr_api, workspace_id: str,
@@ -6397,13 +6473,15 @@ def workspace_container_action(workspace_id: str, record_id: str,
     acting identity: ``_resolve_actor`` is ATTRIBUTION, not authentication.
     It only requires a present, well-formed token (401 when absent, 400 when
     malformed) and never compares the name against anything, so there is no
-    caller-name gate on this route. The operator-only property of a
-    ``persistent`` record therefore comes from surface separation, not from a
-    check here: agent sessions do not reach this HTTP API at all, and the
-    agent's own remove path (``ContainerRemoveTool``) refuses ``persistent``
-    containers outright under the interim rule ("Persistent containers can
-    only be removed by the operator"). The ``actor`` value labels who to
-    blame in the audit trail; it authorises nothing.
+    caller-name gate on this route. The ``actor`` value labels who to blame in
+    the audit trail; it authorises nothing.
+
+    removal is an ALLOW-list decision on BOTH surfaces, taken against the
+    shared ``REMOVABLE_LIFECYCLE_CLASSES`` set (``ephemeral`` and
+    ``persistent``): ``resource``, ``service`` and unclassified containers are
+    refused 403 ``permission_denied`` here and by ``ContainerRemoveTool``
+    alike. This route carries the same class gate plus the workspace
+    container-write ceiling.
     """
     actor, actor_error = _resolve_actor(request, body)
     if actor_error is not None:

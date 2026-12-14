@@ -1,5 +1,12 @@
 # Branch protection for `dev`
 
+**Status: PROPOSED / not verifiable offline (2026-12-11).** Nothing in this file can be
+checked from inside the repository: the ruleset `24214086` and its `bypass_actors` live in
+the GitHub configuration, not in the tree, so every membership claim below is a
+transcription of an earlier `gh api` reading rather than a fact this checkout can
+establish. What would settle it: someone reads the live ruleset (and its bypass actors)
+and records that reading's date here, at which point the status can be dropped.
+
 Two different mechanisms carry the name in this file, and they are kept apart on
 purpose:
 
