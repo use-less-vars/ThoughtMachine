@@ -811,3 +811,42 @@ WORKER TOOLING, measured Gen 71 (2026-12-12). Four facts that cost wall-clock an
 - **`WorkerRuntimeLost` (`worker_runtime_process.py:1103`, process mode) recurs, and the file writes usually SURVIVE it.** Hit at `spawn_dispatch` after 62 s; the two docstring edits the worker had been asked for were already on disk and correct. Always `git_read status` + `diff` before re-dispatching a failed spawn — retrying blind can double-apply an edit.
 - **A cut/timeout worker still returns its full report.** `status: "timeout"` came with complete content and a populated `meta.needs_direction`; read `meta` before assuming the work was lost.
 - `git_read diff` takes a SINGLE path string; a LIST silently yields `identical: true`. `git_read log` rejects `format`. `git_read diff_cached` rejects `name_only`. `git_write` has no amend/reset/rebase — a wrong commit needs a follow-up commit, so VERIFY before committing, not after.
+
+## Evidence Class gate — the append tool refuses untagged entries
+
+[OPERATOR-RULED Gen 72] The KB migrates by ratchet-and-enforce, never big-bang. This is the enforcement half; the ratchet half is the existing size ratchet. No bulk pass, no re-tagging script.
+
+### The rule
+Every entry appended to the KB carries exactly one Evidence Class tag on its **first line**, in square brackets, drawn from this closed set:
+
+- `[MEASURED]` — the author observed it directly this session: a command's output, a file's bytes, a test summary line. Another seat on the same tree could reproduce it.
+- `[INFERRED]` — derived by reasoning from facts that were measured. The conclusion itself was not observed. When the claim is load-bearing, name the measured facts it rests on.
+- `[OPERATOR-RULED]` — a human decision. A fact about intent, never evidence about machine behaviour; do not cite it as if it were.
+- `[UNVERIFIED]` — recorded to be checked later. Carries an implicit expiry; treat as a hypothesis.
+
+The append tool refuses anything else, and the refusal names the four classes and the remedy: re-tag it, or re-measure it first.
+
+### Why the set is closed, and why the tag goes first
+This repo's defect history is dominated by confident prose that was never measured, and by readers who could not tell which claims had been. A tag on the first line survives every truncated read, grep hit and summary line — precisely the places where a later seat decides whether to trust a claim or re-derive it. A tag at the end of an entry is a tag nobody reaches.
+
+### What the tag is not
+Not a confidence score: `[MEASURED]` about the wrong thing is still wrong, and a measured detail does not validate the conclusion drawn from it. Not a tier: tier governs who may read a document and how long it lives (tier 0–3); evidence class governs how the claim came to be known. A tier-1 document can hold `[UNVERIFIED]` claims and should say so.
+
+### Migration stance
+Untagged prose is left to rot. If a claim matters, a later seat re-measures it and appends a tagged entry; if it never mattered, it dies of neglect, which is the correct outcome and far cheaper than auditing it. Enforcement acts on *writes*, not on the archive, so the untagged mass shrinks only by supersession and never by conversion. Expect this to take generations. That is the design, not a shortfall.
+
+### Known hazard — an ambiguous domain name
+`lessons_learned` exists at both `personal/lessons_learned.md` and `project/lessons_learned.md`: same tier, same owner, one name. [MEASURED Gen 72] `append(domain='lessons_learned')` resolved to `personal/` silently and reported the path only afterwards. Until the resolver refuses ambiguity, read the echoed path on every append — a write to the wrong twin is a fork with no declared precedence. The hazard generalises to any domain name that collides across `personal/` and `project/`.
+
+### The falsifier question
+For any entry someone will *obey* — a rule, a ceiling, a prohibition — name how it could be shown wrong. An entry with no falsifier is not knowledge, it is a mood.
+
+## 2026-12-14 — **[MEASURED 2026-xx] Frontend test env: two traps that waste...
+
+**[MEASURED 2026-xx] Frontend test env: two traps that waste a worker turn.**
+
+1. **TMPDIR must be overridden.** The container exports `TMPDIR=/var/tmp`, whose per-run vitest temp subdir is gone between invocations. Symptom: **88 collect errors, 0 tests collected**, first line `Error: ENOENT: no such file or directory, mkdir '/var/tmp/<random>/ssr'`. Fix: `mkdir -p /tmp/vtest && TMPDIR=/tmp/vtest npx vitest run`. Without this the run does not even start — do not misread it as a broken suite.
+2. **Worktrees have no node_modules.** Before any `npx vitest` in `/workspace/wt/<name>`: `cd /workspace/wt/<name>/web_ui/frontend && ln -s /workspace/web_ui/frontend/node_modules node_modules` (symlink, never copy, never install).
+3. Full-suite wall time ≈ **209s** (87 files, 1038 tests). Budget ≥240s worker timeout, or run targeted specs.
+4. Git-free proof that a worktree change touched one file only: `diff -r /workspace/web_ui/frontend/src /workspace/wt/<name>/web_ui/frontend/src` — prints exactly the hunks you made.
+5. Frontend test runner: `"test": "vitest run"` in `web_ui/frontend/package.json`. No lint/typecheck script exists.
