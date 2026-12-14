@@ -6920,15 +6920,24 @@ class WorkerThread(threading.Thread):
                     )
                     envelope["status"] = "completed"
                 elif envelope.get("status") not in TERMINAL_STATUSES:
-                    # A real producer claim that is not terminal. It is not this
-                    # layer's to rewrite, and it is not silently acceptable
-                    # either: name it so the producer is the thing that gets
-                    # fixed.
+                    # A real producer claim that is not terminal ('progress',
+                    # 'partial', ...) for an attempt that has already finished.
+                    # Forwarding it unchanged hands the caller a still-running
+                    # verdict for a reply that will never be followed by
+                    # another: the job never advances past it, so the caller
+                    # waits on an attempt that is over. Normalise to the status
+                    # this path can evidence -- the timeout override above has
+                    # already forced 'timeout' wherever it applied, so reaching
+                    # here means the reply ran to its own end -- and keep the
+                    # producer's claim beside it so the rewrite is visible
+                    # instead of silent.
+                    envelope["producer_status_claim"] = envelope.get("status")
+                    envelope["status"] = "completed"
                     logger.warning(
                         "worker.envelope: reply status %r is not terminal for a "
-                        "finished attempt (worker=%s); forwarding the producer's "
-                        "claim unchanged",
-                        envelope.get("status"),
+                        "finished attempt (worker=%s); publishing 'completed' "
+                        "and preserving the claim as producer_status_claim",
+                        envelope.get("producer_status_claim"),
                         self.worker_name,
                     )
 
