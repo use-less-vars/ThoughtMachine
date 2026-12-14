@@ -71,12 +71,14 @@ def _run(tmp_path: Path, **kwargs) -> str:
 def test_update_replaces_existing_section_in_place(tmp_path):
     path = _write_domain(tmp_path)
 
-    result = _run(tmp_path, mode="update", section="Beta", new_content="beta REPLACED")
+    result = _run(
+        tmp_path, mode="update", section="Beta", new_content="[MEASURED] beta REPLACED"
+    )
 
     content = path.read_text(encoding="utf-8")
     assert "✅" in result
     assert content.count("## Beta") == 1
-    assert "beta REPLACED" in content
+    assert "[MEASURED] beta REPLACED" in content
     assert "beta body" not in content
     # Sibling sections survive untouched.
     assert "## Alpha" in content and "alpha body" in content
@@ -86,10 +88,10 @@ def test_update_replaces_existing_section_in_place(tmp_path):
 def test_read_after_update_shows_new_content(tmp_path):
     path = _write_domain(tmp_path)
 
-    _run(tmp_path, mode="update", section="Beta", new_content="beta REPLACED")
+    _run(tmp_path, mode="update", section="Beta", new_content="[MEASURED] beta REPLACED")
 
     read_back = _run(tmp_path, mode="read", section="Beta")
-    assert "beta REPLACED" in read_back
+    assert "[MEASURED] beta REPLACED" in read_back
     assert "beta body" not in read_back
     # The update never duplicated the heading.
     assert path.read_text(encoding="utf-8").count("## Beta") == 1
@@ -105,7 +107,10 @@ def test_update_missing_section_makes_no_change(tmp_path):
     before = path.read_text(encoding="utf-8")
 
     result = _run(
-        tmp_path, mode="update", section="Nonexistent", new_content="MUST NOT APPEAR"
+        tmp_path,
+        mode="update",
+        section="Nonexistent",
+        new_content="[MEASURED] MUST NOT APPEAR",
     )
 
     after = path.read_text(encoding="utf-8")
@@ -129,11 +134,11 @@ def test_update_matches_section_case_insensitively_like_read(tmp_path):
     assert "beta body" in read_back
 
     # ...therefore update() must resolve it too, without duplicating the heading.
-    _run(tmp_path, mode="update", section="beta", new_content="beta REPLACED")
+    _run(tmp_path, mode="update", section="beta", new_content="[MEASURED] beta REPLACED")
 
     content = path.read_text(encoding="utf-8")
     assert content.lower().count("## beta") == 1
-    assert "beta REPLACED" in content
+    assert "[MEASURED] beta REPLACED" in content
     assert "beta body" not in content
 
 
@@ -146,13 +151,13 @@ def test_update_read_roundtrip_preserves_single_copy(tmp_path):
     path = _write_domain(tmp_path)
 
     # Two successive updates whose names differ only in case.
-    _run(tmp_path, mode="update", section="ALPHA", new_content="alpha v2")
-    _run(tmp_path, mode="update", section="alpha", new_content="alpha v3")
+    _run(tmp_path, mode="update", section="ALPHA", new_content="[MEASURED] alpha v2")
+    _run(tmp_path, mode="update", section="alpha", new_content="[MEASURED] alpha v3")
 
     content = path.read_text(encoding="utf-8")
     assert content.lower().count("## alpha") == 1
-    assert "alpha v3" in content
-    assert "alpha v2" not in content
+    assert "[MEASURED] alpha v3" in content
+    assert "[MEASURED] alpha v2" not in content
     assert "alpha body" not in content
 
 
