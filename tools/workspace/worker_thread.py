@@ -229,9 +229,10 @@ except Exception:
 # raise and take the whole module down.
 _EXECUTION_STATE_IMPORT_ERROR: Optional[str] = None
 try:
-    from agent.core.state import ExecutionState, TurnState, TimeState
+    from agent.core.state import ExecutionState, TokenState, TurnState, TimeState
 except ImportError as _exec_state_exc:
     ExecutionState = None
+    TokenState = None
     TurnState = None
     TimeState = None
     _EXECUTION_STATE_IMPORT_ERROR = f"{type(_exec_state_exc).__name__}: {_exec_state_exc}"
@@ -2685,6 +2686,11 @@ class WorkerThread(threading.Thread):
         container_manager: Optional[Any] = None,
         *,
         max_container_count: Optional[int] = None,
+        # A CONTEXT-SIZE cap (max tokens allowed in the conversation), NOT a
+        # spend cap: it is compared against ``get_current_context_tokens()``,
+        # which falls after compaction. The name is historical; read it as
+        # ``max_context_tokens``. It cuts nothing today
+        # (``WORKER_DEFAULT_MAX_TOKENS`` is None).
         max_token_usage: Optional[int] = None,
         max_runtime_s: Optional[float] = None,
         frame_sink: Optional[Callable[[Any], None]] = None,
@@ -2816,6 +2822,9 @@ class WorkerThread(threading.Thread):
                 except (TypeError, ValueError):
                     self._max_container_count = WORKER_DEFAULT_MAX_CONTAINERS
 
+        # CONTEXT-SIZE cap, not a spend cap (see the ``max_token_usage``
+        # constructor argument): ``_budget_check`` compares it against the
+        # conversation's current length, a level that compaction lowers.
         self._max_token_usage: Optional[int] = WORKER_DEFAULT_MAX_TOKENS
         if max_token_usage is not None:
             self._max_token_usage = max_token_usage
@@ -2860,7 +2869,17 @@ class WorkerThread(threading.Thread):
         # run() teardown and _action_stop finally paths.
         self._containers_cleaned: bool = False
         self._wlm_soft_warning_received: bool = False
+        # NOTE ON NAMES: this is the conversation's CONTEXT LENGTH after the
+        # turn (a level, re-measured every turn -- it falls after compaction),
+        # NOT a cumulative spend figure. It is published in telemetry as
+        # ``context_tokens``; ``token_usage`` is kept beside it as a deprecated
+        # alias for consumers that already read that key.
         self._final_token_usage: Optional[int] = None
+        # Whether the restriction this turn ran under was ALREADY active when
+        # the turn started (True = 'carried' in from the previous turn/job,
+        # False = the turn hit the wall itself). Captured by run()'s per-query
+        # reset, BEFORE that reset clears the restriction it is measuring.
+        self._restriction_carried_in: bool = False
         self._respond_metadata: Dict[str, Any] = {}  # captures status/confidence/meta from last Respond call
         # Legacy query id of the in-flight attempt (set by run() when it
         # dequeues a (query_id, query) tuple; None for plain-string producers
@@ -3094,9 +3113,10 @@ class WorkerThread(threading.Thread):
         """Return a fail-closed error payload when a per-worker budget is exceeded.
 
         Checks the runtime budget first (monotonic elapsed time vs
-        ``_max_runtime_s``), then the current context-token count vs
-        ``_max_token_usage``. Returns ``None`` while both budgets are within
-        limits (or unset). Never raises.
+        ``_max_runtime_s``), then the current CONTEXT LENGTH vs
+        ``_max_token_usage`` (a context-size cap wearing a legacy name -- it
+        is not cumulative spend). Returns ``None`` while both budgets are
+        within limits (or unset). Never raises.
         """
         if self._max_runtime_s is not None:
             if time.monotonic() - self._budget_started_at > self._max_runtime_s:
@@ -4409,6 +4429,7 @@ class WorkerThread(threading.Thread):
         self._last_reasoning = None
         self._respond_metadata = {}
         self._final_token_usage = None
+        self._restriction_carried_in = False
         self._cached_context_tokens = None
         self._tool_call_count = 0
         self._timeout_triggered = False
@@ -6531,6 +6552,16 @@ class WorkerThread(threading.Thread):
                         self._agent.state.last_turn_warning_state = TurnState.LOW
                     _cp_before_restrictions_active = getattr(self._agent.state, 'restrictions_active', None)
                     _cp_before_restriction_reason = getattr(self._agent.state, 'restriction_reason', None)
+                    # RESTRICTION ORIGIN -- measured, not guessed. Was the
+                    # restriction ALREADY on when this turn began? Read here,
+                    # before the clearing below destroys the evidence, and
+                    # published as ``telemetry.restriction_origin`` so a reader
+                    # can tell 'new' (this turn hit the wall) from 'carried'
+                    # (the turn inherited a wall it never touched).
+                    self._restriction_carried_in = bool(
+                        _cp_before_restrictions_active
+                        or _cp_before_restriction_reason is not None
+                    )
                     self._agent.state.restrictions_active = False
                     self._agent.state.restrictions_pending = False
                     self._agent.state.restriction_reason = None
@@ -6539,6 +6570,23 @@ class WorkerThread(threading.Thread):
                     self._agent.state.time_start = time.time()
                     if TimeState is not None:
                         self._agent.state.last_time_warning_state = TimeState.LOW
+                    # TOKEN LADDER, refreshed from the LEVEL (Finding A). The
+                    # clearing above resets ``restrictions_active`` and
+                    # ``restriction_reason`` but left ``token_state`` and
+                    # ``last_token_warning_state`` at CRITICAL from the previous
+                    # query. The next ``update_token_state`` then saw
+                    # CRITICAL -> CRITICAL: no upward transition, so NO
+                    # ``token_warning`` event was emitted, while the immediate-
+                    # activation branch re-armed the restriction anyway. A
+                    # re-query of a still-critical worker was therefore
+                    # re-restricted in TOTAL SILENCE. Reset the two gauges and
+                    # the fired flag so the ladder re-derives from the
+                    # conversation's real size on the next update -- and says
+                    # so when it does.
+                    if TokenState is not None:
+                        self._agent.state.token_state = TokenState.LOW
+                        self._agent.state.last_token_warning_state = TokenState.LOW
+                    self._agent.state._token_warning_has_fired = False
                 # A soft timeout is per-query: clear the sticky flag so the
                 # next query starts fresh (same per-query reset semantics as
                 # the turn/time state above, but independent of the agent).
@@ -6808,8 +6856,23 @@ class WorkerThread(threading.Thread):
                 # so a value here IS this turn's restriction -- no extra
                 # "was it active?" guess is needed (and a duck-typed state that
                 # only carries the reason still reports it).
+                #
+                # ``restriction_origin`` is the DISCRIMINATOR that a bare
+                # reason cannot give: 'new' when this turn crossed the line
+                # itself, 'carried' when the restriction was already on when
+                # the turn started (run()'s per-query reset captured that before
+                # clearing the state), None when there was no restriction at
+                # all. It is derived from a measurement, never inferred from
+                # the reason's value.
                 _turn_state = getattr(getattr(self, "_agent", None), "state", None)
                 _restriction_reason = getattr(_turn_state, "restriction_reason", None)
+                _restriction_origin = None
+                if _restriction_reason is not None:
+                    _restriction_origin = (
+                        "carried"
+                        if getattr(self, "_restriction_carried_in", False)
+                        else "new"
+                    )
                 _cut = None
                 if self._timeout_triggered or _restriction_reason is not None:
                     # The ONE clock: the budget resolved at dispatch and stored
@@ -6842,13 +6905,29 @@ class WorkerThread(threading.Thread):
                             if _restriction_reason is not None
                             else "unknown"
                         ),
+                        # Same discriminator as the envelope's telemetry, put
+                        # WHERE THE READER LOOKS: consumers of a cut read the
+                        # cut block, and 'cut_by: agent_turn_restriction' alone
+                        # cannot say whether the wall was hit here or inherited.
+                        "restriction_origin": _restriction_origin,
                     }
                 telemetry = {
                     "elapsed_seconds": round(self._last_elapsed_val, 1) if self._last_elapsed_val else None,
                     "tool_call_count": self._tool_call_count,
                     "timeout_triggered": self._timeout_triggered,
+                    # CONTEXT LENGTH: how big the conversation was when this
+                    # turn ended. A LEVEL, re-measured every turn and lowered by
+                    # compaction -- NOT cumulative and NOT spend. It can (and
+                    # does) go DOWN between turns of one session.
+                    "context_tokens": self._final_token_usage,
+                    # DEPRECATED ALIAS of ``context_tokens``, kept populated for
+                    # consumers that already read ``token_usage`` (the main
+                    # agent's Worker envelope, older UIs). Same number, same
+                    # meaning: CONTEXT LENGTH, not spend. Do not add a second
+                    # meaning to it.
                     "token_usage": self._final_token_usage,
                     "restriction_reason": _restriction_reason,
+                    "restriction_origin": _restriction_origin,
                     "cut": _cut,
                 }
 
