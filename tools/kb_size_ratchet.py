@@ -120,6 +120,25 @@ def _is_archived(rel: str) -> bool:
 # --- scanning --------------------------------------------------------------
 
 
+def is_measured(rel: Any) -> bool:
+    """Whether the ratchet MEASURES a file of this name - THE scope predicate.
+
+    Membership in the measured population is a property of the name alone, and it is
+    decided HERE so that "which files ``scan`` measures" and "which tracked files the
+    committed baseline must therefore carry an entry for"
+    (tests/test_kb_baseline_tracked_guard.py) cannot drift into two answers. Whether a
+    path IS a file is the disk's question, not this one's, so ``scan`` still asks it
+    separately.
+
+    Only ``.md`` and ``.jsonl`` are in scope, and that is the whole rule: ``.json`` is
+    out on purpose (a ``.manifest.json`` sidecar is machine-generated and byte-verified
+    by scripts/kb_split_md.py), and so is every other suffix - ``.gitkeep`` has none at
+    all. Being under ``_archive/`` or ``PRIVATE/`` is NOT an exclusion here: an archive
+    is still measured, it only escapes the admission limit (see ``_is_archived``).
+    """
+    return Path(str(rel)).suffix.lower() in MEASURED_SUFFIXES
+
+
 def scan(root: Path) -> tuple[dict[str, dict[str, int]], list[dict[str, str]]]:
     """Bytes and lines for every measured file under ``root``, keys POSIX-relative.
 
@@ -150,7 +169,7 @@ def scan(root: Path) -> tuple[dict[str, dict[str, int]], list[dict[str, str]]]:
                          "message": f"{root.as_posix()}: not a directory - nothing measured"})
         return sizes, warnings
     for path in sorted(root.rglob("*")):
-        if not path.is_file() or path.suffix.lower() not in MEASURED_SUFFIXES:
+        if not path.is_file() or not is_measured(path):
             continue
         rel = path.relative_to(root).as_posix()
         try:

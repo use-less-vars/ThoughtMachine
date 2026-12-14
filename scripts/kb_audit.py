@@ -1526,6 +1526,14 @@ def staleness_gap_message(result: dict[str, Any], kb_root_arg: str, accepted: bo
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     cwd = Path.cwd()
+    # KNOWN DEFECT - deliberately unfixed pending a design ruling; do not "tidy" this away.
+    # This is the root every scan below READS: ``_resolve_kb_root`` anchors to the MAIN
+    # working tree, and when the repo's main clone is bare - as this one's is - that anchor
+    # is a vestigial skeleton holding a handful of documents. A --ratchet-record or
+    # --ratchet-bless run started from a linked worktree then computes the WHOLE baseline
+    # from the wrong KB population, silently, with nothing failing to say so. The fix's
+    # shape: the scanned root should derive from the tree that OWNS the baseline, the way
+    # _baseline_owner_kb_root already does for trackedness - a deliberate design call.
     # WHICH KB is audited is not a detail: see ``resolve_kb_root``. An explicit
     # --kb-root wins verbatim; otherwise the MAIN working tree's copy, because that is
     # the one the runtime reads - and a linked worktree's own copy is not.
