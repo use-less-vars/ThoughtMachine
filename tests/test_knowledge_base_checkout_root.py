@@ -81,8 +81,9 @@ def test_append_from_linked_worktree_stays_in_that_worktree(tmp_path, monkeypatc
     wt = _make_worktree(main)
     monkeypatch.chdir(wt)
 
-    result = _run(main, mode="append", entry="note from the worktree")
-    assert DOMAIN in result
+    result = _run(main, mode="append", entry="[MEASURED] note from the worktree")
+    assert "Entry appended to" in result
+    assert "KB evidence gate" not in result
 
     wt_file = _kb(wt) / REL_PATH
     assert wt_file.exists()
@@ -96,7 +97,7 @@ def test_read_from_linked_worktree_agrees_with_append(tmp_path, monkeypatch):
     wt = _make_worktree(main)
     monkeypatch.chdir(wt)
 
-    _run(main, mode="append", entry="note visible from the worktree")
+    _run(main, mode="append", entry="[MEASURED] note visible from the worktree")
 
     read = _run(main, mode="read")
     assert "note visible from the worktree" in read
@@ -115,7 +116,7 @@ def test_subdirectory_of_the_worktree_also_resolves_to_the_worktree(tmp_path, mo
     sub.mkdir(parents=True)
     monkeypatch.chdir(sub)
 
-    _run(main, mode="append", entry="deep note")
+    _run(main, mode="append", entry="[MEASURED] deep note")
     assert "deep note" in (_kb(wt) / REL_PATH).read_text(encoding="utf-8")
     assert not (main / ".thoughtmachine").exists()
 
@@ -130,7 +131,7 @@ def test_caller_in_the_main_checkout_uses_the_main_checkout(tmp_path, monkeypatc
     wt = _make_worktree(main)
     monkeypatch.chdir(main)
 
-    _run(main, mode="append", entry="note from main")
+    _run(main, mode="append", entry="[MEASURED] note from main")
     assert "note from main" in (_kb(main) / REL_PATH).read_text(encoding="utf-8")
     assert not (wt / ".thoughtmachine").exists()
 
@@ -142,7 +143,7 @@ def test_caller_outside_any_checkout_uses_the_registered_root(tmp_path, monkeypa
     outside.mkdir()
     monkeypatch.chdir(outside)
 
-    _run(main, mode="append", entry="note from outside")
+    _run(main, mode="append", entry="[MEASURED] note from outside")
     assert "note from outside" in (_kb(main) / REL_PATH).read_text(encoding="utf-8")
     assert not (wt / ".thoughtmachine").exists()
     assert not (outside / ".thoughtmachine").exists()
@@ -154,7 +155,7 @@ def test_unrelated_repository_cannot_capture_the_kb(tmp_path, monkeypatch):
     (other / ".git").mkdir(parents=True)
     monkeypatch.chdir(other)
 
-    _run(main, mode="append", entry="note despite other repo")
+    _run(main, mode="append", entry="[MEASURED] note despite other repo")
     assert "note despite other repo" in (_kb(main) / REL_PATH).read_text(encoding="utf-8")
     assert not (other / ".thoughtmachine").exists()
 
@@ -166,7 +167,7 @@ def test_registered_root_outside_a_checkout_is_not_retargeted(tmp_path, monkeypa
     legacy.mkdir()
     monkeypatch.chdir(main)
 
-    _run(legacy, mode="append", entry="legacy note")
+    _run(legacy, mode="append", entry="[MEASURED] legacy note")
     assert "legacy note" in (_kb(legacy) / REL_PATH).read_text(encoding="utf-8")
     assert not (main / ".thoughtmachine").exists()
 
@@ -182,8 +183,9 @@ def test_explicit_worktree_root_does_not_retarget_the_kb(tmp_path, monkeypatch):
     wt = _make_worktree(main, "worker", inside=True)
     monkeypatch.chdir(main)
 
-    result = _run(main, worktree_root=str(wt), mode="append", entry="worker note")
-    assert DOMAIN in result
+    result = _run(main, worktree_root=str(wt), mode="append", entry="[MEASURED] worker note")
+    assert "Entry appended to" in result
+    assert "KB evidence gate" not in result
     # Same root as the file tools: the registered workspace root.
     assert "worker note" in (_kb(main) / REL_PATH).read_text(encoding="utf-8")
     assert not (wt / ".thoughtmachine").exists()
@@ -195,7 +197,7 @@ def test_explicit_worktree_root_does_not_retarget_the_kb(tmp_path, monkeypatch):
 
 
 def test_append_entry_with_own_heading_is_not_double_headed(tmp_path):
-    entry = "## 2024-01-02 — pre-shaped entry\n\nbody line"
+    entry = "## 2024-01-02 — pre-shaped entry\n\n[MEASURED] body line"
     _run(tmp_path, mode="append", entry=entry)
 
     content = (_kb(tmp_path) / REL_PATH).read_text(encoding="utf-8")
@@ -203,15 +205,15 @@ def test_append_entry_with_own_heading_is_not_double_headed(tmp_path):
     assert content.count("## 2024-01-02") == 1
     today = datetime.now().strftime("%Y-%m-%d")
     assert f"## {today}" not in content
-    assert content.endswith("\n## 2024-01-02 — pre-shaped entry\n\nbody line\n")
+    assert content.endswith("\n## 2024-01-02 — pre-shaped entry\n\n[MEASURED] body line\n")
 
 
 def test_append_plain_entry_still_gets_the_dated_heading(tmp_path):
-    _run(tmp_path, mode="append", entry="plain body", summary="plain summary")
+    _run(tmp_path, mode="append", entry="[MEASURED] plain body", summary="plain summary")
 
     content = (_kb(tmp_path) / REL_PATH).read_text(encoding="utf-8")
     today = datetime.now().strftime("%Y-%m-%d")
-    assert content.endswith(f"\n## {today} — plain summary\n\nplain body\n")
+    assert content.endswith(f"\n## {today} — plain summary\n\n[MEASURED] plain body\n")
 
 
 def test_append_entry_with_own_heading_is_archiveable(tmp_path):
@@ -219,7 +221,7 @@ def test_append_entry_with_own_heading_is_archiveable(tmp_path):
     _run(
         tmp_path,
         mode="append",
-        entry="## 2020-01-01 — ancient entry\n\nold body",
+        entry="## 2020-01-01 — ancient entry\n\n[MEASURED] old body",
     )
     result = _run(tmp_path, mode="archive", older_than_days=30)
 
