@@ -121,6 +121,13 @@ worker_live_test.txt
 
 # Workspace auto-generated files
 .thoughtmachine/workers.json
+# The size ratchet's LOCAL baseline half (tools/kb_size_ratchet.py). It is
+# resolved BESIDE the kb root -- `.thoughtmachine/kb_size_baseline.local.json` --
+# and holds the ceilings for the KB documents that are themselves gitignored, so
+# it is one checkout's bookkeeping, not shared truth. Committing it would freeze
+# one machine's ceilings for files no other clone has, which is exactly the lie
+# the split into two halves removes.
+.thoughtmachine/kb_size_baseline.local.json
 # Opt-in LLM request payload dumps (see payload_dump.py): conversation
 # content, never committed.
 .thoughtmachine/payload_dump/

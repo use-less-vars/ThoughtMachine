@@ -80,7 +80,7 @@ import shutil
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Optional, Sequence
+from typing import Any, Callable, Optional, Sequence
 
 # Run as ``python3 scripts/kb_audit.py`` from a checkout: the repo root must be
 # importable without installing anything, and it is derived from ``__file__`` so
@@ -608,21 +608,48 @@ def load_baseline(path: Path) -> dict[str, Any]:
             "files": {rel: {"bytes": size} for rel, size in payload["files"].items()}}
 
 
+def load_local_baseline(kb_root: Path) -> tuple[Optional[dict[str, Any]], list[str]]:
+    """The per-checkout LOCAL half of the baseline, or ``None`` when there is none.
+
+    The local half lives BESIDE the kb root (``kb_size_ratchet.local_baseline_path``),
+    not in the repo, because it holds the ceilings for the documents git does not
+    carry: one checkout's bookkeeping, not shared truth.
+
+    Its ABSENCE is the ordinary case - a fresh clone has none - and it is silent, so a
+    checkout that has only the tracked half reports exactly what it reported before
+    the split existed. An unreadable or malformed one is NOT silent: it degrades to
+    ``None`` with a named warning instead of failing the audit, because a corrupt
+    bookkeeping file must not turn a report into a crash. What that costs is stated
+    plainly rather than buried: the ceilings it holds are unmeasured on this run.
+    """
+    payload, warnings = kb_size_ratchet.load_baseline(kb_size_ratchet.local_baseline_path(kb_root))
+    return payload, [warning["message"] for warning in warnings]
+
+
 def report_size_ratchet(kb_root: Path, baseline: dict[str, Any],
-                        free_bytes: Optional[int] = None) -> dict[str, Any]:
-    """Growth past a frozen ceiling is a finding; shrink and absence are advisories."""
+                        free_bytes: Optional[int] = None,
+                        local: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """Growth past a frozen ceiling is a finding; shrink and absence are advisories.
+
+    ``baseline`` is the TRACKED half and ``local`` the per-checkout one. Both are
+    handed to ``kb_size_ratchet.evaluate``, which takes their UNION - so a ceiling
+    recorded locally guards exactly as hard as a committed one, and a path frozen in
+    both is that module's ``conflict`` advisory. ``local=None`` is the pre-split
+    behaviour, unchanged: a checkout with no local file measures what it always did.
+    """
     limit = free_bytes if free_bytes is not None else baseline.get("free_bytes")
     if not isinstance(limit, int) or isinstance(limit, bool):
         limit = kb_size_ratchet.KB_MAX_NEW_FILE_BYTES
     if baseline.get("uninitialised"):
-        verdict = kb_size_ratchet.evaluate(kb_root, None, limit)
+        verdict = kb_size_ratchet.evaluate(kb_root, None, limit, local=local)
     else:
         ceilings: dict[str, int] = {}
         for rel, entry in (baseline.get("files") or {}).items():
             size = entry.get("bytes") if isinstance(entry, dict) else entry
             if isinstance(size, int) and not isinstance(size, bool):
                 ceilings[str(rel)] = size
-        verdict = kb_size_ratchet.evaluate(kb_root, {"version": BASELINE_VERSION, "files": ceilings}, limit)
+        verdict = kb_size_ratchet.evaluate(kb_root, {"version": BASELINE_VERSION, "files": ceilings},
+                                           limit, local=local)
 
     # The module returns findings as data; this is the one place they are shaped for
     # the text/JSON report, keeping the keys every existing reader already expects.
@@ -773,6 +800,207 @@ def lower_baseline(path: Path, kb_root: Path, paths: Sequence[str]) -> int:
     if outcome["refused"]:
         return 1
     return 0
+
+
+def read_tracked_list(path: Path) -> list[str]:
+    """The tracked population from a FILE: one path per line, blanks and ``#`` skipped.
+
+    ``--assume-tracked-paths`` exists because the tracked half cannot always be
+    determined by asking git, and because a guard that can only be exercised by
+    spawning git is not a guard of this policy. The format is deliberately the dumbest
+    one that cannot lie about itself: UTF-8, one path per line, blank lines and ``#``
+    comment lines ignored, surrounding whitespace stripped.
+
+    An EMPTY list - including a file of nothing but blanks and comments - is REFUSED
+    with the same ``TrackedPathsError`` an empty ``git ls-files`` raises, and for the
+    same reason: "nothing is tracked" and "this file is not the list I think it is"
+    look identical from here, and guessing routes every ceiling into the wrong half.
+    """
+    items: list[str] = []
+    try:
+        raw = Path(path).read_text(encoding="utf-8")
+    except OSError as exc:
+        raise kb_size_ratchet.TrackedPathsError(
+            f"{Path(path).as_posix()}: unreadable ({exc.__class__.__name__}) - the tracked "
+            f"population cannot be read, so nothing may be recorded") from exc
+    except UnicodeDecodeError as exc:
+        raise kb_size_ratchet.TrackedPathsError(
+            f"{Path(path).as_posix()}: not valid UTF-8 - the tracked population cannot be "
+            f"read, so nothing may be recorded") from exc
+    for line in raw.splitlines():
+        text = line.strip()
+        if not text or text.startswith("#"):
+            continue
+        items.append(text)
+    if not items:
+        raise kb_size_ratchet.TrackedPathsError(
+            f"{Path(path).as_posix()}: lists no paths (blank and '#' lines do not count) - an "
+            f"empty tracked population means 'wrong list', not 'nothing is tracked', so "
+            f"nothing may be recorded")
+    return items
+
+
+def _listed_paths_lister(items: Sequence[str]) -> Callable[[Path], list[str]]:
+    """A ``tracked_paths`` lister that answers from a LIST, never from git.
+
+    A listed line may be spelled the way ``git ls-files`` prints it (repo-root-
+    relative) or the way a baseline key stores it (kb-root-relative); the module's ONE
+    normalisation point makes the two the same key, and prefixing the resolved kb root
+    is what lets ``tracked_paths`` see each one as a path genuinely under it. Nothing
+    is spawned here, which is also how the split is exercised without a subprocess.
+    """
+    def lister(root: Path) -> list[str]:
+        root = Path(root)
+        return [(root / kb_size_ratchet.normalise_key(text, root)).as_posix() for text in items]
+    return lister
+
+
+def split_baseline(baseline_path: Path, kb_root: Path,
+                   assume_tracked: Optional[Sequence[str]] = None,
+                   assume_label: Optional[str] = None) -> int:
+    """Move every TRACKED-half ceiling git does not track into the LOCAL half.
+
+    Why a split at all: ``scripts/kb_size_baseline.json`` is committed, but most of
+    the KB it measures is gitignored, so a clone inherits ceilings for documents it
+    never receives while the documents it DOES receive go unguarded - free to grow,
+    which is the rot the ratchet exists to stop. Custody is the fix: the committed
+    half holds what git carries, this checkout's half holds the rest. This command
+    performs that split ONCE and prints every entry it moves.
+
+    Trackedness comes from ``kb_size_ratchet.tracked_paths`` (git) or from
+    ``--assume-tracked-paths`` - two sources, one report, and the report names the
+    one it used. A tracked population that cannot be determined FAILS THE RUN CLOSED:
+    exit 2, NOTHING written. That is the one wrong answer with no undo - routing a
+    committed document's ceiling into the local half ships a baseline that guards
+    nothing in any clone.
+
+    It writes IMMEDIATELY, exactly as every other writer here does
+    (``write_baseline``, ``lower_baseline``): there is no dry-run flag in this tool
+    and this command does not invent one. What makes acting safe is the SHAPE of the
+    write, not a preview - the LOCAL half goes first, so an interruption leaves the
+    ceiling in BOTH halves (a ``conflict`` advisory whose effect is ``min()``:
+    tighter, never lost) rather than in NEITHER.
+
+    Idempotent: a second run finds nothing untracked in the tracked half, writes
+    nothing at all, and exits 0. An entry the local half already freezes keeps the
+    TIGHTER of the two ceilings, because a split is bookkeeping and bookkeeping may
+    tighten a guard but may never loosen one.
+    """
+    source = "git ls-files" if assume_tracked is None else (
+        f"the list {assume_label}" if assume_label else "the given path list")
+    lister = _listed_paths_lister(assume_tracked) if assume_tracked is not None else None
+    try:
+        tracked = set(kb_size_ratchet.tracked_paths(kb_root, lister=lister))
+    except kb_size_ratchet.TrackedPathsError as exc:
+        print(f"kb_audit: {exc}", file=sys.stderr)
+        print(f"kb_audit: no split was performed and NOTHING was written - with the tracked "
+              f"population undetermined, moving a ceiling into the local half could delete the "
+              f"guard a clone depends on.", file=sys.stderr)
+        return EXIT_INCOMPLETE
+
+    tracked_payload, tracked_warnings = kb_size_ratchet.load_baseline(baseline_path)
+    if tracked_payload is None:
+        for warning in tracked_warnings:
+            print(f"kb_audit: {warning['message']}", file=sys.stderr)
+        if tracked_warnings:
+            print("kb_audit: no split was performed and NOTHING was written.", file=sys.stderr)
+            return EXIT_INCOMPLETE
+        print(f"kb_audit: no tracked baseline at {baseline_path.as_posix()} - nothing to split")
+        return EXIT_CLEAN
+
+    local_path = kb_size_ratchet.local_baseline_path(kb_root)
+    local_payload, local_warnings = kb_size_ratchet.load_baseline(local_path)
+    if local_payload is None and local_warnings:
+        # The local half EXISTS and cannot be read. Merging blind would write what this
+        # run believes the local half holds over what it actually holds - the one thing
+        # that can LOOSEN a locally tightened ceiling - so this stops here instead.
+        for warning in local_warnings:
+            print(f"kb_audit: {warning['message']}", file=sys.stderr)
+        print(f"kb_audit: no split was performed and NOTHING was written - the local half at "
+              f"{local_path.as_posix()} could not be read, so it cannot be merged.", file=sys.stderr)
+        return EXIT_INCOMPLETE
+
+    local_files: dict[str, int] = dict((local_payload or {}).get("files") or {})
+    local_key: dict[str, str] = {}
+    for rel in sorted(local_files):
+        local_key.setdefault(kb_size_ratchet.normalise_key(rel, kb_root), rel)
+    # A merge that changes nothing local (every moved entry already frozen there at the
+    # same or a tighter number) must not rewrite the local file: an untouched file is
+    # the only diff a reviewer can trust.
+    local_dirty = local_payload is None
+
+    kept: dict[str, int] = {}
+    moved: list[dict[str, Any]] = []
+    for rel in sorted(tracked_payload.get("files") or {}):
+        size = tracked_payload["files"][rel]
+        key = kb_size_ratchet.normalise_key(rel, kb_root)
+        if key in tracked:
+            kept[rel] = size
+            continue
+        # NOT tracked, so the entry leaves the committed half. The key it is written
+        # under is never restyled here - a split moves ceilings, not spellings - and
+        # ``evaluate`` normalises both spellings anyway.
+        existing = local_key.get(key)
+        note = ""
+        if existing is None:
+            local_files[rel] = size
+            local_key[key] = rel
+            local_dirty = True
+        elif size < local_files[existing]:
+            # Frozen locally at a LOOSER number: the tighter one wins, so this command
+            # can only ever tighten a guard.
+            local_files[existing] = size
+            local_dirty = True
+            note = f" (already local: tightened to {size} bytes)"
+        else:
+            note = f" (already local at {local_files[existing]} bytes: tighter ceiling kept)"
+        moved.append({"path": rel, "bytes": size})
+        print(f"kb_audit: MOVED {rel} {size} bytes -> {local_path.as_posix()}{note}")
+
+    if not moved:
+        print(f"kb_audit: nothing to move - every entry in {baseline_path.as_posix()} is tracked "
+              f"({source}); no file was written")
+        return EXIT_CLEAN
+
+    # Counts AND bytes for each half, because "12 entries moved" says nothing about
+    # whether the committed baseline just lost 4 kB or 400 kB.
+    kept_bytes = sum(kept.values())
+    moved_bytes = sum(item["bytes"] for item in moved)
+    print(f"kb_audit: split: kept {len(kept)} entr{'y' if len(kept) == 1 else 'ies'} / "
+          f"{kept_bytes} bytes in {baseline_path.as_posix()}")
+    print(f"kb_audit: split: moved {len(moved)} entr{'y' if len(moved) == 1 else 'ies'} / "
+          f"{moved_bytes} bytes to {local_path.as_posix()}")
+    print(f"kb_audit: split: {len(kept) + len(moved)} entries / {kept_bytes + moved_bytes} bytes "
+          f"total (tracked population from {source})")
+
+    def _persist(path: Path, payload: dict[str, Any]) -> None:
+        # The same discipline every writer here uses: temp file in the SAME directory,
+        # then os.replace, so a reader never sees a half-written baseline.
+        tmp = path.with_name(path.name + ".tmp")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(kb_size_ratchet.dump(payload), encoding="utf-8")
+        os.replace(tmp, path)
+        print(f"kb_audit: wrote {path.as_posix()} ({len(payload['files'])} entries, "
+              f"{sum(payload['files'].values())} bytes)")
+
+    if local_dirty:
+        # LOCAL FIRST: if this run dies between the two writes, the ceiling is in both
+        # halves (tightened by min(), reported as a conflict) rather than in neither.
+        local_new: dict[str, Any] = dict(local_payload or {})
+        local_new["files"] = local_files
+        if local_payload is None:
+            local_new.setdefault("version", BASELINE_VERSION)
+            local_new["recorded_at"] = dt.datetime.now(dt.timezone.utc).replace(
+                microsecond=0).isoformat()
+        _persist(local_path, local_new)
+
+    # ``dict(tracked_payload)`` carries version, recorded_at, the free_bytes pin and
+    # every unread key (the committed baseline's ``note``) through ``dump``: a split
+    # moves ceilings, it does not stamp or restyle the record it was handed.
+    tracked_new: dict[str, Any] = dict(tracked_payload)
+    tracked_new["files"] = kept
+    _persist(baseline_path, tracked_new)
+    return EXIT_CLEAN
 
 
 def _verdict(result: dict[str, Any]) -> str:
@@ -982,7 +1210,8 @@ EXIT_EPILOG = """exit codes:
   2  INCOMPLETE: the audit did not finish, so no verdict can be issued - the stale
      check could not run and was not accepted as unmeasured (or --kb-root does
      not exist, or this checkout is a linked worktree and its kb root could not be
-     anchored to the main working tree, so the run was NOT EVALUATED). 2 beats 1:
+     anchored to the main working tree, or --split-baseline could not determine the
+     tracked population and wrote nothing, so the run was NOT EVALUATED). 2 beats 1:
      a run that never measured staleness must not present its other findings as
      the whole answer."""
 
@@ -1034,6 +1263,17 @@ def build_parser() -> argparse.ArgumentParser:
                    help="lower the ceiling of exactly this baselined path to its measured size; every "
                         "other entry is left untouched (repeatable). A grown, absent or unbaselined "
                         "path is refused, and any refusal exits 1")
+    p.add_argument("--assume-tracked-paths", default=None, metavar="FILE", dest="assume_tracked_paths",
+                   help="read the tracked population from FILE instead of `git ls-files`: UTF-8, one "
+                        "path per line, blank lines and '#' comments skipped. Always printed as the "
+                        "source it used, because a list is not git. An empty list is REFUSED - 'nothing "
+                        "is tracked' and 'wrong list' look identical from nothing")
+    p.add_argument("--split-baseline", action="store_true", dest="split_baseline",
+                   help="move every entry the tracked population does NOT track out of the committed "
+                        "baseline and into this checkout's local half "
+                        "(<kb-root>/../kb_size_baseline.local.json). Writes immediately (there is no "
+                        "dry run in this tool) and writes NOTHING when the tracked population cannot "
+                        "be determined. Idempotent: a second run has nothing to move and exits 0")
     p.add_argument("--free-bytes", type=int, default=None,
                    help=f"size a measured file may reach without a baseline entry (default {DEFAULT_FREE_BYTES})")
     p.add_argument("--friction", action="store_true",
@@ -1129,7 +1369,33 @@ def main(argv: Sequence[str] | None = None) -> int:
                               args.ratchet_bless or (), args.ratchet_force, args.drop_absent)
     if args.ratchet_down:
         return lower_baseline(baseline_path, kb_root, args.ratchet_down)
+    # The tracked population, when it is named by hand rather than asked of git. Read
+    # BEFORE any write, so an empty or unreadable list refuses the run with nothing
+    # touched - the same fail-closed order `tracked_paths` applies to its own listing.
+    assume_list: Optional[list[str]] = None
+    assume_label: Optional[str] = None
+    if args.assume_tracked_paths:
+        assume_file = Path(os.path.abspath(args.assume_tracked_paths))
+        assume_label = assume_file.as_posix()
+        try:
+            assume_list = read_tracked_list(assume_file)
+        except kb_size_ratchet.TrackedPathsError as exc:
+            print(f"kb_audit: {exc}", file=sys.stderr)
+            return EXIT_INCOMPLETE
+    if args.split_baseline:
+        return split_baseline(baseline_path, kb_root, assume_list, assume_label)
+    if assume_list is not None:
+        # ONE line, on stderr like the kb-root notice: stdout stays a whole report (and
+        # valid JSON), and a reader is never left thinking git answered when a list did.
+        print(f"kb_audit: tracked paths come from the list {assume_label} "
+              f"({len(assume_list)} path(s)), NOT from git ls-files", file=sys.stderr)
     baseline = load_baseline(baseline_path)
+    # The other half: this checkout's own ceilings for the documents git does not
+    # carry. Absent is silent and ordinary; unreadable is a named warning, and the
+    # audit still runs - the tracked half is measured either way.
+    local, local_warnings = load_local_baseline(kb_root)
+    for message in local_warnings:
+        print(f"kb_audit: warning: {message}", file=sys.stderr)
 
     kb = kb_schema.discover(kb_root)
     docs = [load_doc(path) for path in kb.values()]
@@ -1149,7 +1415,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "duplicates": report_duplicates(kb),
         "old_scratch": report_old_scratch(docs, today, args.max_t3_age_days),
         "untiered": report_untiered(docs),
-        "size_ratchet": report_size_ratchet(kb_root, baseline, args.free_bytes),
+        "size_ratchet": report_size_ratchet(kb_root, baseline, args.free_bytes, local),
     }
     if args.friction:
         # Opt-in and read-only: absent unless asked for, so the default report is
