@@ -249,6 +249,58 @@ def test_split_moves_exactly_the_untracked_entries(tmp_path, capsys):
     assert f"the list {list_path.as_posix()}" in out
 
 
+def test_the_split_measures_trackedness_in_the_tree_that_owns_the_baseline(tmp_path, capsys,
+                                                                         monkeypatch):
+    """Trackedness is decided in the tree that COMMITS the baseline, never at ``kb_root``.
+
+    ``resolve_kb_root`` anchors ``kb_root`` to the MAIN working tree, so in a linked
+    worktree it names a DIFFERENT checkout with its own - in the real repository,
+    vestigial - tracked set. Measured there, a baseline of genuinely tracked documents
+    keeps a handful and demotes the rest into the gitignored local half, and because
+    that wrong listing is not EMPTY the fail-closed guard never fires: a silent wrong
+    answer rather than a crash. So the fake ``git ls-files`` answers per TREE, as git
+    does, and the split must ask the tree that holds the baseline file.
+    """
+    repo = tmp_path / "checkbox"                        # owns + commits the baseline
+    repo_kb = repo / ".thoughtmachine" / "knowledge"
+    repo_kb.mkdir(parents=True)
+    baseline_path = repo / "scripts" / "kb_size_baseline.json"
+    baseline_path.parent.mkdir(parents=True)
+    baseline_path.write_text(
+        _baseline_text({"project/kept.md": 10, "project/also-kept.md": 20}), encoding="utf-8")
+    other_kb = tmp_path / "main-clone" / ".thoughtmachine" / "knowledge"  # another tree
+    other_kb.mkdir(parents=True)
+
+    # One tracked set per work TREE, spelled the way ``git ls-files`` prints it.
+    tracked_in_tree = {
+        repo: [".thoughtmachine/knowledge/project/kept.md",
+               ".thoughtmachine/knowledge/project/also-kept.md"],
+        tmp_path / "main-clone": [".thoughtmachine/knowledge/project/unrelated.md"],
+    }
+    asked: list[Path] = []
+
+    def _ls_files_in_that_tree(cwd):
+        """``git ls-files -z --full-name`` in *cwd*: the tree cwd sits in answers."""
+        asked.append(Path(cwd))
+        return tracked_in_tree[Path(cwd).parent.parent]
+
+    monkeypatch.setattr(RATCHET.kb_size_ratchet, "_run_git_ls_files", _ls_files_in_that_tree)
+
+    rc = RATCHET.main(["--kb-root", str(other_kb), "--baseline", str(baseline_path),
+                       "--split-baseline"])
+    capsys.readouterr()
+
+    # BOTH documents are tracked where the baseline is committed, so BOTH stay: the
+    # other tree's smaller, unrelated set must demote neither of them.
+    assert rc == RATCHET.EXIT_CLEAN
+    assert json.loads(baseline_path.read_text(encoding="utf-8"))["files"] == {
+        "project/kept.md": 10, "project/also-kept.md": 20}
+    assert not _local_path(other_kb).exists(), (
+        "no ceiling may be demoted on the strength of a different tree's tracked set")
+    # ...and the question was asked in the baseline's own tree, not at kb_root.
+    assert asked == [repo / RATCHET.DEFAULT_KB_ROOT]
+
+
 def test_a_second_split_run_has_nothing_to_move_and_writes_nothing(tmp_path, capsys):
     kb_root = tmp_path / "kb"
     kb_root.mkdir()

@@ -711,7 +711,8 @@ _NOTHING_RECORDED = (
     "in the committed one), and neither is detectable later.")
 
 
-def _routed_record(kb_root: Path, previous: Optional[dict[str, Any]], outcome: dict[str, Any],
+def _routed_record(kb_root: Path, baseline_path: Path, previous: Optional[dict[str, Any]],
+                   outcome: dict[str, Any],
                    local_payload: Optional[dict[str, Any]], local_corrupt: bool,
                    assume_tracked_paths: Optional[str],
                    bless: Sequence[str], force: bool, drop_absent: bool,
@@ -768,7 +769,9 @@ def _routed_record(kb_root: Path, previous: Optional[dict[str, Any]], outcome: d
             print(_NOTHING_RECORDED, file=sys.stderr)
             return EXIT_INCOMPLETE, outcome, existing_local
     try:
-        tracked, source = _tracked_population(kb_root, assume_list, assume_label)
+        # Measured in the tree that OWNS the baseline file - see ``_baseline_owner_kb_root``.
+        tracked, source = _tracked_population(_baseline_owner_kb_root(baseline_path),
+                                              assume_list, assume_label)
     except kb_size_ratchet.TrackedPathsError as exc:
         print(f"kb_audit: {exc}", file=sys.stderr)
         print(_NOTHING_RECORDED, file=sys.stderr)
@@ -851,7 +854,7 @@ def write_baseline(path: Path, kb_root: Path, free_bytes: Optional[int] = None,
     outcome = kb_size_ratchet.record(kb_root, previous, bless=bless, force=force,
                                      drop_absent=drop_absent, local=local_payload)
     exit_code, outcome, local_files = _routed_record(
-        kb_root, previous, outcome, local_payload, bool(local_warnings),
+        kb_root, path, previous, outcome, local_payload, bool(local_warnings),
         assume_tracked_paths, bless, force, drop_absent)
     if exit_code is not None:
         # The routing ran BEFORE the first write, so this is "neither file touched",
@@ -1002,6 +1005,28 @@ def _listed_paths_lister(items: Sequence[str]) -> Callable[[Path], list[str]]:
     return lister
 
 
+def _baseline_owner_kb_root(baseline_path: Path) -> Path:
+    """The KB root of the repository that OWNS ``baseline_path``: the tree to ask git.
+
+    Ownership has to be measured in the SAME work tree that will COMMIT the tracked
+    half, and that is the tree the baseline file itself lives in.
+    ``DEFAULT_BASELINE_PATH`` fixes the layout - ``<repo>/scripts/kb_size_baseline.json``
+    - so the repository root is two levels above the file and the KB root under it is
+    ``DEFAULT_KB_ROOT``. Nothing here consults the process cwd or a host path: the
+    baseline's own location is the anchor, exactly as it is for the committed half.
+
+    Deliberately NOT ``resolve_kb_root``'s answer, even though that is the root the
+    rest of this command holds. It answers a DIFFERENT question - where the runtime
+    READS KB content - and it is anchored to the MAIN working tree, which in a linked
+    worktree is another checkout's document set. Answering the ownership question with
+    it produces a plausible-looking WRONG answer: measured against a vestigial
+    main-tree KB, a non-empty listing of 7 tracked files kept 6 entries and demoted 47
+    genuinely tracked documents into the gitignored local half - and because the
+    listing was not EMPTY, the fail-closed guard in ``tracked_paths`` never fired.
+    """
+    return Path(baseline_path).parent.parent / DEFAULT_KB_ROOT
+
+
 def _tracked_population(kb_root: Path,
                         assume_tracked: Optional[Sequence[str]] = None,
                         assume_label: Optional[str] = None) -> tuple[set[str], str]:
@@ -1066,8 +1091,12 @@ def split_baseline(baseline_path: Path, kb_root: Path,
     TIGHTER of the two ceilings, because a split is bookkeeping and bookkeeping may
     tighten a guard but may never loosen one.
     """
+    # The tracked population is measured where the committed half is COMMITTED - the
+    # tree that holds this baseline file - never at ``kb_root``, which only says where
+    # the runtime reads KB content (see ``_baseline_owner_kb_root``).
     try:
-        tracked, source = _tracked_population(kb_root, assume_tracked, assume_label)
+        tracked, source = _tracked_population(_baseline_owner_kb_root(baseline_path),
+                                              assume_tracked, assume_label)
     except kb_size_ratchet.TrackedPathsError as exc:
         print(f"kb_audit: {exc}", file=sys.stderr)
         print(f"kb_audit: no split was performed and NOTHING was written - with the tracked "
