@@ -792,8 +792,11 @@ DECLARED_KB_OVERAGE = {
     # baseline recorded plus the sections added since, and none has been re-recorded
     # because re-recording is a deliberate act, not a way to go green.
     "project/PRIORITIES.md": 144_173,
-    "project/development_guides.md": 68_392,
+    "project/development_guides.md": 70_390,
     "project/operator_observations.md": 162_451,
+    # friction.jsonl is the append-only friction log: it is the raw record the KB is
+    # distilled from, so it cannot be split without losing the evidence trail.
+    "friction.jsonl": 43_703,
 }
 
 # A debt with no deadline is a baseline with extra steps.

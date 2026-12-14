@@ -166,6 +166,11 @@ docs/*
 !docs/DISPATCH_022_MEASURED.md
 # Gen 80 engineer report: dated artifact pinned to `dev` 72e2f6c3 — cited and superseded, not scratch.
 !docs/gen80-engineer-report.md
+# macOS first-run guide (branch chore/kb-manifest-entry, Gen 71): the operator-facing
+# first-run walkthrough is tracked on this branch, and `docs/*` above is a catch-all,
+# so without this negation it is an ignored-but-tracked file: `git add` refuses it and
+# no later edit could ever be committed. Load-bearing: must stay AFTER the `docs/*` rule.
+!docs/mac_first_run.md
 # Resource evidence base for docs/DESIGN_RESOURCES.md: `docs/*` excludes the
 # `docs/evidence/` DIRECTORY itself, so git cannot descend into it without this.
 !docs/evidence/
