@@ -61,7 +61,7 @@ Tier 2 is task-scoped (a dispatch) and carries its own `verified_against`.
 | Content-class routing table | [KB_MAP.md](KB_MAP.md) |
 | Tool categories and the permission system | [tool_categories.md](../tool_categories.md) |
 | Dispatch folders | [DISPATCH/](DISPATCH/README.md) |
-| Retired docs | [TRASH/](TRASH/README.md) |
+| Retired docs | [TRASH/](TRASH/) |
 | Never committed | [PRIVATE/](PRIVATE/README.md) |
 
 ## 4. The inherited pile
@@ -120,6 +120,6 @@ directories deep), so every link below uses `../../../`.
   `verified_against`. Anything else is a tier-1 claim wearing a disguise.
 - Anything past its `expires_when` is re-verified or deleted. There is no third
   option and no "leave it, someone may need it".
-- A retired doc moves to [TRASH/](TRASH/README.md), and the inbound link is
+- A retired doc moves to [TRASH/](TRASH/), and the inbound link is
   rewritten to say so before the move lands - never after.
 - Nothing secret goes anywhere except [PRIVATE/](PRIVATE/README.md).

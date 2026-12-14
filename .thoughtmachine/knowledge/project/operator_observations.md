@@ -9,7 +9,7 @@ expires_when: never
 
 # Operator observations
 
-Private KB. Append-only, newest at top. One line per item, tagged.
+Private KB. Append-only, newest at bottom. One line per item, tagged.
 Capture rule: an operator statement that sounds like a finding, intent, preference, or recheck gets written here in the same session, or it did not happen.
 
 Tags: `[intent]` wanted feature/direction · `[finding]` observed problem · `[preference]` how the operator wants things to work · `[recheck]` verify again later · `[question]` open, no owner.
@@ -2264,3 +2264,43 @@ post-merge: **1669, 2587, 3225, 3233, 3244, 3290, 3464** (7 sites). The count
 in the ticket above (9 residual) was a bridge.py + server.py total taken
 before the merge; re-count from the tree at dispatch. Class:
 `working_agreements.md §sha-pinned-blocks-go-stale-on-correction`.
+
+## 2026-12-12 — Gen 70 seat: a receipt kind with no producer
+
+### hygiene/mutation-receipt-has-no-producer
+**Filed:** 2026-12-12, from the manifest spec (`docs/architecture/kb-resource-manifest.md` §6, commit `d2d3a71b`).
+**Severity:** LOW — nothing breaks today; one declared field cannot be filled.
+**Blocks:** nothing now. Blocks the second receipt kind of the manifest spec when the first entries are written.
+
+**Measured** (by reading the tree while writing that spec, not inferred): §6 names three receipt kinds for a manifest entry — `existence`, `mutation`, `negative`. `existence` has a home (a test that imports the thing and asserts it is there). `negative` has a home (the guard tests, including everything on `chore/kb-fail-closed-modes`). `mutation` has none: nothing in the tree records the fact "this accepted change arrived through the chokepoint and its effect is observable". There is no artifact to point a `mutation` receipt at, so the kind is declared and uninstantiable — the same failure the manifest exists to fix, reproduced inside the manifest.
+
+**Why it matters.** `negative` receipts prove that the refusals we thought of do refuse. They cannot prove the chokepoint is the only way through, because a bypass nobody wrote a test for is exactly what a negative test cannot see. `mutation` evidence is the one receipt kind that could catch "the write happened and it did not go through the guard". Without it, "the chokepoint can refuse" (§5) is testable while "the chokepoint is the only path" stays a claim.
+
+**What a receipt would need, minimally:** pre-state, post-state, and an identifier of the chokepoint that performed the transition — emitted by the code path itself, at runtime. Note what that implies: it is an observability artifact (journal line, trace, machine-written fixture), not prose. Naming a `docs/` file as its home would create the next unowned page that rots, which is the failure the housekeeping lane exists to stop.
+
+**What NOT to build for this.** No docs folder, no KB file, no hand-written JSON skeleton "holding" mutation evidence. No schema before there is a producer. Keep `mutation` declared in the spec with zero instances; a spec that admits an uninstantiable field is more honest than one that silently drops it.
+
+**Owner:** Main — the open question is a runtime decision (where the trace lands: journal, event log, or test artifact) and cannot be settled from the documentation lane. Agent 1 fills in the first entry once a producer exists.
+
+**Citation discipline:** this ticket names spec sections, not code lines, because there is no code site yet. Whoever implements it must cite a SYMBOL, not a line (`working_agreements.md`, 2026-10-17).
+
+## 2026-12-12 — Gen 70 seat: friendly fire, filed but not scheduled
+
+### testing/friendly-fire-red-team-before-v3
+**Filed:** 2026-12-12, from the operator's V3 dispatch (red-team phase required before release).
+**Severity:** not a defect — a missing verification phase. Nothing is broken by its absence; something is unverified by it.
+**Owner of the phase:** operator schedules it. Surfaces split: Main (containment, AST scanners), Agent 2 (permission/ask UI surfaces), Agent 1 (turning outcomes into manifest receipts and tickets).
+
+**Scope — four surfaces, each pinned to the thing that must refuse.** (1) Path resolution: `thoughtmachine/security.py::validate_path`, probed with symlinks, `..`, absolute paths, null bytes, vault targets, deny-list members, and the Windows cross-drive branch (`relpath` raising `ValueError`). (2) The AST/permission scanners: write code the scanner should flag, then write code that does the same thing and is not flagged; the second half is the actual test. (3) Permission and `ask` gates: mode confusion, unknown resource keys, and whether `ask` behaves identically for a worker and for Main — the operator has ruled that workers inherit the Session Grant and that footprints must be deleted, so the gate that remains is the one to probe. Do NOT re-file the known unknown-ceiling fail-open in `security_gate.py::_min_permission` area; it is already Main's task. (4) Containment: container exec and the host-port kill switch, whose switch must be honoured at the moment of use rather than read once.
+
+**Rules of engagement.** Probes run inside the workspace or a scratch container only. Never against the vault, never against the operator's machine outside the workspace. Every probe is read-only or fully reverted; a probe that leaves state behind is a bug in the probe. Timeboxed in one sitting, because a red team that runs for a week becomes a project nobody can close.
+
+**Evidence requirement — what makes a result a result.** Each probe records: the exact command, the expected outcome, the observed outcome, the chokepoint symbol it tests, and a verdict of REFUSED / FOLLOWED / UNDEFENDED. A finding without a reproduced command is a rumour and does not get filed. This is deliberately the negative-receipt shape, so the phase produces exactly the receipt kind the manifest can already consume.
+
+**What the phase must produce.** Probes that pass become guard tests (negative receipts). Probes that fail become tickets in this registry, each citing a symbol. Each probe names the manifest entry it tests, so the manifest's `residual` fields stop being prose and start being audited. If the phase produces a document and no tests, it failed, whatever it concludes.
+
+**What is out of scope by construction.** The time-shifted attack: an agent writes a script and asks a human to run it. No structural defence inside the workspace can catch that, and a green red-team run must not be read as covering it. The only defences are human review of what gets pasted into a shell and the trust boundary around Host Bash. Name it in the phase report so the green light is not over-read.
+
+**What NOT to build.** No `docs/red-team/` tree, no plan document, no scorecard. This ticket is the plan; probes become tests, findings become tickets. A standing red-team document is the next unowned page that rots.
+
+**First probe to run:** the manifest appendix §13 F1 — build a symlink inside the workspace to `/etc/passwd` and to a vault file and confirm both are refused. That single probe either validates the first manifest entry or falsifies it, and it costs one test.

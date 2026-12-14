@@ -51,22 +51,88 @@ THE CUT
     that would overflow stops the walk. Everything older moves. No block is ever
     split, reordered, edited or re-headed.
 
-    ``--target-bytes`` defaults to 65536 because that is the value of
-    ``KB_MAX_NEW_FILE_BYTES`` (``tools/kb_size_ratchet.py``), the admission limit
-    for a NEW file in the size ratchet, so a split lands inside it. The import
-    is deliberately not made: the number is what matters, and this CLI must not
-    depend on a module that may be absent.
+    ``--target-bytes`` is the ceiling for the WHOLE new live file, the pointer
+    line included. The cut therefore first reserves the span the pointer line
+    will occupy and only then fits blocks into what is left. That span cannot be
+    known before the cut exists -- the line names the moved block count and the
+    moved byte count -- so the two are solved together: reserve for the current
+    candidate cut, re-fit, and repeat until the cut stops moving
+    (``POINTER_RESERVATION_ROUNDS`` bounds it; a final walk down the cut enforces
+    the ceiling unconditionally). The cut only ever moves in the safe direction
+    (more moved, less kept), so the iteration cannot oscillate.
+
+    ``--target-bytes`` defaults to 65536 as a deliberate, human-chosen chunk size
+    for the LIVE file. It is NOT derived from the size ratchet's admission limit
+    and cannot be: the live file already exists, so the limit for a NEW file
+    (``KB_MAX_NEW_FILE_BYTES``, ``tools/kb_size_ratchet.py``) does not bound it.
+    That limit bounds the ARCHIVE, which IS a new file -- and how many bytes the
+    archive takes depends on the input and cannot be known before the cut, so no
+    arithmetic turns the admission number into a chunk size. This module keeps a
+    local MIRROR of the admission limit (:data:`KB_MAX_NEW_FILE_BYTES`, below) and
+    uses it only to WARN when an archive would land above it. The import is
+    deliberately not made -- this CLI must not depend on a module that may be
+    absent -- so parity with the ratchet is kept by a TEST
+    (``tests/test_kb_split_md.py``), not by an import.
+
+THE POINTER LINE (the one foreign byte string)
+    A trimmed file that says nothing about what left it is unusable: a reader of
+    the live file cannot find the relocated entries. So ``--apply`` writes exactly
+    ONE pointer line into the live file -- immediately after the preamble, and
+    ABOVE any pointer line an earlier split left behind, so pointers accumulate
+    newest-first, one per archive. An existing pointer line is never edited or
+    deleted::
+
+        Relocated: <N> older blocks (<B> B) -> `<archive>` [kb-relocated: archive=<archive>; blocks=<N>; bytes=<B>; split=<split>; sha256=<archive sha256>]
+
+    Visible prose first, then one bracketed machine token with a fixed field
+    order so a checker parses it with one regex. ``split=`` is the heading date of
+    the FIRST moved block when a date appears anywhere in that heading, else
+    ``#<zero-based block index>`` -- a heading with no date must never fail a
+    split. :func:`parse_pointer_line` is the ONE parser for that token
+    (``POINTER_TOKEN``); an audit or gate calls it rather than keeping a copy.
+
+    The pointer is foreign bytes in the live file, so the proof must not pretend
+    it is a block. The manifest records it under its own ``pointer`` key (the
+    line, its byte offset in the new live file, the sha256 of the line plus its
+    trailing newline -- the whole recorded span, the archive, the block count,
+    the byte count), the block walk in ``assemble()``
+    is untouched, and the original claim stays exactly what it was --
+    ``sha256(preamble + the blocks in original order) == original_sha256``. The
+    live side is checked exactly::
+
+        live == preamble[:offset] + pointer.line + "\n" + preamble[offset:] + kept
+
+    which for the first split of a file (``offset == len(preamble)``) is
+    ``preamble + pointer.line + "\n" + kept blocks``. ``--verify`` fails (exit 2)
+    when the recorded pointer is missing from the live file, differs byte-wise, or
+    is not at its recorded offset. The pointer is INSIDE ``--target-bytes``, not
+    on top of it: the cut reserves the line's own span before fitting blocks, so
+    the budget is the ceiling for the whole live file -- preamble + pointer + kept
+    blocks. A budget too small for that is refused, and the refusal names the
+    smallest ``--target-bytes`` that would split the file.
+
+    Known consequence, by design: a SECOND split of the same live file leaves a
+    second pointer line above the first, which changes the live bytes the FIRST
+    manifest describes. That older manifest therefore stops verifying (exit 2).
+    This is honest rather than a regression -- the bytes it pinned have been
+    superseded, and the newest manifest is the one that describes today's file.
 
 OUTPUTS
     * Archive: ``<kb_root>/_archive/<rel_dir>/<stem>_<YYYY-MM-DD>.md`` containing
       EXACTLY the moved blocks concatenated in original order and NOTHING else --
       no header, no title, no commentary. That purity is the point: the
       reassembly proof stays a pure concatenation and nothing on this path may
-      add a byte that the proof would then have to explain.
+      add a byte that the proof would then have to explain. When the moved byte
+      total exceeds :data:`KB_MAX_NEW_FILE_BYTES`, the report prints ONE advisory
+      line saying so: the archive is a new file above the admission limit and
+      needs its own split or an explicit exemption. Advisory only -- no exit code
+      changes and the split is never blocked.
     * Manifest: ``<same dir>/<stem>_<YYYY-MM-DD>.manifest.json`` -- the durable
       proof artifact: target path, original bytes + sha256, preamble length +
       sha256, per-block {index, offset, length, sha256, heading, destination},
-      plus created_at, tool name/version, splitter origin and the byte budget.
+      plus created_at, tool name/version, splitter origin and the byte budget,
+      and -- when blocks actually moved -- the ``pointer`` record described
+      above (absent when no split happened).
       ``_archive`` is already in ``tools/kb_schema.py`` SKIP_DIRS, so neither
       artifact pollutes the schema or the audits.
     * ``--apply`` also writes a backup of the untouched original to
@@ -114,6 +180,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import sys
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -123,12 +190,30 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 TOOL_NAME = "kb_split_md"
 TOOL_VERSION = "1.0.0"
 
-#: Default byte budget for the post-split live file. See the module docstring for
-#: the provenance of 65536 (``KB_MAX_NEW_FILE_BYTES``).
+#: Default byte budget for the post-split LIVE file: a deliberate chunk size, not
+#: a derivation. The live file already exists, so the new-file admission limit does
+#: not bound it; that limit bounds the ARCHIVE, whose size is unknown before the
+#: cut. See the module docstring (THE CUT).
 DEFAULT_TARGET_BYTES = 65536
+
+#: Local MIRROR of ``tools/kb_size_ratchet.py::KB_MAX_NEW_FILE_BYTES``, the
+#: admission limit for a NEW file. That module is never imported here on purpose
+#: (see THE CUT); parity is pinned by ``tests/test_kb_split_md.py``. The only use
+#: is the one-line advisory when a split's archive would land above it.
+KB_MAX_NEW_FILE_BYTES = 16384
 
 MANIFEST_SUFFIX = ".manifest.json"
 FENCE = "```"
+
+#: The machine token in a pointer line. :func:`parse_pointer_line` is its ONLY
+#: parser; a gate or audit calls that, never re-spells this.
+POINTER_TOKEN = "kb-relocated"
+
+#: Bound on the cut/pointer-span fixpoint in :func:`compute_plan`. Each round can
+#: only move the cut towards more-moved, and the span changes by at most a couple
+#: of digits per round, so a handful of rounds is plenty; the loop stops as soon as
+#: the cut is stable and a final walk enforces the ceiling regardless.
+POINTER_RESERVATION_ROUNDS = 6
 
 EXIT_OK = 0
 EXIT_REFUSED = 1
@@ -187,6 +272,83 @@ def fence_balanced(text: str) -> bool:
 def has_h2(text: str) -> bool:
     """True when *text* contains at least one ``## `` block heading."""
     return any(line.startswith("## ") for line in text.split("\n"))
+
+
+_DATE_IN_HEADING_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+_POINTER_LINE_RE = re.compile(
+    r"\["
+    + re.escape(POINTER_TOKEN)
+    + r": archive=(?P<archive>[^;\[\]]+)"
+    r"; blocks=(?P<blocks>\d+)"
+    r"; bytes=(?P<bytes>\d+)"
+    r"; split=(?P<split>[^;\[\]]+)"
+    r"; sha256=(?P<sha256>[0-9a-f]{64})\]"
+)
+
+
+def heading_split_point(heading: str, index: int) -> str:
+    """The ``split=`` token: a date from ANYWHERE in *heading*, else ``#<index>``.
+
+    Date-based extraction is not available on this material (most headings carry
+    no ISO date), so a heading that has none falls back to the zero-based index of
+    the block the cut falls on. A split must never fail because a heading is
+    undated.
+    """
+    match = _DATE_IN_HEADING_RE.search(heading)
+    return match.group(0) if match else f"#{index}"
+
+
+def build_pointer_line(
+    archive_rel: str,
+    blocks: int,
+    moved_bytes: int,
+    split_point: str,
+    archive_sha256: str,
+) -> str:
+    """The one pointer line ``--apply`` leaves in the live file.
+
+    Visible prose first, then ONE bracketed machine token with a fixed field order
+    so a checker parses it with one regex (:func:`parse_pointer_line`).
+    """
+    return (
+        f"Relocated: {blocks} older blocks ({moved_bytes} B) -> `{archive_rel}` "
+        f"[{POINTER_TOKEN}: archive={archive_rel}; blocks={blocks}; "
+        f"bytes={moved_bytes}; split={split_point}; sha256={archive_sha256}]"
+    )
+
+
+def parse_pointer_line(line: str) -> Optional[Dict[str, Any]]:
+    """Parse a pointer line; ``None`` when *line* is not one.
+
+    THE one parser for the token -- a future audit, gate or test calls this rather
+    than keeping a second copy of the field order.
+    """
+    match = _POINTER_LINE_RE.search(line)
+    if match is None:
+        return None
+    return {
+        "archive": match.group("archive"),
+        "blocks": int(match.group("blocks")),
+        "bytes": int(match.group("bytes")),
+        "split": match.group("split"),
+        "sha256": match.group("sha256"),
+    }
+
+
+def _pointer_insert_offset(preamble: str) -> int:
+    """Byte offset for a NEW pointer line: immediately above any existing one.
+
+    Pointers therefore accumulate newest-first, one per archive. With no existing
+    pointer the offset is the preamble's own length, i.e. the line lands
+    immediately after the preamble, before the first surviving ``## `` block.
+    """
+    offset = 0
+    for line in preamble.split("\n"):
+        if parse_pointer_line(line) is not None:
+            return offset
+        offset += byte_len(line) + 1
+    return byte_len(preamble)
 
 
 def derive_kb_root(target: Path) -> Path:
@@ -286,12 +448,58 @@ class Plan:
         return byte_len(self.kept_text)
 
     @property
+    def pointer_split_point(self) -> str:
+        """The ``split=`` field: the date of the first moved heading, else ``#<index>``."""
+        if not self.moved_blocks:
+            return ""
+        return heading_split_point(self.moved_blocks[0][0], self.split_index)
+
+    @property
+    def pointer_line(self) -> Optional[str]:
+        """The one pointer line this split leaves behind (``None``: no split)."""
+        if not self.moved_blocks or not self.kept_blocks:
+            return None
+        return build_pointer_line(
+            archive_rel=self.archive_rel,
+            blocks=len(self.moved_blocks),
+            moved_bytes=self.moved_bytes,
+            split_point=self.pointer_split_point,
+            archive_sha256=sha256_bytes(self.moved_text.encode("utf-8")),
+        )
+
+    @property
+    def pointer_offset(self) -> int:
+        """Byte offset of the pointer line in the new live file."""
+        return _pointer_insert_offset(self.preamble)
+
+    @property
+    def live_data(self) -> bytes:
+        """The exact bytes of the new live file: preamble + pointer + kept blocks.
+
+        The pointer is inserted at :attr:`pointer_offset`, which is the preamble's
+        own length unless an earlier split already left a pointer line there (in
+        which case the new one goes ABOVE it, so pointers read newest-first).
+        """
+        preamble = self.preamble.encode("utf-8")
+        line = self.pointer_line
+        if line is None:
+            return preamble + self.kept_text.encode("utf-8")
+        offset = self.pointer_offset
+        return (
+            preamble[:offset]
+            + line.encode("utf-8")
+            + b"\n"
+            + preamble[offset:]
+            + self.kept_text.encode("utf-8")
+        )
+
+    @property
     def live_text(self) -> str:
-        return self.preamble + self.kept_text
+        return self.live_data.decode("utf-8")
 
     @property
     def live_bytes(self) -> int:
-        return byte_len(self.live_text)
+        return len(self.live_data)
 
     @property
     def boundary_heading(self) -> str:
@@ -310,6 +518,77 @@ class Plan:
     @property
     def archive_rel(self) -> str:
         return str(self.archive_path.resolve().relative_to(self.kb_root.resolve()))
+
+
+def _greedy_split_index(
+    blocks: List[Tuple[str, str]], preamble_bytes: int, content_budget: int
+) -> int:
+    """Whole blocks taken BACKWARDS from EOF inside *content_budget*.
+
+    The walk starts at EOF and keeps a block only while
+    ``preamble + accumulated`` stays within *content_budget*; the first block that
+    would overflow stops it. The kept side is therefore a contiguous NEWEST
+    suffix, in original order, and nothing is ever split mid-block.
+    """
+    split_index = len(blocks)
+    accumulated = 0
+    for index in range(len(blocks) - 1, -1, -1):
+        block_bytes = byte_len(blocks[index][1])
+        if preamble_bytes + accumulated + block_bytes <= content_budget:
+            accumulated += block_bytes
+            split_index = index
+        else:
+            break
+    return split_index
+
+
+def _moved_text_for(
+    blocks: List[Tuple[str, str]], split_index: int
+) -> str:
+    return "".join(text for _heading, text in blocks[:split_index])
+
+
+def _pointer_span_for(
+    blocks: List[Tuple[str, str]], split_index: int, archive_rel: str
+) -> int:
+    """Bytes the pointer line would add to the live file for this CANDIDATE cut.
+
+    Zero when the candidate cut needs no pointer (nothing moved, or nothing kept):
+    those are the no-op and the refusal, and neither writes a line.
+    """
+    if split_index <= 0 or split_index >= len(blocks):
+        return 0
+    moved_text = _moved_text_for(blocks, split_index)
+    line = build_pointer_line(
+        archive_rel=archive_rel,
+        blocks=split_index,
+        moved_bytes=byte_len(moved_text),
+        split_point=heading_split_point(blocks[0][0], split_index),
+        archive_sha256=sha256_bytes(moved_text.encode("utf-8")),
+    )
+    return byte_len(line) + 1  # the line plus its newline
+
+
+def minimum_split_target(
+    blocks: List[Tuple[str, str]], preamble_bytes: int, archive_rel: str
+) -> int:
+    """The smallest ``--target-bytes`` that admits a legal split (0: none exists).
+
+    A legal split keeps at least one block and moves at least one, and its live
+    file must fit ``preamble + pointer + kept``. Every cut is evaluated, which is
+    a single pass over the blocks and gives the exact number a refusal prints
+    instead of a guess at "preamble + pointer + newest block".
+    """
+    smallest = 0
+    kept_bytes = 0
+    for index in range(len(blocks) - 1, 0, -1):
+        kept_bytes += byte_len(blocks[index][1])
+        candidate = (
+            preamble_bytes + _pointer_span_for(blocks, index, archive_rel) + kept_bytes
+        )
+        if smallest == 0 or candidate < smallest:
+            smallest = candidate
+    return smallest
 
 
 def compute_plan(
@@ -336,25 +615,46 @@ def compute_plan(
     preamble_bytes = byte_len(preamble)
     date_str = date_str or today_str()
 
-    # Walk whole blocks BACKWARDS from EOF; stop at the first block that would
-    # overflow the budget. Kept blocks stay a contiguous newest suffix, so the
-    # original order is preserved exactly.
-    split_index = len(blocks)
-    accumulated = 0
-    for index in range(len(blocks) - 1, -1, -1):
-        block_bytes = byte_len(blocks[index][1])
-        if preamble_bytes + accumulated + block_bytes <= target_bytes:
-            accumulated += block_bytes
-            split_index = index
-        else:
-            break
-
+    kb_root = derive_kb_root(target)
     archive_path, manifest_path, backup_path = output_paths(
-        target, derive_kb_root(target), date_str, suffix
+        target, kb_root, date_str, suffix
     )
+    archive_rel = str(archive_path.resolve().relative_to(kb_root.resolve()))
+
+    # The cut must reserve the pointer line it will leave behind, because the
+    # pointer counts INSIDE --target-bytes. The span depends on the cut itself
+    # (the line names the moved block count and byte count), so solve both: fit
+    # blocks into (budget - span of the current candidate), then re-measure.
+    # Every round can only move the cut towards more-moved, so this converges.
+    split_index = _greedy_split_index(blocks, preamble_bytes, target_bytes)
+    for _round in range(POINTER_RESERVATION_ROUNDS):
+        if not 0 < split_index < len(blocks):
+            # nothing kept (refusal) or nothing moved (no-op): no pointer, so the
+            # span is zero and re-fitting cannot change the answer.
+            break
+        span = _pointer_span_for(blocks, split_index, archive_rel)
+        candidate = _greedy_split_index(
+            blocks, preamble_bytes, target_bytes - span
+        )
+        if candidate == split_index:
+            break
+        split_index = candidate
+
+    # Hard invariant, independent of the loop above: preamble + pointer + kept
+    # must fit the budget. Moving one more block out only shrinks the live file,
+    # so walking the cut down always terminates (at the refusal when needed).
+    while 0 < split_index < len(blocks):
+        span = _pointer_span_for(blocks, split_index, archive_rel)
+        kept_bytes = sum(
+            byte_len(text) for _heading, text in blocks[split_index:]
+        )
+        if preamble_bytes + span + kept_bytes <= target_bytes:
+            break
+        split_index -= 1
+
     return Plan(
         target=target,
-        kb_root=derive_kb_root(target),
+        kb_root=kb_root,
         original=original,
         preamble=preamble,
         blocks=blocks,
@@ -390,7 +690,7 @@ def build_manifest(plan: Plan) -> Dict[str, Any]:
             }
         )
         offset += length
-    return {
+    manifest: Dict[str, Any] = {
         "tool": TOOL_NAME,
         "version": TOOL_VERSION,
         "created_at": now_iso(),
@@ -413,6 +713,19 @@ def build_manifest(plan: Plan) -> Dict[str, Any]:
         "boundary_heading": plan.boundary_heading,
         "blocks": blocks,
     }
+    pointer = plan.pointer_line
+    if pointer is not None:
+        # The pointer is foreign bytes in the live file, so it gets a key of its
+        # own instead of being smuggled into the block walk.
+        manifest["pointer"] = {
+            "line": pointer,
+            "offset": plan.pointer_offset,
+            "sha256": sha256_bytes(pointer.encode("utf-8") + b"\n"),
+            "archive": plan.archive_rel,
+            "blocks": len(plan.moved_blocks),
+            "bytes": plan.moved_bytes,
+        }
+    return manifest
 
 
 def assemble(
@@ -428,21 +741,62 @@ def assemble(
     this walk, so the guard and the prover cannot disagree about the order -- a
     guard that disagrees with the prover is not a guard.
 
+    A ``pointer`` record in the manifest (the one line ``--apply`` leaves in the
+    live file) is verified against its own byte offset and sha256 and then stepped
+    over. It is foreign bytes, never a block, so the walk below is unchanged.
+
     Returns ``(reassembled, problems)``. Empty ``problems`` means the two files
     reassemble byte-exactly to the original the manifest recorded.
     """
     problems: List[str] = []
     preamble_length = int(manifest["preamble_length"])
-    if len(live_data) < preamble_length:
-        return b"", [
+
+    # The pointer line is the one foreign byte string in the live file. It is
+    # checked here by its own recorded offset and sha256 and then stepped over;
+    # the ordered walk below is unchanged, it just starts after the pointer.
+    pointer = manifest.get("pointer")
+    pointer_span = 0
+    pointer_offset = preamble_length
+    if pointer:
+        pointer_offset = int(pointer["offset"])
+        expected = (str(pointer["line"]) + "\n").encode("utf-8")
+        pointer_span = len(expected)
+        if pointer_offset < 0 or pointer_offset > preamble_length:
+            problems.append(
+                f"pointer offset {pointer_offset} is outside the "
+                f"{preamble_length} B preamble"
+            )
+            pointer_span, pointer_offset = 0, preamble_length
+        elif len(live_data) < pointer_offset + pointer_span:
+            problems.append("pointer line is missing: the live file ends before it")
+            pointer_span, pointer_offset = 0, preamble_length
+        else:
+            found = live_data[pointer_offset : pointer_offset + pointer_span]
+            if found != expected:
+                problems.append(
+                    f"pointer line differs from the manifest at byte offset "
+                    f"{pointer_offset} (expected sha256 "
+                    f"{sha256_bytes(expected)[:12]}, found "
+                    f"{sha256_bytes(found)[:12]})"
+                )
+            elif sha256_bytes(found) != pointer["sha256"]:
+                problems.append("pointer line sha256 does not match the manifest")
+    tail_length = preamble_length - pointer_offset
+    head_end = pointer_offset + pointer_span + tail_length
+    if len(live_data) < head_end:
+        return b"", problems + [
             f"live file is {len(live_data)} B but the manifest records a "
             f"{preamble_length} B preamble"
+            + (" plus a pointer line" if pointer_span else "")
         ]
-    preamble = live_data[:preamble_length]
+    preamble = (
+        live_data[:pointer_offset]
+        + live_data[pointer_offset + pointer_span : head_end]
+    )
     if sha256_bytes(preamble) != manifest["preamble_sha256"]:
         problems.append("preamble sha256 does not match the manifest")
 
-    live_index = preamble_length
+    live_index = head_end
     archive_index = 0
     parts: List[bytes] = [preamble]
     for block in manifest["blocks"]:
@@ -508,6 +862,28 @@ def reprove(manifest: Dict[str, Any], live_data: bytes, archive_data: bytes) -> 
 # ---------------------------------------------------------------------------
 
 
+def admission_advisory(moved_bytes: int) -> Optional[str]:
+    """One advisory line for an archive above the admission limit, else ``None``.
+
+    The archive is a NEW file, so ``KB_MAX_NEW_FILE_BYTES`` governs it; nothing
+    here refuses the split, it only names the number and the remedy.
+    """
+    if moved_bytes <= KB_MAX_NEW_FILE_BYTES:
+        return None
+    return (
+        f"  ADVISORY        : the archive is a NEW file of {moved_bytes} B, above "
+        f"the {KB_MAX_NEW_FILE_BYTES} B KB_MAX_NEW_FILE_BYTES admission limit; it "
+        "will need its own split or an explicit exemption"
+    )
+
+
+def print_admission_advisory(plan: Plan) -> None:
+    """Print :func:`admission_advisory`'s line once, in either mode."""
+    line = admission_advisory(plan.moved_bytes)
+    if line is not None:
+        print(line)
+
+
 def print_plan(plan: Plan, manifest: Dict[str, Any], problems: List[str]) -> None:
     """Print the plan and the simulated proof (dry-run output)."""
     print(f"kb_split_md {TOOL_VERSION} -- DRY RUN (nothing will be written)")
@@ -529,6 +905,10 @@ def print_plan(plan: Plan, manifest: Dict[str, Any], problems: List[str]) -> Non
     print(f"  archive output  : {plan.archive_path}")
     print(f"  manifest output : {plan.manifest_path}")
     print(f"  backup (--apply): {plan.backup_path}")
+    if plan.pointer_line:
+        print(f"  pointer line    : {plan.pointer_line}")
+    else:
+        print("  pointer line    : none (no block is being relocated)")
     print(f"  fence balanced  : live={fence_balanced(plan.live_text)} "
           f"archive={fence_balanced(plan.moved_text)}")
     simulated = reprove(
@@ -544,6 +924,7 @@ def print_plan(plan: Plan, manifest: Dict[str, Any], problems: List[str]) -> Non
     else:
         print(f"  SIMULATED PROOF : PASS (live + archive reassemble to "
               f"{plan.original_bytes} B, sha256 {plan.original_sha[:16]}...)")
+    print_admission_advisory(plan)
     print("  files written   : none (dry run)")
 
 
@@ -651,6 +1032,10 @@ def apply_plan(plan: Plan) -> int:
           f"{plan.target_bytes} B)")
     print(f"  backup   : {plan.backup_path}")
     print(f"  manifest : {plan.manifest_path}")
+    if plan.pointer_line:
+        print(f"  pointer  : {plan.pointer_line}")
+        print(f"  pointer at byte offset {plan.pointer_offset} of the live file")
+    print_admission_advisory(plan)
     print(f"PROOF: PASS (re-read from disk; live + archive == original "
           f"{manifest['original_bytes']} B, sha256 {plan.original_sha[:16]}...)")
     return EXIT_OK
@@ -693,6 +1078,13 @@ def verify_manifest(manifest_path: Path) -> int:
           f"{manifest.get('tool', '?')} {manifest.get('version', '?')}; "
           f"{manifest.get('moved_blocks', '?')} block(s) / "
           f"{manifest.get('moved_bytes', '?')} B archived")
+    pointer = manifest.get("pointer")
+    if pointer:
+        print(f"  pointer on {pointer.get('archive', '?')}: "
+              f"{pointer.get('blocks', '?')} block(s) / "
+              f"{pointer.get('bytes', '?')} B, line at byte offset "
+              f"{pointer.get('offset', '?')} (sha256 "
+              f"{str(pointer.get('sha256', '?'))[:16]}...)")
     return EXIT_OK
 
 
@@ -729,7 +1121,8 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=DEFAULT_TARGET_BYTES,
         help=f"byte budget for the post-split live file (default "
-        f"{DEFAULT_TARGET_BYTES}, the KB_MAX_NEW_FILE_BYTES admission limit)",
+        f"{DEFAULT_TARGET_BYTES}: a deliberate chunk size for the live file, "
+        "not the new-file admission limit, which bounds the archive)",
     )
     parser.add_argument(
         "--suffix",
@@ -775,11 +1168,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         )
         return EXIT_REFUSED
     if not plan.kept_blocks:
+        smallest = minimum_split_target(
+            plan.blocks, plan.preamble_bytes, plan.archive_rel
+        )
+        pointer_span = _pointer_span_for(
+            plan.blocks, len(plan.blocks) - 1, plan.archive_rel
+        )
         print(
-            f"REFUSED: --target-bytes {plan.target_bytes} is smaller than the "
-            f"preamble ({plan.preamble_bytes} B) plus the newest `## ` block "
+            f"REFUSED: target_too_small: --target-bytes {plan.target_bytes} is "
+            f"smaller than the preamble ({plan.preamble_bytes} B) plus the "
+            f"pointer line ({pointer_span} B) plus the newest `## ` block "
             f"({byte_len(plan.blocks[-1][1])} B); refusing to split mid-block or "
-            "to empty the live file. Nothing written.",
+            f"to empty the live file. The smallest --target-bytes that would "
+            f"split this file is {smallest} B. Nothing written.",
             file=sys.stderr,
         )
         return EXIT_REFUSED

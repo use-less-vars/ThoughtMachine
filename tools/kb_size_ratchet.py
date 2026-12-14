@@ -12,8 +12,9 @@ Five outcomes, and exactly two of them are findings (they fail ``--strict``):
 * ``oversized-new`` - a path with no ceiling is bigger than
   ``KB_MAX_NEW_FILE_BYTES``: a new file may not be born huge without a review.
 * ``shrunk`` - advisory: the ceiling can be lowered by re-recording.
-* ``absent`` - advisory: a baselined path is gone (a successful split deletes the
-  monolith); drop the entry when re-recording.
+* ``absent`` - advisory: a baselined path is not on disk here. That is NOT the same
+  as deleted, so re-recording CARRIES the entry over at its ceiling by default and
+  only ``--drop-absent`` removes it.
 * ``unbaselined`` - advisory: free, but only up to the admission limit.
 
 Recording is the ratchet's one dangerous operation, so it is asymmetric: adding an
@@ -23,11 +24,15 @@ applied, and never silently dropped.
 
 Nothing here reads the clock, prints, or touches argv: every function takes its
 inputs and returns plain data, so the whole policy is testable in a tmp dir. The
-only I/O is reading the tree and the baseline file - plus the ONE rewrite
+only I/O is reading the tree and the baseline file - plus ONE ``git ls-files -z``
+listing in ``tracked_paths``, which decides which half a ceiling belongs to and is
+the single place such a listing can be injected instead - plus the ONE rewrite
 ``ratchet_down`` performs when it is handed a path to persist to, under the same
 temp-file + ``os.replace`` discipline the CLI already uses - and neither read can
 raise at the caller: a missing, unreadable or non-UTF-8 file becomes a named
-warning.
+warning. The one deliberate exception is ``tracked_paths``, which FAILS CLOSED with
+``TrackedPathsError`` rather than guess, because an empty listing would route every
+ceiling into the wrong half.
 """
 
 from __future__ import annotations
@@ -36,15 +41,74 @@ import datetime as dt
 import json
 import os
 from pathlib import Path
-from typing import Any, Iterable, Mapping, Optional, Sequence
+from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
 
 BASELINE_VERSION = 1
 MARKDOWN_SUFFIX = ".md"
+LEDGER_SUFFIX = ".jsonl"
+MEASURED_SUFFIXES = (MARKDOWN_SUFFIX, LEDGER_SUFFIX)
 
-# A new .md above this must be reviewed before it enters the KB: four times the
-# 16 KiB free limit it replaces, and well under half the 188 KB log that motivated
-# the ratchet - generous to a long design doc, hostile to an unread one.
-KB_MAX_NEW_FILE_BYTES = 65536
+# A new .md above this must be reviewed before it enters the KB, and the limit is
+# the same 16,384 B the audit admits an unbaselined file at (``DEFAULT_FREE_BYTES``,
+# ``scripts/kb_audit.py``), so a file can never be recorded under a limit the audit
+# will then report as a finding.
+KB_MAX_NEW_FILE_BYTES = 16384
+
+#: The split tool the archival remedy names. ``--apply`` is what performs the split;
+#: without it the tool is a dry run and the file does not change at all.
+SPLIT_TOOL = "scripts/kb_split_md.py"
+
+
+def split_target_bytes(current_bytes: int, ceiling: int) -> Optional[int]:
+    """The ``--target-bytes`` that brings *current_bytes* back inside *ceiling*.
+
+    ``None`` when the file is already within its ceiling: there is nothing to fix, so
+    there is no number and no command to name.
+
+    The derivation is the identity, and it is the identity because ``--target-bytes``
+    is a ceiling for the WHOLE new live file: "``--target-bytes`` is the ceiling for
+    the WHOLE new live file, the pointer line included"
+    (``scripts/kb_split_md.py:54``). The cut reserves the pointer line's own span and
+    only then fits blocks into what is left (``kb_split_md.py:610-641``), and a final
+    unconditional walk enforces ``preamble + pointer + kept <= target_bytes``
+    (``kb_split_md.py:632``) - which is exactly the live file (``Plan.live_data``,
+    ``kb_split_md.py:457``, measured by ``live_bytes``, ``kb_split_md.py:482``). So the
+    budget that leaves the live file at or under a *ceiling*-byte ceiling IS the
+    ceiling: the pointer is INSIDE the budget, so nothing is subtracted for it.
+
+    The number is a budget, not a promise that a cut exists: whether a block boundary
+    fits inside it is a property of the file's own block structure, decided by the
+    split tool (``minimum_split_target``, ``kb_split_md.py:553``), which may still
+    refuse a budget that small with ``target_too_small``
+    (``kb_split_md.py:1134-1138``). Nothing here reads the file, so nothing here
+    guesses; a caller that needs the smallest workable budget asks the tool.
+
+    Pure - no I/O, no state - so the write seam and the audit report print the same
+    number for the same bytes.
+    """
+    if current_bytes <= ceiling:
+        return None
+    if ceiling <= 0:
+        # No --target-bytes can satisfy a non-positive ceiling: the split tool refuses
+        # a non-positive budget outright (``kb_split_md.py:586-587``). No number is
+        # better than a wrong one.
+        return None
+    return ceiling
+
+
+def _split_command(root: Path, rel: str, current_bytes: int, ceiling: int) -> str:
+    """The one copy-pasteable archival remedy for a file over its ceiling.
+
+    Built in one place so the write seam's message, the refusal record and the audit
+    report cannot drift into three slightly different commands. When
+    :func:`split_target_bytes` has no number for the ceiling, the line says so rather
+    than pasting a budget nothing can honour.
+    """
+    target = split_target_bytes(current_bytes, ceiling)
+    if target is None:
+        return (f"no --target-bytes is derivable from this {ceiling}-byte ceiling - raise it "
+                f"deliberately with --ratchet-record --ratchet-bless {rel}")
+    return f"{SPLIT_TOOL} --apply --target-bytes {target} {(root / rel).as_posix()}"
 
 
 def _is_archived(rel: str) -> bool:
@@ -55,10 +119,36 @@ def _is_archived(rel: str) -> bool:
 # --- scanning --------------------------------------------------------------
 
 
-def scan(root: Path) -> tuple[dict[str, dict[str, int]], list[dict[str, str]]]:
-    """Bytes and lines for every ``.md`` under ``root``, keys POSIX-relative.
+def is_measured(rel: Any) -> bool:
+    """Whether the ratchet MEASURES a file of this name - THE scope predicate.
 
-    Only ``.md`` is measured: context cost is text, and a 5 MB screenshot is not a
+    Membership in the measured population is a property of the name alone, and it is
+    decided HERE so that "which files ``scan`` measures" and "which tracked files the
+    committed baseline must therefore carry an entry for"
+    (tests/test_kb_baseline_tracked_guard.py) cannot drift into two answers. Whether a
+    path IS a file is the disk's question, not this one's, so ``scan`` still asks it
+    separately.
+
+    Only ``.md`` and ``.jsonl`` are in scope, and that is the whole rule: ``.json`` is
+    out on purpose (a ``.manifest.json`` sidecar is machine-generated and byte-verified
+    by scripts/kb_split_md.py), and so is every other suffix - ``.gitkeep`` has none at
+    all. Being under ``_archive/`` or ``PRIVATE/`` is NOT an exclusion here: an archive
+    is still measured, it only escapes the admission limit (see ``_is_archived``).
+    """
+    return Path(str(rel)).suffix.lower() in MEASURED_SUFFIXES
+
+
+def scan(root: Path) -> tuple[dict[str, dict[str, int]], list[dict[str, str]]]:
+    """Bytes and lines for every measured file under ``root``, keys POSIX-relative.
+
+    Two suffixes are measured (``MEASURED_SUFFIXES``): ``.md``, and ``.jsonl``, because
+    an append-only ledger's bytes are context paid on EVERY read - the friction ledger is
+    read whole into an agent's context, so its size is a KB size. ``.json`` is
+    deliberately NOT measured: the ``_archive/**/*.manifest.json`` files are
+    machine-generated split manifests, already byte-verified against the live file by
+    scripts/kb_split_md.py, and archived - judging them would newly flag 129,402 bytes
+    of generated JSON against an admission limit written for human-authored files.
+    Nothing else is measured either: context cost is text, and a 5 MB screenshot is not a
     KB size problem. Archives and PRIVATE are NOT skipped - an archive that grows is
     still growth, and a hidden file is still paid for at read time. The single
     carve-out is admission: an ``_archive/`` file with NO baseline entry is not judged
@@ -78,7 +168,7 @@ def scan(root: Path) -> tuple[dict[str, dict[str, int]], list[dict[str, str]]]:
                          "message": f"{root.as_posix()}: not a directory - nothing measured"})
         return sizes, warnings
     for path in sorted(root.rglob("*")):
-        if not path.is_file() or path.suffix.lower() != MARKDOWN_SUFFIX:
+        if not path.is_file() or not is_measured(path):
             continue
         rel = path.relative_to(root).as_posix()
         try:
@@ -230,6 +320,209 @@ def dump(payload: Mapping[str, Any]) -> str:
     return json.dumps(ordered, indent=2, sort_keys=True) + "\n"
 
 
+# --- the two halves: tracked and local -------------------------------------
+#
+# The baseline is split in two because ONE of them was a lie. ``scripts/
+# kb_size_baseline.json`` is TRACKED by git, but most of the KB it measures is
+# GITIGNORED, so those documents exist only in the checkout that produced them: a
+# clone inherits ceilings for documents it does not have, and the documents it DOES
+# have go unguarded - free to grow, which is the rot the ratchet exists to stop.
+#
+# The fix is custody, not tolerance. Both halves share ONE schema, so either can be
+# read by ``load_baseline`` and written by ``dump``:
+#
+# * the TRACKED half (``scripts/kb_size_baseline.json``) holds ceilings for the paths
+#   ``git ls-files`` reports, so every clone is held to exactly what a clone carries;
+# * the LOCAL half (``<kb_root>/../kb_size_baseline.local.json``) holds the rest, per
+#   checkout.
+#
+# READING never needs git: ``evaluate`` takes the UNION of whatever the two halves
+# say, and a path frozen in both is a CONFLICT whose effective ceiling is
+# ``min(tracked, local)`` - a conflict may tighten a guard, never relax one. Git is
+# consulted only when a caller RECORDS the tracked half, and ``record`` never runs
+# it: which half a NEW path joins is the caller's decision, never this module's.
+
+#: The local half's file name, resolved beside the KB root rather than inside it.
+LOCAL_BASELINE_NAME = "kb_size_baseline.local.json"
+
+
+class TrackedPathsError(RuntimeError):
+    """The tracked half could not be determined, so the caller must not record.
+
+    Fail closed on purpose. An empty or unreadable ``git ls-files`` is
+    indistinguishable from "nothing is tracked", and recording on that guess routes
+    every ceiling into the local half - the precise rot this split exists to fix. So
+    every uncertain case raises this instead of returning a shorter list.
+    """
+
+
+def local_baseline_path(kb_root: Path) -> Path:
+    """The LOCAL half for this checkout: ``<kb_root>/../kb_size_baseline.local.json``.
+
+    DERIVED from the KB root the caller already resolved, never pinned to one
+    checkout's absolute path: ``.thoughtmachine/knowledge`` yields
+    ``.thoughtmachine/kb_size_baseline.local.json``. Beside the KB rather than inside
+    it, because it is bookkeeping, not a knowledge document - and it is in no clone,
+    which is exactly why it may not hold ceilings for what git DOES carry.
+    """
+    return Path(kb_root).parent / LOCAL_BASELINE_NAME
+
+
+def _posix_key(text: Any) -> str:
+    """One spelling of a key everywhere: POSIX, no ``./``, no leading ``/``."""
+    out = str(text).replace("\\", "/")
+    while out.startswith("./"):
+        out = out[2:]
+    return out.lstrip("/")
+
+
+def _kb_prefix_len(text: str, kb_root: Path) -> int:
+    """Length of the KB-root prefix *text* carries, or 0 when it carries none.
+
+    ``git ls-files`` speaks repo-root-relative (``.thoughtmachine/knowledge/
+    project/status.md``) while a baseline key is KB-root-relative
+    (``project/status.md``), so one side must be translated before the two can be
+    compared. Rather than hard-code ``.thoughtmachine/knowledge``, match the LONGEST
+    tail of the resolved KB root's own path that this text still carries: that works
+    for a KB anywhere in a repo and needs no second git call to learn where the repo
+    root is. 0 means the text carries no KB prefix, which is also how a repo file
+    OUTSIDE the KB is recognised, so :func:`tracked_paths` can drop it.
+    """
+    parts = tuple(part for part in Path(kb_root).as_posix().split("/") if part not in ("", "."))
+    for start in range(len(parts)):
+        tail = "/".join(parts[start:])
+        # The remainder must be non-empty: a path that IS the KB root is not a key.
+        if len(parts) - start < len(text.split("/")) and text.startswith(tail + "/"):
+            return len(tail) + 1
+    return 0
+
+
+def normalise_key(rel: Any, kb_root: Path) -> str:
+    """THE one normalisation point: a KB-root-relative key from either spelling.
+
+    Both sides go through this function - the tracked listing (repo-root-relative, as
+    git speaks) and every key read out of either baseline file (KB-root-relative, as
+    the files store them) - so the two are comparable and no third spelling can creep
+    in. IDEMPOTENT by construction: the KB-root prefix is stripped at most once, and
+    the output cannot still carry a tail of the KB root's own path.
+    """
+    text = _posix_key(rel)
+    cut = _kb_prefix_len(text, kb_root)
+    return text[cut:] if cut else text
+
+
+#: Fixed argv: no shell, no caller-supplied flags. ``--full-name`` is what makes the
+#: output repo-root-relative wherever git was invoked from, which is the shape
+#: :func:`normalise_key` expects; without it git answers relative to whatever
+#: directory happened to be current.
+_GIT_LS_FILES = ("git", "ls-files", "-z", "--full-name")
+
+
+def _run_git_ls_files(cwd: Path) -> list[str]:
+    """``git ls-files -z`` in *cwd*: fixed argv, no shell, and no guessing.
+
+    The spawn itself belongs to ``scripts/git_read.py`` -- the one place repository
+    tooling is permitted to run ``git`` -- so this module carries no host-process
+    surface of its own. The import is FUNCTION-LOCAL on purpose: ``scripts/
+    kb_audit.py`` imports this module, so a module-scope import would close that
+    cycle, and importing the ratchet must never run anything.
+    """
+    try:
+        from scripts.git_read import GitArgRefused, GitCwdError, GitUnavailableError
+        from scripts.git_read import run as _git_read_run
+    except ImportError as exc:
+        raise TrackedPathsError(
+            f"scripts.git_read is unavailable from {Path(cwd).as_posix()} "
+            f"({exc.__class__.__name__}: {exc}) - the tracked half cannot be determined, "
+            f"so nothing may be recorded") from exc
+
+    # ``run()`` owns the ``git`` token; the caller owns only the argv.
+    try:
+        completed = _git_read_run(_GIT_LS_FILES[1:], cwd=str(cwd))
+    except GitUnavailableError as exc:
+        raise TrackedPathsError(
+            f"git is unusable from {Path(cwd).as_posix()} ({exc.__class__.__name__}: {exc}) - "
+            f"the tracked half cannot be determined, so nothing may be recorded") from exc
+    except GitCwdError as exc:
+        raise TrackedPathsError(
+            f"the tracked-half cwd {Path(cwd).as_posix()} does not exist "
+            f"({exc.__class__.__name__}: {exc}) - the tracked half cannot be determined, "
+            f"so nothing may be recorded") from exc
+    except GitArgRefused as exc:
+        raise TrackedPathsError(
+            f"git refused the fixed ls-files argv in {Path(cwd).as_posix()} "
+            f"({exc.__class__.__name__}: {exc}) - the tracked half cannot be determined, "
+            f"so nothing may be recorded") from exc
+    except (OSError, ValueError) as exc:
+        raise TrackedPathsError(
+            f"git is unusable from {Path(cwd).as_posix()} ({exc.__class__.__name__}: {exc}) - "
+            f"the tracked half cannot be determined, so nothing may be recorded") from exc
+    if completed.returncode != 0:
+        detail = (completed.stderr or "").strip()
+        raise TrackedPathsError(
+            f"git ls-files exited {completed.returncode} in {Path(cwd).as_posix()}"
+            f"{f' ({detail})' if detail else ''} - the tracked half cannot be determined, "
+            f"so nothing may be recorded")
+    return [chunk for chunk in completed.stdout.split("\0") if chunk]
+
+
+def tracked_paths(kb_root: Path,
+                  lister: Optional[Callable[[Path], Iterable[str]]] = None) -> list[str]:
+    """KB-root-relative keys git TRACKS under ``kb_root`` - or fail closed.
+
+    This is the only place in the module that asks git anything, and it is only ever
+    called when a caller RECORDS the tracked half: reading (``evaluate``) never needs
+    git, so an audit on a machine without git still works. It does not spawn anything
+    itself - ``scripts/git_read.py`` owns the ``git`` process.
+
+    ``lister`` is the seam. It is handed the KB root and returns tracked paths as git
+    speaks them (repo-root-relative); given one, NOTHING is spawned, which is how the
+    test suite stays free of subprocesses. ``None`` runs the fixed-argv
+    ``git ls-files -z`` above through ``scripts/git_read.py``.
+
+    FAIL CLOSED - ``TrackedPathsError``, never a shorter list - when the lister
+    raises, git is missing or exits non-zero, the result is a string or is otherwise
+    not iterable, or the listing is EMPTY. Empty is the dangerous one: "nothing is
+    tracked" and "I am not where I think I am" look identical from here, and the
+    second is what a wrong directory or a non-repo produces, so it must not silently
+    move every ceiling into the local half. Paths outside the KB root are DROPPED -
+    they are not this half's business - and the result is sorted, so it compares
+    directly with a baseline's ``files`` map.
+    """
+    root = Path(kb_root)
+    listing: Any
+    if lister is None:
+        listing = _run_git_ls_files(root)
+    else:
+        try:
+            listing = lister(root)
+        except Exception as exc:  # noqa: BLE001 - a failing lister must not look empty
+            raise TrackedPathsError(
+                f"the tracked listing failed ({exc.__class__.__name__}: {exc}) - the tracked "
+                f"half cannot be determined, so nothing may be recorded") from exc
+    if isinstance(listing, (str, bytes)) or listing is None:
+        raise TrackedPathsError(
+            f"the tracked listing is {type(listing).__name__}, not an iterable of paths - "
+            f"one blob of text cannot be trusted as a file list, so nothing may be recorded")
+    try:
+        items = list(listing)
+    except TypeError as exc:
+        raise TrackedPathsError(
+            f"the tracked listing is not iterable ({type(listing).__name__}) - the tracked "
+            f"half cannot be determined, so nothing may be recorded") from exc
+    keys: set[str] = set()
+    for item in items:
+        text = _posix_key(item)
+        if not _kb_prefix_len(text, root):
+            continue  # outside the KB root: not this half's business
+        keys.add(normalise_key(text, root))
+    if not keys:
+        raise TrackedPathsError(
+            f"no tracked path lies under {root.as_posix()} - an empty tracked half means "
+            f"'wrong tree', not 'nothing is tracked', so nothing may be recorded")
+    return sorted(keys)
+
+
 # --- evaluation ------------------------------------------------------------
 
 
@@ -238,24 +531,45 @@ def _percent(delta: int, base: int) -> str:
 
 
 def evaluate(root: Path, baseline: Optional[Mapping[str, Any]],
-             max_new: Optional[int] = None) -> dict[str, Any]:
-    """Compare the live tree to the baseline and return findings as data.
+             max_new: Optional[int] = None,
+             local: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
+    """Compare the live tree to the UNION of both halves; return findings as data.
 
-    ``baseline is None`` yields ``status == "uninitialised"``: no findings, no
-    advisories, no exit-code movement. Everything else is ``status == "measured"``.
+    ``baseline`` is the TRACKED half and ``local`` the per-checkout one; either may be
+    ``None`` (absent == empty), and READING never needs git. Both ``None`` yields
+    ``status == "uninitialised"``: no findings, no advisories, no exit-code movement.
+    Everything else is ``status == "measured"``.
+
+    A path frozen in BOTH halves is a CONFLICT: an ADVISORY ``conflict`` entry - two
+    records for one file is a record-keeping problem, not growth - whose EFFECTIVE
+    ceiling is ``min(tracked, local)``. A conflict may therefore tighten a guard and
+    can never relax one: the tighter number is the one that fails ``--strict``.
     """
     limit = KB_MAX_NEW_FILE_BYTES if max_new is None else int(max_new)
     sizes, warnings = scan(root)
-    if baseline is None:
+    if baseline is None and local is None:
         return {"status": "uninitialised", "findings": [], "advisories": [],
                 "finding_count": 0, "advisory_count": 0, "max_new": limit,
                 "baseline_entries": 0, "measured": len(sizes), "warnings": warnings}
 
+    # The UNION of the two halves, keyed through the ONE normalisation point so that a
+    # repo-root-relative key and a KB-root-relative one cannot describe two files.
     ceilings: dict[str, int] = {}
-    for rel, value in (baseline.get("files") or {}).items():
-        size = _entry_bytes(value)
-        if size is not None:
-            ceilings[str(rel)] = size
+    conflicts: dict[str, dict[str, int]] = {}
+    for half in (baseline, local):
+        for rel, value in ((half or {}).get("files") or {}).items():
+            size = _entry_bytes(value)
+            if size is None:
+                continue
+            key = normalise_key(rel, root)
+            if key not in ceilings:
+                ceilings[key] = size
+                continue
+            # Iteration is tracked-then-local, so ``ceilings[key]`` is the tracked
+            # number here. The TIGHTER governs; the other is reported, never lost.
+            conflicts[key] = {"tracked": ceilings[key], "local": size,
+                              "ceiling": min(ceilings[key], size)}
+            ceilings[key] = min(ceilings[key], size)
 
     findings: list[dict[str, Any]] = []
     advisories: list[dict[str, Any]] = []
@@ -263,14 +577,17 @@ def evaluate(root: Path, baseline: Optional[Mapping[str, Any]],
         ceiling = ceilings[rel]
         if rel not in sizes:
             advisories.append({"kind": "absent", "path": rel, "ceiling": ceiling, "message": (
-                f"{rel}: baselined at {ceiling} bytes but not on disk - drop the entry when you "
-                f"re-record")})
+                f"{rel}: baselined at {ceiling} bytes but not on disk here - re-recording CARRIES "
+                f"the entry over at that ceiling by default ('absent from this checkout' is not "
+                f"'deleted'); pass --drop-absent with --ratchet-record to delete it")})
             continue
         current = sizes[rel]["bytes"]
         if current > ceiling:
             delta = current - ceiling
+            remedy = _split_command(root, rel, current, ceiling)
             findings.append({"kind": "grown", "path": rel, "bytes": current, "lines": sizes[rel]["lines"],
                              "ceiling": ceiling, "delta": delta, "percent": _percent(delta, ceiling),
+                             "remedy": remedy,
                              "message": (f"{rel}: {current} bytes exceeds its frozen ceiling of {ceiling} "
                                          f"bytes by {delta} bytes (+{_percent(delta, ceiling)}) - split the "
                                          f"file, or raise the ceiling deliberately with --ratchet-record "
@@ -281,6 +598,18 @@ def evaluate(root: Path, baseline: Optional[Mapping[str, Any]],
                                "delta": delta, "message": (
                                    f"{rel}: ceiling is slack - {current} bytes now, ceiling {ceiling}; it can "
                                    f"be lowered by {delta} bytes (re-record with --ratchet-record)")})
+
+    for rel in sorted(conflicts):
+        item = conflicts[rel]
+        # Advisory, never a finding: the CONFLICT is a bookkeeping problem, and the
+        # ceiling that enforces anything is the min() already applied above.
+        advisories.append({"kind": "conflict", "path": rel, "ceiling": item["ceiling"],
+                           "tracked": item["tracked"], "local": item["local"],
+                           "message": (
+                               f"{rel}: frozen in BOTH halves - tracked says {item['tracked']} bytes, "
+                               f"local says {item['local']}; the tighter {item['ceiling']}-byte ceiling "
+                               f"governs (a conflict may tighten a guard, never relax it) - drop the "
+                               f"entry from one half so the record says one thing")})
 
     for rel in sorted(sizes):
         if rel in ceilings:
@@ -294,9 +623,10 @@ def evaluate(root: Path, baseline: Optional[Mapping[str, Any]],
                 # that does carry one.
                 continue
             delta = current - limit
+            remedy = _split_command(root, rel, current, limit)
             findings.append({"kind": "oversized-new", "path": rel, "bytes": current,
                              "lines": sizes[rel]["lines"], "ceiling": limit, "delta": delta,
-                             "percent": _percent(delta, limit), "unbaselined": True,
+                             "percent": _percent(delta, limit), "unbaselined": True, "remedy": remedy,
                              "message": (f"{rel}: {current} bytes, not in the baseline and over the "
                                          f"{limit}-byte admission limit by {delta} bytes "
                                          f"(+{_percent(delta, limit)}) - split it, or record it "
@@ -324,7 +654,9 @@ def _timestamp(now: Optional[str]) -> str:
 
 def record(root: Path, baseline: Optional[Mapping[str, Any]],
            bless: Sequence[str] = (), force: bool = False,
-           now: Optional[str] = None, max_new: Optional[int] = None) -> dict[str, Any]:
+           now: Optional[str] = None, max_new: Optional[int] = None,
+           drop_absent: bool = False,
+           local: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
     """Re-record the live tree: add new files, lower shrunk ceilings, refuse raises.
 
     The asymmetry is the point. ``record`` can always make the ratchet TIGHTER
@@ -340,9 +672,31 @@ def record(root: Path, baseline: Optional[Mapping[str, Any]],
     ``evaluate``'s ``oversized-new`` finding - one recording run and an oversized new
     file acquires a ceiling with no review, which is the thing the limit is for.
 
+    Absence is not deletion, so this is FAIL-CLOSED about it. A baselined entry whose
+    file cannot be seen under ``root`` is CARRIED into the new baseline at its exact
+    existing ceiling by default, because "absent from where I am standing" does not
+    mean "deleted": in a linked worktree ``.thoughtmachine/knowledge/`` holds only the
+    files that worktree happened to create, so a re-record run there would otherwise
+    delete every ceiling for the documents it merely cannot see. The visibility test
+    is ``scan`` - the SAME one ``evaluate`` uses for its "baselined at N bytes but not
+    on disk" advisory, so the audit and the recorder cannot disagree about what
+    "absent" means. ``drop_absent=True`` restores the deleting behaviour, and it is
+    opt-in precisely because it destroys ratchet memory for files that were never
+    deleted. Nothing is dropped silently in either mode: the outcome names every
+    carried path in ``carried`` and every dropped one in ``dropped``.
+
     Idempotent: on an unchanged tree the returned payload is byte-identical to the
     loaded one, ``recorded_at`` included, because the timestamp only moves when the
     set of ceilings actually changes.
+
+    ``local`` is the OTHER half, handed over only so this call can respect its
+    custody: a path the local half already freezes is NOT adopted into the tracked
+    half, because two ceilings for one file is the conflict ``evaluate`` would then
+    have to arbitrate. Omit ``local`` and the result is byte-identical to what this
+    function has always returned, key for key and byte for byte. Nothing is written
+    to the local half here, and nothing is conjured for it: a checkout with no local
+    file never gains one. And this function never runs git - ``tracked_paths`` is the
+    only place that asks, and which half a NEW path joins is the CALLER's decision.
     """
     sizes, warnings = scan(root)
     previous: dict[str, int] = {}
@@ -350,6 +704,10 @@ def record(root: Path, baseline: Optional[Mapping[str, Any]],
         size = _entry_bytes(value)
         if size is not None:
             previous[str(rel)] = size
+    held_locally: set[str] = set()
+    for rel, value in ((local or {}).get("files") or {}).items():
+        if _entry_bytes(value) is not None:
+            held_locally.add(normalise_key(rel, root))
     blessed = {str(item).replace("\\", "/") for item in (bless or ())}
     limit = KB_MAX_NEW_FILE_BYTES if max_new is None else int(max_new)
     if max_new is None:
@@ -366,14 +724,23 @@ def record(root: Path, baseline: Optional[Mapping[str, Any]],
     raised: list[dict[str, Any]] = []
     refused: list[dict[str, Any]] = []
     absent: list[dict[str, Any]] = []
+    carried: list[str] = []
+    dropped: list[str] = []
 
     for rel in sorted(previous):
         ceiling = previous[rel]
         if rel not in sizes:
             # Kept, not dropped: deleting a ceiling is a decision for the human who
             # made the split, and the entry is re-reported as an advisory until then.
-            files[rel] = ceiling
+            # ``absent`` is filled in BOTH modes - it is the list of entries that were
+            # baselined and not seen - so only ``carried``/``dropped`` say what
+            # actually happened to them.
             absent.append({"path": rel, "ceiling": ceiling})
+            if drop_absent:
+                dropped.append(rel)
+                continue
+            files[rel] = ceiling
+            carried.append(rel)
             continue
         current = sizes[rel]["bytes"]
         if current > ceiling:
@@ -383,7 +750,9 @@ def record(root: Path, baseline: Optional[Mapping[str, Any]],
                 raised.append(item)
             else:
                 files[rel] = ceiling
-                refused.append(item)
+                # A raise that was refused leaves the file over its ceiling, so the
+                # refusal carries the same archival remedy the finding does.
+                refused.append({**item, "remedy": _split_command(root, rel, current, ceiling)})
         elif current < ceiling:
             files[rel] = current
             lowered.append({"path": rel, "ceiling": ceiling, "bytes": current, "delta": ceiling - current})
@@ -392,6 +761,11 @@ def record(root: Path, baseline: Optional[Mapping[str, Any]],
 
     for rel in sorted(sizes):
         if rel in previous:
+            continue
+        if rel in held_locally:
+            # Already frozen by the local half: adopting it here would freeze one file
+            # twice and turn every audit into a conflict. Nothing is dropped - the
+            # entry stays exactly where it is - so there is nothing to report either.
             continue
         current = sizes[rel]["bytes"]
         if current > limit and not force and rel not in blessed:
@@ -403,7 +777,8 @@ def record(root: Path, baseline: Optional[Mapping[str, Any]],
             # Refused, so the file gets NO ceiling: the next evaluate() keeps reporting
             # it as oversized-new until a human records it deliberately.
             refused.append({"path": rel, "ceiling": limit, "bytes": current,
-                            "delta": current - limit, "reason": "admission"})
+                            "delta": current - limit, "reason": "admission",
+                            "remedy": _split_command(root, rel, current, limit)})
             continue
         files[rel] = current
         added.append({"path": rel, "bytes": current})
@@ -411,8 +786,12 @@ def record(root: Path, baseline: Optional[Mapping[str, Any]],
     unchanged = bool(baseline) and files == previous
     recorded_at = None
     if unchanged and baseline is not None:
-        carried = baseline.get("recorded_at")
-        recorded_at = carried if isinstance(carried, str) else None
+        # The re-record changed nothing, so the stamp must not move either. Read it into
+        # its OWN name: ``carried`` below is the list of carried paths, and borrowing it
+        # as scratch made ``len(carried)`` a TypeError on an unchanged tree that had no
+        # stamp (and a string's length - a silently wrong count - on one that had).
+        kept_stamp = baseline.get("recorded_at")
+        recorded_at = kept_stamp if isinstance(kept_stamp, str) else None
     payload = {"version": BASELINE_VERSION, "recorded_at": recorded_at or _timestamp(now), "files": files}
     inherited = (baseline or {}).get("free_bytes")
     if isinstance(inherited, int) and not isinstance(inherited, bool):
@@ -423,7 +802,13 @@ def record(root: Path, baseline: Optional[Mapping[str, Any]],
     # committed baseline's ``note``) survive, so recording the tree cannot erase them.
     payload.update(_extras(baseline))
     return {"payload": payload, "added": added, "lowered": lowered, "raised": raised,
-            "refused": refused, "absent": absent, "warnings": warnings}
+            "refused": refused, "absent": absent,
+            # Every existing key above is unchanged; these four are the guard's audit
+            # trail, so a re-record can never quietly forget a ceiling OR quietly
+            # delete one - the caller is told which, in both modes.
+            "carried": carried, "carried_count": len(carried),
+            "dropped": dropped, "dropped_count": len(dropped),
+            "warnings": warnings}
 
 
 # --- lowering, one path at a time ------------------------------------------

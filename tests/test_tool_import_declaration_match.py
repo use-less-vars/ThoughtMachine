@@ -31,6 +31,10 @@ Rules pinned here
    scan actually finds imports.
 5. The exception list may contain neither duplicates nor entries that no longer
    exist on disk (a stale allowlist is how these guards rot).
+6. :data:`SCAN_ROOTS` equals the declaration parsed out of
+   :data:`PARALLEL_SCAN_ROOTS_OWNER`, compared against this module's own
+   live tuple (parsing our own copy would be circular), because two
+   copies of one truth drift silently.
 
 All four import forms are detected -- ``import subprocess``,
 ``import subprocess as X``, ``from subprocess import ...`` and a
@@ -67,6 +71,16 @@ SCAN_ROOTS = (
     "tools",
     "web_ui",
 )
+
+#: The OTHER guard that declares its own copy of :data:`SCAN_ROOTS`.  One truth
+#: with two copies drifts silently, and the drift only ever damages in one
+#: direction: the NARROWER copy decides which files are never opened, so a root
+#: added here and forgotten there leaves a spawning module unscanned while both
+#: guards still pass.  ``test_scan_roots_matches_the_other_guard_that_declares_it``
+#: parses that declaration and compares it against this module's own live
+#: ``SCAN_ROOTS`` (parsing our own copy would be circular), never by
+#: importing the other guard.
+PARALLEL_SCAN_ROOTS_OWNER = "tests/test_host_port_kill_switch.py"
 
 
 # ---------------------------------------------------------------------------
@@ -556,6 +570,60 @@ def _missing_entries(discovered: list[str], expected: tuple[str, ...]) -> str:
             "cleaned up."
         )
     return "\n\n".join(lines)
+
+
+def _scan_roots_declared_in(path: Path) -> tuple[str, ...]:
+    """The ``SCAN_ROOTS`` tuple *path* declares, read by parsing the file.
+
+    Only top-level statements are inspected: a same-named local inside a helper
+    is not the declaration under comparison.  The declaration read here is
+    compared against this module's own live ``SCAN_ROOTS`` (parsing our own
+    copy would be circular), and importing the other guard instead would
+    drag its collection-time behaviour in here and hide the drift behind a
+    shared object instead of exposing it.
+
+    A missing or non-literal declaration raises instead of returning ``()``: a
+    pin that quietly degraded to comparing two empty tuples would read green
+    forever, so a rename has to fail loudly.
+    """
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    for statement in tree.body:
+        if isinstance(statement, ast.Assign):
+            targets: list[ast.expr] = list(statement.targets)
+        elif isinstance(statement, ast.AnnAssign):
+            targets = [statement.target]
+        else:
+            continue
+        declares = any(
+            isinstance(target, ast.Name) and target.id == "SCAN_ROOTS"
+            for target in targets
+        )
+        if not declares:
+            continue
+        try:
+            value = ast.literal_eval(statement.value)
+        except (ValueError, TypeError) as exc:
+            raise AssertionError(
+                f"{path} declares SCAN_ROOTS as something that is not a "
+                f"literal ({exc}).  The declaration is compared with ours "
+                "as a parsed value, so it has to stay a plain literal."
+            ) from exc
+        if not isinstance(value, tuple):
+            raise AssertionError(
+                f"{path} declares SCAN_ROOTS as a {type(value).__name__}, "
+                "not a tuple.  A list of the same roots compares equal to "
+                "our tuple, so the pin would read green while the "
+                "declaration had changed shape -- keep it a tuple literal."
+            )
+        return value
+
+    raise AssertionError(
+        f"{path} declares no top-level SCAN_ROOTS assignment.  The SCAN_ROOTS "
+        "pin in tests/test_tool_import_declaration_match.py is anchored to "
+        "that declaration, so a rename must fail here rather than silently "
+        "stop comparing anything -- put the name back, or update "
+        "PARALLEL_SCAN_ROOTS_OWNER and this helper together."
+    )
 
 
 # ---------------------------------------------------------------------------

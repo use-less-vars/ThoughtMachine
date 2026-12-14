@@ -199,7 +199,7 @@ bless it.
 |---|---|---|---|
 | `ORIENTATION.md` | `project/MAIN_ONBOARDING.md` (211 lines, tiered R1-R44 reading index) + `project/INFRA_ONBOARDING.md` (224 lines, infra variant) + `project/KB_MAP.md` (52 lines, 25-row content-class->home table, zero markdown links, all bare backtick paths) | three files, none of them a single entry point | `ORIENTATION.md` is the new single entry; the two onboarding files stay as the tiered reading lists it links to |
 | `RULES.md` | `project/MANDATORY_STOP.md` (47 lines) + `project/ORCHESTRATOR_GUIDE.md` (346 lines) | rules split across a stop list and a seat manual | `RULES.md` is the read-on-entry surface; the two existing files remain the depth behind it |
-| `LORE.md` | `project/lessons_learned.md` (166 lines) | EXISTS, and is distinct from `personal/lessons_learned.md` (1925 lines) | `LORE.md` is the curated "why is this weird"; the 166-line file stays as the event ledger it already is |
+| `LORE.md` | `personal/lessons_learned.md` (the single canonical lessons copy, tracked in git) | EXISTS; the former `project/` copy is folded into it verbatim and deleted 2026-12-12 | `LORE.md` is the curated "why is this weird"; `lessons_learned.md` stays as the event ledger it already is |
 | `LOG.md` | `project/status.md` (316 lines, append-per-generation) | one append-only file, already in the shape of a log | `LOG.md` is the T0 log; `status.md` continues as its longest-standing section |
 | `CONTRACTS.md` | `docs/CONTRACTS.md` (565 lines) + `docs/GUARANTEES.md` (52 lines) | body already exists at full depth | new file is a claim ledger pointing at the body; the body is not duplicated |
 | `DISPATCH/` | new | empty but for a README | new directory |
@@ -236,7 +236,7 @@ The brief said, as step 3: move `lessons_learned.md` / `bugs_and_fixes.md` into
 3. **The operator was away from the keyboard** for this dispatch and could not restore
    anything that was moved wrongly.
 
-So `TRASH/` is scaffolded, **EMPTY ON PURPOSE**, with a README that states the rule.
+So `TRASH/` is scaffolded, **EMPTY ON PURPOSE**, and kept in the tree by a `.gitkeep` (an empty directory cannot be tracked). The rule its README used to state lives in [`project/ORIENTATION.md`](../.thoughtmachine/knowledge/project/ORIENTATION.md) section 6 and in section 6.6 above; the placeholder README was deleted because it duplicated `project/DISPATCH/README.md`'s basename.
 Legacy files stay where they are and are linked from `ORIENTATION.md`, so the orphan
 rule in section 7 does not flag the inherited pile -- the pile is known, and marking it
 known is deliberate.
@@ -316,3 +316,43 @@ the audits the tool does not have (orphans, expiries, TTL, exit codes). Sharing
 
 Job reports are NOT KB content. They live in the job registry; neither layer reads them
 and nothing here should be merged into them.
+
+## Known debt — the catch-all plus negation list (Pre-V3 housekeeping)
+
+Owner: Agent 1 (housekeeping). Status: OPEN, deliberately deferred. Fix target: V3.
+
+`.gitignore` ignores two directories wholesale and re-includes named files one by
+one: `docs/*`, and `.thoughtmachine/knowledge/project/**/*.md`. Every file meant to
+ship therefore needs its own `!` negation line, and the list has grown to one line
+plus a paragraph of justification per file.
+
+Consequences, all measured on 2026-12-12:
+
+- A new public document is silently unversioned until someone remembers the line.
+  `docs/mac_first_run.md` was written, then refused by `git add` ("paths are
+  ignored by one of your .gitignore files"); `git status` never mentioned it, and
+  without the negation it would have been gone on the next clone while the tracked
+  documents citing it survived. The Mac campaign ledger had the same shape.
+- A name in a document is not evidence that a file exists. `KB_MAP.md` names homes
+  that are absent from the repository, and `scripts/kb_size_baseline.json` pins
+  ceilings for files nobody has (`current_map.md` 7771, `machine_model.md` 9089,
+  `d1_permission_lifecycle_recon.md` 5574). Under `tools/kb_size_ratchet.py` an
+  absent file is an advisory, so the absence is reported and never fixed.
+- The list is not checkable. No test goes red when a document names a path that is
+  ignored or missing, so both failure modes above are found by reading, not by the
+  gate.
+- The pattern has been carried a long way: `.gitignore` holds 125 `!docs/...`
+  negation lines, one per shipping docs file. The size ceilings are likewise a
+  shrug rather than a limit — `project/PRIORITIES.md` is pinned at 141690 bytes and
+  `project/operator_observations.md` at 156114. Lowering them is deferred with the
+  rest of this section (operator ruling: after the Mac campaign).
+
+Direction if this is ever fixed: invert the default for the two directories that
+are genuinely public, and enumerate what is EXCLUDED instead. An exclusion list of
+audit, scratch and internal files is short and stable; an inclusion list only grows,
+and every entry has to carry its own justification. Until then the rule stands: the
+negation line is part of shipping a document, not an afterthought.
+
+Delete this section when the inversion lands, or when a check exists that goes red
+on a path named in `KB_MAP.md` or pinned in `kb_size_baseline.json` that has no file
+behind it.

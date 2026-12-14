@@ -4,9 +4,10 @@ Wave 10a regression tests: KnowledgeBaseTool workspace-scope filesystem grain.
 The workspace-scope KB obeys the ``filesystem`` grain (mirroring
 ``tools/git_info_tool.py``):
 
-* ``read``/``search``/``list``/``summary``/``status`` require ``filesystem:read``
+* ``read``/``search``/``list`` require ``filesystem:read``
   (``filesystem:write`` is above read, so it also satisfies read);
-* ``append``/``update``/``create_domain`` require ``filesystem:write``;
+* ``append``/``update``/``create_domain``/``archive``/``report_friction`` require
+  ``filesystem:write``; ``status``/``summary``/``health`` require nothing;
 * a *missing* ``filesystem`` key must defer to the out-of-band session mirror
   (legacy/direct callers) and therefore be ALLOWED — this is the regression this
   module pins down (the earlier buggy gate denied whenever the key was absent);

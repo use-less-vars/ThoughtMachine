@@ -122,6 +122,13 @@ worker_live_test.txt
 
 # Workspace auto-generated files
 .thoughtmachine/workers.json
+# The size ratchet's LOCAL baseline half (tools/kb_size_ratchet.py). It is
+# resolved BESIDE the kb root -- `.thoughtmachine/kb_size_baseline.local.json` --
+# and holds the ceilings for the KB documents that are themselves gitignored, so
+# it is one checkout's bookkeeping, not shared truth. Committing it would freeze
+# one machine's ceilings for files no other clone has, which is exactly the lie
+# the split into two halves removes.
+.thoughtmachine/kb_size_baseline.local.json
 # Opt-in LLM request payload dumps (see payload_dump.py): conversation
 # content, never committed.
 .thoughtmachine/payload_dump/
@@ -159,6 +166,11 @@ docs/*
 !docs/DISPATCH_022_MEASURED.md
 # Gen 80 engineer report: dated artifact pinned to `dev` 72e2f6c3 — cited and superseded, not scratch.
 !docs/gen80-engineer-report.md
+# macOS first-run guide (branch chore/kb-manifest-entry, Gen 71): the operator-facing
+# first-run walkthrough is tracked on this branch, and `docs/*` above is a catch-all,
+# so without this negation it is an ignored-but-tracked file: `git add` refuses it and
+# no later edit could ever be committed. Load-bearing: must stay AFTER the `docs/*` rule.
+!docs/mac_first_run.md
 # Resource evidence base for docs/DESIGN_RESOURCES.md: `docs/*` excludes the
 # `docs/evidence/` DIRECTORY itself, so git cannot descend into it without this.
 !docs/evidence/
@@ -302,6 +314,14 @@ web_ui/frontend/.npmrc
 !.thoughtmachine/knowledge/personal/
 .thoughtmachine/knowledge/personal/*
 !.thoughtmachine/knowledge/personal/handoffs.md
+# 2026-12-13 — frozen pre-distillation snapshot of personal/bugs_and_fixes.md, taken
+# before anyone distils it. Negated for the same reason as the files above: an archive
+# a clone cannot see is not an archive.
+!.thoughtmachine/knowledge/personal/bugs_and_fixes_archive_2026-12-13.md
+# 2026-12-13 — the distilled `personal/bugs_and_fixes.md` that archive was frozen from.
+# Negated for the same reason as the archive above: a KB file a clone cannot see is
+# a dangling instruction.
+!.thoughtmachine/knowledge/personal/bugs_and_fixes.md
 # Gen 58 (stabilization sprint) — `architecture_invariants.md` is named by
 # MANDATORY_STOP.md item 1d, so it belongs to the same onboarding contract set
 # as the files above: a read-on-entry file that does not survive a clone is a
@@ -324,20 +344,23 @@ web_ui/frontend/.npmrc
 # change, or the bundle tells a fresh clone to read a file it does not have:
 #   vision_ledger.md   — the Vision Ledger (V1–V5); named by MAIN_ONBOARDING tier 1
 #   MAIN_ONBOARDING.md — the default seat's entry point
-#   lessons_learned.md — "Gen 60 — The Heat of the Moment"; named by the status handoff
+#   personal/lessons_learned.md — "Gen 60 — The Heat of the Moment"; named by the status handoff
 #   machine_history_and_vision.md — the incidents behind the rules; HANDOFF §2 member
 #   ORCHESTRATOR_GUIDE.md — how to run workers without believing the brief; HANDOFF §2 member
 #   CI_PROCESS.md — what CI actually runs, and what this repo cannot see; HANDOFF §2 member
+#   KB_SCHEMA_V2.md — the entry schema KB_MAP.md links to by name; an ignored spec is an
+#     unrecoverable change, so it is negated here for the same reason as the files above
 #
 # Deliberately NOT re-included: project/core.md (pending core work, 39.6 kB).
 # It is untracked and gitignored today and this commit does not change that —
 # publishing an operator backlog is a tier ruling, not a housekeeping decision.
 !.thoughtmachine/knowledge/project/vision_ledger.md
 !.thoughtmachine/knowledge/project/MAIN_ONBOARDING.md
-!.thoughtmachine/knowledge/project/lessons_learned.md
+!.thoughtmachine/knowledge/personal/lessons_learned.md
 !.thoughtmachine/knowledge/project/machine_history_and_vision.md
 !.thoughtmachine/knowledge/project/ORCHESTRATOR_GUIDE.md
 !.thoughtmachine/knowledge/project/CI_PROCESS.md
+!.thoughtmachine/knowledge/project/KB_SCHEMA_V2.md
 
 # Gen 50 design pass: auth layer — re-included because docs/* is a catch-all.
 !docs/design-auth-layer.md
@@ -429,6 +452,10 @@ web_ui/frontend/.npmrc
 !docs/pr-ownership.md
 !docs/gen79-tooling-handoff.md
 .worktrees/
+# Embedded container worktrees also use the short name `wt/`; the `.worktrees/`
+# rule above covers one spelling only, and a `git add .` here once swept 6,578 files
+# from twelve of these nested checkouts into a local commit (never pushed).
+/wt/
 
 # Internal audit working documents -- deliberately NOT published to docs/.
 # These nine untracked files are under a pending tier ruling; named explicitly
