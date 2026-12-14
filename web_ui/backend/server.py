@@ -3801,7 +3801,13 @@ async def websocket_endpoint(ws: WebSocket, project: Optional[str] = None):
                             # callback keyed by ws id — see the load_session reuse path).
                             # The requesting socket is one of them, so this doubles as its
                             # success ack — no separate reply is needed.
-                            bridge._forwarder.broadcast(session_id, "session_renamed", {
+                            # GLOBAL, not scoped: a rename is a cross-session
+                            # UI fact (every tab's session list shows it), and
+                            # the requesting tab's own session may legitimately
+                            # be undiscoverable (register_websocket runs before
+                            # the bridge knows its session). Published with ""
+                            # so it reaches every tab, as it always has.
+                            bridge._forwarder.broadcast("", "session_renamed", {
                                 "session_id": session_id,
                                 "new_name": new_name,
                             })
@@ -3819,7 +3825,7 @@ async def websocket_endpoint(ws: WebSocket, project: Optional[str] = None):
                             # exists; otherwise fall back to acking only the requesting socket.
                             rename_bridge = bridge if bridge is not None else _session_bridges.get(session_id)
                             if rename_bridge is not None:
-                                rename_bridge._forwarder.broadcast(session_id, "session_renamed", {
+                                rename_bridge._forwarder.broadcast("", "session_renamed", {
                                     "session_id": session_id,
                                     "new_name": new_name,
                                 })
