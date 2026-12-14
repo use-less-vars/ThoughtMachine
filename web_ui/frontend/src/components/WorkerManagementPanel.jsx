@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
+import WorkerInstanceConfigModal from './WorkerInstanceConfigModal';
 
 // ── Inline Catppuccin palette (matching the shared config palette) ──────────
 const inputStyle = {
@@ -772,6 +773,8 @@ export default function WorkerManagementPanel({
   const [stopAllError, setStopAllError] = useState('');
   // { name, instanceId, label, queuedCount } for the kill confirmation dialog
   const [killTarget, setKillTarget] = useState(null);
+  // { name, instanceId, label } for the per-instance configuration cogwheel
+  const [configTarget, setConfigTarget] = useState(null);
 
   // ── Auto-open logic (from old WorkersSection) ────────────────────────────
   const prevStatusMapRef = useRef(new Map());
@@ -840,6 +843,11 @@ export default function WorkerManagementPanel({
             container_id: e.container_id,
             description: e.description ?? '',
             tools: e.tools ?? [],
+            // Whether the payload ACTUALLY carried a tool list: `?? []` turns
+            // an absence into a fabricated "0 tools", so presence is recorded
+            // separately and the Tools cell renders an em dash when it is
+            // absent (a runtime row does not carry the tool list).
+            tools_reported: Array.isArray(e.tools),
             current_context_tokens: e.current_context_tokens,
             max_context_tokens: e.max_context_tokens,
             paused_manually: e.paused_manually,
@@ -1452,7 +1460,7 @@ export default function WorkerManagementPanel({
             <span style={{ flex: '0 0 130px', minWidth: 0 }}>Name</span>
             <span style={{ flex: 1, minWidth: 0 }}>Description</span>
             <span style={{ flex: '0 0 60px', textAlign: 'center' }}>Tools</span>
-            <span style={{ flex: '0 0 150px', textAlign: 'center' }}>Status</span>
+            <span style={{ flex: '0 0 168px', textAlign: 'center' }}>Status</span>
             <span style={{ flex: '0 0 150px', textAlign: 'center' }}>Spawned</span>
             <span style={{ flex: '0 0 92px', textAlign: 'center' }}>Queue</span>
             <span style={{ flex: '0 0 80px', textAlign: 'right' }}>Actions</span>
@@ -1492,6 +1500,20 @@ export default function WorkerManagementPanel({
                 >
                   {group.name}
                 </span>
+                {/* The row KIND is its own muted node too: the name keeps
+                    reading as exactly the definition's name. */}
+                <span
+                  data-testid="worker-template-kind"
+                  style={{
+                    color: '#6c7086',
+                    fontSize: '0.68rem',
+                    letterSpacing: '0.04em',
+                    whiteSpace: 'nowrap',
+                  }}
+                  title={`${group.name} is a worker definition (template); the rows under it are its live instances`}
+                >
+                  template
+                </span>
                 {/* The definition's SOURCE is its own node, not glued onto the
                     name: the name is the definition's identity and must read as
                     exactly its name, so neither element's text depends on the
@@ -1513,8 +1535,15 @@ export default function WorkerManagementPanel({
             const queuedCount = queuedQueryCount(w, queuedIds);
             const dispatch = latestDispatch(w);
             const toolsList = Array.isArray(w.tools) ? w.tools : [];
+            // A MISSING tool list is not an EMPTY tool list (see fetchWorkers).
+            const toolsReported = w.tools_reported ?? Array.isArray(w.tools);
             const instKey = workerInstanceKey(w);
             const dispLabel = w.instance_label || w.name;
+            // The displayed label may ALREADY carry the instance number (the
+            // backend derives 'coder#2' for instance 2), so the chip is only for
+            // labels that do not: the number must never appear twice on one row.
+            const showInstanceChip =
+              w.instance_id != null && !String(dispLabel).trim().endsWith(`#${w.instance_id}`);
             // One plan drives the button AND the click that follows it: the
             // label, the title, whether it is clickable at all, and whether
             // the handler kills afterwards.
@@ -1538,7 +1567,10 @@ export default function WorkerManagementPanel({
                   display: 'flex',
                   alignItems: 'center',
                   gap: '0.4rem',
-                  padding: '0.45rem 0.5rem',
+                  // Instance rows sit UNDER their definition row: indented one
+                  // step and rule-marked, so the nesting is visible below.
+                  padding: '0.45rem 0.5rem 0.45rem 1.1rem',
+                  borderLeft: '2px solid #45475a',
                   fontSize: '0.85rem',
                   color: '#cdd6f4',
                   borderBottom: i < group.instances.length - 1 ? '1px solid #45475a' : 'none',
@@ -1565,15 +1597,43 @@ export default function WorkerManagementPanel({
                 <span
                   style={{
                     flex: '0 0 130px',
-                    fontWeight: 600,
-                    whiteSpace: 'nowrap',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
+                    display: 'flex',
+                    alignItems: 'baseline',
+                    gap: '0.3rem',
                     minWidth: 0,
                   }}
-                  title={dispLabel}
                 >
-                  {dispLabel}
+                  <span
+                    style={{
+                      fontWeight: 600,
+                      whiteSpace: 'nowrap',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      minWidth: 0,
+                    }}
+                    title={dispLabel}
+                  >
+                    {dispLabel}
+                  </span>
+                  {/* The instance NUMBER is its own muted node: the label still
+                      reads as exactly the label, whatever the number is. Hidden
+                      when the label already ends in '#'+instance_id, so
+                      'coder#2' does not read 'coder#2 #2'. */}
+                  {showInstanceChip && (
+                    <span
+                      data-testid="worker-instance-number"
+                      style={{
+                        color: '#6c7086',
+                        fontSize: '0.72rem',
+                        fontWeight: 400,
+                        whiteSpace: 'nowrap',
+                        flexShrink: 0,
+                      }}
+                      title={`instance #${w.instance_id}`}
+                    >
+                      #{w.instance_id}
+                    </span>
+                  )}
                 </span>
 
                 {/* Description */}
@@ -1592,7 +1652,10 @@ export default function WorkerManagementPanel({
                   {truncate(w.description, 50) || <span style={{ color: '#6c7086' }}>—</span>}
                 </span>
 
-                {/* Tools count */}
+                {/* Tools count. The runtime row does NOT carry the tool list:
+                    an absent field renders an em dash rather than a fabricated
+                    "0 tools", while a payload that DOES send a list (even an
+                    empty one) is reported as its real count. */}
                 <span
                   style={{
                     flex: '0 0 60px',
@@ -1601,15 +1664,21 @@ export default function WorkerManagementPanel({
                     fontSize: '0.78rem',
                     cursor: 'help',
                   }}
-                  title={toolsList.join(', ')}
+                  title={
+                    toolsReported
+                      ? toolsList.length
+                        ? toolsList.join(', ')
+                        : 'this instance reports no tools'
+                      : 'the runtime row does not expose the tool list'
+                  }
                 >
-                  {toolsList.length}
+                  {toolsReported ? toolsList.length : '—'}
                 </span>
 
                 {/* Status + runtime info */}
                 <div
                   style={{
-                    flex: '0 0 150px',
+                    flex: '0 0 168px',
                     textAlign: 'center',
                     display: 'flex',
                     alignItems: 'center',
@@ -1844,7 +1913,10 @@ export default function WorkerManagementPanel({
                           manual pause
                         </span>
                       )}
-                      {/* compact token indicator */}
+                      {/* compact token indicator — /workers/active does not
+                          send current_context_tokens or max_context_tokens, so
+                          this renders only when a payload really carries them
+                          (never a fabricated 0). */}
                       {w.current_context_tokens != null && (
                         <span style={{ color: '#a6adc8', fontSize: '0.65rem' }} title="Context tokens">
                           ctx: {formatTokens(w.current_context_tokens)}
@@ -1853,7 +1925,13 @@ export default function WorkerManagementPanel({
                             : ''}
                         </span>
                       )}
-                      {/* time since last query (falls back to heartbeat) */}
+                      {/* time since last query, falling back to the heartbeat
+                          (`last_heartbeat` IS in the /workers/active row — see
+                          _worker_active_entry in workspace_routes.py). Of the two
+                          keys this cell consumes, only `last_heartbeat` is sent:
+                          `time_since_last_query` is never. A heartbeat age shows
+                          whenever the thread has one; no node at all is
+                          invented when it has neither. */}
                       {(w.time_since_last_query != null && w.time_since_last_query >= 0) ||
                       w.last_heartbeat ? (
                         <span
@@ -1869,6 +1947,37 @@ export default function WorkerManagementPanel({
                   ) : (
                     <span style={{ color: '#6c7086' }}>—</span>
                   )}
+                  {/* Per-INSTANCE configuration cogwheel: opens the
+                      live/template/definition split for THIS instance. It sits
+                      on instance rows only (a definition is configured by
+                      editing the definition), and the row's own click means
+                      SELECT, so this click stops here. */}
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setConfigTarget({
+                        name: w.name,
+                        instanceId: w.instance_id,
+                        label: dispLabel,
+                      });
+                    }}
+                    style={{
+                      background: 'transparent',
+                      color: '#a6adc8',
+                      border: '1px solid #45475a',
+                      borderRadius: '3px',
+                      padding: '0.1rem 0.35rem',
+                      cursor: 'pointer',
+                      fontWeight: 600,
+                      fontSize: '0.65rem',
+                      lineHeight: '1.4',
+                      marginLeft: '4px',
+                    }}
+                    title="Instance configuration"
+                    aria-label={`Configure ${dispLabel}`}
+                  >
+                    ⚙
+                  </button>
                 </div>
 
                 {/* Spawned-at + latest-dispatch badge — THIS instance's own
@@ -2134,6 +2243,23 @@ export default function WorkerManagementPanel({
           templates={templates}
           onSelect={openNewFromTemplate}
           onCancel={() => setShowTemplatePicker(false)}
+        />
+      )}
+
+      {/* Per-instance configuration (live / template / definition split).
+          onApplied re-reads the active rows but does NOT close the modal: the
+          modal owns its own close, and the panel must never pretend an apply
+          finished before it did. */}
+      {configTarget && (
+        <WorkerInstanceConfigModal
+          workspaceId={workspaceId}
+          workerName={configTarget.name}
+          instanceId={configTarget.instanceId}
+          instanceLabel={configTarget.label}
+          sessionId={sessionId}
+          configTiers={configTiers}
+          onClose={() => setConfigTarget(null)}
+          onApplied={() => fetchWorkers()}
         />
       )}
     </>

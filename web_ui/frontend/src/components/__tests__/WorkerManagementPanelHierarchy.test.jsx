@@ -174,4 +174,88 @@ describe('WorkerManagementPanel — read-only definition/instance hierarchy', ()
     const byName = screen.getAllByTestId('worker-instance-row').map((r) => r.getAttribute('data-worker-name'))
     expect(byName).toEqual(['alpha', 'beta', 'beta'])
   })
+
+  it('marks the definition row as the template and shows the number only where the label is bare', async () => {
+    renderPanel()
+
+    const rows = await screen.findAllByTestId('worker-instance-row')
+    // The definition row says what it is ...
+    expect(screen.getByTestId('worker-template-kind').textContent).toBe('template')
+    // ... and an instance whose label is the BARE name carries its number as a
+    // node of its own, separate from the name (which reads as exactly the label).
+    expect(within(rows[0]).getByTestId('worker-instance-number').textContent).toBe('#1')
+    // A label that already carries the number ('coder#2') gets NO chip.
+    expect(within(rows[1]).queryAllByTestId('worker-instance-number')).toHaveLength(0)
+    expect(screen.getAllByTestId('worker-instance-number')).toHaveLength(1)
+  })
+
+  it('never repeats the instance number: a label already ending in #<id> gets no chip', async () => {
+    renderPanel()
+
+    const rows = await screen.findAllByTestId('worker-instance-row')
+    const row2 = rows[1]
+    // The name node still reads as exactly the label ...
+    expect(within(row2).getByTitle('coder#2').textContent).toBe('coder#2')
+    // ... and there is no '#2' chip after it, so the row never reads 'coder#2 #2'.
+    expect(within(row2).queryAllByTestId('worker-instance-number')).toHaveLength(0)
+    expect(row2.textContent).not.toMatch(/coder#2\s*#2/)
+    // The bare-named sibling keeps its chip (dedupe is per row, not global).
+    expect(within(rows[0]).getByTestId('worker-instance-number').textContent).toBe('#1')
+  })
+
+  it('renders the real heartbeat age when the runtime row supplies last_heartbeat', async () => {
+    // /workers/active DOES carry last_heartbeat (_worker_active_entry), so this
+    // cell must show an age -- never the '\u2014' reserved for absent keys.
+    const heartbeat = new Date(Date.now() - 30 * 60 * 1000).toISOString()
+    renderPanel({ workers: [{ ...INSTANCE_1, last_heartbeat: heartbeat }] })
+
+    const rows = await screen.findAllByTestId('worker-instance-row')
+    const cell = within(rows[0]).getByTitle('Time since last query')
+    expect(cell.textContent).toBe('30m ago')
+    expect(cell.textContent).not.toBe('\u2014')
+  })
+
+  it('rule-marks the instance rows so the nesting reads below the definition row', async () => {
+    renderPanel()
+
+    const rows = await screen.findAllByTestId('worker-instance-row')
+    const cs = getComputedStyle(rows[0])
+    expect(cs.borderLeftWidth).toBe('2px')
+    expect(cs.borderLeftStyle).toBe('solid')
+    // The definition row is NOT rule-marked: only its instances are.
+    const tpl = screen.getByTestId('worker-template-row')
+    expect(getComputedStyle(tpl).borderLeftStyle).not.toBe('solid')
+  })
+
+  it('offers an instance-configuration control on EVERY instance row', async () => {
+    const onSelectWorker = vi.fn()
+    stubFetchByUrl({
+      [ACTIVE_URL]: jsonOk([INSTANCE_1, INSTANCE_2]),
+      [WORKERS_URL]: jsonOk([DEFINITION_CODER]),
+      [TEMPLATES_URL]: jsonOk([]),
+    })
+    render(
+      <WorkerManagementPanel
+        workspaceId={WS}
+        sessionId={SESSION}
+        onSelectWorker={onSelectWorker}
+        selectedWorker={null}
+        isActive
+      />
+    )
+
+    const rows = await screen.findAllByTestId('worker-instance-row')
+    expect(screen.getAllByRole('button', { name: /^Configure / })).toHaveLength(rows.length)
+    const cog1 = within(rows[0]).getByRole('button', { name: 'Configure coder' })
+    const cog2 = within(rows[1]).getByRole('button', { name: 'Configure coder#2' })
+
+    // Opening the configuration must not also SELECT that instance: the click
+    // is stopped at the cog, it never bubbles to the row's onClick. (The panel
+    // may auto-select a default instance on load, so assert on THIS instance.)
+    const before = onSelectWorker.mock.calls.length
+    cog2.click()
+    await waitFor(() => expect(screen.getByTestId('wcm-modal')).toBeInTheDocument())
+    expect(onSelectWorker.mock.calls.slice(before).filter((c) => c[2] === 2)).toHaveLength(0)
+    expect(cog1).toBeInTheDocument()
+  })
 })
