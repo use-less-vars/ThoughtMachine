@@ -6,11 +6,13 @@ live from ``config.json`` and refuses to run without one, so registration must
 persist it.  The registry (``state/workspace_registry.json`` → ``root_path``)
 owns the value; ``config.json`` stores a copy.
 
-``git_identity`` is ALWAYS written, as a blank pair (``{"name": "",
-"email": ""}``) when the caller supplies none, so the UI has a key to edit.
-Blank or incomplete means "not configured": the git writer reads it exactly
-like an absent key, so git's own identity resolution still applies and no
-commit is ever attributed to an empty ident.
+``git_identity`` is ALWAYS written. When the caller supplies none it is seeded
+with ``workspace_capabilities.DEFAULT_GIT_IDENTITY`` (the fictional
+``ThoughtMachine Agent <agent@thoughtmachine.local>``, decision D1) so a fresh
+workspace can commit out of the box. A blank or incomplete pair means "not
+configured": the git writer reads it exactly like an absent key, so git's own
+identity resolution still applies and no commit is ever attributed to an empty
+ident.
 """
 
 from __future__ import annotations
@@ -21,6 +23,8 @@ import os
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+
+from thoughtmachine.workspace_capabilities import DEFAULT_GIT_IDENTITY
 
 
 @pytest.fixture()
@@ -66,9 +70,13 @@ def test_create_workspace_persists_registry_root(vault_and_project):
     # The saved root points at the real project directory (host execution
     # realpath's it before anchoring there).
     assert os.path.realpath(saved["root"]) == os.path.realpath(str(proj))
-    # No identity supplied → the key is seeded BLANK (the UI edits it); the
-    # git writer reads that as "not configured", never as an empty ident.
-    assert saved["git_identity"] == {"name": "", "email": ""}
+    # No identity supplied → the fictional default author is seeded, so a fresh
+    # workspace can commit out of the box (D1).
+    assert saved["git_identity"] == dict(DEFAULT_GIT_IDENTITY)
+    assert DEFAULT_GIT_IDENTITY == {
+        "name": "ThoughtMachine Agent",
+        "email": "agent@thoughtmachine.local",
+    }
 
 
 def test_create_workspace_persists_supplied_git_identity(vault_and_project):
@@ -156,6 +164,6 @@ def test_ensure_workspace_dirs_seeds_root(vault_and_project):
     saved = _saved_config(vault, entry.id)
     assert saved["root"] == entry.root_path
     assert "permissions" in saved
-    # Bootstrapping seeds the blank identity too, so every creation path (not
-    # just POST /api/workspace) leaves the UI an editable key.
-    assert saved["git_identity"] == {"name": "", "email": ""}
+    # Bootstrapping seeds the default identity too, so every creation path (not
+    # just POST /api/workspace) leaves a committable identity.
+    assert saved["git_identity"] == dict(DEFAULT_GIT_IDENTITY)

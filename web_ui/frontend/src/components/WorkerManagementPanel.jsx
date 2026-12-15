@@ -1959,6 +1959,7 @@ export default function WorkerManagementPanel({
                         name: w.name,
                         instanceId: w.instance_id,
                         label: dispLabel,
+                        sessionId: w.session_id,
                       });
                     }}
                     style={{
@@ -2256,7 +2257,7 @@ export default function WorkerManagementPanel({
           workerName={configTarget.name}
           instanceId={configTarget.instanceId}
           instanceLabel={configTarget.label}
-          sessionId={sessionId}
+          sessionId={configTarget.sessionId ?? sessionId}
           configTiers={configTiers}
           onClose={() => setConfigTarget(null)}
           onApplied={() => fetchWorkers()}

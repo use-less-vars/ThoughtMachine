@@ -25,6 +25,17 @@ from thoughtmachine.workspace_registry import (
 )
 from thoughtmachine.validation import validate_single_path_segment
 
+# Default commit author seeded into a new workspace's ``config.json`` (decision
+# D1, docs/mac-hardening-campaign.md: a fresh workspace on a machine with no
+# global git identity must be able to commit out of the box).  It is a
+# DECLARED default, not a measurement: the value lives in the workspace config,
+# is re-read on every commit, and is never written over an existing config.
+# ``git_write_tool`` still never invents an identity of its own.
+DEFAULT_GIT_IDENTITY = {
+    "name": "ThoughtMachine Agent",
+    "email": "agent@thoughtmachine.local",
+}
+
 # Minimal validation for template workers (avoids circular import via agent.__init__)
 _REQUIRED_WORKER_FIELDS = {"name", "description", "system_prompt", "tools"}
 
@@ -380,9 +391,12 @@ def ensure_workspace_dirs(workspace_id: str) -> List[str]:
       both make the security gate fail closed to deny-all.  When the workspace
       is registered, the registry's ``root_path`` is seeded as the top-level
       ``root`` key as well (the host directory ``host_bash`` anchors cwd in).
-      A blank ``git_identity: {"name": "", "email": ""}`` is always seeded so
-      the UI has a key to edit; blank/incomplete means "not configured" and
-      commits fall through to git's own identity resolution.
+      ``git_identity`` is always seeded with ``DEFAULT_GIT_IDENTITY`` (the
+      fictional ``ThoughtMachine Agent <agent@thoughtmachine.local>``) so a
+      fresh workspace can commit out of the box, and so the UI has a key to
+      edit.  A caller-supplied identity always wins; a blank/incomplete pair
+      written by the operator still means "not configured" and commits fall
+      through to git's own identity resolution.
 
     No subdirectories (e.g. ``sessions/``, ``state/``, ``knowledge/``) are
     created inside the workspace config directory.
@@ -473,11 +487,15 @@ def ensure_workspace_dirs(workspace_id: str) -> List[str]:
     if not config_path.exists():
         seed: Dict[str, Any] = {
             "permissions": dict(FRESH_WORKSPACE_DEFAULT_PERMISSIONS),
-            # Present-but-blank: the UI needs a key to edit, and "blank" means
-            # "no identity configured" (git's own resolution applies) -- never
-            # "commit with an empty ident" (``git_write_tool`` treats a blank
-            # or incomplete pair exactly like an absent key).
-            "git_identity": {"name": "", "email": ""},
+            # Seeded with the fictional default author (D1) so a fresh
+            # workspace can commit out of the box on a machine with no global
+            # git identity -- for ``git_write`` AND for a plain ``git commit``
+            # in the container (``infra.container_env.workspace_git_identity``
+            # reads this key live and exports GIT_AUTHOR_*/GIT_COMMITTER_*).
+            # Seeded only when config.json is ABSENT, so an operator-supplied
+            # identity is never overwritten.  A blank pair (the UI "unset"
+            # state) is still read as "not configured" by both readers.
+            "git_identity": dict(DEFAULT_GIT_IDENTITY),
         }
         # ``root`` is a hard requirement for host execution: ``host_port``
         # reads it live and refuses a workspace without one.  Seeding it here

@@ -26,8 +26,10 @@ Policy under test (``GitWriteTool._git_commit``):
    * PRESENT and a ``str`` but blank/whitespace-only -> explicitly cleared ->
      "not configured".
 
-   New workspaces are seeded with ``{"name": "", "email": ""}`` so the UI
-   has a key to edit; that seed is a pair of blank STRINGS, never a refusal.
+   New workspaces are seeded with ``workspace_capabilities.DEFAULT_GIT_IDENTITY``
+   (the fictional default author, decision D1). An operator-supplied blank pair
+   ``{"name": "", "email": ""}`` is a pair of blank STRINGS: "not configured",
+   never a refusal.
 
 The backends are covered too: the pins land in the FINAL argv of both
 execution modes, after all ``args[0]``-based hook/permission logic has run, and
@@ -422,9 +424,9 @@ def test_blank_workspace_identity_is_not_configured(tmp_path, monkeypatch, raw):
 
     "Blank" here means a blank STRING (explicitly cleared) or an ABSENT key
     (incomplete pair) -- a present value of the wrong type is malformed and is
-    covered by ``test_malformed_workspace_identity_refused``.  Registration
-    seeds ``{"name": "", "email": ""}`` so the UI has a key to edit; that
-    seed -- and any partially filled pair -- must never block a commit.
+    covered by ``test_malformed_workspace_identity_refused``.  The operator may
+    blank the identity out (the UI "unset" state): that blank pair -- and any
+    partially filled pair -- must never block a commit.
     Nothing is pinned, no probe is issued and no ``git config`` write happens,
     so git's own repo-local/global/env resolution decides the author.
     """
@@ -618,11 +620,20 @@ def test_commit_never_writes_git_config(tmp_path, monkeypatch):
 
 
 def test_refusal_message_is_the_documented_text():
-    """The refusal text is part of the contract (surfaced verbatim to callers)."""
+    """The refusal text is part of the contract (surfaced verbatim to callers).
+
+    It names only what the AGENT could do about it: nothing but ask.  The agent
+    cannot write the vault-side workspace config and never writes ``.git/config``
+    nor invents an author, so no such instruction is offered.
+    """
     assert _NO_GIT_IDENTITY_ERROR == (
-        "Cannot commit: no git identity. Set `git_identity` in the workspace "
-        "config, or run `git config --local user.name/email`."
+        "Cannot commit: no git identity is configured for this workspace and "
+        "git resolved none. The agent cannot set one: the workspace config is "
+        "operator-owned and this tool never writes `.git/config` or invents an "
+        "author. Ask the operator to set the workspace's `git_identity` (name "
+        "and email), then retry the commit."
     )
+    assert "git config --local" not in _NO_GIT_IDENTITY_ERROR
 
 
 # --- ambient identity environment fallback ---------------------------------
@@ -680,7 +691,7 @@ def test_workspace_identity_wins_over_ambient_env(tmp_path, monkeypatch):
 
 
 def test_blank_workspace_identity_falls_back_to_ambient_env(tmp_path, monkeypatch):
-    """The seeded blank pair (the UI "unset" state) + env -> the env is pinned."""
+    """A blank pair (the UI "unset" state) + env -> the env is pinned."""
     (tmp_path / "a.txt").write_text("x\n")
     _workspace_config(
         monkeypatch, {WS_A: {"git_identity": {"name": "", "email": ""}}}

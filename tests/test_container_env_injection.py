@@ -574,9 +574,9 @@ class TestGitIdentityEnvPure:
         assert set(GIT_IDENTITY_ENV_NAMES) == set(_EXPECTED_GIT_ENV)
 
     def test_blank_seed_pair_injects_nothing(self):
-        # Registration seeds every workspace with {"name": "", "email": ""} so
-        # the UI has a key to edit.  git REJECTS an empty ident, so that seed
-        # must export nothing at all.
+        # An operator can clear the identity to the blank pair (the UI "unset"
+        # state); new workspaces are seeded with DEFAULT_GIT_IDENTITY instead.
+        # git REJECTS an empty ident, so a blank pair must export nothing.
         assert git_identity_env({"name": "", "email": ""}) == {}
         assert git_identity_env({"name": "  ", "email": "\t"}) == {}
 

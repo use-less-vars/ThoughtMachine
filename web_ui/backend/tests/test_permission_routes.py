@@ -35,6 +35,7 @@ import web_ui.backend.workspace_routes as workspace_routes
 from web_ui.backend.server import app
 from thoughtmachine.permission_store import session_grants_path
 from thoughtmachine.security import PERMISSION_SCHEMA, SAFE_DEFAULTS
+from thoughtmachine.workspace_capabilities import DEFAULT_GIT_IDENTITY
 from agent.config.resource_catalog import catalog_default_permissions
 from agent.core.message import SYSTEM_NOTICE_PREFIX
 from security.resource_catalog import coerce_resource_permissions
@@ -586,10 +587,9 @@ class TestWorkspacePermissionsRoutes:
             "permissions": perms,
             "allow_host_resources": True,
             # The PUT merges into the config workspace bootstrapping seeded, and
-            # that seed always carries the blank ``git_identity`` pair the UI
-            # edits.  Blank means "not configured": the git writer pins nothing
-            # and git's own resolution decides the commit author.
-            "git_identity": {"name": "", "email": ""},
+            # that seed carries the fictional default author (D1) so a fresh
+            # workspace can commit out of the box.  The PUT did not touch it.
+            "git_identity": dict(DEFAULT_GIT_IDENTITY),
         }
 
         # GET returns exactly the saved map (no default merging).
