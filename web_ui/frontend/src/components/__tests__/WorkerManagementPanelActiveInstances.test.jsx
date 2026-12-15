@@ -134,9 +134,9 @@ describe('WorkerManagementPanel — active instances', () => {
     expect(screen.getByText('0')).toBeInTheDocument()
     expect(screen.getByTitle('Context tokens').textContent).toContain('12.4k')
 
-    // Pause + Stop actions for running workers; manual-pause badge.
+    // Pause + Detach actions for running workers; manual-pause badge.
     expect(screen.getAllByRole('button', { name: '⏸ Pause' })).toHaveLength(2)
-    expect(screen.getAllByRole('button', { name: 'Stop' })).toHaveLength(2)
+    expect(screen.getAllByRole('button', { name: 'Detach' })).toHaveLength(2)
     expect(screen.getByText('manual pause')).toBeInTheDocument()
 
     // Templates fetched on mount from the GLOBAL endpoint (modal source only).
@@ -172,7 +172,7 @@ describe('WorkerManagementPanel — active instances', () => {
   // SEMANTIC: backend stop DETACHES (workspace_routes.py:_stop_worker_instance
   // writes runtime_status 'detached', worker_thread.py:1494), so the row must
   // flip to "Detached" — not to a 'stopped' state the backend never sets.
-  it('Stop POSTs to /workers/{name}/stop?instance_id= and flips the row to Detached', async () => {
+  it('Detach POSTs to /workers/{name}/stop?instance_id= and flips the row to Detached', async () => {
     const stopRoute = `/api/workspace/${WORKSPACE_ID}/workers/coder/stop`
     const fetchMock = stubFetchByUrl({
       [ACTIVE_URL]: jsonOk([BUSY_WORKER]),
@@ -189,7 +189,7 @@ describe('WorkerManagementPanel — active instances', () => {
       />
     )
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Stop' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Detach' }))
     await waitFor(() =>
       expect(fetchMock).toHaveBeenCalledWith(`${stopRoute}?instance_id=1`, { method: 'POST' })
     )
@@ -241,8 +241,8 @@ describe('WorkerManagementPanel — active instances', () => {
     )
 
     expect(await screen.findByText('Paused')).toBeInTheDocument()
-    // A paused worker cannot be stopped.
-    expect(screen.queryByRole('button', { name: 'Stop' })).not.toBeInTheDocument()
+    // A paused worker cannot be detached.
+    expect(screen.queryByRole('button', { name: 'Detach' })).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByRole('button', { name: '▶ Resume' }))
     await waitFor(() =>

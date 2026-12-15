@@ -142,9 +142,9 @@ describe('WorkerManagementPanel — deliverable 1 tray', () => {
   })
 })
 
-// ── Stop All Workers button ───────────────────────────────────────────────
+// ── Detach All Workers button ───────────────────────────────────────────────
 // Promotes the backend POST /api/workspace/{ws_id}/workers/stop_all route
-// into a single destructive "Stop All Workers" action guarded by a
+// into a single destructive "Detach All Workers" action guarded by a
 // confirmation dialog.
 function renderWithFetch(stopAllResponse) {
   const calls = []
@@ -175,7 +175,7 @@ function renderWithFetch(stopAllResponse) {
   return calls
 }
 
-describe('WorkerManagementPanel — Stop All Workers', () => {
+describe('WorkerManagementPanel — Detach All Workers', () => {
   beforeEach(() => {
     localStorage.clear()
     vi.stubGlobal('ResizeObserver', MockResizeObserver)
@@ -187,11 +187,11 @@ describe('WorkerManagementPanel — Stop All Workers', () => {
     vi.restoreAllMocks()
   })
 
-  it('renders a single "Stop All Workers" button', async () => {
+  it('renders a single "Detach All Workers" button', async () => {
     renderWithFetch({ ok: true, status: 200, json: async () => [] })
     await waitForRow()
     expect(
-      screen.getByRole('button', { name: 'Stop All Workers' })
+      screen.getByRole('button', { name: 'Detach All Workers' })
     ).toBeInTheDocument()
   })
 
@@ -199,12 +199,16 @@ describe('WorkerManagementPanel — Stop All Workers', () => {
     const calls = renderWithFetch({ ok: true, status: 200, json: async () => [] })
     await waitForRow()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Stop All Workers' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Detach All Workers' }))
 
     expect(
-      screen.getByRole('heading', { name: 'Stop All Workers' })
+      screen.getByRole('heading', { name: 'Detach All Workers' })
     ).toBeInTheDocument()
     expect(screen.getByText(/They park as detached and can be resumed later/)).toBeTruthy()
+    // The dialog names WHAT it will detach and WHERE: one row, this session.
+    expect(
+      screen.getByText(/^Detach 1 worker instance in this session\?/)
+    ).toBeInTheDocument()
     expect(calls.filter((c) => c.url.includes('/workers/stop_all'))).toHaveLength(0)
   })
 
@@ -212,8 +216,8 @@ describe('WorkerManagementPanel — Stop All Workers', () => {
     const calls = renderWithFetch({ ok: true, status: 200, json: async () => [] })
     await waitForRow()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Stop All Workers' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Stop All' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Detach All Workers' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Detach All' }))
 
     await waitFor(() => {
       expect(calls.filter((c) => c.url.includes('/workers/stop_all'))).toHaveLength(1)
@@ -232,8 +236,8 @@ describe('WorkerManagementPanel — Stop All Workers', () => {
     })
     await waitForRow()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Stop All Workers' }))
-    fireEvent.click(screen.getByRole('button', { name: 'Stop All' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Detach All Workers' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Detach All' }))
 
     await waitFor(() =>
       expect(screen.getByRole('alert')).toHaveTextContent('stop_all exploded')
@@ -290,7 +294,7 @@ describe('WorkerManagementPanel — per-worker stop error role', () => {
     )
     await waitForRow()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Detach' }))
 
     const alerts = await screen.findAllByRole('alert')
     expect(alerts).toHaveLength(1)

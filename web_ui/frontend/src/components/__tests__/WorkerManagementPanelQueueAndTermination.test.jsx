@@ -2,7 +2,7 @@
 /*
  * WorkerManagementPanelQueueAndTermination.test.jsx — the PHASE 2.1a additions
  * to the worker row: the status vocabulary the BACKEND actually emits, the
- * per-instance query QUEUE, and the Stop-vs-Kill split.
+ * per-instance query QUEUE, and the Detach-vs-Kill split.
  *
  * Backend contract being surfaced (not invented here):
  *   - `_worker_active_entry` reports `status` verbatim from
@@ -140,24 +140,24 @@ describe('WorkerManagementPanel — queued queries', () => {
   })
 })
 
-describe('WorkerManagementPanel — Stop vs Kill', () => {
+describe('WorkerManagementPanel — Detach vs Kill', () => {
   it('offers stop (detach) and kill (terminate) as clearly different actions', async () => {
     renderPanel({ workers: [makeWorker({ status: 'busy' })] })
 
-    const stop = await screen.findByRole('button', { name: 'Stop' })
+    const detach = await screen.findByRole('button', { name: 'Detach' })
     const kill = screen.getByRole('button', { name: 'Kill' })
 
-    expect(stop).not.toBe(kill)
-    expect(stop.title).toContain('detach')
-    expect(stop.title).toContain('recoverable')
-    expect(stop.title).toContain('queued queries are kept')
+    expect(detach).not.toBe(kill)
+    expect(detach.title).toContain('detach')
+    expect(detach.title).toContain('recoverable')
+    expect(detach.title).toContain('queued queries are kept')
     expect(kill.title).toContain('terminate')
     expect(kill.title).toContain('unrecoverable')
 
     // Only the unrecoverable action carries the solid danger colour; stop is an
     // outline so the two are not confusable at a glance.
     expect(kill).toHaveStyle({ background: '#f38ba8' })
-    expect(stop).not.toHaveStyle({ background: '#f38ba8' })
+    expect(detach).not.toHaveStyle({ background: '#f38ba8' })
   })
 
   it('sends no kill request until the confirmation is accepted', async () => {
