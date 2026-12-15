@@ -362,6 +362,11 @@ web_ui/frontend/.npmrc
 !.thoughtmachine/knowledge/project/ORCHESTRATOR_GUIDE.md
 !.thoughtmachine/knowledge/project/CI_PROCESS.md
 !.thoughtmachine/knowledge/project/KB_SCHEMA_V2.md
+# 2026-12-15 — the KB v0.1 field-evaluation ledger. `.thoughtmachine/knowledge/project/**/*.md`
+# is ignored wholesale above, so without this negation the ledger lives only on the seat
+# that wrote it, while scripts/kb_size_baseline.json carries a ceiling for a file a clone
+# does not have. Negated for the same reason as the files above.
+!.thoughtmachine/knowledge/project/kb_field_evaluation.md
 
 # Gen 50 design pass: auth layer — re-included because docs/* is a catch-all.
 !docs/design-auth-layer.md
