@@ -32,12 +32,17 @@ _DETACHED_HEAD_ERROR = (
 # Refusal when a commit would have to run WITHOUT any resolvable identity. The
 # tool never invents a fallback and never falls back to an operator/agent
 # identity: a commit attributed to the wrong author is worse than a refused
-# commit, because the wrong attribution is silent and permanent. Two remedies
-# are named, in order of durability: the workspace config (portable, no host
-# state) then a repo-local ``git config`` (operator action on the host).
+# commit, because the wrong attribution is silent and permanent. New workspaces
+# are SEEDED with ``workspace_capabilities.DEFAULT_GIT_IDENTITY`` so this
+# refusal is not the out-of-the-box path; the message names only what the agent
+# can actually do, which is nothing but ask: it cannot write the vault-side
+# workspace config (operator-owned) and it never writes ``.git/config``.
 _NO_GIT_IDENTITY_ERROR = (
-    "Cannot commit: no git identity. Set `git_identity` in the workspace "
-    "config, or run `git config --local user.name/email`."
+    "Cannot commit: no git identity is configured for this workspace and git "
+    "resolved none. The agent cannot set one: the workspace config is "
+    "operator-owned and this tool never writes `.git/config` or invents an "
+    "author. Ask the operator to set the workspace's `git_identity` (name and "
+    "email), then retry the commit."
 )
 
 # git's own wording when it cannot resolve an author/committer identity, matched

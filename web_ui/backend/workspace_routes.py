@@ -30,6 +30,7 @@ from thoughtmachine.workspace_registry import WorkspaceRegistry
 # security gate), but they stay importable from this module: they are the
 # historical monkeypatch seam used by the permission tests.
 from thoughtmachine.workspace_capabilities import (  # noqa: F401
+    DEFAULT_GIT_IDENTITY,
     WorkspaceCapabilities,
     _workspace_dir,
     ensure_workspace_dirs,
@@ -1980,16 +1981,20 @@ def _resolve_worker_dir(
     workers_dir = ws_dir / "workers"
     if not workers_dir.is_dir():
         return None, None
+    # Session-scoped first, over EVERY subdirectory: a ``workers/<session_id>``
+    # dir is recognised by the child it holds, never by whichever entry it
+    # happens to yield first.  A ``workers/<name>`` dir that contains a
+    # subdirectory of its own is a LEGACY dir, not a session dir, and must not
+    # be probed for the non-existent ``workers/<name>/<name>``.
     for subdir in workers_dir.iterdir():
         if not subdir.is_dir():
             continue
-        first_child = next(subdir.iterdir(), None)
-        if first_child is not None and first_child.is_dir():
-            candidate = subdir / lookup
-            if candidate.is_dir():
-                return candidate, subdir.name
-        elif subdir.name == lookup:
-            return subdir, None
+        candidate = subdir / lookup
+        if candidate.is_dir():
+            return candidate, subdir.name
+    legacy = workers_dir / lookup
+    if legacy.is_dir():
+        return legacy, None
     return None, None
 
 
@@ -2407,8 +2412,13 @@ async def get_worker_effective_config(
     requested_session_id = _query_default(session_id)
 
     worker_dir, resolved_session_id = _resolve_worker_dir(ws_dir, name, instance_id)
+    # Only a worker that ACTUALLY resolves to another session is a mismatch.
+    # A legacy worker resolves to ``session_id=None``; a caller that names its
+    # own session (the panel always does) must not 404 on a dir that exists.
     if worker_dir is None or (
-        requested_session_id is not None and requested_session_id != resolved_session_id
+        requested_session_id is not None
+        and resolved_session_id is not None
+        and requested_session_id != resolved_session_id
     ):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -3362,9 +3372,11 @@ async def create_workspace(
     resource→level overrides) and ``settings.allow_host_resources`` (bool)
     are layered on top of the purpose preset.  ``settings.git_identity``
     (``{"name", "email"}``) is validated (422 when malformed) and is ALWAYS
-    written: an unsupplied identity is stored as the blank pair
-    ``{"name": "", "email": ""}`` the UI edits, which the git writer reads
-    as "not configured" and leaves git's own resolution standing.
+    written: a supplied identity is stored verbatim, and an unsupplied one is
+    seeded with ``DEFAULT_GIT_IDENTITY`` (the fictional default author, D1) so
+    a fresh workspace can commit out of the box.  A blank pair the operator
+    supplies is stored verbatim too, and reads as "not configured" (git's own
+    resolution stands).
     """
     from agent.config.workspace_purpose import WORKSPACE_PURPOSES, apply_purpose_preset
     from agent.config.risk_model import compute_workspace_risk
@@ -3422,13 +3434,15 @@ async def create_workspace(
     cfg["purpose"] = body.purpose
     cfg["permissions"] = permissions
     cfg["allow_host_resources"] = allow_host_resources
-    # The key is ALWAYS present so the UI has something to edit.  A blank pair
+    # The key is ALWAYS present so the UI has something to edit.  A supplied
+    # identity wins; an unsupplied one is the seeded fictional default author
+    # (D1) so a fresh workspace commits out of the box.  A blank pair still
     # means "not configured" -- git's own resolution applies, never an empty
     # ident (``git_write_tool._workspace_git_identity`` reads it as absent).
     cfg["git_identity"] = (
         git_identity
         if git_identity is not None
-        else {"name": "", "email": ""}
+        else dict(DEFAULT_GIT_IDENTITY)
     )
     _save_workspace_config(entry.id, cfg)
 
