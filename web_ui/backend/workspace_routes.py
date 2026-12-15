@@ -776,6 +776,19 @@ def _worker_queued_queries(thread) -> Dict[str, Any]:
     return {"queued_query_count": len(ids), "queued_query_ids": ids}
 
 
+def _worker_current_query_id(thread) -> Optional[str]:
+    """The job id *thread* is running RIGHT NOW, or ``None`` when it is idle.
+
+    ``WorkerThread._current_query_id`` is set when the worker loop picks a
+    query up and reset to ``None`` when it drains, so it is exactly "the
+    in-flight job".  It is read defensively (getattr) because duck-typed
+    doubles have no such attribute, and an empty/absent value reports ``None``
+    -- never ``""``, which would read as a job id that exists.
+    """
+    job_id = getattr(thread, "_current_query_id", None)
+    return str(job_id) if job_id else None
+
+
 def _worker_active_entry(thread) -> Dict[str, Any]:
     """Map a live WorkerThread to its compact runtime handle.
 
@@ -797,6 +810,7 @@ def _worker_active_entry(thread) -> Dict[str, Any]:
         "session_id": getattr(thread, "session_id", "") or "",
         "last_heartbeat": getattr(thread, "last_heartbeat", None),
         "container_id": getattr(thread, "container_id", None),
+        "current_query_id": _worker_current_query_id(thread),
         **_worker_queued_queries(thread),
     }
 
@@ -885,31 +899,137 @@ def _collect_active_workers(ws_id: str) -> List[Dict[str, Any]]:
     return entries
 
 
+def _resolve_job_registry():
+    """Return the module-level ``WorkerJobRegistry`` singleton, or None.
+
+    Same shape as ``_resolve_worker_manager``: the registry is a best-effort
+    singleton (``_get_worker_job_registry`` creates and subscribes it on first
+    use), and a route read must degrade rather than 500.
+    """
+    try:
+        from tools.workspace.job_registry import _get_worker_job_registry
+
+        return _get_worker_job_registry()
+    except Exception:
+        logger.warning(
+            "workers/active: could not resolve the WorkerJobRegistry — the "
+            "completions block reports null (never 0) for its numbers",
+            exc_info=True,
+        )
+        return None
+
+
+#: Name of the unread counter.  ``WorkerJobRegistry.completions_unread`` counts
+#: completions recorded by the WHOLE process, not by the requesting session, so
+#: the field says so; a session-scoped ``unread`` is deliberately NOT emitted
+#: (the registry exposes no such read, and re-deriving one here would invent a
+#: counter).
+COMPLETIONS_UNREAD_FIELD = "unread_all_sessions"
+
+
+def _workers_completions_block(session_id: Optional[str]) -> Dict[str, Any]:
+    """The completion watermark the agent's own notice reads, read-only.
+
+    Every number is a call to a ``WorkerJobRegistry`` public read method --
+    ``completion_seq()`` (head sequence, a WATERMARK and not a count: two
+    readers paging from the same cursor agree), ``completions_unread()`` and
+    ``completions_dropped()``.  Nothing here increments, resets or caches
+    anything, and no cursor is stored: the block is a pure snapshot.
+
+    Failure is reported as ``None`` per number, independently: a number the
+    registry cannot answer is UNKNOWN, and 0 would read as "nothing pending",
+    a false assurance.
+    """
+    block: Dict[str, Any] = {
+        "seq": None,
+        COMPLETIONS_UNREAD_FIELD: None,
+        "dropped": None,
+    }
+    registry = _resolve_job_registry()
+    if registry is None:
+        return block
+    for key, reader in (
+        ("seq", "completion_seq"),
+        (COMPLETIONS_UNREAD_FIELD, "completions_unread"),
+        ("dropped", "completions_dropped"),
+    ):
+        try:
+            block[key] = getattr(registry, reader)()
+        except Exception:
+            logger.warning(
+                "workers/active: WorkerJobRegistry.%s() raised — %r is "
+                "reported as null (unknown), not 0",
+                reader,
+                key,
+                exc_info=True,
+            )
+    return block
+
+
+def _completions_requested(value) -> bool:
+    """Interpret the ``include_completions`` query param (None/absent -> False)."""
+    value = _query_default(value)
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return False
+    return str(value).strip().lower() in {"1", "true", "yes", "on"}
+
+
 @router.get("/{ws_id}/workers/active")
 async def get_active_workers(
     ws_id: str,
     session_id: Optional[str] = Query(None, description="Filter to a single session id"),
-) -> List[Dict[str, Any]]:
+    include_completions: Optional[bool] = Query(
+        None,
+        description=(
+            "Wrap the handles in {workers, count, completions} and add the "
+            "registry's completion watermark; without it the response stays "
+            "the bare JSON array existing consumers read"
+        ),
+    ),
+) -> Union[List[Dict[str, Any]], Dict[str, Any]]:
     """Return live worker threads for the workspace (runtime handles only).
 
     Each handle carries ``{worker_name, instance_id, status, elapsed, name,
-    session_id, last_heartbeat, container_id, queued_query_count,
-    queued_query_ids}`` where ``elapsed`` is the seconds since the thread
-    started (None when the start timestamp is missing), ``last_heartbeat`` is
-    the thread's last heartbeat ISO timestamp (None when the thread has not
-    heartbeated yet) and ``container_id`` is the thread's provisioned container
-    (None when not attributable).  ``queued_query_count``/``queued_query_ids``
-    report the queries the thread has accepted but not yet picked up, with the
-    ids in FIFO order (both empty when nothing is pending or the thread cannot
-    report a queue).  The optional ``?session_id=`` query param narrows the
-    result to the threads of a single session.  Template definitions are served
-    by ``GET /api/workspace/{ws_id}/workers`` instead.
+    session_id, last_heartbeat, container_id, current_query_id,
+    queued_query_count, queued_query_ids}`` where ``elapsed`` is the seconds
+    since the thread started (None when the start timestamp is missing),
+    ``last_heartbeat`` is the thread's last heartbeat ISO timestamp (None when
+    the thread has not heartbeated yet), ``container_id`` is the thread's
+    provisioned container (None when not attributable) and
+    ``current_query_id`` is the id of the query the thread is executing right
+    now (None when idle, and never an empty string).
+    ``queued_query_count``/``queued_query_ids`` report the queries the thread
+    has accepted but not yet picked up, with the ids in FIFO order (both empty
+    when nothing is pending or the thread cannot report a queue).  The optional
+    ``?session_id=`` query param narrows the result to the threads of a single
+    session.  Template definitions are served by
+    ``GET /api/workspace/{ws_id}/workers`` instead.
+
+    The response is the bare JSON array of handles by default, so existing
+    consumers are untouched.  With ``?include_completions=true`` it becomes
+    ``{workers, count, completions}``, where ``completions`` reports the job
+    registry's completion watermark (``seq``, ``unread_all_sessions``,
+    ``dropped``) so a polling client can tell what it has already seen.
+    Unread is a process-wide counter in the registry (there is no per-session
+    counterpart), hence the explicit ``_all_sessions`` name; every value is
+    None when the registry is unavailable.
     """
     session_id = _query_default(session_id)
     entries = _collect_active_workers(ws_id)
     if session_id is not None:
         entries = [e for e in entries if e.get("session_id") == session_id]
-    return entries
+    if not _completions_requested(include_completions):
+        # Unchanged default shape: a bare array. Every existing consumer
+        # (WorkerManagementPanel, SessionSidebar) and every existing test reads
+        # exactly this, so the new fields arrive additively.
+        return entries
+    return {
+        "workers": entries,
+        "count": len(entries),
+        "completions": _workers_completions_block(session_id),
+    }
 
 
 # ── Worker blueprints /api/workspace/{ws_id}/workers/blueprints ───────────────
