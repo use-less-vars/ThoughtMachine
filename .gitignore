@@ -310,6 +310,7 @@ web_ui/frontend/.npmrc
 # Gen 54 (2026-10-29) — operator-owned records that must survive a clone:
 !.thoughtmachine/knowledge/project/hall_of_fame.md
 !.thoughtmachine/knowledge/project/operator-dashboard.md
+!.thoughtmachine/knowledge/project/ratchet_hardening_plan_2026-12-15.md
 !.thoughtmachine/working_docs/backlog-delivery-arc.md
 !.thoughtmachine/knowledge/personal/
 .thoughtmachine/knowledge/personal/*

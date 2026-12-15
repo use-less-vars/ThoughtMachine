@@ -247,8 +247,21 @@ def load_baseline(path: Path) -> tuple[Optional[dict[str, Any]], list[dict[str, 
         warnings.append({"kind": "baseline-unreadable", "path": label,
                          "message": f"{label}: not valid UTF-8 - ratchet uninitialised"})
         return None, warnings
+    duplicates: list[str] = []
+
+    def _note_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        # A JSON object may repeat a key and ``json.loads`` keeps the last one silently,
+        # so a baseline that grew a second copy of a path would ratchet against whichever
+        # number came last with nothing saying so. Record them, warn about them below.
+        caught: dict[str, Any] = {}
+        for key, value in pairs:
+            if key in caught:
+                duplicates.append(str(key))
+            caught[key] = value
+        return caught
+
     try:
-        payload = json.loads(raw)
+        payload = json.loads(raw, object_pairs_hook=_note_duplicates)
     except ValueError as exc:
         warnings.append({"kind": "baseline-malformed", "path": label,
                          "message": f"{label}: malformed JSON ({exc}) - ratchet uninitialised"})
@@ -257,6 +270,10 @@ def load_baseline(path: Path) -> tuple[Optional[dict[str, Any]], list[dict[str, 
         warnings.append({"kind": "baseline-malformed", "path": label,
                          "message": f"{label}: top level is not an object - ratchet uninitialised"})
         return None, warnings
+    for key in duplicates:
+        warnings.append({"kind": "baseline-duplicate-key", "path": label,
+                         "message": f"{label}: duplicate key {key!r} - the last value wins and "
+                                    f"the earlier one is dropped"})
 
     files: dict[str, int] = {}
     raw_files = payload.get("files")
