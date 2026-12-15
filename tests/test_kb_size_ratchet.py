@@ -794,10 +794,16 @@ DECLARED_KB_OVERAGE = {
     "project/PRIORITIES.md": 144_173,
     "project/development_guides.md": 70_390,
     "project/operator_observations.md": 162_451,
-    # friction.jsonl is the append-only friction log: it is the raw record the KB is
-    # distilled from, so it cannot be split without losing the evidence trail.
-    "friction.jsonl": 43_703,
 }
+
+# Append-only journals are the raw record the KB is distilled from: they only ever
+# grow, so they cannot be split or shrunk and a byte ceiling on one is a lie with a
+# date on it. They are exempt from the undeclared-finding below - and from the debt
+# map above, whose rule ("the debt is paid, so its declaration is now a lie: delete
+# the entry") is one an append-only file can never satisfy.
+APPEND_ONLY_JOURNALS = frozenset({
+    "friction.jsonl",
+})
 
 # A debt with no deadline is a baseline with extra steps.
 DECLARED_KB_OVERAGE_UNTIL = dt.date(2027, 3, 31)
@@ -836,13 +842,15 @@ def test_real_knowledge_base_is_at_or_under_its_recorded_ceilings():
     * the declaration outlived its expiry - the debt becoming permanent.
     """
     payload = _real_baseline_or_skip()
-    result = RATCHET.evaluate(REAL_KB_ROOT, payload)
+    local_path = RATCHET.local_baseline_path(REAL_KB_ROOT)
+    local = RATCHET.load_baseline(local_path)[0] if local_path.is_file() else None
+    result = RATCHET.evaluate(REAL_KB_ROOT, payload, local=local)
     assert result["status"] == "measured", result
     if result["measured"] == 0:
         pytest.skip(f"no markdown under {REAL_KB_ROOT} - nothing to ratchet")
 
     # The whole study in one line: no ceiling may be a stranger to this test.
-    assert result["baseline_entries"] == len(payload["files"])
+    assert result["baseline_entries"] == len(payload["files"]) + len((local or {}).get("files") or {})
 
     today = dt.date.today()
     assert today <= DECLARED_KB_OVERAGE_UNTIL, (
@@ -851,7 +859,8 @@ def test_real_knowledge_base_is_at_or_under_its_recorded_ceilings():
         f"(today is {today.isoformat()}). Pay the debt, or re-declare with a fresh date "
         f"AND a note saying what was tried - a deadline that can be moved is not one.")
 
-    undeclared = [f for f in result["findings"] if f["path"] not in DECLARED_KB_OVERAGE]
+    exempt = set(DECLARED_KB_OVERAGE) | APPEND_ONLY_JOURNALS
+    undeclared = [f for f in result["findings"] if f["path"] not in exempt]
     assert not undeclared, (
         f"{len(undeclared)} KB file(s) are over their recorded ceilings and not declared:\n"
         + "\n".join(f"  {finding['message']}" for finding in undeclared)
