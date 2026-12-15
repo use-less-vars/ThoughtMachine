@@ -796,7 +796,7 @@ DECLARED_KB_OVERAGE = {
     "project/operator_observations.md": 162_451,
     # friction.jsonl is the append-only friction log: it is the raw record the KB is
     # distilled from, so it cannot be split without losing the evidence trail.
-    "friction.jsonl": 43_703,
+    "friction.jsonl": 44_449,
 }
 
 # A debt with no deadline is a baseline with extra steps.
