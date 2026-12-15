@@ -4,9 +4,9 @@ Covers the runtime/template split from the live-thread side:
 
 * ``GET /api/workspace/{ws_id}/workers/active`` returns per-instance runtime
   handles ``{worker_name, instance_id, status, elapsed, name, session_id,
-  last_heartbeat, container_id, queued_query_count, queued_query_ids}`` and
-  never leaks template fields; the optional ``?session_id=`` query param
-  narrows to a single session.
+  last_heartbeat, container_id, current_query_id, queued_query_count,
+  queued_query_ids}`` and never leaks template fields; the optional
+  ``?session_id=`` query param narrows to a single session.
 * The same handles report the queries a worker has accepted but not yet
   dequeued (``queued_query_count``/``queued_query_ids``, FIFO order), sourced
   from ``WorkerThread.pending_query_jobs()`` and degrading to an empty queue
@@ -114,7 +114,7 @@ def test_active_workers_returns_instances_not_templates(tmp_path, monkeypatch):
         assert set(entry.keys()) == {
             "worker_name", "instance_id", "status", "elapsed",
             "name", "session_id", "last_heartbeat", "container_id",
-            "queued_query_count", "queued_query_ids",
+            "current_query_id", "queued_query_count", "queued_query_ids",
         }, entry
         for template_key in ("system_prompt", "tool_classes", "tools",
                              "instance_label", "runtime_status"):
@@ -354,3 +354,144 @@ def test_active_workers_stopped_or_killed_worker_reports_empty_queue(
     assert entry["status"] == "killed"
     assert entry["queued_query_count"] == 0
     assert entry["queued_query_ids"] == []
+
+
+# ── S5: current_query_id + the completions watermark ─────────────────────────
+
+
+def _busy_thread(worker_name="w-busy", job_id="job-42"):
+    thread = _thread(worker_name, status="busy")
+    thread._current_query_id = job_id
+    return thread
+
+
+def test_active_workers_rows_keep_every_existing_key(tmp_path, monkeypatch):
+    """Backward compatibility: ``current_query_id`` is ADDED, nothing removed."""
+    _use_tmp_workspace(monkeypatch, tmp_path)
+    _serve_threads(monkeypatch, [_thread("w1")])
+
+    rows = asyncio.run(workspace_routes.get_active_workers("ws-1"))
+    assert len(rows) == 1, rows
+    entry = rows[0]
+    for key in (
+        "worker_name",
+        "instance_id",
+        "status",
+        "elapsed",
+        "name",
+        "session_id",
+        "last_heartbeat",
+        "container_id",
+        "queued_query_count",
+        "queued_query_ids",
+    ):
+        assert key in entry, key
+    assert entry["queued_query_ids"] == []
+    assert "current_query_id" in entry
+
+
+def test_active_workers_current_query_id_is_null_when_idle(tmp_path, monkeypatch):
+    """An idle worker reports ``None`` — never ``""`` and never a placeholder."""
+    _use_tmp_workspace(monkeypatch, tmp_path)
+    idle = _thread("w-idle")
+    idle._current_query_id = None
+    no_attr = _thread("w-no-attr")  # a handle that cannot know
+    _serve_threads(monkeypatch, [idle, no_attr])
+
+    rows = asyncio.run(workspace_routes.get_active_workers("ws-1"))
+    by_name = {r["worker_name"]: r for r in rows}
+    assert by_name["w-idle"]["current_query_id"] is None
+    assert by_name["w-no-attr"]["current_query_id"] is None
+
+
+def test_active_workers_current_query_id_is_the_in_flight_job(tmp_path, monkeypatch):
+    """A busy worker reports the job id its loop is running."""
+    _use_tmp_workspace(monkeypatch, tmp_path)
+    _serve_threads(monkeypatch, [_busy_thread(job_id="job-42")])
+
+    rows = asyncio.run(workspace_routes.get_active_workers("ws-1"))
+    assert rows[0]["current_query_id"] == "job-42"
+
+
+def test_active_workers_default_shape_is_still_the_bare_list(tmp_path, monkeypatch):
+    """The completions block is opt-in, so existing consumers keep the array."""
+    _use_tmp_workspace(monkeypatch, tmp_path)
+    _serve_threads(monkeypatch, [_thread("w1")])
+
+    rows = asyncio.run(workspace_routes.get_active_workers("ws-1"))
+    assert isinstance(rows, list), rows
+
+
+def test_active_workers_completions_block_matches_the_registry(tmp_path, monkeypatch):
+    """``seq``/``unread_all_sessions``/``dropped`` are the registry's own reads.
+
+    Asserted against the registry API itself (never a hardcoded count), after a
+    completion is recorded through the registry's normal ``complete()`` path.
+    """
+    _use_tmp_workspace(monkeypatch, tmp_path)
+    from tools.workspace.job_registry import WorkerJobRegistry
+
+    registry = WorkerJobRegistry()
+    registry.complete("job-1", {"answer": 1}, worker_name="w1", session_id="s1")
+    registry.complete("job-2", {"answer": 2}, worker_name="w1", session_id="s1")
+    monkeypatch.setattr(workspace_routes, "_resolve_job_registry", lambda: registry)
+
+    _serve_threads(monkeypatch, [_thread("w1")])
+    payload = asyncio.run(
+        workspace_routes.get_active_workers("ws-1", include_completions=True)
+    )
+
+    assert set(payload) == {"workers", "count", "completions"}
+    assert payload["count"] == 1
+    assert payload["workers"][0]["worker_name"] == "w1"
+    block = payload["completions"]
+    assert set(block) == {"seq", "unread_all_sessions", "dropped"}
+    assert block["seq"] == registry.completion_seq()
+    assert block["unread_all_sessions"] == registry.completions_unread()
+    assert block["dropped"] == registry.completions_dropped()
+    # The watermark is a real sequence number, and it is not a count of rows.
+    assert block["seq"] >= 1
+
+
+def test_active_workers_completions_block_is_null_when_registry_unavailable(
+        tmp_path, monkeypatch):
+    """Unknown must never be reported as 0 (which reads as 'nothing pending')."""
+    _use_tmp_workspace(monkeypatch, tmp_path)
+    monkeypatch.setattr(workspace_routes, "_resolve_job_registry", lambda: None)
+    _serve_threads(monkeypatch, [_thread("w1")])
+
+    payload = asyncio.run(
+        workspace_routes.get_active_workers("ws-1", include_completions=True)
+    )
+    assert payload["completions"] == {
+        "seq": None,
+        "unread_all_sessions": None,
+        "dropped": None,
+    }
+
+
+def test_active_workers_completions_block_is_null_when_registry_raises(
+        tmp_path, monkeypatch):
+    """A raising registry nulls the affected numbers, independently."""
+
+    class _Broken:
+        def completion_seq(self):
+            return 7
+
+        def completions_unread(self):
+            raise RuntimeError("boom")
+
+        def completions_dropped(self):
+            raise RuntimeError("boom")
+
+    _use_tmp_workspace(monkeypatch, tmp_path)
+    monkeypatch.setattr(workspace_routes, "_resolve_job_registry", lambda: _Broken())
+    _serve_threads(monkeypatch, [_thread("w1")])
+
+    payload = asyncio.run(
+        workspace_routes.get_active_workers("ws-1", include_completions=True)
+    )
+    block = payload["completions"]
+    assert block["seq"] == 7  # the read that worked still reports
+    assert block["unread_all_sessions"] is None
+    assert block["dropped"] is None

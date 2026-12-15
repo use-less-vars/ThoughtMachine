@@ -10,6 +10,10 @@
  *   eventsByKey— { [instanceKey]: [event, ...] } pre-routed by
  *                routeEventsToPanels (see components/chat/workerEventRouting.js)
  *
+ * The frame also carries the unread-completion chip (WorkerCompletionBadge,
+ * fed by useWorkerCompletions) at its top edge.  The chip renders nothing while
+ * there is nothing to report, so it costs no layout unless it has news.
+ *
  * Layout:
  *   0 panels        → null (no sidebar)
  *   1 panel         → plain WorkerOutputPanel (single-panel fallback — no tab
@@ -23,6 +27,8 @@
 
 import React from 'react'
 import WorkerOutputPanel from './WorkerOutputPanel'
+import WorkerCompletionBadge from './WorkerCompletionBadge'
+import useWorkerCompletions from '../hooks/useWorkerCompletions'
 
 // Instance key uniquely identifying a worker panel within a session
 // (worker name + instance id; missing instance id treated as '0').
@@ -43,6 +49,11 @@ export default function WorkerPanelArea({
   onMoveRight,
 }) {
   const list = Array.isArray(panels) ? panels : []
+
+  // Unread-completion chip state.  The hook is called unconditionally because
+  // hooks cannot be placed after the empty-panels early return below.
+  const completions = useWorkerCompletions({ workspaceId, sessionId })
+
   if (list.length === 0) return null
 
   // Single panel — plain sidebar fallback (no tabs, no maximize/pin).
@@ -50,20 +61,29 @@ export default function WorkerPanelArea({
     const panel = list[0]
     const key = workerPanelInstanceKey(panel)
     return (
-      <div className="worker-output-panel">
-        <WorkerOutputPanel
-          workspaceId={workspaceId}
-          workerName={panel.worker_name}
-          instanceId={panel.instance_id}
-          instanceLabel={panel.instance_label}
-          sessionId={sessionId}
-          size={panel.size}
-          maximized={panel.maximized}
-          pinned={panel.pinned}
-          onClose={() => onClose(key)}
-          onResize={(w) => onResize(key, w)}
-          incomingEvents={eventsByKey[key] || []}
-        />
+      <div
+        className="worker-output-panel"
+        style={{ display: 'flex', flexDirection: 'column' }}
+      >
+        <WorkerCompletionBadge {...completions} />
+        {/* The chip takes its own row; the panel keeps the remaining height
+            (height:100% inside a flex:1 box would otherwise be clipped by the
+            .worker-output-panel overflow:hidden box). */}
+        <div style={{ flex: 1, minHeight: 0, overflow: 'hidden' }}>
+          <WorkerOutputPanel
+            workspaceId={workspaceId}
+            workerName={panel.worker_name}
+            instanceId={panel.instance_id}
+            instanceLabel={panel.instance_label}
+            sessionId={sessionId}
+            size={panel.size}
+            maximized={panel.maximized}
+            pinned={panel.pinned}
+            onClose={() => onClose(key)}
+            onResize={(w) => onResize(key, w)}
+            incomingEvents={eventsByKey[key] || []}
+          />
+        </div>
       </div>
     )
   }
@@ -84,6 +104,7 @@ export default function WorkerPanelArea({
 
   return (
     <div className="worker-output-panel multi">
+      <WorkerCompletionBadge {...completions} />
       <div className="worker-panel-tabs">
         {list.map((panel, idx) => {
           const key = keys[idx]
