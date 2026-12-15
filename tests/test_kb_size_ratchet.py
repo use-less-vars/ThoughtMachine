@@ -836,13 +836,15 @@ def test_real_knowledge_base_is_at_or_under_its_recorded_ceilings():
     * the declaration outlived its expiry - the debt becoming permanent.
     """
     payload = _real_baseline_or_skip()
-    result = RATCHET.evaluate(REAL_KB_ROOT, payload)
+    local_path = RATCHET.local_baseline_path(REAL_KB_ROOT)
+    local = RATCHET.load_baseline(local_path)[0] if local_path.is_file() else None
+    result = RATCHET.evaluate(REAL_KB_ROOT, payload, local=local)
     assert result["status"] == "measured", result
     if result["measured"] == 0:
         pytest.skip(f"no markdown under {REAL_KB_ROOT} - nothing to ratchet")
 
     # The whole study in one line: no ceiling may be a stranger to this test.
-    assert result["baseline_entries"] == len(payload["files"])
+    assert result["baseline_entries"] == len(payload["files"]) + len((local or {}).get("files") or {})
 
     today = dt.date.today()
     assert today <= DECLARED_KB_OVERAGE_UNTIL, (
