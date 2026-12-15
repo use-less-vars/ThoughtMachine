@@ -372,6 +372,11 @@ web_ui/frontend/.npmrc
 # without this negation the ticket sheet lives only on the seat that wrote it while
 # scripts/kb_size_baseline.json carries a ceiling for a file a clone does not have.
 !.thoughtmachine/knowledge/project/envelope_truth_tickets_2026-12-16.md
+# 2026-12-16 — the O3 MCP chokepoint design (tool-call-time spawn + host_run_async spec).
+# `.thoughtmachine/knowledge/project/**/*.md` is ignored wholesale above, so without this
+# negation the design lives only on the seat that wrote it while scripts/kb_size_baseline.json
+# carries a ceiling for a file a clone does not have.
+!.thoughtmachine/knowledge/project/o3_mcp_chokepoint_design_2026-12-16.md
 
 # Gen 50 design pass: auth layer — re-included because docs/* is a catch-all.
 !docs/design-auth-layer.md
