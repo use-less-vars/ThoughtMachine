@@ -404,12 +404,12 @@ class KnowledgeBaseTool(ToolBase):
     and ``user/`` (read-only personal notes) subdirectories. The global KB is
     read-only for agents: append/update/create_domain are refused there; use
     scope=workspace for writable notes.
-      - **system_architecture**: Architectural decisions and component relationships
-      - **development_guides**: Coding conventions and workflows
-      - **roadmap**: Milestones and future plans
-      - **bugs_and_fixes**: Bug logs and fixes applied
-      - **lessons_learned**: Insights and recurring patterns
-      - **task_tracker**: Current tasks and open items
+      - **system_architecture** (`project/system_architecture.md`): Architectural decisions and component relationships
+      - **development_guides** (`project/development_guides.md`): Coding conventions and workflows
+      - **roadmap** (`project/roadmap.md`): Milestones and future plans
+      - **bugs_and_fixes** (`personal/bugs_and_fixes.md`): Bug logs and fixes applied
+      - **lessons_learned** (`personal/lessons_learned.md`): Insights and recurring patterns
+      - **task_tracker** (`personal/task_tracker.md`): Current tasks and open items
 
     Modes:
       - **list**: List all domains with last-modified dates (``tree=true`` renders
@@ -426,6 +426,20 @@ class KnowledgeBaseTool(ToolBase):
       - **report_friction**: Record a tool, permission or protocol limitation that
         stopped you from completing the task. Appends ONE line to the workspace
         friction ledger; append-only, never edited.
+
+    Evidence classes:
+
+      - **[MEASURED]** the claim is backed by an artefact a reader can re-read or re-run
+      - **[INFERRED]** derived from something measured, with the reasoning written down
+      - **[PLAN]** intended future work; intent, not fact
+      - **[REFUTED]** a claim that is demonstrably false, kept so it is not re-invented
+      - **[UNVERIFIED]** believed, but no written record found; treat as a hypothesis
+
+      The tag has to OPEN a line - `^[CLASS] `, uppercase in brackets at the start
+      of the line, then a space or tab, then the claim. A class inside a sentence,
+      in backticks, or with nothing after it classifies nothing. create_domain,
+      append and update refuse content carrying no tag, and write nothing. Escape
+      hatch for emergencies: env `TM_KB_EVIDENCE_OFF=1` skips the gate.
     """
 
     @classmethod
