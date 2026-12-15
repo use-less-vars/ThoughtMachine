@@ -1032,6 +1032,147 @@ async def get_active_workers(
     }
 
 
+# ── GET /api/workspace/{ws_id}/workers/completions ────────────────────────────
+#
+# Read-only cursor read over the job registry's completion log: the browser
+# counterpart of the agent's own ``drain_completion_notices()`` ->
+# ``completions_since(seq, session_id=...)`` path, using that same primitive
+# rather than an approximation of it.  No counter, no cache, no server-side
+# cursor: the client sends the cursor it stored and gets a snapshot back.
+#
+# Registered BEFORE the ``/{ws_id}/workers/{name}`` routes, for the same reason
+# the blueprints section below is: a literal path segment must win over the
+# ``{name}`` path parameter.
+
+#: The keys a completion record is projected to, in the order the registry's
+#: ``_record_completion_locked`` writes them.  This is a projection only --
+#: every value is the record's own.
+_COMPLETION_FIELDS = (
+    "seq",
+    "job_id",
+    "worker_name",
+    "instance_id",
+    "session_id",
+    "status",
+    "completed_at",
+)
+
+
+def _completion_entry(entry) -> Dict[str, Any]:
+    """Project one registry completion record to its wire form.
+
+    ``_COMPLETION_FIELDS`` are read off the record itself (the registry writes
+    all of them into the log).  A field the record genuinely does not carry is
+    OMITTED for that record instead of being emitted as a fabricated ``None``:
+    an absent key says "the registry did not say", a ``None`` would say "the
+    registry said null", and those are different facts.
+
+    A record that is not a mapping cannot be projected without inventing its
+    contents, so it raises and the caller reports the whole read as unknown.
+    """
+    if not isinstance(entry, dict):
+        raise TypeError(
+            f"completion record is {type(entry).__name__}, not a mapping"
+        )
+    return {key: entry[key] for key in _COMPLETION_FIELDS if key in entry}
+
+
+@router.get("/{ws_id}/workers/completions")
+async def get_worker_completions(
+    ws_id: str,
+    since: int = Query(
+        0,
+        description=(
+            "Cursor: return completion records whose sequence number is "
+            "greater than this value (default 0 = the whole retained log)"
+        ),
+    ),
+    session_id: Optional[str] = Query(
+        None, description="Scope the read to a single session id"
+    ),
+) -> Dict[str, Any]:
+    """Return the worker completions recorded after the ``since`` cursor.
+
+    ``seq`` is the registry's completion watermark read AFTER the records, so a
+    client stores it as its next cursor; ``dropped`` counts records evicted
+    from the bounded log, so a gap in the sequence numbers is attributable to
+    a declared eviction instead of looking like a lost write.  ``session_id``
+    echoes the scope actually served -- null means process-wide, and a client
+    must be able to see that rather than assume its own session was applied.
+    ``completions`` is the records in the registry's own order (seq-ascending),
+    each ``{seq, job_id, worker_name, instance_id, session_id, status,
+    completed_at}``.
+
+    The ``?session_id=`` param is passed straight to the registry and is NEVER
+    defaulted to the requesting session: the registry already applies its own
+    rule (my records plus unattributed ones), and a filter invented here would
+    be a second, different policy.  Omitted means no filter at all.
+
+    Honesty: when the registry is unavailable or raises, ``seq``, ``dropped``,
+    ``count`` and ``completions`` are all null (never 0 and never ``[]`` --
+    those read as "nothing pending", which is a false assurance) and the
+    response is still 200, because a dashboard poll must not turn a broken
+    registry into a 500.  ``since`` is rejected with 400 when negative rather
+    than clamped: a clamp would answer a question the caller did not ask.
+
+    Read-only: repeating the call with the same ``since`` returns the same
+    records.  ``status`` is passed through verbatim, so the known flattening
+    where ``killed`` and ``completed`` both surface as ``completed`` is
+    visible here too and is deliberately NOT corrected at this layer.
+    """
+    since = _query_default(since)
+    if since is None:
+        since = 0
+    session_id = _query_default(session_id)
+    if since < 0:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                f"since must be >= 0 (got {since}); a negative cursor is "
+                "rejected rather than clamped, because clamping would answer "
+                "a different question than the one asked"
+            ),
+        )
+
+    unknown = {
+        "seq": None,
+        "dropped": None,
+        "session_id": session_id,
+        "count": None,
+        "completions": None,
+    }
+    registry = _resolve_job_registry()
+    if registry is None:
+        return unknown
+    try:
+        # Read order matters: the records first, then the watermark, so a
+        # completion recorded in between is re-offered under the new cursor
+        # instead of being skipped by it.
+        completions = [
+            _completion_entry(entry)
+            for entry in registry.completions_since(since, session_id=session_id)
+        ]
+        seq = registry.completion_seq()
+        dropped = registry.completions_dropped()
+    except Exception:
+        logger.warning(
+            "workers/completions: the WorkerJobRegistry could not answer "
+            "since=%r session_id=%r -- seq/dropped/count/completions are "
+            "reported as null (unknown), not 0",
+            since,
+            session_id,
+            exc_info=True,
+        )
+        return unknown
+    return {
+        "seq": seq,
+        "dropped": dropped,
+        "session_id": session_id,
+        "count": len(completions),
+        "completions": completions,
+    }
+
+
 # ── Worker blueprints /api/workspace/{ws_id}/workers/blueprints ───────────────
 #
 # Blueprint endpoints expose the workspace's worker definitions as validated,
