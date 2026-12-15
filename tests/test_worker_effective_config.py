@@ -592,3 +592,75 @@ class TestConfigFieldsAgreement:
             _agent_config(temperature=0.9), {"temperature": 0.9}
         )
         assert result["temperature"]["agrees"] is True
+
+
+# ── the dir-resolution seam: legacy dirs + the session guard ───────────────────
+
+
+class TestWorkerDirResolution:
+    """``_resolve_worker_dir`` and the ``session_id`` guard on the GET route.
+
+    The frontend suite mocks ``href.includes('/config/effective')``
+    (``WorkerInstanceConfigModal.test.jsx:172``) and so sees neither failure
+    mode: a legacy ``workers/<name>`` dir that holds a subdirectory of its own
+    used to read as a session dir, and a caller that named its own session 404'd
+    on a legacy worker whose resolved session is ``None``.  These cases go
+    through the real lookup and the real route -- no href mock.
+    """
+
+    @staticmethod
+    def _ws(tmp_path, monkeypatch, route_module, layout):
+        """A throwaway workspace whose ``workers/`` tree is *layout*."""
+        directory = tmp_path / "resolution-ws"
+        for relative in layout:
+            (directory / "workers" / relative).mkdir(parents=True, exist_ok=True)
+        monkeypatch.setattr(route_module, "_workspace_dir", lambda ws_id: directory)
+        _write_workers(directory)
+        monkeypatch.setattr(route_module, "_resolve_worker_manager", lambda: None)
+        return directory
+
+    def test_a_legacy_dir_holding_a_subdirectory_still_resolves(
+        self, route_module, monkeypatch, tmp_path
+    ):
+        """``workers/analyst/attachments/`` is a LEGACY dir, not a session dir."""
+        self._ws(tmp_path, monkeypatch, route_module, ["analyst/attachments"])
+
+        payload = _effective(route_module)
+
+        assert payload["name"] == "analyst"
+        assert payload["session_id"] is None
+        assert payload["instance_id"] == 1
+
+    def test_a_legacy_worker_ignores_the_callers_session_id(
+        self, route_module, monkeypatch, tmp_path
+    ):
+        """``?session_id=`` names the CALLER's session; a legacy dir has none."""
+        self._ws(tmp_path, monkeypatch, route_module, ["analyst/attachments"])
+
+        payload = _effective(route_module, session_id="session-1")
+
+        assert payload["name"] == "analyst"
+        assert payload["session_id"] is None
+
+    def test_another_sessions_worker_is_still_404(
+        self, route_module, monkeypatch, tmp_path
+    ):
+        """The guard is narrowed, not removed: a real mismatch still 404s."""
+        from fastapi import HTTPException
+
+        self._ws(tmp_path, monkeypatch, route_module, ["session-a/analyst"])
+
+        with pytest.raises(HTTPException) as excinfo:
+            _effective(route_module, session_id="session-b")
+
+        assert excinfo.value.status_code == 404
+
+    def test_instance_two_still_resolves_under_the_hash_suffix(
+        self, route_module, monkeypatch, tmp_path
+    ):
+        self._ws(tmp_path, monkeypatch, route_module, ["session-a/analyst#2"])
+
+        payload = _effective(route_module, instance_id=2, session_id="session-a")
+
+        assert payload["instance_id"] == 2
+        assert payload["session_id"] == "session-a"
