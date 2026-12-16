@@ -245,6 +245,87 @@ describe('WorkerManagementPanel — Detach All Workers', () => {
   })
 })
 
+// ── stop_all: the rows must reflect what the server reported ─────────────────
+// The route returns a BARE JSON ARRAY of per-worker results:
+//   [{worker_name, instance_id, status: 'ok'|'not_found'|'error', error}]
+// Only a worker reported 'ok' may be shown detached; a worker reported failed
+// (or not reported at all) keeps its status and surfaces the error per row.
+function renderTwoWorkers(stopAllResults) {
+  workersPayload = [
+    makeWorker({ name: 'docgen', instance_id: 2, instance_label: 'docgen#2', runtime_status: 'ready', paused_manually: false }),
+    makeWorker({ name: 'scribe', instance_id: 1, instance_label: 'scribe#1', runtime_status: 'ready', paused_manually: false }),
+  ]
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (url) => {
+      const u = String(url)
+      if (u.includes('/workers/stop_all')) {
+        return { ok: true, status: 200, json: async () => stopAllResults }
+      }
+      if (u.includes('/workers')) {
+        return { ok: true, status: 200, json: async () => workersPayload }
+      }
+      return { ok: true, status: 200, json: async () => [] }
+    })
+  )
+  render(
+    <WorkerManagementPanel
+      workspaceId="ws-1"
+      sessionId="sess-1"
+      onSelectWorker={vi.fn()}
+      selectedWorker={null}
+      isActive
+    />
+  )
+}
+
+describe('WorkerManagementPanel — Detach All Workers reflects per-worker results', () => {
+  beforeEach(() => {
+    localStorage.clear()
+    vi.stubGlobal('ResizeObserver', MockResizeObserver)
+  })
+
+  afterEach(() => {
+    cleanup()
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it('shows every row detached when the server reports every worker ok', async () => {
+    renderTwoWorkers([
+      { worker_name: 'docgen', instance_id: 2, status: 'ok', error: null },
+      { worker_name: 'scribe', instance_id: 1, status: 'ok', error: null },
+    ])
+    await waitFor(() => expect(screen.getByText('scribe#1')).toBeInTheDocument())
+
+    fireEvent.click(screen.getByRole('button', { name: 'Detach All Workers' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Detach All' }))
+
+    await waitFor(() => expect(screen.getAllByText('Detached')).toHaveLength(2))
+    expect(screen.queryAllByRole('alert')).toHaveLength(0)
+  })
+
+  it('does not show a failed worker as detached and surfaces its error on the row', async () => {
+    renderTwoWorkers([
+      { worker_name: 'docgen', instance_id: 2, status: 'ok', error: null },
+      { worker_name: 'scribe', instance_id: 1, status: 'error', error: 'permission denied' },
+    ])
+    await waitFor(() => expect(screen.getByText('scribe#1')).toBeInTheDocument())
+
+    fireEvent.click(screen.getByRole('button', { name: 'Detach All Workers' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Detach All' }))
+
+    // The worker the server reported ok is detached; the failed one is NOT.
+    await waitFor(() => expect(screen.getAllByText('Detached')).toHaveLength(1))
+    const alerts = screen.getAllByRole('alert')
+    expect(alerts).toHaveLength(1)
+    expect(alerts[0]).toHaveTextContent('scribe#1')
+    expect(alerts[0]).toHaveTextContent('permission denied')
+    // The failed row still reports its real status.
+    expect(screen.getAllByText('ready')).toHaveLength(1)
+  })
+})
+
 
 // ── Per-worker stop error surface ──────────────────────────────────────────
 // The per-worker stop error element must carry role="alert" so assistive tech

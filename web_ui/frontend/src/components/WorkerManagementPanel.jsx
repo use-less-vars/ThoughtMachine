@@ -408,7 +408,7 @@ function StopAllConfirm({ count, sessionScoped, onConfirm, onCancel }) {
         style={modalBox}
         onClick={(e) => e.stopPropagation()}
       >
-        <h3 style={{ margin: '0 0 0.5rem', fontSize: '1rem', color: '#f38ba8' }}>
+        <h3 style={{ margin: '0 0 0.5rem', fontSize: '1rem', color: '#f9e2af' }}>
           Detach All Workers
         </h3>
         <p style={{ fontSize: '0.85rem', color: '#a6adc8', margin: '0 0 1rem' }}>
@@ -1025,14 +1025,54 @@ export default function WorkerManagementPanel({
         throw new Error(body?.detail?.error || body?.detail || `HTTP ${res.status}`);
       }
       setStopAllError('');
-      // stop_all detaches every instance (workspace_routes.py:1282).
-      setWorkers((prev) => prev.map((w) => ({ ...w, runtime_status: 'detached' })));
+      // The route returns a BARE JSON ARRAY of per-worker results
+      // (workspace_routes.py `stop_all_workers`):
+      //   [{worker_name, instance_id, status: 'ok'|'not_found'|'error',
+      //     error: <string>|null}, ...]
+      // `status: 'ok'` means the detach SIGNAL was accepted (command.json
+      // written + in-memory `thread.stop()` fast-path); the route returns
+      // BEFORE the worker parks, so 'ok' is "signal accepted", never
+      // "observed parked". A worker the server reported as failed -- or did
+      // not report at all -- is therefore NOT shown as detached.
+      const data = await res.json().catch(() => null);
+      const results = Array.isArray(data) ? data : null;
+      if (!results) {
+        // No per-worker report: do not invent per-worker truth. Refetch the
+        // authoritative worker list instead of flipping rows blindly.
+        fetchWorkers();
+        return;
+      }
+      const byKey = new Map();
+      for (const r of results) {
+        if (!r || typeof r !== 'object') continue;
+        byKey.set(
+          workerInstanceKey({ name: r.worker_name, instance_id: r.instance_id }),
+          r
+        );
+      }
+      setWorkers((prev) =>
+        prev.map((w) => {
+          const r = byKey.get(workerInstanceKey(w));
+          return r && r.status === 'ok' ? { ...w, runtime_status: 'detached' } : w;
+        })
+      );
+      setStopErrors((prev) => {
+        const next = { ...prev };
+        for (const [key, r] of byKey) {
+          if (r.status === 'ok') delete next[key];
+          else
+            next[key] = r.error
+              ? String(r.error)
+              : `detach failed (${r.status || 'error'})`;
+        }
+        return next;
+      });
     } catch (err) {
       setStopAllError(err.message);
     } finally {
       setShowStopAllConfirm(false);
     }
-  }, [workspaceId, sessionId]);
+  }, [workspaceId, sessionId, fetchWorkers]);
 
   const handlePause = useCallback(async (name, instanceId) => {
     const key = workerInstanceKey({ name, instance_id: instanceId });
