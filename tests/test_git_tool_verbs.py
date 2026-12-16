@@ -79,6 +79,11 @@ def _tool(tmp_path: Path, argv: list, raw=(0, "", ""), git_out: str = "", **over
 
     def fake_run_git_raw(repo_root, args, timeout=30):
         argv.append(list(args))
+        if list(args)[:2] == ["worktree", "list"]:
+            # Gate 2 worktree probe: answer as a LINKED lane worktree so
+            # the verb under test runs.  Gate 2 itself is covered by
+            # tests/test_git_write_lane_isolation_gates.py.
+            return (0, "worktree /tmp/fake-primary-lane\n", "")
         return raw
 
     object.__setattr__(tool, "_run_git", fake_run_git)
@@ -115,6 +120,11 @@ def _write_tool(tmp_path: Path, argv: list, raw=(0, "", ""), git_out: str = "", 
 
     def fake_run_git_raw(repo_root, args, timeout=30):
         argv.append(list(args))
+        if list(args)[:2] == ["worktree", "list"]:
+            # Gate 2 worktree probe: answer as a LINKED lane worktree so
+            # the verb under test runs.  Gate 2 itself is covered by
+            # tests/test_git_write_lane_isolation_gates.py.
+            return (0, "worktree /tmp/fake-primary-lane\n", "")
         return raw
 
     object.__setattr__(tool, "_run_git", fake_run_git)
@@ -188,6 +198,11 @@ def test_checkout_reports_previous_ref_new_branch_and_sha(tmp_path):
 
     def fake_run_git_raw(repo_root, args, timeout=30):
         argv.append(list(args))
+        if list(args)[:2] == ["worktree", "list"]:
+            # Gate 2 worktree probe: answer as a LINKED lane worktree so
+            # the verb under test runs.  Gate 2 itself is covered by
+            # tests/test_git_write_lane_isolation_gates.py.
+            return (0, "worktree /tmp/fake-primary-lane\n", "")
         if args[:2] == ["rev-parse", "--abbrev-ref"]:
             return (0, "main\n", "")
         if args[:2] == ["rev-parse", "--verify"]:
@@ -209,6 +224,11 @@ def test_checkout_reports_previous_ref_new_branch_and_sha(tmp_path):
 def test_checkout_says_so_when_new_state_is_unknown(tmp_path):
     """If the target SHA cannot be resolved the body says so, not a bare name."""
     def fake_run_git_raw(repo_root, args, timeout=30):
+        if list(args)[:2] == ["worktree", "list"]:
+            # Gate 2 worktree probe: answer as a LINKED lane worktree so the
+            # verb under test runs (Gate 2 itself is covered by
+            # tests/test_git_write_lane_isolation_gates.py).
+            return (0, "worktree /tmp/fake-primary-lane\n", "")
         if args[:2] == ["rev-parse", "--abbrev-ref"]:
             return (0, "main\n", "")
         return (128, "", "fatal: not a valid object name\n")
@@ -801,6 +821,11 @@ def _probe_tool(tmp_path, argv: list, probe_exit: int):
 
     def fake_run_git_raw(repo_root, args, timeout=30):
         argv.append(list(args))
+        if list(args)[:2] == ["worktree", "list"]:
+            # Gate 2 worktree probe: answer as a LINKED lane worktree so
+            # the verb under test runs.  Gate 2 itself is covered by
+            # tests/test_git_write_lane_isolation_gates.py.
+            return (0, "worktree /tmp/fake-primary-lane\n", "")
         assert args[:2] == ["cat-file", "-e"], args
         return (probe_exit, "", "")
 

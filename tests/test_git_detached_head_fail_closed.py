@@ -80,6 +80,11 @@ def _detached_run_git_raw(recorder, sha="a" * 40):
 
     def fake_run_git_raw(repo_root, args, timeout=30):
         recorder.append(list(args))
+        if list(args)[:2] == ["worktree", "list"]:
+            # Gate 2 worktree probe: answer as a LINKED lane worktree so
+            # the verb under test runs.  Gate 2 itself is covered by
+            # tests/test_git_write_lane_isolation_gates.py.
+            return (0, "worktree /tmp/fake-primary-lane\n", "")
         if args[:2] == ["rev-parse", "--verify"]:
             return (0, sha + "\n", "")
         return (0, "ok\n", "")
