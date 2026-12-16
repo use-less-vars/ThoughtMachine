@@ -184,10 +184,12 @@ with no entry that is over the admission limit (`KB_MAX_NEW_FILE_BYTES`, 64 KiB,
 `tools/kb_size_ratchet.py`; a baseline that records its own `free_bytes` keeps that
 smaller limit across re-records). Shrinking a file, deleting one, and adding a small
 new one are advisories only. Re-record with `--ratchet-record`: it adopts new files
-and lowers ceilings it finds slack, but it will not raise one unless you name the
-file with `--ratchet-bless <path>` (or take every raise with `--ratchet-force`); every
-raise and refusal is printed, and a re-record that refused anything exits non-zero
-rather than reporting a clean run. That asymmetry is the point -- a baseline that
+and HOLDS every existing ceiling -- it will not raise one unless you name the file
+with `--ratchet-bless <path>` (or take every raise with `--ratchet-force`), and it
+will not lower a slack one at all (that is `--ratchet-down <path>`); every held
+ceiling, raise and refusal is printed, and a re-record that held or refused anything
+exits non-zero rather than reporting a clean run. That asymmetry is the point -- a
+baseline that
 raises itself is not a ratchet -- so the honest move is to split the file, not to
 bless it.
 

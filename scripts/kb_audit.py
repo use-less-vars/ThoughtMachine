@@ -121,8 +121,10 @@ EXIT_INCOMPLETE = 2
 #
 # A threshold would fail on day one: every current file is already too big. A
 # ratchet freezes the size each file has TODAY as a ceiling and only ever
-# complains about growth. Lowering a ceiling is always allowed; raising one is
-# a reviewed act, printed to the terminal so a reviewer sees it.
+# complains about growth. Raising a ceiling is a reviewed act, printed to the
+# terminal so a reviewer sees it; lowering one is a deliberate act of its own
+# (``--ratchet-down``, or ``--ratchet-bless`` under ``--ratchet-record``), never a
+# side effect of a routine re-record.
 DEFAULT_BASELINE_PATH = Path(__file__).resolve().parent / "kb_size_baseline.json"
 DEFAULT_FREE_BYTES = 16384
 BASELINE_VERSION = 1
@@ -701,9 +703,11 @@ def report_size_ratchet(kb_root: Path, baseline: dict[str, Any],
     }
 
 
-#: Said, in full, whenever a NEW path's half cannot be determined - see
-#: ``_routed_record``. Spelled out rather than abbreviated because "nothing was
-#: written" is only a safe outcome if the reader knows WHAT was skipped and WHY.
+#: Said, in full, whenever a NEW path's half cannot be determined AND the run therefore
+#: stops - see ``_routed_record``. Spelled out rather than abbreviated because "nothing
+#: was written" is only a safe outcome if the reader knows WHAT was skipped and WHY.
+#: It is NOT said when git was merely unable to answer: that case DEFERS the split and
+#: records, naming what it could not verify.
 _NOTHING_RECORDED = (
     "kb_audit: no ceilings were recorded and NOTHING was written - with the tracked "
     "population undetermined, a NEW path's ceiling would land in a half that does not own "
@@ -773,9 +777,31 @@ def _routed_record(kb_root: Path, baseline_path: Path, previous: Optional[dict[s
         tracked, source = _tracked_population(_baseline_owner_kb_root(baseline_path),
                                               assume_list, assume_label)
     except kb_size_ratchet.TrackedPathsError as exc:
-        print(f"kb_audit: {exc}", file=sys.stderr)
-        print(_NOTHING_RECORDED, file=sys.stderr)
-        return EXIT_INCOMPLETE, outcome, existing_local
+        if assume_list is not None:
+            # A human HANDED us the list and it could not be used. That is a wrong
+            # instruction, not an unanswerable question, so this stays FAIL-CLOSED:
+            # routing on a list this run could not read is the exact rot the split
+            # exists to stop.
+            print(f"kb_audit: {exc}", file=sys.stderr)
+            print(_NOTHING_RECORDED, file=sys.stderr)
+            return EXIT_INCOMPLETE, outcome, existing_local
+        # GIT WAS ASKED and git could not answer (no repo here, no git binary, an
+        # unusable listing). That says nothing about where ANY of these ceilings
+        # belongs, so refusing to record at all would make a machine without a usable
+        # git unable to adopt new files. The split is DEFERRED instead, and SAID: the
+        # new paths are recorded in the TRACKED half - the half every new path has
+        # always gone to, and the one the committed baseline holds - and the
+        # undetermined custody is named here rather than guessed at silently.
+        print(f"kb_audit: DEFERRED the tracked/local split for {len(seen)} new path(s) - {exc}",
+              file=sys.stderr)
+        print(f"kb_audit: recording continues anyway - git being unable to answer says "
+              f"nothing about where a ceiling belongs. These ceilings go into the TRACKED "
+              f"half, unverified: {', '.join(sorted(seen))} - "
+              f"tests/test_kb_baseline_tracked_guard.py is the authoritative host-side check "
+              f"that no gitignored document is frozen in the committed half, and "
+              f"--split-baseline (run where git works) moves any that belong in the local "
+              f"half", file=sys.stderr)
+        return None, outcome, existing_local
 
     bound_local: list[str] = [rel for rel in seen if _local_bound(rel, tracked, kb_root)]
     if not bound_local:
@@ -795,7 +821,8 @@ def _routed_record(kb_root: Path, baseline_path: Path, previous: Optional[dict[s
     held: dict[str, int] = dict(existing_local)
     held.update({rel: admitted[rel] for rel in bound_local if rel in admitted})
     outcome = kb_size_ratchet.record(kb_root, previous, bless=bless, force=force,
-                                     drop_absent=drop_absent, local={"files": held})
+                                     drop_absent=drop_absent, local={"files": held},
+                                     hold_existing=True)
 
     local_files: dict[str, int] = dict(existing_local)
     for rel in bound_local:
@@ -816,13 +843,16 @@ def write_baseline(path: Path, kb_root: Path, free_bytes: Optional[int] = None,
                    assume_tracked_paths: Optional[str] = None) -> int:
     """Record the live tree as the new ceilings, atomically, and report refusals.
 
-    Asymmetric on purpose: adopting a new file and lowering a shrunken ceiling are
-    always allowed, but a RAISE - the one thing this command can do that the ratchet
-    exists to prevent - needs ``--ratchet-bless <path>`` or ``--ratchet-force``, and
-    every raise and refusal is printed rather than left to be found in the diff.
+    NARROW on purpose: adopting a NEW file is always allowed, but an EXISTING ceiling
+    is never changed by this command - a raise (the one thing the ratchet exists to
+    prevent) needs ``--ratchet-bless <path>`` or ``--ratchet-force``, and a slack
+    ceiling is lowered deliberately with ``--ratchet-down <path>``, not as a side
+    effect of a re-record. Every raise, refusal and HELD ceiling is printed rather
+    than left to be found in the diff.
 
-    The exit code is 0 only when nothing was refused. A refusal means the file kept
-    its old ceiling (or got none at all), so the baseline is incomplete and a green
+    The exit code is 0 only when nothing was refused AND nothing was held. A refusal
+    means the file kept its old ceiling (or got none at all), so the baseline is
+    incomplete; a HELD ceiling means an entry went un-remeasured. Either way a green
     exit would read as "the tree is recorded" when it is not.
 
     ``free_bytes`` is accepted for call compatibility and not used: the admission
@@ -842,6 +872,14 @@ def write_baseline(path: Path, kb_root: Path, free_bytes: Optional[int] = None,
     else is recorded exactly as before. ``assume_tracked_paths`` names a list to answer
     "what does git carry" with, and it is read ONLY when some new path actually needs
     routing - a re-record that adopts nothing still costs no subprocess.
+
+    A RE-RECORD IS NARROW about what is already recorded: it ADOPTS new files and
+    never touches an EXISTING ceiling - not to lower it either, which is what makes
+    it safe to re-run after a split. A raise needs ``--ratchet-bless``/
+    ``--ratchet-force``, and a slack ceiling is lowered deliberately with
+    ``--ratchet-down <path>``; every ceiling this run declined to lower is printed as
+    HELD and moves the exit code off 0, so a narrow record is never silent about what
+    it left alone.
     """
     _ = free_bytes
     previous, _warnings = kb_size_ratchet.load_baseline(path)
@@ -852,7 +890,8 @@ def write_baseline(path: Path, kb_root: Path, free_bytes: Optional[int] = None,
     for message in local_warnings:
         print(f"kb_audit: warning: {message}", file=sys.stderr)
     outcome = kb_size_ratchet.record(kb_root, previous, bless=bless, force=force,
-                                     drop_absent=drop_absent, local=local_payload)
+                                     drop_absent=drop_absent, local=local_payload,
+                                     hold_existing=True)
     exit_code, outcome, local_files = _routed_record(
         kb_root, path, previous, outcome, local_payload, bool(local_warnings),
         assume_tracked_paths, bless, force, drop_absent)
@@ -864,6 +903,15 @@ def write_baseline(path: Path, kb_root: Path, free_bytes: Optional[int] = None,
         print(f"kb_audit: NEW {item['path']} {item['bytes']} bytes")
     for item in outcome["lowered"]:
         print(f"kb_audit: LOWER {item['path']} {item['ceiling']} -> {item['bytes']} bytes (-{item['delta']})")
+    for item in outcome["held"]:
+        # NARROW by default: the file SHRANK and the ceiling stayed where it was signed
+        # off. Printed as loudly as a refusal, because the run's exit code moves - a
+        # re-record must never leave a reviewer believing it re-baselined the tree.
+        print(f"kb_audit: HELD {item['path']} at {item['ceiling']} bytes - the file is "
+              f"{item['bytes']} bytes on disk (-{item['delta']}) - --ratchet-record never "
+              f"changes an existing ceiling; lower it deliberately with --ratchet-down "
+              f"{item['path']} (or re-run with --ratchet-bless {item['path']} to accept "
+              f"{item['bytes']} bytes)")
     for item in outcome["raised"]:
         print(f"kb_audit: RAISE {item['path']} {item['ceiling']} -> {item['bytes']} bytes (+{item['delta']})")
     for item in outcome["refused"]:
@@ -915,10 +963,20 @@ def write_baseline(path: Path, kb_root: Path, free_bytes: Optional[int] = None,
     os.replace(tmp, path)
     print(f"kb_audit: wrote {path.as_posix()} ({len(payload['files'])} entries, "
           f"{sum(payload['files'].values())} bytes)")
+    if outcome["held"]:
+        # Not an error, but not a green run either: the tree was recorded, and the
+        # existing ceilings it declined to lower are the one thing a reader must not
+        # assume were re-measured. Lowering them is a deliberate, named act. Printed
+        # BEFORE the refusal summary, which stays the last word when there is one.
+        print(f"kb_audit: {len(outcome['held'])} existing ceiling(s) held unchanged - "
+              f"--ratchet-record never changes a recorded ceiling; lower one with "
+              f"--ratchet-down <path> (or --ratchet-bless <path> to accept it)")
     if outcome["refused"]:
         print(f"kb_audit: {len(outcome['refused'])} path(s) refused - the baseline was written "
               f"WITHOUT them; re-run with --ratchet-bless <path> or --ratchet-force to accept "
               f"that growth")
+        return 1
+    if outcome["held"]:
         return 1
     return 0
 
@@ -926,11 +984,12 @@ def write_baseline(path: Path, kb_root: Path, free_bytes: Optional[int] = None,
 def lower_baseline(path: Path, kb_root: Path, paths: Sequence[str]) -> int:
     """Lower the ceilings of exactly the named paths, atomically, and report refusals.
 
-    ``--ratchet-record`` rebuilds every ceiling from the live tree, so after an
-    operation that touched ONE file it re-stamps entries nobody measured. This
-    writes only the entries named on the command line and copies every other key
-    and value through untouched, so the baseline diff is the list of files that
-    shrank. The payload handed to ``ratchet_down`` is ``load_baseline``'s
+    ``--ratchet-record`` holds every EXISTING ceiling, but it still rebuilds the
+    whole baseline from the live tree, so after an operation that touched ONE file
+    it re-stamps the run's timestamp and re-lists absent entries and new files.
+    This writes only the entries named on the command line and copies every other
+    key and value through untouched, so the baseline diff is the list of files
+    that shrank. The payload handed to ``ratchet_down`` is ``load_baseline``'s
     normalised one - integer ceilings, not ``{"bytes": N}`` wrappers.
 
     The exit code is 0 only when every named ceiling actually came down: a refusal
@@ -1452,13 +1511,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--baseline", default=None,
                    help=f"size-ratchet baseline file (default {DEFAULT_BASELINE_PATH.name} beside this script)")
     p.add_argument("--update-baseline", "--ratchet-record", action="store_true", dest="update_baseline",
-                   help="record the live sizes as the new ceilings: new files are adopted and shrunken "
-                        "ceilings lowered; a raise needs --ratchet-bless or --ratchet-force")
+                   help="record the live sizes: NEW files are adopted, and an EXISTING ceiling is "
+                        "never changed - neither raised (that needs --ratchet-bless or "
+                        "--ratchet-force) nor lowered (lower one deliberately with --ratchet-down "
+                        "<path>); every ceiling left unchanged is printed and exits 1")
     p.add_argument("--ratchet-bless", action="append", default=None, metavar="PATH",
-                   help="with --ratchet-record: permit this baselined path's ceiling to rise "
-                        "(repeatable; every raise is printed)")
+                   help="with --ratchet-record: permit this baselined path's existing ceiling to "
+                        "CHANGE - to rise when the file grew, or to be lowered when it shrank "
+                        "(repeatable; every change is printed)")
     p.add_argument("--ratchet-force", action="store_true",
-                   help="with --ratchet-record: permit every ceiling to rise (every raise is printed)")
+                   help="with --ratchet-record: permit every existing ceiling to change, up or "
+                        "down (every change is printed)")
     p.add_argument("--drop-absent", action="store_true", dest="drop_absent",
                    help="with --ratchet-record: DELETE the baseline entry of every baselined file that "
                         "is not on disk under this kb-root. OFF by default, and the default is the "

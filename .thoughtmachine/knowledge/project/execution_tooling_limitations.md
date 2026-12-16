@@ -7,7 +7,7 @@ verified_against: [scripts/kb_size_baseline.json, tools/docker_code_runner.py, t
 expires_when: when resources/default_dockerfile.txt sets TMPDIR (item 1) and the code-runner timeout path drains its output (item 2) and worktrees are registered with host-relative paths so both namespaces resolve them (item 8)
 ---
 
-[MEASURED] This ledger records eleven limits of the execution tooling that each cost
+[MEASURED] This ledger records twelve limits of the execution tooling that each cost
 real work, one line of what was measured and one of the fix. All line numbers in
 this file are as of bd1b6e6a.
 
@@ -190,3 +190,29 @@ none); its size is measured only as `"block_chars": _count(rendered_block)`
 [PLAN] When the token ceiling forces a finish, nothing has checkpointed the
 in-flight design: the fix is an automatic WorkingDocument write at the cap
 (logged, not built).
+
+## 12. `kb_audit --ratchet-record` rewrote every ceiling from its own checkout
+
+[MEASURED] A `--ratchet-record` run issued from a LINKED WORKTREE silently
+LOWERED the ceilings of unrelated, already-recorded KB files, because the record
+path rewrites every entry from the on-disk bytes of whichever checkout it runs
+in. Observed twice: `project/DISPATCH/README.md` 934 -> 925,
+`project/MAIN_ONBOARDING.md` 16993 -> 16984, `project/ORIENTATION.md`
+6839 -> 6821, `project/roadmap.md` 42200 -> 42184.
+
+[MEASURED] The same path REFUSED to bless a NEW KB file when git was unavailable
+(`TrackedPathsError`, fail-closed): tracked-ness cannot be decided inside the
+container.
+
+[MEASURED] Fixed with this entry: `--ratchet-record` is now NARROW - it only ADDS
+entries for files with no ceiling yet (size from disk) and HOLDS every existing
+ceiling (`kb_audit: HELD <path> at <ceiling> bytes ...`), exiting non-zero when
+anything was held. Lowering is deliberate via `--ratchet-down <path>`; an
+explicit change up or down is `--ratchet-bless <path>` (or `--ratchet-force`).
+The tracked/local split for newly added paths DEFERS to the host
+(`kb_audit: DEFERRED the tracked/local split ...` on stderr, ceilings land in
+the tracked half), with `tests/test_kb_baseline_tracked_guard.py` as the
+authoritative host-side check.
+
+[PLAN] The friction ledger carries the same finding as
+`kb_ratchet_record_not_narrow`.
