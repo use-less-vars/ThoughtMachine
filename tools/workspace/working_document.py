@@ -28,6 +28,12 @@ class WorkingDocument(ToolBase):
     within the resolved workspace.  Each document contains a flat dict of
     named sections (string values) to which content can be appended with
     timestamped entries.
+
+    ``create`` fills exactly ONE content target: ``content`` is written to
+    the single section named in ``sections`` and nowhere else, so a create
+    naming several sections with ``content`` is refused.  The working route
+    is create with ONE section, then ``append`` to any other section name —
+    append auto-creates a section that does not exist yet.
     """
 
     # ── Class-level metadata ──────────────────────────────────────────

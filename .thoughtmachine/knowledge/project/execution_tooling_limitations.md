@@ -7,7 +7,7 @@ verified_against: [scripts/kb_size_baseline.json, tools/docker_code_runner.py, t
 expires_when: when resources/default_dockerfile.txt sets TMPDIR (item 1) and the code-runner timeout path drains its output (item 2)
 ---
 
-[MEASURED] This ledger records four limits of the execution tooling that each cost
+[MEASURED] This ledger records five limits of the execution tooling that each cost
 real work, one line of what was measured and one of the fix. All line numbers in
 this file are as of bd1b6e6a.
 
@@ -68,3 +68,24 @@ design, so KB appends from any lane land in `/workspace/.thoughtmachine/knowledg
 (`.worktrees/<lane>` with its own branch). `git_write worktree_add` without
 `branch=` leaves a DETACHED HEAD (measured: `.worktrees/dev-diag` detached at
 f3ccde6f), so always create the branch first and pass `branch=`.
+
+## 5. No visual output channel for a worker
+
+[MEASURED] A worker's code runner returns text: the `DockerCodeRunner` envelope
+is `success`/`exit_code`/`stdout`/`stderr`/`command`/`duration`/`timed_out`
+(`tools/docker_code_runner.py:84-94`), and there is no field in it for a frame.
+A tool result cannot carry one either - `ToolResultBlock.content` is a `str`
+with no image part (`agent/core/ir.py:80-90`). A renderer does exist:
+`VisualTool` (`tools/visual_tool.py:276`) screenshots one workspace file to a
+PNG under `artifacts/visual/` (`:84`) and returns it BY REFERENCE - path, byte
+size, MIME type - disclosing that "image delivery to the model awaits the
+IR/provider prerequisite (ToolResultBlock image parts plus adapter support)"
+(`:16-19`, `:96-101`). Images reach the model on ONE path only, a user message
+(`agent/core/agent.py:1767`) carrying an operator-pasted screenshot
+(`web_ui/backend/image_ingest.py:7`); no tool result path attaches one. So a
+worker cannot see what it rendered, and "does this look right" is an operator
+judgment.
+
+[PLAN] This is a known ceiling, not a sprint item - no fix is proposed here. A
+worker cannot self-verify appearance, so every UI task must end with an
+operator look.
