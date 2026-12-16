@@ -235,22 +235,27 @@ class TestBranchCreate:
         result = tool._git_branch_create(tmp_path)
 
         execs = [c for c in fake_manager.calls if c[0] == "exec"]
-        # the first exec is the detached-HEAD probe; the second resolves the
-        # base -> immutable SHA and the third pins the branch to that SHA
-        # (never the bare `git branch <name>` form).
+        # Gate 2 opens with a read-only `git worktree list --porcelain` probe
+        # (which worktree am I in?); the detached-HEAD probe follows, then the
+        # base is resolved -> immutable SHA and finally the branch is pinned to
+        # that SHA (never the bare `git branch <name>` form).
         assert execs[0][1] == [
             "git", "-c", "core.autocrlf=input", "-c", "core.eol=lf",
-            "rev-parse", "--abbrev-ref", "HEAD",
+            "worktree", "list", "--porcelain",
         ]
         assert execs[1][1] == [
             "git", "-c", "core.autocrlf=input", "-c", "core.eol=lf",
-            "rev-parse", "--verify", "HEAD^{commit}",
+            "rev-parse", "--abbrev-ref", "HEAD",
         ]
         assert execs[2][1] == [
             "git", "-c", "core.autocrlf=input", "-c", "core.eol=lf",
+            "rev-parse", "--verify", "HEAD^{commit}",
+        ]
+        assert execs[3][1] == [
+            "git", "-c", "core.autocrlf=input", "-c", "core.eol=lf",
             "branch", "feature/x", "ok",
         ]
-        assert execs[2][2]["workdir"] == "/workspace"
+        assert execs[3][2]["workdir"] == "/workspace"
         assert "execution_mode: containerized" in result
         assert "Created branch 'feature/x' at ok" in result
 
@@ -262,10 +267,12 @@ class TestBranchCreate:
 
         # each host git invocation builds its own sandbox instance; flatten
         calls = [c[0] for inst in _FakeSandbox.instances for c in inst.calls]
-        # the first host call is the detached-HEAD probe
-        assert calls[0][-3:] == ["rev-parse", "--abbrev-ref", "HEAD"]
-        assert calls[1][-3:] == ["rev-parse", "--verify", "HEAD^{commit}"]
-        assert calls[2][-3:] == ["branch", "feature/x", "ok"]
+        # Gate 2 opens with the read-only worktree probe; then the detached-HEAD
+        # probe, the base resolution and the branch creation.
+        assert calls[0][-3:] == ["worktree", "list", "--porcelain"]
+        assert calls[1][-3:] == ["rev-parse", "--abbrev-ref", "HEAD"]
+        assert calls[2][-3:] == ["rev-parse", "--verify", "HEAD^{commit}"]
+        assert calls[3][-3:] == ["branch", "feature/x", "ok"]
         assert "execution_mode: host" in result
         assert "working tree HEAD not moved" in result
 
@@ -293,9 +300,10 @@ class TestBranchCreate:
         calls = _shadow_run_git_raw(tool, stdout="cafe1234\n")
         result = tool._git_branch_create(tmp_path)
 
-        assert calls[0] == ["rev-parse", "--abbrev-ref", "HEAD"]
-        assert calls[1] == ["rev-parse", "--verify", "HEAD^{commit}"]
-        assert calls[2] == ["branch", "feature/x", "cafe1234"]
+        assert calls[0] == ["worktree", "list", "--porcelain"]
+        assert calls[1] == ["rev-parse", "--abbrev-ref", "HEAD"]
+        assert calls[2] == ["rev-parse", "--verify", "HEAD^{commit}"]
+        assert calls[3] == ["branch", "feature/x", "cafe1234"]
         assert "Created branch 'feature/x' at cafe1234 (base: HEAD)" in result
         assert "HEAD not moved" in result
 
@@ -308,8 +316,9 @@ class TestBranchCreate:
         calls = _shadow_run_git_raw(tool, stdout="deadbeef\n")
         result = tool._git_branch_create(tmp_path)
 
-        assert calls[0] == ["rev-parse", "--verify", "origin/main^{commit}"]
-        assert calls[1] == ["branch", "feature/x", "deadbeef"]
+        assert calls[0] == ["worktree", "list", "--porcelain"]
+        assert calls[1] == ["rev-parse", "--verify", "origin/main^{commit}"]
+        assert calls[2] == ["branch", "feature/x", "deadbeef"]
         assert "(base: origin/main)" in result
 
     @pytest.mark.parametrize(
@@ -325,7 +334,9 @@ class TestBranchCreate:
         result = tool._git_branch_create(tmp_path)
 
         assert result.startswith("Error: Invalid branch name")
-        assert calls == []
+        # The ONLY git call is Gate 2's read-only worktree probe, which runs
+        # before the base is validated; no branch can have been created.
+        assert calls == [["worktree", "list", "--porcelain"]]
         assert not _FakeSandbox.instances
 
     def test_unresolvable_base_errors_without_creating_branch(
@@ -340,8 +351,10 @@ class TestBranchCreate:
 
         assert result.startswith("Git command failed (exit code 128):")
         assert "fatal: Needed a single revision" in result
-        # the detached-HEAD probe and the base rev-parse ran; no branch created
+        # the worktree probe, the detached-HEAD probe and the base rev-parse
+        # ran; no branch created
         assert calls == [
+            ["worktree", "list", "--porcelain"],
             ["rev-parse", "--abbrev-ref", "HEAD"],
             ["rev-parse", "--verify", "HEAD^{commit}"],
         ]
@@ -368,6 +381,7 @@ class TestBranchCreate:
 
         assert result.startswith("Error:")
         assert calls == [
+            ["worktree", "list", "--porcelain"],
             ["rev-parse", "--abbrev-ref", "HEAD"],
             ["rev-parse", "--verify", "HEAD^{commit}"],
         ]
@@ -608,13 +622,22 @@ class TestCommit:
         )
         result = tool._git_commit(tmp_path)
 
-        _kind, command, _kwargs = _last_manager_exec(fake_manager)
+        execs = [c for c in fake_manager.calls if c[0] == "exec"]
+        # detached-HEAD probe -> explicit stage -> commit -> Gate 1's read-only
+        # residual-dirty probe. The commit is NOT the last exec any more, so it
+        # is selected explicitly and the trailing probe is pinned too.
+        assert len(execs) == 4
+        _kind, command, _kwargs = execs[2]
         assert command == [
             "git", "-c", "core.autocrlf=input", "-c", "core.eol=lf",
             "-c", "core.hooksPath=/workspace/.githooks",
             "commit", "-m", "msg", "--", "a.txt",
         ]
         assert "--no-verify" not in command
+        assert execs[3][1] == [
+            "git", "-c", "core.autocrlf=input", "-c", "core.eol=lf",
+            "status", "--porcelain", "--untracked-files=all",
+        ]
         assert "execution_mode: containerized" in result
         assert "failure_reason: none" in result
 
@@ -650,14 +673,15 @@ class TestCommit:
         result = tool._git_commit(tmp_path)
 
         execs = [c for c in fake_manager.calls if c[0] == "exec"]
-        # detached-HEAD probe + explicit stage of the named path + commit
-        assert len(execs) == 3
+        # detached-HEAD probe + explicit stage of the named path + commit +
+        # Gate 1's read-only residual-dirty status probe
+        assert len(execs) == 4
         assert execs[1][1] == [
             "git", "-c", "core.autocrlf=input", "-c", "core.eol=lf",
             "add", "--", "hello.txt",
         ]
         assert "-A" not in execs[1][1]
-        _kind, command, _kwargs = execs[-1]
+        _kind, command, _kwargs = execs[2]
         assert command == [
             "git", "-c", "core.autocrlf=input", "-c", "core.eol=lf",
             "-c", "core.hooksPath=/workspace/.githooks",
@@ -694,13 +718,19 @@ class TestCommit:
             tmp_path, operation="commit", message="x --no-verify",
             file_path="a.txt",
         )
+        # Pin the execution mode: building the commit argv resolves the
+        # workspace root, which populates ``_resolved_workspace_path`` as a
+        # side effect and would otherwise flip Gate 1's residual-dirty probe
+        # onto the container backend halfway through this host-path commit.
+        object.__setattr__(tool, "_use_container_mode", lambda: False)
         tool._git_commit(tmp_path)
 
         # Selective commit = the detached-HEAD probe + explicit stage of the
-        # named path (git add -- <path>) + git commit -- <path>; each _run_git
-        # creates its own SandboxedExecution instance, so sum calls across all
-        # instances. No index reset.
-        assert sum(len(i.calls) for i in _FakeSandbox.instances) == 3
+        # named path (git add -- <path>) + git commit -- <path>, plus Gate 1's
+        # read-only residual-dirty status probe; each _run_git creates its own
+        # SandboxedExecution instance, so sum calls across all instances. No
+        # index reset.
+        assert sum(len(i.calls) for i in _FakeSandbox.instances) == 4
         assert all(
             "reset" not in command
             for inst in _FakeSandbox.instances
@@ -711,7 +741,10 @@ class TestCommit:
             for inst in _FakeSandbox.instances
             for command, _kwargs in inst.calls
         ]
-        add_cmd, commit_cmd = commands[1], commands[-1]
+        add_cmd, commit_cmd = commands[1], commands[2]
+        assert commands[3][-3:] == [
+            "status", "--porcelain", "--untracked-files=all",
+        ]
         assert add_cmd[add_cmd.index("add"):] == ["add", "--", "a.txt"]
         assert "-A" not in add_cmd
         command = commit_cmd
@@ -731,8 +764,9 @@ class TestCommit:
         tool._git_commit(tmp_path)
 
         execs = [c for c in fake_manager.calls if c[0] == "exec"]
-        # detached-HEAD probe + selective commit: explicit stage + commit
-        assert len(execs) == 3
+        # detached-HEAD probe + selective commit: explicit stage + commit +
+        # Gate 1's read-only residual-dirty status probe
+        assert len(execs) == 4
         assert all("reset" not in c[1] for c in execs)  # no index reset
         # The stage subprocess precedes the commit; the message only ever
         # appears in the commit argv, as a single element.
@@ -741,7 +775,7 @@ class TestCommit:
             "add", "--", "a.txt",
         ]
         assert "-A" not in execs[1][1]
-        _kind, command, _kwargs = execs[-1]
+        _kind, command, _kwargs = execs[2]
         assert "x --no-verify" in command
         assert "--no-verify" not in command
         assert command[command.index("-m") + 1] == "x --no-verify"
@@ -751,9 +785,20 @@ class TestCommit:
         tool = _host_tool(
             tmp_path, operation="commit", message="x", file_path="a.txt"
         )
+        # Pin the host mode (see test_message_is_single_argv_element_host_
+        # fallback): the residual-dirty probe must not flip to the container
+        # backend mid-commit.
+        object.__setattr__(tool, "_use_container_mode", lambda: False)
         tool._git_commit(tmp_path)
 
-        command = _last_sandbox_command()
+        # The LAST host command is now Gate 1's read-only status probe, so the
+        # commit command is selected explicitly instead.
+        commands = [
+            c[0] for inst in _FakeSandbox.instances for c in inst.calls
+        ]
+        commit_cmds = [c for c in commands if "commit" in c]
+        assert len(commit_cmds) == 1
+        command = commit_cmds[0]
         assert command.index("core.hooksPath=/dev/null") < command.index("commit")
         assert "--no-verify" in command
         assert ".githooks" not in command

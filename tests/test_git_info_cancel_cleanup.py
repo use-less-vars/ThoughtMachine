@@ -202,10 +202,16 @@ def test_execute_propagates_the_cancellation(tmp_path):
 # 3. The write-path probes must not proceed past a cancellation
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize(
-    "operation,path",
-    [("worktree_add", "wt-new"), ("worktree_remove", "wt-new")],
+    "operation,path,extra",
+    [
+        # A branchless worktree_add is refused by the lane-isolation gate before
+        # any probe, so the probe path is reached with an explicit
+        # detached-inspection request (still 100% probe-then-mutate).
+        ("worktree_add", "wt-new", {"detached_inspection": True}),
+        ("worktree_remove", "wt-new", {}),
+    ],
 )
-def test_write_probes_do_not_proceed_on_cancel(tmp_path, operation, path):
+def test_write_probes_do_not_proceed_on_cancel(tmp_path, operation, path, extra):
     """A cancelled probe must abort the write, never skip its refusal.
 
     The probes call ``_run_git_raw`` DIRECTLY and gate on ``probe_exit == 0``.
@@ -215,7 +221,9 @@ def test_write_probes_do_not_proceed_on_cancel(tmp_path, operation, path):
     """
     (Path(tmp_path) / path).mkdir()
     manager = _InterruptingManager()
-    tool = _write_tool(manager, tmp_path, operation=operation, path=path)
+    tool = _write_tool(
+        manager, tmp_path, operation=operation, path=path, **extra
+    )
     # Path validation is a separate concern (and needs a registry workspace).
     tool._validate_path = lambda candidate: candidate  # noqa: SLF001
 

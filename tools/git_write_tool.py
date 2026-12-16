@@ -75,6 +75,17 @@ _AMBIENT_IDENTITY_ENV = (
 # Characters git rejects (or silently mangles) inside an ident.
 _IDENTITY_FORBIDDEN_CHARS = "\r\n\x00<>"
 
+# --- Lane-isolation gates ----------------------------------------------------
+
+# Gate 1 (commit): how many residual dirty paths a commit response LISTS. The
+# count is always exact; only the path list is capped, so a large dirty tree
+# cannot blow the response budget.
+_RESIDUAL_DIRTY_CAP = 20
+
+# Gate 2 (checkout/branch_create in the PRIMARY worktree): the remedy every
+# refusal names verbatim, so the caller can copy it.
+_LANE_WORKTREE_REMEDY = "worktree_add path=.worktrees/<lane> branch=<branch>"
+
 
 def _ambient_git_identity(environ=None) -> Optional[dict]:
     """Return the ambient ``{"name", "email"}`` identity, or ``None``.
@@ -260,6 +271,27 @@ class GitWriteTool(GitReadTool):
         "leaves commit behaviour unchanged. A current branch that cannot be "
         "read is a refusal (fail closed), never a default-to-allow. Inert for "
         "every other operation."
+    )
+
+    refuse_if_dirty: bool = Field(
+        default=False,
+        description="commit only: refuse the commit when THIS checkout still "
+        "has modified or untracked paths outside the named file_path(s) -- the "
+        "residual dirty set, scoped to the commit's own working_dir. The "
+        "refusal names those paths, and nothing is staged and no commit is "
+        "created. Default false: the commit proceeds and the residual dirty "
+        "set is still reported (exact count plus a capped path list). Inert "
+        "for every other operation."
+    )
+
+    detached_inspection: bool = Field(
+        default=False,
+        description="worktree_add only: explicitly request a DETACHED "
+        "inspection checkout. worktree_add without branch= is refused by "
+        "default, because a branchless worktree is created detached and can "
+        "neither be committed nor pushed from; set this true to acknowledge "
+        "that the worktree is for read-only inspection. Inert for every other "
+        "operation."
     )
 
     def _flag_gate_error(self) -> str:
@@ -571,6 +603,159 @@ class GitWriteTool(GitReadTool):
             return False
         return (output or "").strip() == "HEAD"
 
+    # --- Lane-isolation gate helpers ----------------------------------------
+
+    def _dirty_paths(self, repo_root: Path) -> Optional[List[str]]:
+        """Return this checkout's modified/untracked paths, or ``None``.
+
+        ``git status --porcelain --untracked-files=all`` run in THIS checkout
+        (``repo_root``), so the residual dirty set is always scoped to the
+        operation's own working_dir: a sibling lane worktree's changes never
+        appear. ``None`` means the tree state could NOT be read (non-zero
+        exit), never an empty list -- which would falsely claim a clean tree.
+
+        The probe is REPORTING ONLY, so it never raises: an unusable git
+        backend (``_run_git_raw`` raises ``RuntimeError`` when no host policy
+        / workspace binding / containerized-git workspace can be resolved) must
+        not fail an otherwise-successful commit. Every such failure collapses
+        into the same ``None``, which the two callers already render honestly
+        -- ``_residual_dirty_report`` as ``UNKNOWN (...)`` and the
+        ``refuse_if_dirty`` pre-check as its "state could not be read" refusal.
+        """
+        try:
+            exit_code, stdout, _stderr = self._run_git_raw(
+                repo_root,
+                ["status", "--porcelain", "--untracked-files=all"],
+                timeout=30,
+            )
+            if exit_code != 0:
+                return None
+            paths: List[str] = []
+            for line in (stdout or "").splitlines():
+                # Porcelain v1: XY<space><path>. Anything that is not such a
+                # record is ignored rather than reported as a path.
+                if len(line) < 4 or line[2] != " ":
+                    continue
+                raw = line[3:].strip()
+                if " -> " in raw:  # rename/copy: report the NEW path
+                    raw = raw.split(" -> ", 1)[1].strip()
+                if len(raw) >= 2 and raw[0] == '"' and raw[-1] == '"':
+                    raw = raw[1:-1]
+                if raw:
+                    paths.append(raw)
+            return paths
+        except Exception as e:
+            logger.warning(
+                "GitWriteTool: dirty-path probe failed (%s); reporting the "
+                "residual dirty set as UNKNOWN",
+                e,
+            )
+            return None
+
+    @staticmethod
+    def _capped_path_lines(paths: List[str]) -> List[str]:
+        """Render ``paths`` as bullet lines, capped at ``_RESIDUAL_DIRTY_CAP``."""
+        lines = [f"  - {p}" for p in paths[:_RESIDUAL_DIRTY_CAP]]
+        hidden = len(paths) - _RESIDUAL_DIRTY_CAP
+        if hidden > 0:
+            lines.append(f"  - ... and {hidden} more")
+        return lines
+
+    def _residual_dirty_report(self, repo_root: Path, committed: set) -> str:
+        """Gate 1 report: the residual dirty set of a successful commit.
+
+        The count is EXACT; the path list is capped. ``committed`` holds the
+        paths the commit itself named, so only what the commit LEFT BEHIND in
+        this checkout is reported.
+        """
+        dirty = self._dirty_paths(repo_root)
+        if dirty is None:
+            return (
+                "Residual dirty paths not in this commit: UNKNOWN "
+                "(git status --porcelain failed in this checkout)"
+            )
+        residual = [p for p in dirty if p not in committed]
+        lines = [f"Residual dirty paths not in this commit: {len(residual)}"]
+        lines.extend(self._capped_path_lines(residual))
+        return "\n".join(lines)
+
+    def _primary_worktree_probe(self, repo_root: Path) -> tuple[Optional[str], str]:
+        """Read ``git worktree list --porcelain``: ``(primary_root, why_failed)``.
+
+        ``(root, "")``  -- the primary root was read.
+        ``(None, "")``  -- unreadable OUTPUT (non-zero exit, no entry): the
+                           checkout cannot be proven primary, so the gates
+                           below stay out of the way (unchanged).
+        ``(None, why)`` -- the probe itself could not RUN: the execution backend
+                           is unusable and ``_run_git_raw`` raised (no host-side
+                           git policy / no workspace binding / no containerized
+                           git workspace). The exception NEVER propagates; the
+                           caller turns this into a FAIL-CLOSED refusal.
+        """
+        try:
+            exit_code, stdout, _stderr = self._run_git_raw(
+                repo_root, ["worktree", "list", "--porcelain"], timeout=30
+            )
+        except Exception as e:  # backend unusable -> caller FAILS CLOSED
+            logger.warning("worktree-list probe raised: %s", e)
+            return None, str(e) or type(e).__name__
+        if exit_code != 0:
+            return None, ""
+        for line in (stdout or "").splitlines():
+            if line.startswith("worktree "):
+                return line[len("worktree "):].strip(), ""
+        return None, ""
+
+    def _primary_worktree_root(self, repo_root: Path) -> Optional[str]:
+        """Return the PRIMARY worktree root, or ``None`` when unreadable.
+
+        ``git worktree list --porcelain`` lists the main worktree FIRST, so the
+        first ``worktree <path>`` line is the primary root. Unreadable output
+        yields ``None``; an unusable git backend also yields ``None`` here and
+        NEVER raises -- ``_primary_worktree_refusal`` reads that failure through
+        ``_primary_worktree_probe`` and refuses.
+        """
+        root, _backend_error = self._primary_worktree_probe(repo_root)
+        return root
+
+    def _primary_worktree_refusal(self, repo_root: Path, op_label: str) -> Optional[str]:
+        """Gate 2: refuse a branch-moving op in the PRIMARY worktree.
+
+        ``checkout`` and ``branch_create`` act on the branch of the tree they
+        run in. In the PRIMARY worktree that tree is the shared checkout, so
+        the refusal names the current branch and the remedy -- a lane worktree
+        of the caller's own. A linked worktree IS a lane and is unaffected; so
+        is a checkout whose primary root cannot be read.
+        """
+        primary, backend_error = self._primary_worktree_probe(repo_root)
+        if backend_error:
+            # FAIL CLOSED: the probe never ran, so "this is a lane worktree"
+            # cannot be established either. Refuse, name why, offer the same
+            # remedy -- never allow and never raise.
+            return self._truncate_output(
+                f"Error: {op_label} refused: the worktree state could not be "
+                f"read ({backend_error}), so this checkout cannot be shown to "
+                "be a lane worktree of its own. Nothing was changed. Remedy: "
+                f"run it in a lane worktree of its own -- "
+                f"{_LANE_WORKTREE_REMEDY} -- and pass "
+                "working_dir=<that lane worktree path>."
+            )
+        if not primary:
+            return None
+        if self._resolved_worktree_path(primary) != self._resolved_worktree_path(
+            str(repo_root)
+        ):
+            return None
+        head = self._describe_head(repo_root)
+        return self._truncate_output(
+            f"Error: {op_label} is refused in the PRIMARY worktree "
+            f"('{primary}'): this checkout is shared by every lane, so "
+            f"{op_label} here moves the branch out from under the others. "
+            f"Current state: {head}. Remedy: run it in a lane worktree of its "
+            f"own -- {_LANE_WORKTREE_REMEDY} -- and pass working_dir=<that "
+            "lane worktree path>."
+        )
+
     @staticmethod
     def _validate_clone_url(clone_url: str) -> bool:
         """
@@ -666,6 +851,15 @@ class GitWriteTool(GitReadTool):
         except ValueError as e:
             return self._truncate_output(f"Error: {e}")
 
+        # Gate 2 (lane isolation): branch_create in the PRIMARY worktree is
+        # refused. The primary tree is the shared checkout; creating branches
+        # there invites a checkout that moves HEAD out from under every other
+        # lane. Refused before any git subprocess runs. A linked worktree (a
+        # lane) is unaffected.
+        primary_refusal = self._primary_worktree_refusal(repo_root, "branch_create")
+        if primary_refusal:
+            return primary_refusal
+
         # Detached-HEAD gate (fail closed): creating a branch based on the
         # DEFAULT (workspace HEAD) is only meaningful on a branch. When HEAD
         # is detached, rev-parse would resolve the literal "HEAD" sha and
@@ -741,6 +935,14 @@ class GitWriteTool(GitReadTool):
             name = self._validate_branch_name(self.branch)
         except ValueError as e:
             return self._truncate_output(f"Error: {e}")
+        # Gate 2 (lane isolation): checkout in the PRIMARY worktree is refused.
+        # The primary tree is the shared checkout, so switching its branch moves
+        # HEAD out from under every other lane. Refused before any git
+        # subprocess runs (no state snapshot, no switch). A linked worktree (a
+        # lane) is unaffected.
+        primary_refusal = self._primary_worktree_refusal(repo_root, "checkout")
+        if primary_refusal:
+            return primary_refusal
         # Snapshot the PRE-switch state and resolve the target branch's commit
         # BEFORE the switch, so the checkout argv stays the LAST git command
         # this operation issues (the switch itself is never buried behind a
@@ -775,17 +977,24 @@ class GitWriteTool(GitReadTool):
         ``DETACHED (<reason>)``) when HEAD is detached, and an explicit
         ``UNKNOWN (...)`` string -- never a guess -- when it cannot be read.
         """
-        exit_code, stdout, stderr = self._run_git_raw(
-            repo_root, ["rev-parse", "--abbrev-ref", "HEAD"], timeout=30
-        )
-        ref = (stdout or "").strip()
-        if exit_code != 0 or not ref:
-            detail = (stderr or stdout or "").strip() or "no output from git"
-            return f"UNKNOWN (HEAD ref could not be read: {detail})"
-        if ref == "HEAD":
-            sha, note = self._head_sha(repo_root)
-            return f"DETACHED at {sha}" if sha else f"DETACHED ({note})"
-        return f"branch '{ref}'"
+        try:
+            exit_code, stdout, stderr = self._run_git_raw(
+                repo_root, ["rev-parse", "--abbrev-ref", "HEAD"], timeout=30
+            )
+            ref = (stdout or "").strip()
+            if exit_code != 0 or not ref:
+                detail = (stderr or stdout or "").strip() or "no output from git"
+                return f"UNKNOWN (HEAD ref could not be read: {detail})"
+            if ref == "HEAD":
+                sha, note = self._head_sha(repo_root)
+                return f"DETACHED at {sha}" if sha else f"DETACHED ({note})"
+            return f"branch '{ref}'"
+        except Exception as e:  # backend unusable -> report UNKNOWN, never raise
+            logger.warning("HEAD ref description raised: %s", e)
+            return (
+                "UNKNOWN (HEAD ref could not be read: "
+                f"{str(e) or type(e).__name__})"
+            )
 
     def _head_sha(self, repo_root: Path) -> tuple[str, str]:
         """Return ``(sha, "")`` for the workspace HEAD commit, else ``("", why)``."""
@@ -1240,6 +1449,38 @@ class GitWriteTool(GitReadTool):
             return self._truncate_output(f"Error: {e}")
         if not rels:
             return "Error: file_path is required for commit operation (at least one path)"
+        # Gate 1 (lane isolation): the residual dirty set -- the paths this
+        # checkout has modified or untracked that this commit does NOT name.
+        # It is computed in the commit's OWN working_dir (repo_root), so a
+        # sibling lane worktree's changes are never reported. With
+        # ``refuse_if_dirty`` the commit is refused HERE, before anything is
+        # staged, so the index and HEAD stay untouched.
+        rel_set = set(rels)
+        if self.refuse_if_dirty:
+            pre_dirty = self._dirty_paths(repo_root)
+            if pre_dirty is None:
+                return self._truncate_output(
+                    "Error: commit refused (refuse_if_dirty=true): the working "
+                    "tree state could not be read (git status --porcelain "
+                    "failed), so the residual dirty set is unknown. Nothing was "
+                    "staged and no commit was created."
+                )
+            residual_pre = [p for p in pre_dirty if p not in rel_set]
+            if residual_pre:
+                refusal_lines = [
+                    "Error: commit refused (refuse_if_dirty=true): the working "
+                    f"tree has {len(residual_pre)} modified/untracked path(s) "
+                    "outside this commit's file_path. Nothing was staged and no "
+                    "commit was created.",
+                    "Residual dirty paths not in this commit: "
+                    f"{len(residual_pre)}",
+                ]
+                refusal_lines.extend(self._capped_path_lines(residual_pre))
+                refusal_lines.append(
+                    "Remedy: name those paths in file_path to commit them, or "
+                    "stash_push them, then retry."
+                )
+                return self._truncate_output("\n".join(refusal_lines))
         # Commit author identity. A workspace ``git_identity`` is applied as
         # ``-c`` pins on this one invocation (never written to .git/config,
         # never a default identity); without one, git's own repo-local/global
@@ -1288,7 +1529,16 @@ class GitWriteTool(GitReadTool):
                 (output or "").strip(),
             )
             return self._with_mode(self._truncate_output(_NO_GIT_IDENTITY_ERROR))
-        return self._with_mode(self._truncate_output(output))
+        if self._is_git_error_output(output):
+            return self._with_mode(self._truncate_output(output))
+        # Gate 1 (lane isolation): a SUCCESSFUL commit reports the residual
+        # dirty set it left in this checkout -- the exact count plus a capped
+        # path list -- so a partially-staged tree is visible to the caller.
+        body = output or ""
+        if body and not body.endswith("\n"):
+            body += "\n"
+        report = self._residual_dirty_report(repo_root, rel_set)
+        return self._with_mode(self._truncate_output(f"{body}{report}"))
 
     def _git_init(self, repo_root: Path) -> str:
         """Initialize a new git repository in the target directory."""
@@ -1442,6 +1692,20 @@ class GitWriteTool(GitReadTool):
         # `git worktree add`, and a branch that does not resolve refuses the
         # whole operation: there is NO silent fallback to the HEAD-based base.
         branch = (self.branch or "").strip()
+        # Lane-isolation gate: a branchless worktree is created DETACHED at the
+        # base commit and is not a usable lane (nothing can be committed or
+        # pushed from it). Refuse unless the caller explicitly asks for a
+        # detached inspection-only checkout.
+        if not branch and not self.detached_inspection:
+            return self._truncate_output(
+                "Error: worktree_add without branch= is refused: a branchless "
+                "worktree is created DETACHED at the base commit, so nothing "
+                "can be committed or pushed from it and it is not a usable "
+                "lane. Pass branch=<branch> to check out a real branch "
+                "(create it first with branch_create), or pass "
+                "detached_inspection=true to explicitly request a detached "
+                "inspection-only checkout."
+            )
         if branch:
             try:
                 branch = self._validate_branch_name(branch)
@@ -1525,13 +1789,35 @@ class GitWriteTool(GitReadTool):
             repo_root, ["-C", rel, "rev-parse", "HEAD"], timeout=30
         )
         actual_sha = (sha_out or "").strip() if sha_exit == 0 else ""
+        # ALWAYS report the symbolic HEAD the new worktree actually ended up
+        # on: `git rev-parse --abbrev-ref HEAD` returns the branch name for an
+        # attached checkout and the literal `HEAD` for a detached one, so the
+        # caller can tell the two apart without guessing.
+        try:
+            ref_exit, ref_out, ref_err = self._run_git_raw(
+                repo_root,
+                ["-C", rel, "rev-parse", "--abbrev-ref", "HEAD"],
+                timeout=30,
+            )
+            head_ref = (ref_out or "").strip() if ref_exit == 0 else ""
+            detail = (ref_err or "").strip() or "no output from git"
+        except Exception as e:  # backend unusable -> the UNKNOWN head_ref path
+            logger.warning("worktree head_ref probe raised: %s", e)
+            head_ref = ""
+            detail = str(e) or type(e).__name__
+        if head_ref:
+            head_ref_line = f"head_ref: {head_ref}"
+        else:
+            head_ref_line = (
+                f"head_ref: UNKNOWN (rev-parse --abbrev-ref HEAD failed: {detail})"
+            )
         if branch:
             if not actual_sha:
                 detail = (sha_err or "").strip() or "no output from git"
                 return self._with_mode(self._truncate_output(
                     f"Created worktree at '{rel}': branch '{branch}' checked "
                     f"out (requested tip {branch_sha}), but the new worktree's "
-                    f"HEAD commit could not be read: {detail}"
+                    f"HEAD commit could not be read: {detail}\n{head_ref_line}"
                 ))
             lines = [
                 f"Created worktree at '{rel}': branch '{branch}' checked out "
@@ -1544,16 +1830,18 @@ class GitWriteTool(GitReadTool):
                     f"WARNING: requested branch '{branch}' tip was "
                     f"{branch_sha}, but the new worktree HEAD is {actual_sha}"
                 )
+            lines.append(head_ref_line)
             return self._with_mode(self._truncate_output("\n".join(lines)))
         if not actual_sha:
             detail = (sha_err or "").strip() or "no output from git"
             return self._with_mode(self._truncate_output(
                 f"Created worktree at '{rel}': DETACHED (base: {base}), but the "
-                f"new worktree's HEAD commit could not be read: {detail}"
+                f"new worktree's HEAD commit could not be read: {detail}\n"
+                f"{head_ref_line}"
             ))
         return self._with_mode(self._truncate_output(
             f"Created worktree at '{rel}': DETACHED at {actual_sha} "
-            f"(base: {base})"
+            f"(base: {base})\n{head_ref_line}"
         ))
 
     def _git_worktree_remove(self, repo_root: Path) -> str:

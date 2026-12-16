@@ -98,6 +98,38 @@ def _assert_no_commit_subprocess(exec_container, exec_host):
     assert exec_host.calls == []
 
 
+def _point_container_dispatch(tool):
+    """Aim the git resource dispatch at the FAKE container seam.
+
+    Gate 1's residual-dirty probe runs through ``_run_git_raw``, which resolves
+    the git resource BEFORE dispatching. A unit test has no registry, so that
+    resolution reports the resource unavailable and raises. Told
+    "containerized" with a recording manager, the probe reaches the fake
+    ``_exec_container_raw`` and stays observable.
+    """
+    # A test that scripts the resource dispatch itself keeps it
+    # (unavailable / host_fallback / its own manager).
+    if "_resolve_resource_execution" in vars(tool):
+        return
+    tool._resolve_resource_execution = lambda: (  # noqa: SLF001
+        {"mode": "containerized", "detail": "test fake", "failure_reason": None},
+        _RecordingManager(),
+    )
+
+
+def _assert_only_residual_status_probe(exec_container, exec_host):
+    """Gate 1 adds exactly ONE read-only probe after a successful commit.
+
+    The residual dirty set is read with ``git status --porcelain
+    --untracked-files=all`` in the commit's own working_dir. Nothing else
+    reaches the execution layer, and the host backend is never called.
+    """
+    assert [args for (_r, args, _kw) in exec_container.calls] == [
+        ["status", "--porcelain", "--untracked-files=all"]
+    ]
+    assert exec_host.calls == []
+
+
 def test_worktree_commit_blocked_on_dev_by_default():
     """No operator flag -> blocked before any git call, even on dev."""
     tool = _tool()
@@ -108,6 +140,7 @@ def test_worktree_commit_blocked_on_dev_by_default():
     tool._run_git = _branch_fake(calls, "dev")  # noqa: SLF001
     tool._exec_container_raw = exec_container  # noqa: SLF001
     tool._exec_host_raw = exec_host  # noqa: SLF001
+    _point_container_dispatch(tool)
 
     result = tool._git_commit("/tmp/repo")
 
@@ -135,6 +168,7 @@ def test_worktree_commit_not_refused_on_main_with_write_grant(tmp_path):
     tool._run_git = _branch_fake(calls, "main")  # noqa: SLF001
     tool._exec_container_raw = exec_container  # noqa: SLF001
     tool._exec_host_raw = exec_host  # noqa: SLF001
+    _point_container_dispatch(tool)
 
     result = tool._git_commit(tmp_path)
 
@@ -145,7 +179,7 @@ def test_worktree_commit_not_refused_on_main_with_write_grant(tmp_path):
         ["add", "--", "agent_change.py"],
         ["commit", "-m", "agent commit", "--", "agent_change.py"],
     ]
-    _assert_no_commit_subprocess(exec_container, exec_host)
+    _assert_only_residual_status_probe(exec_container, exec_host)
 
 
 def test_feature_branch_commit_allowed_with_flag_container_mode(tmp_path):
@@ -165,20 +199,32 @@ def test_feature_branch_commit_allowed_with_flag_container_mode(tmp_path):
     )
     tool._exec_container_raw = exec_container  # noqa: SLF001
     tool._exec_host_raw = exec_host  # noqa: SLF001
+    _point_container_dispatch(tool)
 
     result = tool._git_commit(tmp_path)
 
     assert "ok\n" in result
     assert OPERATOR_ERROR not in result
     container_args = [args for (_r, args, _kw) in exec_container.calls]
-    assert [a[0] for a in container_args] == ["rev-parse", "add", "commit"]
+    # Gate 1 adds one read-only residual-dirty status probe after the commit.
+    assert [a[0] for a in container_args] == [
+        "rev-parse",
+        "add",
+        "commit",
+        "status",
+    ]
     assert ["rev-parse", "--abbrev-ref", "HEAD"] in container_args
     assert ["add", "--", "agent_change.py"] in container_args
     assert all("-A" not in a for a in container_args)
     assert ["commit", "-m", "agent commit", "--", "agent_change.py"] in container_args
     assert all("--no-verify" not in a for a in container_args)
     assert exec_host.calls == []
-    assert [cmd[1] for cmd, _kw in manager.calls] == ["rev-parse", "add", "commit"]
+    assert [cmd[1] for cmd, _kw in manager.calls] == [
+        "rev-parse",
+        "add",
+        "commit",
+        "status",
+    ]
 
 
 def test_feature_branch_commit_denied_without_flag():
@@ -191,6 +237,7 @@ def test_feature_branch_commit_denied_without_flag():
     tool._run_git = _branch_fake(calls, "feat/x")  # noqa: SLF001
     tool._exec_container_raw = exec_container  # noqa: SLF001
     tool._exec_host_raw = exec_host  # noqa: SLF001
+    _point_container_dispatch(tool)
 
     result = tool._git_commit("/tmp/repo")
 
@@ -213,6 +260,7 @@ def test_feature_branch_commit_allowed_on_non_protected_branch(tmp_path):
     tool._run_git = _branch_fake(calls, "release/1.0")  # noqa: SLF001
     tool._exec_container_raw = exec_container  # noqa: SLF001
     tool._exec_host_raw = exec_host  # noqa: SLF001
+    _point_container_dispatch(tool)
 
     result = tool._git_commit(tmp_path)
 
@@ -224,7 +272,7 @@ def test_feature_branch_commit_allowed_on_non_protected_branch(tmp_path):
         ["commit", "-m", "agent commit", "--", "agent_change.py"],
     ]
     assert all("-A" not in c for c in calls)
-    _assert_no_commit_subprocess(exec_container, exec_host)
+    _assert_only_residual_status_probe(exec_container, exec_host)
 
 
 def test_write_commit_in_worktree_host_mode_fails_loud(tmp_path):
@@ -246,6 +294,7 @@ def test_write_commit_in_worktree_host_mode_fails_loud(tmp_path):
     tool._use_container_mode = lambda: False  # noqa: SLF001
     tool._exec_container_raw = exec_container  # noqa: SLF001
     tool._exec_host_raw = exec_host  # noqa: SLF001
+    _point_container_dispatch(tool)
 
     with pytest.raises(RuntimeError) as excinfo:
         tool._git_commit(tmp_path)
@@ -276,6 +325,7 @@ def test_write_commit_in_worktree_container_unavailable_fails_loud(tmp_path):
     )
     tool._exec_container_raw = exec_container  # noqa: SLF001
     tool._exec_host_raw = exec_host  # noqa: SLF001
+    _point_container_dispatch(tool)
 
     with pytest.raises(RuntimeError, match="containerized git execution unavailable"):
         tool._git_commit(tmp_path)
@@ -304,6 +354,7 @@ def test_write_commit_in_worktree_host_fallback_fails_loud(tmp_path):
     )
     tool._exec_container_raw = exec_container  # noqa: SLF001
     tool._exec_host_raw = exec_host  # noqa: SLF001
+    _point_container_dispatch(tool)
 
     with pytest.raises(RuntimeError, match="containerized git execution unavailable"):
         tool._git_commit(tmp_path)
@@ -331,6 +382,7 @@ def test_write_commit_allows_merge_looking_message(tmp_path):
     tool._run_git = _branch_fake(calls, "feat/x")  # noqa: SLF001
     tool._exec_container_raw = exec_container  # noqa: SLF001
     tool._exec_host_raw = exec_host  # noqa: SLF001
+    _point_container_dispatch(tool)
 
     result = tool._git_commit(tmp_path)
 
@@ -355,6 +407,7 @@ def test_write_commit_allows_merge_looking_message(tmp_path):
     tool2._run_git = _branch_fake(calls2, "main")  # noqa: SLF001
     tool2._exec_container_raw = exec_container2  # noqa: SLF001
     tool2._exec_host_raw = exec_host2  # noqa: SLF001
+    _point_container_dispatch(tool2)
 
     result2 = tool2._git_commit(tmp_path)
 
@@ -365,7 +418,7 @@ def test_write_commit_allows_merge_looking_message(tmp_path):
         ["add", "--", "agent_change.py"],
         ["commit", "-m", "Merge branch 'main' into main", "--", "agent_change.py"],
     ]
-    _assert_no_commit_subprocess(exec_container2, exec_host2)
+    _assert_only_residual_status_probe(exec_container2, exec_host2)
 
 
 def test_commit_requires_file_path():
@@ -382,6 +435,7 @@ def test_commit_requires_file_path():
     tool._run_git = _branch_fake(calls, "feat/x")  # noqa: SLF001
     tool._exec_container_raw = exec_container  # noqa: SLF001
     tool._exec_host_raw = exec_host  # noqa: SLF001
+    _point_container_dispatch(tool)
 
     result = tool._git_commit("/tmp/repo")
 
@@ -405,6 +459,7 @@ def test_feature_branch_commit_stages_only_named_path(tmp_path):
     tool._run_git = _branch_fake(calls, "feat/x")  # noqa: SLF001
     tool._exec_container_raw = exec_container  # noqa: SLF001
     tool._exec_host_raw = exec_host  # noqa: SLF001
+    _point_container_dispatch(tool)
 
     result = tool._git_commit(tmp_path)
 
@@ -416,7 +471,7 @@ def test_feature_branch_commit_stages_only_named_path(tmp_path):
         ["commit", "-m", "agent commit", "--", "agent_change.py"],
     ]
     assert all("-A" not in c for c in calls)
-    _assert_no_commit_subprocess(exec_container, exec_host)
+    _assert_only_residual_status_probe(exec_container, exec_host)
 
 
 # --- Timeout fail-open defect (RED stage) -----------------------------------
@@ -554,6 +609,7 @@ def test_commit_with_pathspec_ignores_pre_staged_unrelated_file(tmp_path):
     tool._run_git = _branch_fake(calls, "feat/x")  # noqa: SLF001
     tool._exec_container_raw = exec_container  # noqa: SLF001
     tool._exec_host_raw = exec_host  # noqa: SLF001
+    _point_container_dispatch(tool)
 
     result = tool._git_commit(tmp_path)
 
@@ -565,7 +621,7 @@ def test_commit_with_pathspec_ignores_pre_staged_unrelated_file(tmp_path):
     ]
     # The unrelated pre-staged file must never appear in any argv.
     assert all("pre_staged.py" not in c for c in calls)
-    _assert_no_commit_subprocess(exec_container, exec_host)
+    _assert_only_residual_status_probe(exec_container, exec_host)
 
 
 def test_commit_worktree_arm_uses_pathspec(tmp_path):
@@ -587,6 +643,7 @@ def test_commit_worktree_arm_uses_pathspec(tmp_path):
     tool._run_git = _branch_fake(calls, "feat/x")  # noqa: SLF001
     tool._exec_container_raw = exec_container  # noqa: SLF001
     tool._exec_host_raw = exec_host  # noqa: SLF001
+    _point_container_dispatch(tool)
 
     result = tool._git_commit(tmp_path)
 
@@ -598,7 +655,7 @@ def test_commit_worktree_arm_uses_pathspec(tmp_path):
         ["commit", "-m", "agent commit", "--", "agent_change.py"],
     ]
     assert all("-A" not in c for c in calls)
-    _assert_no_commit_subprocess(exec_container, exec_host)
+    _assert_only_residual_status_probe(exec_container, exec_host)
 
 
 @pytest.mark.parametrize(
@@ -621,6 +678,7 @@ def test_commit_empty_paths_errors_no_subprocess(empty_paths):
     tool._run_git = _branch_fake(calls, "feat/x")  # noqa: SLF001
     tool._exec_container_raw = exec_container  # noqa: SLF001
     tool._exec_host_raw = exec_host  # noqa: SLF001
+    _point_container_dispatch(tool)
 
     result = tool._git_commit("/tmp/repo")
 
@@ -657,6 +715,7 @@ def test_detached_head_commit_denied_operator_managed():
     tool._run_git = _branch_fake(calls, "HEAD")  # noqa: SLF001
     tool._exec_container_raw = exec_container  # noqa: SLF001
     tool._exec_host_raw = exec_host  # noqa: SLF001
+    _point_container_dispatch(tool)
 
     result = tool._git_commit("/tmp/repo")
 
@@ -679,6 +738,7 @@ def test_detached_head_denied_by_wofb_commit_gate(tmp_path):
     tool._run_git = _branch_fake(calls, "HEAD")  # noqa: SLF001
     tool._exec_container_raw = exec_container  # noqa: SLF001
     tool._exec_host_raw = exec_host  # noqa: SLF001
+    _point_container_dispatch(tool)
 
     result = tool._git_commit(tmp_path)
 
@@ -701,6 +761,7 @@ def test_normal_branch_commit_still_allowed_regression(tmp_path):
     tool._run_git = _branch_fake(calls, "feat/x")  # noqa: SLF001
     tool._exec_container_raw = exec_container  # noqa: SLF001
     tool._exec_host_raw = exec_host  # noqa: SLF001
+    _point_container_dispatch(tool)
 
     result = tool._git_commit(tmp_path)
 
@@ -708,7 +769,7 @@ def test_normal_branch_commit_still_allowed_regression(tmp_path):
     assert "not on a branch" not in result
     assert OPERATOR_ERROR not in result
     assert [c[0] for c in calls] == ["rev-parse", "add", "commit"]
-    _assert_no_commit_subprocess(exec_container, exec_host)
+    _assert_only_residual_status_probe(exec_container, exec_host)
 
 
 # ---------------------------------------------------------------------------
@@ -772,11 +833,17 @@ def test_worktree_add_requires_path(tmp_path):
 
 
 def test_worktree_add_defaults_base_to_head(tmp_path):
-    tool = _write_tool(operation="worktree_add", path="wt")
+    tool = _write_tool(
+        operation="worktree_add", path="wt", detached_inspection=True
+    )
     # The post-add verification reads the NEW worktree's HEAD back: the
     # reported commit must be the resolved SHA, never the bare "HEAD".
     sha = "0123456789abcdef0123456789abcdef01234567"
-    raw = _RawRecorder((0, "", ""), (0, f"{sha}\n", ""))
+    raw = _RawRecorder(
+        (0, "", ""),
+        (0, f"{sha}\n", ""),
+        (0, "HEAD\n", ""),  # -C wt rev-parse --abbrev-ref HEAD (detached)
+    )
     add_calls = []
     tool._run_git_raw = raw  # noqa: SLF001
     tool._run_git = _branch_fake(add_calls, "ok")  # noqa: SLF001
@@ -786,20 +853,29 @@ def test_worktree_add_defaults_base_to_head(tmp_path):
     assert raw.calls == [
         ["worktree", "list", "--porcelain"],
         ["-C", "wt", "rev-parse", "HEAD"],
+        ["-C", "wt", "rev-parse", "--abbrev-ref", "HEAD"],
     ]
     assert add_calls == [
         ["rev-parse", "--abbrev-ref", "HEAD"],
         ["worktree", "add", "wt", "HEAD"],
     ]
     assert result == (
-        f"Created worktree at 'wt': DETACHED at {sha} (base: HEAD)\n{_TRAILER}"
+        f"Created worktree at 'wt': DETACHED at {sha} (base: HEAD)\n"
+        f"head_ref: HEAD\n{_TRAILER}"
     )
 
 
 def test_worktree_add_explicit_base(tmp_path):
-    tool = _write_tool(operation="worktree_add", path="wt", base="feat/y")
+    tool = _write_tool(
+        operation="worktree_add", path="wt", base="feat/y",
+        detached_inspection=True,
+    )
     sha = "89abcdef0123456789abcdef0123456789abcdef"
-    raw = _RawRecorder((0, "", ""), (0, f"{sha}\n", ""))
+    raw = _RawRecorder(
+        (0, "", ""),
+        (0, f"{sha}\n", ""),
+        (0, "HEAD\n", ""),  # -C wt rev-parse --abbrev-ref HEAD (detached)
+    )
     add_calls = []
     tool._run_git_raw = raw  # noqa: SLF001
     tool._run_git = _branch_fake(add_calls, "ok")  # noqa: SLF001
@@ -810,15 +886,19 @@ def test_worktree_add_explicit_base(tmp_path):
     assert raw.calls == [
         ["worktree", "list", "--porcelain"],
         ["-C", "wt", "rev-parse", "HEAD"],
+        ["-C", "wt", "rev-parse", "--abbrev-ref", "HEAD"],
     ]
     assert result == (
-        f"Created worktree at 'wt': DETACHED at {sha} (base: feat/y)\n{_TRAILER}"
+        f"Created worktree at 'wt': DETACHED at {sha} (base: feat/y)\n"
+        f"head_ref: HEAD\n{_TRAILER}"
     )
 
 
 def test_worktree_add_already_registered_refused(tmp_path):
     target = str((tmp_path / "wt").resolve())
-    tool = _write_tool(operation="worktree_add", path="wt")
+    tool = _write_tool(
+        operation="worktree_add", path="wt", detached_inspection=True
+    )
     raw = _RawRecorder((0, f"worktree {target}\n", ""))
     add_calls = []
     tool._run_git_raw = raw  # noqa: SLF001
@@ -834,7 +914,10 @@ def test_worktree_add_already_registered_refused(tmp_path):
 
 
 def test_worktree_add_invalid_base_ref_refused(tmp_path):
-    tool = _write_tool(operation="worktree_add", path="wt", base="bad ref")
+    tool = _write_tool(
+        operation="worktree_add", path="wt", base="bad ref",
+        detached_inspection=True,
+    )
     raw = _RawRecorder()
     add_calls = []
     tool._run_git_raw = raw  # noqa: SLF001
@@ -865,7 +948,9 @@ def test_worktree_add_outside_workspace_refused(tmp_path):
 
 
 def test_worktree_add_git_error_wrapped(tmp_path):
-    tool = _write_tool(operation="worktree_add", path="wt")
+    tool = _write_tool(
+        operation="worktree_add", path="wt", detached_inspection=True
+    )
     raw = _RawRecorder((0, "", ""))
     add_calls = []
     tool._run_git_raw = raw  # noqa: SLF001
@@ -1537,6 +1622,7 @@ def test_worktree_add_no_branch_is_detached_at_reported_sha(
         worktree_repo,
         operation="worktree_add",
         path="wt-head",
+        detached_inspection=True,
     )
 
     result = tool.execute()
@@ -1594,6 +1680,7 @@ def test_worktree_add_branch_argv_is_the_branch_not_head(tmp_path):
         (0, f"{_BRANCH_SHA}\n", ""),  # refs/heads/feat/target^{commit}
         (0, "", ""),                  # worktree list --porcelain: no entries
         (0, f"{_BRANCH_SHA}\n", ""),  # -C wt rev-parse HEAD (post-add check)
+        (0, "feat/target\n", ""),     # -C wt rev-parse --abbrev-ref HEAD
     )
     add_calls = []
     tool._run_git_raw = raw  # noqa: SLF001
@@ -1605,12 +1692,13 @@ def test_worktree_add_branch_argv_is_the_branch_not_head(tmp_path):
         ["rev-parse", "--verify", "refs/heads/feat/target^{commit}"],
         ["worktree", "list", "--porcelain"],
         ["-C", "wt", "rev-parse", "HEAD"],
+        ["-C", "wt", "rev-parse", "--abbrev-ref", "HEAD"],
     ]
     assert add_calls == [["worktree", "add", "wt", branch]]
     assert ["worktree", "add", "wt", "HEAD"] not in add_calls
     assert result == (
         f"Created worktree at 'wt': branch 'feat/target' checked out at "
-        f"{_BRANCH_SHA}\n{_TRAILER}"
+        f"{_BRANCH_SHA}\nhead_ref: feat/target\n{_TRAILER}"
     )
 
 
@@ -1677,10 +1765,13 @@ def test_worktree_add_branch_held_elsewhere_fake_refused(tmp_path):
 
 def test_worktree_add_no_branch_fake_message_names_detached_sha(tmp_path):
     """(d) no branch -> HEAD-based argv, and the message names the exact sha."""
-    tool = _write_tool(operation="worktree_add", path="wt")
+    tool = _write_tool(
+        operation="worktree_add", path="wt", detached_inspection=True
+    )
     raw = _RawRecorder(
         (0, "", ""),                 # worktree list --porcelain: no entries
         (0, f"{_HEAD_SHA}\n", ""),   # -C wt rev-parse HEAD (post-add check)
+        (0, "HEAD\n", ""),           # -C wt rev-parse --abbrev-ref HEAD
     )
     add_calls = []
     tool._run_git_raw = raw  # noqa: SLF001
@@ -1691,6 +1782,7 @@ def test_worktree_add_no_branch_fake_message_names_detached_sha(tmp_path):
     assert raw.calls == [
         ["worktree", "list", "--porcelain"],
         ["-C", "wt", "rev-parse", "HEAD"],
+        ["-C", "wt", "rev-parse", "--abbrev-ref", "HEAD"],
     ]
     assert add_calls == [
         ["rev-parse", "--abbrev-ref", "HEAD"],
@@ -1699,7 +1791,7 @@ def test_worktree_add_no_branch_fake_message_names_detached_sha(tmp_path):
     assert add_calls[-1][-1] == "HEAD"
     assert result == (
         f"Created worktree at 'wt': DETACHED at {_HEAD_SHA} (base: HEAD)\n"
-        f"{_TRAILER}"
+        f"head_ref: HEAD\n{_TRAILER}"
     )
 
 
