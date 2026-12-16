@@ -377,6 +377,11 @@ web_ui/frontend/.npmrc
 # negation the design lives only on the seat that wrote it while scripts/kb_size_baseline.json
 # carries a ceiling for a file a clone does not have.
 !.thoughtmachine/knowledge/project/o3_mcp_chokepoint_design_2026-12-16.md
+# 2026-12-16 — the F1 permission UI part-2 ticket (ci/credential/visual controls in ConfigPanel).
+# `.thoughtmachine/knowledge/project/**/*.md` is ignored wholesale above, so without this
+# negation the ticket lives only on the seat that wrote it while scripts/kb_size_baseline.json
+# carries a ceiling for a file a clone does not have.
+!.thoughtmachine/knowledge/project/f1_permission_ui_part2_ticket_2026-12-16.md
 # 2026-12-15 — the execution-tooling limitations ledger, negated for the reason just given:
 # a ceiling in scripts/kb_size_baseline.json for a file a clone does not have is a broken invariant.
 !.thoughtmachine/knowledge/project/execution_tooling_limitations.md
