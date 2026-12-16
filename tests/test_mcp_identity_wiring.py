@@ -215,6 +215,21 @@ def _started(workspace_id, session_id):
     return manager is not None and manager._started
 
 
+def _wait_settled(handle):
+    """Wait until *handle*'s startup handshake is complete.
+
+    A snapshot / equality assertion on ``handle.sent_methods()`` or
+    ``handle.requests`` is only meaningful once the client's own ``initialize``
+    and ``tools/list`` writes are done; a manager that is still mid-startup
+    would otherwise have those requests land AFTER the snapshot and read as a
+    cross-session leak.
+    """
+    assert _wait_for(lambda: "tools/list" in handle.sent_methods()), (
+        f"child never finished its startup handshake: {handle.sent_methods()}"
+    )
+    return handle
+
+
 def _wait_started(workspace_id, session_id):
     assert _wait_for(lambda: _started(workspace_id, session_id)), (
         f"manager for {(workspace_id, session_id)} never finished start_all()"
@@ -265,6 +280,7 @@ def test_normal_agent_session_spawns_stdio_child_with_session_identity(mcp_confi
 
     # exactly one child for this session/server, and it speaks the protocol
     assert len(fake_port.handles_for(workspace_id, session_id)) == 1
+    _wait_settled(call["handle"])
     assert call["handle"].sent_methods() == ["initialize", "tools/list"]
 
     manager = mcp_manager._managers[(workspace_id, session_id)]
@@ -343,6 +359,8 @@ def test_stdio_client_is_resolved_by_identity_not_by_the_shared_class(mcp_config
     handles_b = fake_port.handles_for(*_SESSION_B)
     assert len(handles_a) == 1 and len(handles_b) == 1
     handle_a, handle_b = handles_a[0], handles_b[0]
+    _wait_settled(handle_a)
+    _wait_settled(handle_b)
 
     calls_before_a = len(handle_a.requests)
     calls_before_b = len(handle_b.requests)
@@ -367,6 +385,7 @@ def test_shared_class_instance_without_identity_is_refused_not_borrowed(mcp_conf
     assert _wait_for(lambda: tools_pkg.get_tool_class(_TOOL_CLASS_NAME) is not None)
     _wait_started(*_SESSION_A)
     handle_a = fake_port.handles_for(*_SESSION_A)[0]
+    _wait_settled(handle_a)
     requests_before = len(handle_a.requests)
 
     tool_class = tools_pkg.get_tool_class(_TOOL_CLASS_NAME)

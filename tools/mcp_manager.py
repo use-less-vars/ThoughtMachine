@@ -378,7 +378,6 @@ class MCPServerManager:
         with self._start_lock:
             if self._started:
                 return
-            self._started = True
             for server_config in self.config.servers:
                 try:
                     if (server_config.transport == TransportType.STDIO
@@ -406,6 +405,12 @@ class MCPServerManager:
                 except Exception as e:
                     logger.error(f"Failed to start MCP server {server_config.name}: {e}")
                 
+            # ``_started`` means start_all FINISHED (each server's handshake and
+            # tool discovery are done), never that it was entered: a caller
+            # waiting on it must not observe a half-started manager.  The lock
+            # is held across the loop, so a second caller blocks until then.
+            self._started = True
+
     def stop_all(self) -> None:
         """Stop all running MCP server connections.
         
