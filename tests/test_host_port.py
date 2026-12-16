@@ -539,31 +539,30 @@ def test_host_run_rejects_empty_identity(permitted):
 
 
 # ---------------------------------------------------------------------------
-# 15: the async surface is a signature-only stub (no owning wave)
+# 15: the async surface is real (host_run_async + HostRunHandle)
 # ---------------------------------------------------------------------------
 #
-# This test used to pin ``"W3" in str(excinfo)``.  That assertion encoded the
-# same wrong ownership claim the stub itself made: W3 is the credential env
-# plumbing (design_credential_resource.md L63), not async execution.  The pin
-# is now on the stub's own words instead of a wave label.
+# This test used to pin the signature-only stub: ``host_run_async`` raised
+# ``NotImplementedError`` and every ``HostRunHandle`` method raised too.  O3
+# implements both; the detailed contract (the shared fixed-order checks, the
+# stdio streams, kill/timeout semantics, the PRE/POST rows) is pinned in
+# ``tests/test_host_port_async.py``.  What stays here is the shape claim: the
+# async entry point returns a live handle whose three methods are callable.
 
 
-def test_host_run_async_is_signature_only(permitted):
-    with pytest.raises(NotImplementedError) as excinfo:
-        host_run_async(_noop(), **permitted.kwargs())
-    msg = str(excinfo.value)
-    assert "not implemented yet" in msg
-    assert "owned by W3" in msg
+def test_host_run_async_returns_a_live_handle(permitted):
+    handle = host_run_async(_noop(), **permitted.kwargs())
 
-    assert isinstance(HostRunHandle, type)
-    handle = HostRunHandle.__new__(HostRunHandle)  # bypass the unknown __init__
+    assert isinstance(handle, HostRunHandle)
     for method in ("poll", "wait", "kill"):
         assert callable(getattr(handle, method))
-        with pytest.raises(NotImplementedError) as excinfo:
-            getattr(handle, method)()
-        msg = str(excinfo.value)
-        assert "not implemented yet" in msg
-        assert "owned by W3" in msg, method
+    for stream in ("stdin", "stdout", "stderr"):
+        assert getattr(handle, stream) is not None
+
+    result = handle.wait(timeout=10)
+    assert isinstance(result, HostRunResult)
+    assert result.exit_code == 0
+    handle.kill()  # idempotent on a finished run
 
 
 # ---------------------------------------------------------------------------

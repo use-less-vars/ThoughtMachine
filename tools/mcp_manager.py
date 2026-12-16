@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Any, Union, Type, get_type_hints, Literal
 from enum import Enum
 from pydantic import BaseModel, Field, create_model, model_validator
+from pydantic.json_schema import SkipJsonSchema
 import logging
 
 from .mcp_client import create_mcp_client, MCPClientBase, HTTPMCPClient, SSEMCPClient, StdioMCPClient
@@ -199,6 +200,15 @@ def create_tool_class(
     # Use class_name as tool identifier for consistency with native tools
     tool_identifier = class_name
     fields["tool"] = (Literal[tool_identifier], Field(default=tool_identifier, description="MCP tool identifier"))
+    if isinstance(client, StdioMCPClient) and "workspace_id" not in fields:
+        # A stdio child is spawned through the host execution port, which gates
+        # the spawn on the workspace authority fact.  Declared as a
+        # SkipJsonSchema field so ToolExecutor can pin it here (see
+        # pinned_workspace_id below) without the model ever seeing it.
+        fields["workspace_id"] = (
+            SkipJsonSchema[Optional[str]],
+            Field(default=None, exclude=True, description="Workspace ID injected by ToolExecutor"),
+        )
     
     ToolModel = create_model(class_name, __base__=ToolBase, **fields)
     
@@ -213,6 +223,14 @@ def create_tool_class(
                 if value is not None:
                     arguments[field_name] = value
         try:
+            if isinstance(client, StdioMCPClient) and client.process is None:
+                # The child is spawned by the host port, which needs the
+                # workspace/session authority facts.  When registration could
+                # not spawn it (no session existed yet), the call injects them
+                # (ToolExecutor pins workspace_id, inherits session_id).
+                client.workspace_id = self.workspace_id or client.workspace_id
+                client.session_id = self.session_id or client.session_id
+                client.start()
             result = client.call_tool(tool_name, arguments)
             return self._truncate_output(str(result))
         except Exception as e:
@@ -225,6 +243,7 @@ def create_tool_class(
     # see tools/mcp_server_connect.py).
     if isinstance(client, StdioMCPClient):
         ToolModel.required_categories = ["mcp:connect"]
+        ToolModel.pinned_workspace_id = True
 
     # Add get_required_categories — HTTP/SSE clients need network:outbound
     if isinstance(client, (HTTPMCPClient, SSEMCPClient)):
@@ -253,8 +272,11 @@ class MCPServerManager:
         tool_classes: List of dynamically generated tool classes
     """
     
-    def __init__(self, config: MCPConfig):
+    def __init__(self, config: MCPConfig, workspace_id: Optional[str] = None,
+                 session_id: Optional[str] = None):
         self.config = config
+        self.workspace_id = workspace_id
+        self.session_id = session_id
         self.servers: Dict[str, MCPClientBase] = {}
         self.tool_classes: List[Type[ToolBase]] = []
         
@@ -280,8 +302,24 @@ class MCPServerManager:
                     env=server_config.env,
                     url=server_config.url,
                     headers=server_config.headers,
-                    api_key=api_key
+                    api_key=api_key,
+                    workspace_id=self.workspace_id,
+                    session_id=self.session_id
                 )
+                
+                if isinstance(client, StdioMCPClient) and not (self.workspace_id and self.session_id):
+                    # A stdio child is spawned through the host execution port,
+                    # which gates the spawn on the workspace/session authority
+                    # facts.  Background registration at agent start has
+                    # neither, so the server cannot be spawned here: skip it
+                    # (a session-scoped caller can pass the identity to
+                    # start_all() and start it under that identity).
+                    logger.warning(
+                        f"Skipping stdio MCP server {server_config.name}: no "
+                        "workspace/session identity to spawn the child under "
+                        "(the host port gates the spawn on it)"
+                    )
+                    continue
                 
                 client.start()
                 self.servers[server_config.name] = client
@@ -322,7 +360,8 @@ class MCPServerManager:
 # Global instance
 _manager: Optional[MCPServerManager] = None
 
-def get_mcp_manager() -> MCPServerManager:
+def get_mcp_manager(workspace_id: Optional[str] = None,
+                    session_id: Optional[str] = None) -> MCPServerManager:
     """Get or create the global MCP server manager singleton.
     
     Uses lazy initialization: on first call, loads config and starts
@@ -334,7 +373,7 @@ def get_mcp_manager() -> MCPServerManager:
     global _manager
     if _manager is None:
         config = MCPConfig.load()
-        _manager = MCPServerManager(config)
+        _manager = MCPServerManager(config, workspace_id=workspace_id, session_id=session_id)
         _manager.start_all()
     return _manager
 

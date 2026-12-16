@@ -9,10 +9,12 @@ spawn in an already-exempted file cannot ride on an old entry.  A census answers
 "is that surface behind a sanction?".  Presence and gate are two different
 questions, and every hole this guard exists for is a presence-without-gate:
 
-* ``tools/mcp_client.py`` ``subprocess.Popen`` -- the file *mentions*
-  ``host_run_async`` in a comment block, which is exactly enough to make a
-  text-based gate detector report "gated" for a call that never touches the
-  chokepoint.
+* ``tools/mcp_client.py`` ``subprocess.Popen`` -- until the asynchronous port
+  landed the file only *mentioned* ``host_run_async`` in a comment block, which
+  was exactly enough to make a text-based gate detector report "gated" for a
+  call that never touched the chokepoint.  It now CALLS
+  ``host_run_async(grain='mcp', client_type='mcp')`` for real, so it has left
+  :data:`DECLARATIONS`: the comment trap lives on as a synthetic control.
 * ``tools/workspace/worker_execution.py`` ``subprocess.run`` -- no grain check,
   no audit record, exception swallowed.
 * ``tools/ci_read_tool.py`` ``subprocess.run`` -- gated, but by the *workspace
@@ -30,7 +32,7 @@ So this module asks the second question, with ASTs rather than text:
 
 Gate detection is strictly AST-based.  Comments and docstrings carry no
 ``ast.Name`` / ``ast.Attribute`` node, so they cannot flip a module to gated --
-which is the whole point of the ``mcp_client`` trap test below.
+which is the whole point of the comment-trap controls below.
 
 This guard deliberately does **not** restate the census's own accounting
 (exempt lists, inert-symbol totals): those have an owner in
@@ -212,8 +214,8 @@ def module_is_gated(tree: ast.AST) -> bool:
 
     AST only: a reference must be an ``ast.Name`` or an ``ast.Attribute``.
     Comments and docstrings are not nodes of either kind, so text that merely
-    *mentions* ``host_run_async`` (the ``tools/mcp_client.py`` comment) cannot
-    gate a module.
+    *mentions* ``host_run_async`` cannot gate a module: the name has to be a
+    real node in the tree.
     """
     for node in ast.walk(tree):
         if isinstance(node, ast.Name) and node.id in SANCTION_NAMES:
@@ -330,14 +332,11 @@ DECLARATIONS: Dict[str, Declaration] = {
         "one exists.",
     ),
     "tools/mcp_client.py": Declaration(
-        1,
-        "debt",
-        "`subprocess.Popen` in `StdioMCPClient.start` bypasses the "
-        "thoughtmachine/host_port.py chokepoint.  The file mentions "
-        "host_run_async only in a COMMENT, which is why this guard reads ASTs: "
-        "the migration is blocked on the async primitive -- host_run_async "
-        "raises NotImplementedError and every HostRunHandle method raises too, "
-        "so no long-lived child can be spent through the port yet.",
+        0,
+        "gated",
+        "The stdio child is spawned by host_run_async(grain='mcp', "
+        "client_type='mcp') in thoughtmachine/host_port.py; the module spawns "
+        "nothing itself.",
     ),
     "tools/workspace/worker_execution.py": Declaration(
         1,
@@ -614,7 +613,7 @@ def test_strict_comparison_goes_red_when_a_narrowing_is_dropped():
 
 
 # ---------------------------------------------------------------------------
-# gate detection is AST-based (the mcp_client comment trap)
+# gate detection is AST-based (a comment is not a gate)
 # ---------------------------------------------------------------------------
 
 
@@ -652,21 +651,39 @@ def test_real_sanction_reference_gates_a_module():
     assert [finding.gated for finding in findings] == [True]
 
 
-def test_mcp_client_comment_mention_is_not_a_gate(tree_findings):
-    """tools/mcp_client.py: Popen is UNGATED -- its host_run_async is a comment."""
+def test_mcp_client_spawns_nothing_and_calls_the_async_port(tree_findings):
+    """tools/mcp_client.py: the stdio child is the port's, not the module's."""
     findings = _declared(tree_findings, "tools/mcp_client.py")
-    assert len(findings) == 1, f"tools/mcp_client.py spawns: {findings}"
-    finding = findings[0]
-    assert finding.construct == "subprocess.Popen"
-    assert finding.lineno == 239
-    assert finding.function == "start"
-    assert finding.gated is False, (
-        "tools/mcp_client.py was reported gated -- the gate detector is reading "
-        "the host_run_async COMMENT instead of an AST"
+    assert findings == [], (
+        "tools/mcp_client.py carries spawn(s) again: "
+        f"{[finding.construct for finding in findings]} -- the stdio child must go "
+        "through host_run_async(), not through a private subprocess import"
+    )
+    declaration = DECLARATIONS["tools/mcp_client.py"]
+    assert declaration.spawns == 0, (
+        "tools/mcp_client.py is declared with "
+        f"{declaration.spawns} spawn(s); the migration ended and the pin must "
+        "say zero"
+    )
+    assert declaration.verdict == "gated", (
+        f"tools/mcp_client.py is declared {declaration.verdict!r}: its spawn is "
+        "gated by host_run_async(grain='mcp', client_type='mcp') in "
+        "thoughtmachine/host_port.py"
     )
     source = (REPO_ROOT / "tools/mcp_client.py").read_text(encoding="utf-8")
-    assert "host_run_async" in source, (
-        "the comment trap this test guards no longer exists in the source"
+    tree = ast.parse(source, filename="tools/mcp_client.py")
+    calls = [
+        node.func.id
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+    ]
+    assert "host_run_async" in calls, (
+        "tools/mcp_client.py no longer CALLS host_run_async -- the migration this "
+        "declaration records has been undone"
+    )
+    assert module_is_gated(tree) is True, (
+        "tools/mcp_client.py is not gated by a real AST reference to a sanction "
+        "namespace any more"
     )
 
 
@@ -697,16 +714,18 @@ def test_declared_spawn_counts_match_the_tree_exactly(tree_findings):
     )
 
 
-def test_total_tools_spawn_surface_is_four(tree_findings):
-    """4 real spawns in tools/** today -- the census-visible population.
+def test_total_tools_spawn_surface_is_three(tree_findings):
+    """3 real spawns in tools/** today -- the census-visible population.
 
-    The fourth is the macOS boot-identity read (`subprocess.run(['sysctl', '-n',
+    One is the macOS boot-identity read (`subprocess.run(['sysctl', '-n',
     'kern.boottime'])` in `tools/crash_forensics.py`), declared as debt because
-    there is no read-only host-syscall port to spend it through.
+    there is no read-only host-syscall port to spend it through; the other two
+    are `tools/ci_read_tool.py` (policy-gated) and
+    `tools/workspace/worker_execution.py` (debt).
     """
     total = sum(len(findings) for findings in tree_findings.values())
-    assert total == 4, (
-        f"tools/** now carries {total} spawn sites, pinned 4: "
+    assert total == 3, (
+        f"tools/** now carries {total} spawn sites, pinned 3: "
         f"{ {path: [f.construct for f in findings] for path, findings in tree_findings.items() if findings} }"
     )
 
@@ -745,7 +764,6 @@ def test_debt_entries_name_the_host_run_async_blocker():
     }
     assert set(debt) == {
         "tools/crash_forensics.py",
-        "tools/mcp_client.py",
         "tools/workspace/worker_execution.py",
     }, f"the debt set changed: {sorted(debt)}"
     for path, declaration in debt.items():

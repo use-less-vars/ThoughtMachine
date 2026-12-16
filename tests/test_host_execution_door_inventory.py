@@ -13,7 +13,7 @@ Neither one answers the third question, and it is the one the
 
 The claim was false in a specific, checkable way: the docstring said
 ``host_port.py`` was "the ONLY module in ``thoughtmachine/`` or ``tools/``
-permitted to import ``subprocess``", and the tree carried at least eight
+permitted to import ``subprocess``", and the tree carried at least seven
 spawning modules inside those very trees.  A prose claim with no test of its
 own is exactly the species of claim that rots into a lie, so this guard pins
 the claim to data and the data to the code:
@@ -111,12 +111,6 @@ DOORS: tuple[Door, ...] = (
         "policy, but no kill switch, no cwd containment, no host_port audit",
     ),
     Door(
-        "tools/mcp_client.py",
-        KIND_UNGATED,
-        "subprocess.Popen of an MCP stdio child; the gate is per-call and "
-        "upstream, in tools/mcp_manager.py -> agent/core/tool_executor.py",
-    ),
-    Door(
         "tools/ci_read_tool.py",
         KIND_FIXED_ARGV,
         "git remote get-url, fixed argv, behind "
@@ -148,11 +142,11 @@ DOORS: tuple[Door, ...] = (
 )
 
 #: Anti-vacuity floor: the inventory is worthless if the scan or the parser
-#: silently sees nothing.  The tree carries eight doors today; seven is the
-#: floor so that removing one on purpose is a deliberate edit here too.
+#: silently sees nothing.  The tree carries seven doors today; MIN_DOORS is
+#: seven, so that removing one on purpose is a deliberate edit here too.
 MIN_DOORS = 7
 
-#: Anti-vacuity floor for the scan itself: the eight doors spawn at least this
+#: Anti-vacuity floor for the scan itself: the seven doors spawn at least this
 #: many times between them.  A predicate that matches nothing must not pass.
 MIN_SPAWN_HITS = 8
 
@@ -687,10 +681,19 @@ class TestKnownGapsAreNamed:
             assert name in doc, f"{name} is not named in the host_port docstring"
 
     def test_the_two_caller_modules_are_not_inventoried_as_doors(self) -> None:
-        """``shell=True`` to ``host_run`` is not a door, and must not be one."""
+        """A caller of the port is not a door, and must not be inventoried as one.
+
+        ``tools/mcp_client.py`` joined this list when its stdio child moved onto
+        ``host_run_async(grain='mcp', client_type='mcp')``: the spawn happens in
+        ``thoughtmachine/host_port.py``, which is already door number one.
+        """
         modules = {d.module for d in DOORS}
-        for caller in ("tools/host_bash_tool.py", "tools/workspace/worktree_defaults.py"):
+        for caller in (
+            "tools/host_bash_tool.py",
+            "tools/workspace/worktree_defaults.py",
+            "tools/mcp_client.py",
+        ):
             assert caller not in modules, (
-                f"{caller} calls host_run(); it is not a door and must not be "
-                "inventoried as one"
+                f"{caller} calls host_run()/host_run_async(); it is not a door and "
+                "must not be inventoried as one"
             )
