@@ -613,28 +613,44 @@ class GitWriteTool(GitReadTool):
         operation's own working_dir: a sibling lane worktree's changes never
         appear. ``None`` means the tree state could NOT be read (non-zero
         exit), never an empty list -- which would falsely claim a clean tree.
+
+        The probe is REPORTING ONLY, so it never raises: an unusable git
+        backend (``_run_git_raw`` raises ``RuntimeError`` when no host policy
+        / workspace binding / containerized-git workspace can be resolved) must
+        not fail an otherwise-successful commit. Every such failure collapses
+        into the same ``None``, which the two callers already render honestly
+        -- ``_residual_dirty_report`` as ``UNKNOWN (...)`` and the
+        ``refuse_if_dirty`` pre-check as its "state could not be read" refusal.
         """
-        exit_code, stdout, _stderr = self._run_git_raw(
-            repo_root,
-            ["status", "--porcelain", "--untracked-files=all"],
-            timeout=30,
-        )
-        if exit_code != 0:
+        try:
+            exit_code, stdout, _stderr = self._run_git_raw(
+                repo_root,
+                ["status", "--porcelain", "--untracked-files=all"],
+                timeout=30,
+            )
+            if exit_code != 0:
+                return None
+            paths: List[str] = []
+            for line in (stdout or "").splitlines():
+                # Porcelain v1: XY<space><path>. Anything that is not such a
+                # record is ignored rather than reported as a path.
+                if len(line) < 4 or line[2] != " ":
+                    continue
+                raw = line[3:].strip()
+                if " -> " in raw:  # rename/copy: report the NEW path
+                    raw = raw.split(" -> ", 1)[1].strip()
+                if len(raw) >= 2 and raw[0] == '"' and raw[-1] == '"':
+                    raw = raw[1:-1]
+                if raw:
+                    paths.append(raw)
+            return paths
+        except Exception as e:
+            logger.warning(
+                "GitWriteTool: dirty-path probe failed (%s); reporting the "
+                "residual dirty set as UNKNOWN",
+                e,
+            )
             return None
-        paths: List[str] = []
-        for line in (stdout or "").splitlines():
-            # Porcelain v1: XY<space><path>. Anything that is not such a
-            # record is ignored rather than reported as a path.
-            if len(line) < 4 or line[2] != " ":
-                continue
-            raw = line[3:].strip()
-            if " -> " in raw:  # rename/copy: report the NEW path
-                raw = raw.split(" -> ", 1)[1].strip()
-            if len(raw) >= 2 and raw[0] == '"' and raw[-1] == '"':
-                raw = raw[1:-1]
-            if raw:
-                paths.append(raw)
-        return paths
 
     @staticmethod
     def _capped_path_lines(paths: List[str]) -> List[str]:
