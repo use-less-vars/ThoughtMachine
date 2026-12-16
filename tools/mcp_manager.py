@@ -490,6 +490,37 @@ def get_stdio_client(workspace_id: Optional[str], session_id: Optional[str],
         return None
     return client
 
+def release_session(workspace_id: Optional[str], session_id: Optional[str]) -> bool:
+    """End-of-session teardown for ONE (workspace_id, session_id): kill its
+    stdio MCP children and evict its manager entry.
+
+    This is the O3 lifetime rule: no snapshot of authority outlives the
+    session.  A manager is keyed on the session whose authority spawned its
+    children, so once that session is over neither the child process nor the
+    manager record that owns it may survive -- a later session reusing the
+    same ids must get a FRESH manager and a FRESH child, never the dead one.
+    The generated tool classes are global and carry no session authority (they
+    resolve their client per identity at execute() time), so the tool classes
+    stay; the child and its manager do not.
+
+    The manager entry is popped UNDER ``_managers_lock`` and its ``stop_all()``
+    runs OUTSIDE that lock: ``_managers_lock`` guards the dict only, and a
+    client stop can block on a child process for a non-trivial time.
+
+    Returns True when an entry existed (and was torn down), False when the
+    identity had none.  Never raises on an unknown identity.
+    """
+    key = (workspace_id or None, session_id or None)
+    with _managers_lock:
+        manager = _managers.pop(key, None)
+    if manager is None:
+        return False
+    try:
+        manager.stop_all()
+    except Exception as e:
+        logger.error(f"Error stopping MCP servers for {key}: {e}")
+    return True
+
 def register_mcp_tools(timeout: float = 5.0, workspace_id: Optional[str] = None,
                        session_id: Optional[str] = None) -> None:
     """Register MCP-generated tool classes with the global TOOL_CLASSES.
