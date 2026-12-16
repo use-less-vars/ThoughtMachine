@@ -249,12 +249,6 @@ ALLOWED_OFFENDERS: tuple[tuple[str, str], ...] = (
         "site, so a real spawn added here is a new site.",
     ),
     (
-        "tools/mcp_client.py",
-        "documented async deferral: StdioMCPClient.start() needs a long-lived "
-        "child (`subprocess.Popen` at line 239) and host_run_async() is still a "
-        "signature-only stub raising NotImplementedError.",
-    ),
-    (
         "tools/mcp_server_connect.py",
         "exempted for its `import subprocess` and nothing else: it catches the "
         "`subprocess.TimeoutExpired` that SandboxedExecution.run() raises around "
@@ -301,8 +295,12 @@ ALLOWED_OFFENDERS: tuple[tuple[str, str], ...] = (
 #: BOTH directions: one site more is red, and one site fewer is red too -- the
 #: pin may only ever be tightened deliberately, never drift.  Measured by running
 #: this module's own scanner -- with :data:`SPAWN_SUBPROCESS_ATTRS` in force --
-#: over the real tree: 47 sites in 22 files, 45 of them across these 21 pins
-#: plus 2 in the sanctioned ``thoughtmachine/host_port.py``.  The
+#: over the real tree: 46 sites in 21 files, 43 of them across these 20 pins
+#: plus 3 in the sanctioned ``thoughtmachine/host_port.py`` (its own import plus
+#: one ``subprocess.Popen`` per port entry point).  ``tools/mcp_client.py`` is no
+#: longer pinned: the stdio child is spawned by
+#: ``host_run_async(grain='mcp', client_type='mcp')`` and the file imports no
+#: subprocess at all.  The
 #: pre-whitelist census was 77 sites in the then-21 files; the 30 that went
 #: away were exception classes, the completed-result record and the stdio
 #: constants, none of which can spawn.  ``scripts/kb_audit.py`` and
@@ -326,7 +324,6 @@ PINNED_SITE_COUNTS: dict[str, int] = {
     "tools/crash_forensics.py": 2,
     "tools/git_info_tool.py": 1,
     "tools/git_write_tool.py": 1,
-    "tools/mcp_client.py": 2,
     "tools/mcp_server_connect.py": 1,
     "tools/workspace/worker_execution.py": 2,
     "web_ui/backend/server.py": 5,

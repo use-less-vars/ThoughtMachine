@@ -2,13 +2,11 @@
 MCP Client - lightweight client for Model Context Protocol.
 
 Supports multiple transports:
-- stdio: JSON-RPC over stdin/stdout with subprocess
+- stdio: JSON-RPC over stdin/stdout with a host-spawned child
 - http: JSON-RPC over HTTP POST
 - sse: JSON-RPC over HTTP with Server-Sent Events (future)
 """
 import json
-import os
-import subprocess
 import sys
 import threading
 import queue
@@ -16,6 +14,8 @@ import time
 from abc import ABC, abstractmethod
 from typing import Dict, List, Any, Optional, Union, Callable, Tuple
 import logging
+
+from thoughtmachine.host_port import host_run_async, HostRunHandle
 
 try:
     import requests
@@ -195,55 +195,54 @@ class MCPClientBase(ABC):
 class StdioMCPClient(MCPClientBase):
     """Lightweight JSON-RPC client for MCP over stdio transport.
     
-    This client manages a subprocess running an MCP server and communicates
-    via stdin/stdout using JSON-RPC 2.0 protocol.
+    This client manages a child process running an MCP server and communicates
+    via stdin/stdout using JSON-RPC 2.0 protocol.  The child is spawned by the
+    host execution port (``thoughtmachine.host_port.host_run_async``) under the
+    ``mcp`` grain; this module spawns nothing itself.
     
     Attributes:
         command: Executable to run
         args: Command arguments
-        env: Environment variables for subprocess
-        process: Subprocess handle
+        env: Extra environment variables merged into the child env
+        workspace_id: Workspace that owns the child (authority fact)
+        session_id: Session that owns the child (authority fact)
+        process: HostRunHandle for the running child
         _reader_thread: Background thread for reading responses
     """
     
-    def __init__(self, command: str, args: Optional[List[str]] = None, env: Optional[Dict[str, str]] = None):
+    def __init__(self, command: str, args: Optional[List[str]] = None, env: Optional[Dict[str, str]] = None,
+                 workspace_id: Optional[str] = None, session_id: Optional[str] = None):
         super().__init__()
         self.command = command
         self.args = args or []
         self.env = env
-        self.process = None
+        self.workspace_id = workspace_id
+        self.session_id = session_id
+        self.process: Optional[HostRunHandle] = None
         self._reader_thread = None
         
     def start(self):
-        """Start the subprocess and reader thread."""
+        """Start the host-spawned child and reader thread."""
         if self.process is not None:
             raise RuntimeError("Client already started")
         
-        env = os.environ.copy()
-        if self.env:
-            env.update(self.env)
+        if not self.workspace_id or not self.session_id:
+            raise PermissionError(
+                "StdioMCPClient.start() needs the workspace_id and session_id "
+                "authority facts; the host execution port gates the spawn on them"
+            )
         
-        # DEFERRED HOST EXECUTION — DO NOT MIGRATE YET (see
-        # tests/test_mcp_client_uses_host_port.py, which pins this deferral).
-        # This stdio spawn still calls subprocess.Popen directly and therefore
-        # bypasses the thoughtmachine/host_port.py chokepoint.  The migration is
-        # blocked on the *asynchronous* port entry point, not on the sync one:
-        # an MCP stdio child is long-lived (its stdin/stdout stay open for the
-        # whole session), so it needs host_run_async -- the async twin of
-        # host_run -- which hands back a long-lived HostRunHandle.  Neither is
-        # real code today: host_run_async is a signature-only stub that raises
-        # NotImplementedError, and every HostRunHandle method (poll/wait/kill)
-        # raises NotImplementedError too.  When that async primitive lands,
-        # this call migrates to host_run_async(..., grain="mcp",
-        # client_type=<mcp transport>) and this comment is deleted.
-        self.process = subprocess.Popen(
+        # The spawn goes through the host execution port, which owns the gate
+        # (grain="mcp") and the audit trail.  host_run_async hands back a
+        # long-lived HostRunHandle whose stdin/stdout/stderr stay open for the
+        # whole session, which is what an MCP stdio child needs.
+        self.process = host_run_async(
             [self.command] + self.args,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            bufsize=1,  # line buffered
-            env=env
+            workspace_id=self.workspace_id,
+            session_id=self.session_id,
+            grain="mcp",
+            client_type="mcp",
+            env=self.env,
         )
         
         self._shutdown = False
@@ -254,11 +253,10 @@ class StdioMCPClient(MCPClientBase):
         self.initialize()
     
     def stop(self):
-        """Stop the client and subprocess."""
+        """Stop the client and the host-spawned child."""
         self._shutdown = True
         if self.process:
-            self.process.terminate()
-            self.process.wait(timeout=5)
+            self.process.kill()
             self.process = None
         if self._reader_thread:
             self._reader_thread.join(timeout=2)
@@ -291,8 +289,9 @@ class StdioMCPClient(MCPClientBase):
         """Check health of stdio subprocess."""
         if self.process is None:
             return (False, "Process not started")
-        if self.process.poll() is not None:
-            return (False, f"Process terminated with code {self.process.returncode}")
+        result = self.process.poll()
+        if result is not None:
+            return (False, f"Process terminated with code {result.exit_code}")
         
         # Try parent health check (list tools)
         return super().health_check()
@@ -465,7 +464,9 @@ def create_mcp_client(
     env: Optional[Dict[str, str]] = None,
     url: Optional[str] = None,
     headers: Optional[Dict[str, str]] = None,
-    api_key: Optional[str] = None
+    api_key: Optional[str] = None,
+    workspace_id: Optional[str] = None,
+    session_id: Optional[str] = None
 ) -> MCPClientBase:
     """Factory function to create MCP client based on transport type.
     
@@ -477,6 +478,8 @@ def create_mcp_client(
         url: URL for HTTP/SSE transport
         headers: HTTP headers for HTTP/SSE transport
         api_key: API key for authentication
+        workspace_id: Workspace that owns a stdio child (authority fact)
+        session_id: Session that owns a stdio child (authority fact)
         
     Returns:
         Appropriate MCPClientBase instance
@@ -489,7 +492,10 @@ def create_mcp_client(
     if transport == "stdio":
         if not command:
             raise ValueError("command is required for stdio transport")
-        return StdioMCPClient(command=command, args=args, env=env)
+        return StdioMCPClient(
+            command=command, args=args, env=env,
+            workspace_id=workspace_id, session_id=session_id,
+        )
     
     elif transport == "http":
         if not url:

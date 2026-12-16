@@ -1,7 +1,7 @@
 """host_port.py — an audited host-execution port for ThoughtMachine.
 
 ``host_run()`` is *a* door to the host process surface, **not the only one**.
-The tree has eight doors, in three kinds, and they do not carry the same
+The tree has seven doors, in three kinds, and they do not carry the same
 guarantees.  Each caller of this port names the permission *grain* (a
 resource-catalog category) it is spending, and the port re-checks identity,
 the workspace operator kill switch, the effective grant, credential-shaped
@@ -15,7 +15,6 @@ listed here, or a line here that no longer describes a door.
 
     INVENTORY | gated chokepoint | thoughtmachine/host_port.py | host_run(): identity, kill switch, effective grant, credential-shaped env strip, cwd containment, argv typing, fail-closed PRE/POST host_port_audit.jsonl
     INVENTORY | gated chokepoint | security/sandboxed_execution.py | SandboxedExecution.run(): its own permission / argument-metacharacter / timeout policy; it does NOT call host_run(), so the kill switch, cwd containment and host_port audit trail do not apply on that path
-    INVENTORY | ungated at spawn | tools/mcp_client.py | subprocess.Popen of an MCP stdio child; no gate at the spawn, the gate is per-call and upstream (tools/mcp_manager.py -> agent/core/tool_executor.py)
     INVENTORY | fixed argv internal | tools/ci_read_tool.py | git remote get-url, fixed argv, behind workspace_allows_host_resources (fail-closed)
     INVENTORY | fixed argv internal | tools/crash_forensics.py | sysctl -n kern.boottime probe, fixed argv, timeout, failure means unmeasurable
     INVENTORY | fixed argv internal | tools/workspace/worker_execution.py | docker exec <container> kill <pid>, fixed argv, ungated, exceptions swallowed to a warning
@@ -25,9 +24,12 @@ listed here, or a line here that no longer describes a door.
 Spawn surface deliberately OUTSIDE that inventory, named rather than papered
 over: the top-level launch scripts (``start_windows.py``), ``web_ui/backend/server.py``
 and the hand-run ``mcp_examples/test_client.py``.  ``tools/host_bash_tool.py``,
-``tools/workspace/worktree_defaults.py`` and ``tools/kb_schema.py`` are CALLERS
-of this port, not doors: their ``shell=True`` / ``grain=`` keywords are arguments
-to ``host_run()``, which is the only place that reaches the spawn.
+``tools/workspace/worktree_defaults.py``, ``tools/kb_schema.py`` and
+``tools/mcp_client.py`` are CALLERS of this port, not doors: their
+``shell=True`` / ``grain=`` / ``client_type=`` keywords are arguments to
+``host_run()`` / ``host_run_async()``, which is the only place that reaches the
+spawn.  ``tools/mcp_client.py`` migrated here: its MCP stdio child is spent
+through ``host_run_async(grain='mcp', client_type='mcp')``.
 
 Why this port refuses ``host_bash`` levels other than ``allow``
 ---------------------------------------------------------------
@@ -80,7 +82,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, NamedTuple, Optional
 
 from thoughtmachine.vault import vault_root
 
@@ -186,33 +188,144 @@ class HostRunResult:
 
 
 class HostRunHandle:
-    """Handle for an asynchronous host run -- **not implemented yet**.
+    """Handle for a LIVE host run started by :func:`host_run_async`.
 
-    The synchronous :func:`host_run` is complete; the asynchronous surface is
-    deliberately a signature-only stub so callers can be written against the
-    eventual shape without a second migration later.
+    The child is spawned with ``start_new_session=True``, so its process group
+    id equals its pid and :meth:`kill` reaches grandchildren the child
+    backgrounded -- the same guarantee :func:`host_run` gets.
+
+    ``stdin`` / ``stdout`` / ``stderr`` are the child's own live text streams
+    (``stdin`` writable, ``stdout`` / ``stderr`` readable).  They are surfaced
+    for a long-lived child whose protocol runs over them -- a stdio MCP client
+    drives its JSON lines there -- and this handle NEVER reads or closes them,
+    so ``HostRunResult.stdout`` / ``.stderr`` on an async result are empty
+    strings: the streams are the pipes, not a captured buffer.
+
+    :meth:`poll`, :meth:`wait` and :meth:`kill` all converge on one
+    finalisation: whichever of them first observes the child finished writes
+    the POST audit row (exactly once) and caches the result, and
+    ``duration_ms`` is measured from the PRE audit row.
     """
 
-    def poll(self) -> "HostRunResult":
-        raise NotImplementedError(
-            "HostRunHandle.poll is not implemented yet: asynchronous host "
-            "execution is not owned by W3 (W3 is the credential env "
-            "plumbing) and has no owning wave yet"
-        )
+    def __init__(
+        self,
+        proc: "subprocess.Popen[str]",
+        *,
+        argv: List[str],
+        grain: str,
+        workspace_id: str,
+        session_id: str,
+        timeout: Optional[float],
+        audit_dir: Any,
+        started: float,
+    ) -> None:
+        self._proc = proc
+        self._argv = argv
+        self._grain = grain
+        self._workspace_id = workspace_id
+        self._session_id = session_id
+        self._timeout = timeout
+        self._audit_dir = audit_dir
+        self._started = started
+        self._result: Optional[HostRunResult] = None
+        #: The child's live text streams; the caller owns them.
+        self.stdin = proc.stdin
+        self.stdout = proc.stdout
+        self.stderr = proc.stderr
+
+    def poll(self) -> Optional["HostRunResult"]:
+        """Return the result if the child has exited, else ``None``.
+
+        Non-blocking, following the ``Popen.poll()`` convention: a long-lived
+        child is normally still running, and a caller's reader loop asks this
+        to decide whether the child is alive.
+        """
+        if self._result is not None:
+            return self._result
+        if self._proc.poll() is None:
+            return None
+        return self._finalise(self._proc.returncode, timed_out=False)
 
     def wait(self, timeout: Optional[float] = None) -> "HostRunResult":
-        raise NotImplementedError(
-            "HostRunHandle.wait is not implemented yet: asynchronous host "
-            "execution is not owned by W3 (W3 is the credential env "
-            "plumbing) and has no owning wave yet"
-        )
+        """Block until the child exits; kill the group if the deadline passes.
+
+        ``timeout=None`` uses the ``timeout`` this run was started with.  When
+        the deadline expires the whole process group gets SIGTERM, then SIGKILL
+        after :data:`_KILL_GRACE_SECONDS`, and the result reports
+        ``exit_code == TIMEOUT_EXIT_CODE`` / ``timed_out=True`` -- exactly what
+        the synchronous :func:`host_run` reports.
+        """
+        if self._result is not None:
+            return self._result
+        budget = self._timeout if timeout is None else timeout
+        try:
+            returncode = self._proc.wait(timeout=budget)
+        except subprocess.TimeoutExpired:
+            _signal_group(self._proc, signal.SIGTERM)
+            try:
+                self._proc.wait(timeout=_KILL_GRACE_SECONDS)
+            except subprocess.TimeoutExpired:
+                _signal_group(self._proc, signal.SIGKILL)
+                self._proc.wait()
+            return self._finalise(
+                TIMEOUT_EXIT_CODE,
+                timed_out=True,
+                duration_ms=int(budget * 1000),
+            )
+        return self._finalise(returncode, timed_out=False)
 
     def kill(self) -> None:
-        raise NotImplementedError(
-            "HostRunHandle.kill is not implemented yet: asynchronous host "
-            "execution is not owned by W3 (W3 is the credential env "
-            "plumbing) and has no owning wave yet"
+        """Kill the whole process group now (SIGTERM, then SIGKILL after grace).
+
+        Idempotent: a run that already finished is left alone -- its result and
+        its POST audit row are already recorded.  The child's death is finalised
+        here, so a caller that kills and never waits still gets its POST row.
+        """
+        if self._result is not None:
+            return
+        _signal_group(self._proc, signal.SIGTERM)
+        try:
+            self._proc.wait(timeout=_KILL_GRACE_SECONDS)
+        except subprocess.TimeoutExpired:
+            _signal_group(self._proc, signal.SIGKILL)
+            self._proc.wait()
+        self._finalise(self._proc.returncode, timed_out=False)
+
+    def _finalise(
+        self,
+        exit_code: Optional[int],
+        *,
+        timed_out: bool,
+        duration_ms: Optional[int] = None,
+    ) -> "HostRunResult":
+        """Write the POST audit row once and cache the result."""
+        if self._result is not None:
+            return self._result
+        if duration_ms is None:
+            duration_ms = int((time.monotonic() - self._started) * 1000)
+        _write_audit_after_run(
+            self._audit_dir,
+            {
+                "timestamp": _timestamp(),
+                "event": "post",
+                "workspace_id": self._workspace_id,
+                "session_id": self._session_id,
+                "grain": self._grain,
+                "argv": list(self._argv),
+                "exit_code": exit_code,
+                "duration_ms": duration_ms,
+            },
         )
+        self._result = HostRunResult(
+            exit_code=exit_code,
+            stdout="",
+            stderr="",
+            duration_ms=duration_ms,
+            timed_out=timed_out,
+            argv=list(self._argv),
+            grain=self._grain,
+        )
+        return self._result
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -636,57 +749,42 @@ def _signal_group(proc: "subprocess.Popen[str]", sig: int) -> None:
 # ═══════════════════════════════════════════════════════════════════════════
 
 
-def host_run(
+class _Prepared(NamedTuple):
+    """What the fixed-order pre-spawn checks hand to the spawn itself.
+
+    ``argv`` / ``cwd`` / ``env`` are exactly what ``subprocess.Popen`` needs;
+    ``started`` is the monotonic stamp taken just before the PRE audit row, so
+    the synchronous and the asynchronous path measure ``duration_ms`` from the
+    same point.
+    """
+
+    argv: List[str]
+    cwd: str
+    env: Dict[str, str]
+    started: float
+
+
+def _preflight(
     command: Any,
     *,
     workspace_id: str,
     session_id: str,
     grain: str,
-    shell: bool = False,
-    timeout: float = 60,
-    cwd: Any = None,
-    env: Optional[Mapping] = None,
-    credential_inject: bool = False,
-    client_type: Optional[str] = None,
-    effective_permissions: Optional[Mapping] = None,
-    audit_dir: Any = None,
-) -> HostRunResult:
-    """Run *command* on the host, subject to the full permission contract.
+    shell: bool,
+    timeout: float,
+    cwd: Any,
+    env: Optional[Mapping],
+    credential_inject: bool,
+    client_type: Optional[str],
+    effective_permissions: Optional[Mapping],
+    audit_dir: Any,
+) -> _Prepared:
+    """Checks (1)-(9) in the fixed order, then the PRE audit row.
 
-    The checks below run in a FIXED order; each one can only refuse:
-
-    1. ``grain`` is a known grain (a key of :data:`AUTHORIZED_VALUES`);
-    2. ``workspace_id`` and ``session_id`` are non-empty strings;
-    3. the session registry does not put ``session_id`` in another workspace;
-    4. the workspace operator kill switch ``allow_host_resources`` is JSON ``true``;
-    5. the effective grant for ``grain`` is one of its authorized values;
-    6. ``grain == "mcp"`` requires ``client_type == "mcp"``;
-    7. no supplied ``env`` key looks credential-shaped, unless
-       ``credential_inject=True``;
-    7b. every supplied ``env`` value is a plain ``str`` when
-       ``credential_inject=True`` (``TypeError``, not a refusal);
-    8. ``cwd`` (default: the workspace root) resolves inside the workspace root;
-    9. ``shell``/``command`` are a sane pair (``TypeError``, not a refusal).
-
-    ``credential_inject`` is the credential path's explicit opt-in, and it
-    gates BOTH sides of the credential boundary:
-
-    * caller-supplied credential-shaped keys are refused by check (7) when it
-      is ``False`` (unchanged behaviour, unchanged reason) and forwarded when
-      it is ``True``;
-    * INHERITED credential-shaped keys -- the ones check (7) never looked at --
-      are stripped from the child environment when it is ``False`` and their
-      NAMES are recorded in the PRE audit line under ``stripped_env_keys``;
-      when it is ``True`` they are forwarded and the PRE line records
-      ``credential_inject: true`` so the bypass is auditable.
-
-    Env VALUES are never written to the audit trail, a log, or an exception
-    message -- key NAMES only.
-
-    Permitted calls are audited PRE/POST around the execution.  ``shell`` is
-    off by default; a timed-out call kills the whole process group (SIGTERM,
-    then SIGKILL after :data:`_KILL_GRACE_SECONDS`) and reports
-    ``exit_code == -9`` / ``timed_out=True``.
+    Shared by :func:`host_run` and :func:`host_run_async` so the two doors can
+    never drift; :func:`host_run`'s docstring is the normative description of
+    the order.  Everything here happens BEFORE any process exists: a refusal,
+    or an audit row that cannot be written, means nothing was spawned.
     """
     preview = _argv_preview(command, shell)
 
@@ -878,14 +976,89 @@ def host_run(
     if env:
         merged_env.update({str(key): str(value) for key, value in env.items()})
 
+    return _Prepared(
+        argv=argv,
+        cwd=cwd_resolved,
+        env=merged_env,
+        started=started,
+    )
+
+
+def host_run(
+    command: Any,
+    *,
+    workspace_id: str,
+    session_id: str,
+    grain: str,
+    shell: bool = False,
+    timeout: float = 60,
+    cwd: Any = None,
+    env: Optional[Mapping] = None,
+    credential_inject: bool = False,
+    client_type: Optional[str] = None,
+    effective_permissions: Optional[Mapping] = None,
+    audit_dir: Any = None,
+) -> HostRunResult:
+    """Run *command* on the host, subject to the full permission contract.
+
+    The checks below run in a FIXED order; each one can only refuse:
+
+    1. ``grain`` is a known grain (a key of :data:`AUTHORIZED_VALUES`);
+    2. ``workspace_id`` and ``session_id`` are non-empty strings;
+    3. the session registry does not put ``session_id`` in another workspace;
+    4. the workspace operator kill switch ``allow_host_resources`` is JSON ``true``;
+    5. the effective grant for ``grain`` is one of its authorized values;
+    6. ``grain == "mcp"`` requires ``client_type == "mcp"``;
+    7. no supplied ``env`` key looks credential-shaped, unless
+       ``credential_inject=True``;
+    7b. every supplied ``env`` value is a plain ``str`` when
+       ``credential_inject=True`` (``TypeError``, not a refusal);
+    8. ``cwd`` (default: the workspace root) resolves inside the workspace root;
+    9. ``shell``/``command`` are a sane pair (``TypeError``, not a refusal).
+
+    ``credential_inject`` is the credential path's explicit opt-in, and it
+    gates BOTH sides of the credential boundary:
+
+    * caller-supplied credential-shaped keys are refused by check (7) when it
+      is ``False`` (unchanged behaviour, unchanged reason) and forwarded when
+      it is ``True``;
+    * INHERITED credential-shaped keys -- the ones check (7) never looked at --
+      are stripped from the child environment when it is ``False`` and their
+      NAMES are recorded in the PRE audit line under ``stripped_env_keys``;
+      when it is ``True`` they are forwarded and the PRE line records
+      ``credential_inject: true`` so the bypass is auditable.
+
+    Env VALUES are never written to the audit trail, a log, or an exception
+    message -- key NAMES only.
+
+    Permitted calls are audited PRE/POST around the execution.  ``shell`` is
+    off by default; a timed-out call kills the whole process group (SIGTERM,
+    then SIGKILL after :data:`_KILL_GRACE_SECONDS`) and reports
+    ``exit_code == -9`` / ``timed_out=True``.
+    """
+    prepared = _preflight(
+        command,
+        workspace_id=workspace_id,
+        session_id=session_id,
+        grain=grain,
+        shell=shell,
+        timeout=timeout,
+        cwd=cwd,
+        env=env,
+        credential_inject=credential_inject,
+        client_type=client_type,
+        effective_permissions=effective_permissions,
+        audit_dir=audit_dir,
+    )
+
     proc: "subprocess.Popen[str]" = subprocess.Popen(
-        argv,
+        prepared.argv,
         shell=shell,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
-        cwd=cwd_resolved,
-        env=merged_env,
+        cwd=prepared.cwd,
+        env=prepared.env,
         start_new_session=True,
     )
 
@@ -906,7 +1079,7 @@ def host_run(
         duration_ms = int(timeout * 1000)
     else:
         exit_code = proc.returncode
-        duration_ms = int((time.monotonic() - started) * 1000)
+        duration_ms = int((time.monotonic() - prepared.started) * 1000)
 
     _write_audit_after_run(
         audit_dir,
@@ -916,7 +1089,7 @@ def host_run(
             "workspace_id": workspace_id,
             "session_id": session_id,
             "grain": grain,
-            "argv": argv,
+            "argv": prepared.argv,
             "exit_code": exit_code,
             "duration_ms": duration_ms,
         },
@@ -928,9 +1101,11 @@ def host_run(
         stderr=stderr or "",
         duration_ms=duration_ms,
         timed_out=timed_out,
-        argv=argv,
+        argv=prepared.argv,
         grain=grain,
     )
+
+
 
 
 def host_run_async(
@@ -948,16 +1123,64 @@ def host_run_async(
     effective_permissions: Optional[Mapping] = None,
     audit_dir: Any = None,
 ) -> HostRunHandle:
-    """Asynchronous variant of :func:`host_run` -- **not implemented yet**.
+    """Start *command* on the host and return a live :class:`HostRunHandle`.
 
-    The signature is final so callers can be written against it, including
-    ``credential_inject`` (which the eventual body must apply exactly as
-    :func:`host_run` does).  ASYNC EXECUTION IS NOT W3: W3 is the credential
-    env plumbing, which ships without it.  No wave owns async execution yet,
-    so the ``(W3)`` ownership claim this docstring used to carry was wrong.
+    This is :func:`host_run`'s twin for a child that must outlive the call --
+    an MCP stdio server, whose stdin/stdout stay open for a whole session.  It
+    runs the SAME fixed-order checks as :func:`host_run` (see its docstring for
+    the order: grain vocabulary, identity present, identity consistency, the
+    operator kill switch, the effective grant, the ``client_type`` gate for the
+    ``mcp`` grain, credential-shaped caller env, cwd containment, argv typing)
+    BEFORE any process exists, and it applies ``credential_inject`` exactly as
+    :func:`host_run` does -- both the caller-supplied keys check (7) and the
+    inherited-env strip behind the PRE audit row, whose ``stripped_env_keys``
+    and ``credential_inject`` fields are the same ones the sync path writes.
+
+    The PRE audit row is written first and the run is refused when it cannot be
+    written ("no log, no action"); the POST row is written with ``exit_code`` /
+    ``duration_ms`` by whichever of ``poll()`` / ``wait()`` / ``kill()`` first
+    observes the child finish.  The child is spawned with
+    ``start_new_session=True`` so a kill reaches its whole process group.
+
+    ``timeout`` is the run's default deadline: ``wait(timeout=None)`` uses it,
+    and an expired deadline kills the group and reports
+    ``TIMEOUT_EXIT_CODE``.
     """
-    raise NotImplementedError(
-        "host_run_async is not implemented yet: asynchronous host execution is "
-        "NOT owned by W3 (W3 is the credential env plumbing shipped in this "
-        "wave); it has no owning wave yet"
+    prepared = _preflight(
+        command,
+        workspace_id=workspace_id,
+        session_id=session_id,
+        grain=grain,
+        shell=shell,
+        timeout=timeout,
+        cwd=cwd,
+        env=env,
+        credential_inject=credential_inject,
+        client_type=client_type,
+        effective_permissions=effective_permissions,
+        audit_dir=audit_dir,
+    )
+
+    proc: "subprocess.Popen[str]" = subprocess.Popen(
+        prepared.argv,
+        shell=shell,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        bufsize=1,
+        cwd=prepared.cwd,
+        env=prepared.env,
+        start_new_session=True,
+    )
+
+    return HostRunHandle(
+        proc,
+        argv=prepared.argv,
+        grain=grain,
+        workspace_id=workspace_id,
+        session_id=session_id,
+        timeout=timeout,
+        audit_dir=audit_dir,
+        started=prepared.started,
     )

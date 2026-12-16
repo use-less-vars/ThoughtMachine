@@ -20,11 +20,9 @@ Rules pinned here
 2. Every other importer must be listed in :data:`ALLOWED_EXCEPTIONS` with its
    reason, and that list is pinned by exact membership so it cannot grow
    silently: a new importer fails with its own path in the message.
-3. ``tools/mcp_client.py`` is allowed *only* as the documented deferral.  It
-   must still carry its deferral markers (``host_run_async``,
-   ``HostRunHandle``, ``NotImplementedError``).  If the markers disappear while
-   the import stays, the exception is no longer self-documenting and this guard
-   fails.
+3. The ``tools/mcp_client.py`` deferral has ENDED: the stdio MCP child is now
+   spawned by ``host_run_async()``, so the module imports no ``subprocess`` at
+   all and is listed in :data:`MIGRATED_MODULES` rather than allowlisted.
 4. The modules migrated in this wave -- ``tools/host_bash_tool.py`` and
    ``tools/workspace/check_system.py`` -- must import no ``subprocess`` at all,
    while ``thoughtmachine/host_port.py`` stays the positive control proving the
@@ -98,17 +96,8 @@ CHOKEPOINT_MODULE = "thoughtmachine/host_port.py"
 # ---------------------------------------------------------------------------
 
 ALLOWED_EXCEPTIONS = (
-    # -- DOCUMENTED DEFERRAL (conditional: see DEFERRAL_MARKERS) ------------
-    # StdioMCPClient.start() still spawns the MCP server with
-    # ``subprocess.Popen`` because the async port entry point does not exist
-    # yet: host_run_async() and every HostRunHandle method are signature-only
-    # stubs that raise NotImplementedError.  An MCP stdio child is long-lived
-    # (stdin/stdout stay open for the whole session), so it needs the async
-    # primitive, not host_run().  The deferral is recorded in a comment at the
-    # Popen site (pinned by tests/test_mcp_client_uses_host_port.py).  When the
-    # async primitive lands this file migrates to host_run_async(...) and this
-    # entry must be pruned together with the comment.
-    "tools/mcp_client.py",
+    # (the retired tools/mcp_client.py deferral used to sit here; it migrated
+    # to host_run_async() and now lives in MIGRATED_MODULES instead)
     # -- PRE-EXISTING IMPORTERS, OUT OF SCOPE FOR THIS WAVE -----------------
     # `thoughtmachine doctor` self-check: its local _run() helper shells out to
     # python3/docker to report host health.  A dev/ops diagnostic, never
@@ -240,17 +229,16 @@ ALLOWED_EXCEPTIONS = (
 # ---------------------------------------------------------------------------
 
 #: Exceptions whose permission is CONDITIONAL, not blanket: the module may keep
-#: the import only while it still carries its deferral markers.
-DEFERRED_EXCEPTIONS = ("tools/mcp_client.py",)
-
-#: Tokens that make the tools/mcp_client.py deferral self-documenting.
-DEFERRAL_MARKERS = ("host_run_async", "HostRunHandle", "NotImplementedError")
+#: the import only while it still carries its deferral markers.  Empty since
+#: the one deferral (tools/mcp_client.py) migrated onto host_run_async().
+DEFERRED_EXCEPTIONS = ()
 
 #: Modules migrated onto the chokepoint in this wave: they must import no
 #: subprocess at all.  Registering one of these in ALLOWED_EXCEPTIONS instead of
 #: fixing the code is a regression, not a fix.
 MIGRATED_MODULES = (
     "tools/host_bash_tool.py",
+    "tools/mcp_client.py",
     "tools/workspace/check_system.py",
 )
 
@@ -298,7 +286,6 @@ PINNED_IMPORTERS = (
     "tools/crash_forensics.py",
     "tools/git_info_tool.py",
     "tools/git_write_tool.py",
-    "tools/mcp_client.py",
     "tools/mcp_server_connect.py",
     "tools/workspace/worker_execution.py",
     "web_ui/backend/server.py",
@@ -696,40 +683,26 @@ def test_allowlist_has_not_grown():
 
 
 # ---------------------------------------------------------------------------
-# 3. the mcp_client exception stays self-documenting
+# 3. the mcp_client deferral has ended -- the module is migrated
 # ---------------------------------------------------------------------------
 
 
-def test_mcp_client_deferral_is_self_documenting():
-    """The subprocess import in tools/mcp_client.py needs its deferral markers."""
-    deferral_module = "tools/mcp_client.py"
+def test_the_mcp_client_deferral_has_ended():
+    """tools/mcp_client.py spawns through the port, so it is not allowlisted."""
+    module = "tools/mcp_client.py"
 
-    assert deferral_module in ALLOWED_EXCEPTIONS, (
-        f"{deferral_module} lost its documented-deferral exception while the "
-        "file still needs it -- restore the entry in ALLOWED_EXCEPTIONS of "
-        "tests/test_tool_import_declaration_match.py."
+    assert module not in ALLOWED_EXCEPTIONS, (
+        f"{module} is allowlisted again: the stdio child must keep going through "
+        "host_run_async(), not through a private subprocess import."
+    )
+    assert module in MIGRATED_MODULES, (
+        f"{module} is missing from MIGRATED_MODULES: the deferral ended and the "
+        "file imports no subprocess, so it belongs in the migrated bucket."
     )
 
-    sites = _import_sites_for(deferral_module)
-    assert sites, (
-        f"{deferral_module} no longer imports subprocess.\n"
-        "  Fix: this is the happy ending of the deferral -- delete the DEFERRED "
-        "HOST EXECUTION comment at the old Popen site, drop the entry from "
-        "ALLOWED_EXCEPTIONS and DEFERRED_EXCEPTIONS, and update "
-        "tests/test_mcp_client_uses_host_port.py."
-    )
-
-    source = _source_for(deferral_module)
-    missing = [marker for marker in DEFERRAL_MARKERS if marker not in source]
-    assert not missing, (
-        f"{deferral_module} still imports subprocess ("
-        + ", ".join(f"line {lineno}" for lineno, _f, _s in sites)
-        + ") but has lost the deferral marker(s) "
-        + ", ".join(repr(marker) for marker in missing)
-        + ".\n  An unexplained subprocess import is a chokepoint bypass in "
-        "waiting. Fix: restore the DEFERRED HOST EXECUTION comment (it must "
-        "name host_run_async, HostRunHandle and NotImplementedError), or finish "
-        "the migration to host_run_async() and remove the import."
+    sites = _import_sites_for(module)
+    assert sites == [], (
+        f"{module} imports subprocess again:\n" + _describe(sites)
     )
 
 

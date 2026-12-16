@@ -677,9 +677,16 @@ class Agent:
         )
         # Register MCP tools in background (non-blocking, no startup delay)
         # MCP tools become available later once background registration completes.
+        # The identity handed over is the SESSION's: a stdio MCP server is a host
+        # process the execution port gates on the workspace/session authority
+        # facts, so without them it cannot be spawned (fail-closed) and the
+        # session would get no stdio MCP tools.
         try:
             from tools.mcp_manager import register_mcp_tools
-            register_mcp_tools()
+            register_mcp_tools(
+                workspace_id=getattr(self._session, 'workspace_id', None),
+                session_id=self.session_id,
+            )
         except Exception as e:
             log('WARNING', 'core.agent', f"Failed to start MCP background registration: {e}")
         self.tool_definitions = [model_to_openai_tool(cls) for cls in self.tool_classes]

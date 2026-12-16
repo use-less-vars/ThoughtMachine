@@ -1,5 +1,5 @@
 # tests/test_mcp_client_uses_host_port.py
-"""Pins for the MCP stdio spawn: its permission grain, and its DEFERRED migration.
+"""Pins for the MCP stdio spawn: its permission grain, and its HOST-PORT migration.
 
 Two separate things are pinned here.
 
@@ -12,21 +12,15 @@ Two separate things are pinned here.
    inherited ``ToolBase.get_required_categories`` (what the gate calls, see
    ``agent/core/tool_executor.py``) surfaces it on a real instance.
 
-2. Host execution (DEFERRED, deliberately NOT migrated).  ``tools/mcp_client.py``
-   still imports ``subprocess`` and ``StdioMCPClient.start()`` still spawns the
-   MCP server itself with::
-
-       self.process = subprocess.Popen([self.command] + self.args, ...)
-
-   That is an unaudited host launch which bypasses the
-   ``thoughtmachine/host_port.py`` chokepoint.  The migration is blocked on the
-   *asynchronous* port primitive: an MCP stdio child is long-lived (its
-   stdin/stdout stay open for the whole session), so it needs ``host_run_async``
-   handing back a ``HostRunHandle`` -- and both are signature-only stubs that
-   raise ``NotImplementedError`` today.  The deferral is recorded in a comment at
-   the Popen site; these tests pin that comment (and its markers) *and* pin that
-   the ``subprocess`` import and the ``Popen`` call are still there, so the
-   migration can be neither half-done nor silently forgotten.
+2. Host execution (MIGRATED).  ``tools/mcp_client.py`` no longer imports
+   ``subprocess``: ``StdioMCPClient.start()`` spawns the MCP server through
+   ``thoughtmachine.host_port.host_run_async``, handing the port the
+   workspace/session authority facts plus ``grain="mcp"`` and
+   ``client_type="mcp"``, and keeps the returned ``HostRunHandle`` as its live
+   child (an MCP stdio child outlives the call, so it needs the async twin of
+   ``host_run``, not the sync one).  The port owns the gate and the audit
+   trail.  These tests pin the migration in both directions: the ``subprocess``
+   import and the ``Popen`` call are gone, and the port call is really there.
 
 Nothing here spawns a process, opens a socket or touches the network: the
 clients are constructed but never started, and the generated tool classes are
@@ -37,7 +31,6 @@ from __future__ import annotations
 
 import ast
 import inspect
-import subprocess
 import textwrap
 
 import pytest
@@ -75,19 +68,17 @@ def _generated_tool_class(client):
     return create_tool_class("deferred", _TOOL_DEF, client)
 
 
-def _popen_call_in_start():
-    """The ``subprocess.Popen`` Call node in ``StdioMCPClient.start``."""
+def _host_run_async_call_in_start():
+    """The ``host_run_async`` Call node in ``StdioMCPClient.start``."""
     source = _start_source()
     for node in ast.walk(ast.parse(source)):
         if (
             isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Attribute)
-            and node.func.attr == "Popen"
-            and isinstance(node.func.value, ast.Name)
-            and node.func.value.id == "subprocess"
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "host_run_async"
         ):
             return node, source.splitlines()
-    pytest.fail("StdioMCPClient.start() no longer calls subprocess.Popen")
+    pytest.fail("StdioMCPClient.start() no longer calls host_run_async")
 
 
 def _start_source() -> str:
@@ -163,63 +154,50 @@ def test_stdio_and_network_tools_do_not_share_a_grain():
 
 
 # ---------------------------------------------------------------------------
-# 2. the deferral: the stdio spawn still goes through subprocess.Popen
+# 2. the migration: the stdio spawn goes through host_run_async, not subprocess
 # ---------------------------------------------------------------------------
 
 
-def test_deferral_comment_sits_directly_above_the_stdio_popen_call():
-    """The deferral note must be a contiguous comment block at the Popen site."""
-    popen, lines = _popen_call_in_start()
-    first = popen.lineno - 1
-
-    assert lines[first].strip().startswith("self.process = subprocess.Popen(")
-
-    block = []
-    index = first - 1
-    while index >= 0 and lines[index].lstrip().startswith("#"):
-        block.insert(0, lines[index].strip())
-        index -= 1
-
-    assert block, "the Popen call must carry a contiguous comment block above it"
-    note = " ".join(block)
-    assert "DEFERRED" in note
-    assert "host_run_async" in note
-    assert "HostRunHandle" in note
-    assert "NotImplementedError" in note
-    assert 'grain="mcp"' in note
-    assert "deleted" in note
+def test_mcp_client_no_longer_imports_subprocess():
+    """The spawn is the port's: the module must not reach subprocess at all."""
+    assert "subprocess" not in _module_imports(_module_tree())
+    assert not hasattr(mcp_client, "subprocess")
 
 
-def test_deferral_markers_exist_in_the_mcp_client_source():
-    source = inspect.getsource(mcp_client)
-
-    for marker in ("host_run_async", "HostRunHandle", "NotImplementedError", 'grain="mcp"'):
-        assert marker in source, f"deferral marker {marker!r} missing from tools/mcp_client.py"
-
-
-def test_mcp_client_still_imports_subprocess():
-    """The deferral is real: the private-to-module spawn machinery is still here."""
-    assert "subprocess" in _module_imports(_module_tree())
-    assert mcp_client.subprocess is subprocess
-
-
-def test_mcp_client_still_calls_subprocess_popen():
-    popen, _lines = _popen_call_in_start()
-    assert popen.args
-    assert callable(mcp_client.subprocess.Popen)
+def test_mcp_client_no_longer_builds_the_child_with_popen():
+    """``StdioMCPClient.start`` must not spawn the child itself."""
+    source = _start_source()
+    popen_calls = [
+        node
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "Popen"
+    ]
+    assert popen_calls == []
 
 
-def test_mcp_client_has_not_been_half_migrated_to_the_host_port():
-    """No host_run/host_run_async call and no chokepoint import yet."""
+def test_mcp_client_start_spawns_through_host_run_async():
+    """start() must call the async port entry point under the mcp grain."""
+    call, _lines = _host_run_async_call_in_start()
+
+    keywords = {kw.arg: kw.value for kw in call.keywords}
+    assert isinstance(keywords.get("grain"), ast.Constant)
+    assert keywords["grain"].value == "mcp"
+    assert isinstance(keywords.get("client_type"), ast.Constant)
+    assert keywords["client_type"].value == "mcp"
+
+
+def test_mcp_client_imports_the_host_port_and_not_the_sync_entry_point():
+    """The chokepoint is imported, and only its long-lived twin is called."""
     tree = _module_tree()
+
+    assert "thoughtmachine.host_port" in _module_imports(tree)
 
     called = {
         node.func.id
         for node in ast.walk(tree)
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
     }
+    assert "host_run_async" in called
     assert "host_run" not in called
-    assert "host_run_async" not in called
-
-    imported = _module_imports(tree)
-    assert not [name for name in imported if name.startswith("thoughtmachine")]
