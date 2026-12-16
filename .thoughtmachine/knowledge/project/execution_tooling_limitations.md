@@ -7,7 +7,7 @@ verified_against: [scripts/kb_size_baseline.json, tools/docker_code_runner.py, t
 expires_when: when resources/default_dockerfile.txt sets TMPDIR (item 1) and the code-runner timeout path drains its output (item 2) and worktrees are registered with host-relative paths so both namespaces resolve them (item 8)
 ---
 
-[MEASURED] This ledger records twelve limits of the execution tooling that each cost
+[MEASURED] This ledger records fourteen limits of the execution tooling that each cost
 real work, one line of what was measured and one of the fix. All line numbers in
 this file are as of bd1b6e6a.
 
@@ -216,3 +216,37 @@ authoritative host-side check.
 
 [PLAN] The friction ledger carries the same finding as
 `kb_ratchet_record_not_narrow`.
+
+## 13. A baseline write from a linked worktree still stamped unmeasured ceilings
+
+[MEASURED] Even with the narrow record, `scripts/kb_size_baseline.json` is ONE file
+shared by every checkout: a `--ratchet-record`, `--ratchet-down`, `--ratchet-bless`
+or `--split-baseline` run from a LINKED worktree writes ceilings the primary never
+measured, and nothing afterwards says which of the two copies is real.
+
+[MEASURED] Fixed in this commit: `refuse_linked_worktree_write(path, action)` in
+`scripts/kb_audit.py` is the FIRST statement of `write_baseline`, `lower_baseline`
+and `split_baseline`. Detection reads the filesystem only (a linked worktree's
+`.git` is a FILE holding `gitdir: <primary>/.git/worktrees/<name>`; a primary
+checkout's `.git` is a DIRECTORY; no `.git` at all is not a refusal), so it holds
+where no git binary exists. The refusal is fail-closed: `EXIT_INCOMPLETE`,
+`kb_audit: REFUSED ... NOTHING was written` on stderr naming the PRIMARY checkout to
+re-run from, fired before either half or a `.tmp` is touched. The anchor is the
+baseline's OWNER root (`<repo>/scripts/`), not the cwd, so `--baseline
+<primary>/scripts/kb_size_baseline.json` from a lane still writes the primary's file;
+reads (`--json`, a plain audit) still work in a lane. Pinned by
+`tests/test_kb_audit_worktree_write_guard.py` (10 tests).
+
+## 14. Two closed points: no test owed, no action owed
+
+[MEASURED] The gate-1 / gate-4 container-namespace question is CLOSED: both gates are
+container-safe by construction (gate 1 keeps git porcelain-v1 RELATIVE paths; gate
+4's branchless `worktree_add` refusal compares no paths), so a container-namespace
+test for them would be vacuous -- the real same-shape holes were the two
+worktree-list comparisons, fixed in the gate-2 alias follow-up.
+
+[MEASURED] The four `DECLARED_KB_OVERAGE` exemptions in
+`tests/test_kb_size_ratchet.py` (`bugs_and_fixes`, `PRIORITIES`,
+`development_guides`, `operator_observations`) stand until 2027-03-31 and
+`friction.jsonl` has no absolute cap: a standing exemption, no action pending an
+operator ruling.
