@@ -440,6 +440,11 @@ class KnowledgeBaseTool(ToolBase):
       in backticks, or with nothing after it classifies nothing. create_domain,
       append and update refuse content carrying no tag, and write nothing. Escape
       hatch for emergencies: env `TM_KB_EVIDENCE_OFF=1` skips the gate.
+
+      Field notes: one row per real KB field session goes to
+      `project/kb_field_evaluation.md` - read that file's own rubric before
+      adding a row. A tool or protocol limitation that stopped you mid-task is
+      not a row there; that is what report_friction is for.
     """
 
     @classmethod

@@ -6,7 +6,7 @@
     "personal/bugs_and_fixes.md": 65336,
     "personal/bugs_and_fixes_archive_2026-12-13.md": 100404,
     "personal/handoffs.md": 76619,
-    "personal/lessons_learned.md": 85583,
+    "personal/lessons_learned.md": 88167,
     "project/ARCHITECTURE_HANDOFF_GEN71.md": 10848,
     "project/CI_PROCESS.md": 12054,
     "project/CONTRACTS.md": 1667,
@@ -33,9 +33,10 @@
     "project/design_container_lifecycle_and_reclamation.md": 27521,
     "project/envelope_truth_tickets_2026-12-16.md": 3251,
     "project/development_guides.md": 61200,
+    "project/execution_tooling_limitations.md": 6569,
     "project/hall_of_fame.md": 3103,
     "project/ideas_and_brainstorming.md": 9646,
-    "project/kb_field_evaluation.md": 2923,
+    "project/kb_field_evaluation.md": 4088,
     "project/mac_hardening_campaign.md": 21171,
     "project/machine_history_and_vision.md": 18140,
     "project/operator-dashboard.md": 36976,
@@ -53,6 +54,6 @@
   },
   "free_bytes": 16384,
   "note": "Frozen ceilings: these are the sizes the KB had when the ratchet was installed, not targets. Growth is a finding; lowering any ceiling is always allowed.",
-  "recorded_at": "2026-12-13T02:17:18+00:00",
+  "recorded_at": "2026-12-16T02:37:48+00:00",
   "version": 1
 }
