@@ -385,6 +385,11 @@ web_ui/frontend/.npmrc
 # ignored wholesale above, so without this negation the design lives only on the seat that
 # wrote it while scripts/kb_size_baseline.json carries a ceiling for a file a clone does not have.
 !.thoughtmachine/knowledge/project/long_running_tool_signals_design_2026-12-16.md
+# 2026-12-16 — the contract-ledger-to-artefact link design (staleness for contract claims).
+# `.thoughtmachine/knowledge/project/**/*.md` is ignored wholesale above, so without this
+# negation the design lives only on the seat that wrote it while scripts/kb_size_baseline.json
+# carries a ceiling for a file a clone does not have.
+!.thoughtmachine/knowledge/project/contract_kb_link_design_2026-12-16.md
 
 # Gen 50 design pass: auth layer — re-included because docs/* is a catch-all.
 !docs/design-auth-layer.md
