@@ -408,7 +408,7 @@ function StopAllConfirm({ count, sessionScoped, onConfirm, onCancel }) {
         style={modalBox}
         onClick={(e) => e.stopPropagation()}
       >
-        <h3 style={{ margin: '0 0 0.5rem', fontSize: '1rem', color: '#f38ba8' }}>
+        <h3 style={{ margin: '0 0 0.5rem', fontSize: '1rem', color: '#f9e2af' }}>
           Detach All Workers
         </h3>
         <p style={{ fontSize: '0.85rem', color: '#a6adc8', margin: '0 0 1rem' }}>
