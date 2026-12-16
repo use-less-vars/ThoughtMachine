@@ -205,6 +205,33 @@ describe('Permissions tab', () => {
     const checkbox = container.querySelector('input[type="checkbox"]');
     expect(checkbox.checked).toBe(TEST_PERMISSION_DEFAULTS.container);
   });
+
+  it('gates the permission controls while permissionDefaults is still {} (pre-hydration)', () => {
+    // Truthfulness: an EMPTY permissionDefaults slice means the backend owner
+    // (GET /api/permission-defaults) has not answered yet — it is UNKNOWN,
+    // not "all permissions banned". Rendering interactive grain selects against
+    // an unknown baseline would let a user (or a scripted click) write a
+    // permission choice computed from a hole, so every edit surface is
+    // disabled and a note explains the wait until the defaults arrive.
+    useStore.setState({ permissionDefaults: {} });
+    const { container } = renderPanel();
+    fireEvent.click(screen.getByRole('button', { name: 'Permissions' }));
+
+    const selects = container.querySelectorAll('select');
+    expect(selects).toHaveLength(8);
+    selects.forEach((select) => {
+      expect(select).toBeDisabled();
+    });
+
+    const checkbox = container.querySelector('input[type="checkbox"]');
+    expect(checkbox).toBeDisabled();
+
+    expect(screen.getByText(/Loading permission defaults/)).toBeInTheDocument();
+
+    // ws is connected in this render, so the Apply button is disabled ONLY by
+    // the pre-hydration gate on the Permissions tab.
+    expect(screen.getByRole('button', { name: 'Apply' })).toBeDisabled();
+  });
 });
 
 // ==========================================================================
