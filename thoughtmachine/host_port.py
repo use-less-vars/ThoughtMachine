@@ -77,6 +77,7 @@ import os
 import re
 import signal
 import subprocess
+import threading
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -158,6 +159,13 @@ _KILL_GRACE_SECONDS = 5.0
 #: Exit code reported for a timed-out call.
 TIMEOUT_EXIT_CODE = -9
 
+#: Slice length of the pause-aware wait in :func:`host_run` (0.5 s, matching
+#: ``infra/container_manager.py``'s ``_WAIT_SLICE_SECONDS``).  A pause request
+#: raised while the port is waiting is therefore observed within one slice.
+#: Only used when the caller supplies a ``pause_event``; without one the wait
+#: stays the single uninterruptible ``communicate(timeout=timeout)``.
+PAUSE_SLICE_SECONDS = 0.5
+
 
 # ═══════════════════════════════════════════════════════════════════════════
 #  Result / handle types
@@ -169,22 +177,30 @@ class HostRunResult:
     """Outcome of one :func:`host_run` call.
 
     ``grain`` records which permission grain was spent.  ``ok`` is the single
-    success predicate: a clean exit AND no timeout (a timed-out call reports
-    ``exit_code == -9``, which must never be mistaken for success).
+    success predicate: a clean exit AND no timeout AND no pause (a timed-out
+    call reports ``exit_code == -9``, which must never be mistaken for success).
+
+    ``paused`` is ``True`` only for the pause receipt: the wait was abandoned
+    because the caller's ``pause_event`` was set.  A paused run has NO exit
+    status to report -- the child was NOT killed and is still running -- so
+    ``exit_code`` is ``None``.  It is typed ``Optional[int]`` for exactly that
+    case: ``None`` is not a success and must never be read as one.
     """
 
-    exit_code: int
+    exit_code: Optional[int]
     stdout: str
     stderr: str
     duration_ms: int
     timed_out: bool
     argv: List[str]
     grain: str
+    #: ``True`` when the wait was abandoned on a pause request (never a kill).
+    paused: bool = False
 
     @property
     def ok(self) -> bool:
         """``True`` only for a completed run whose exit status was 0."""
-        return self.exit_code == 0 and not self.timed_out
+        return self.exit_code == 0 and not self.timed_out and not self.paused
 
 
 class HostRunHandle:
@@ -719,6 +735,33 @@ def _build_argv(command: Any, shell: bool) -> List[str]:
 # ═══════════════════════════════════════════════════════════════════════════
 
 
+def _reap_in_background(proc: "subprocess.Popen[str]") -> None:
+    """Drain and reap *proc* on a daemon thread; the caller does NOT wait.
+
+    The pause path abandons the wait WITHOUT killing the child (Pause never
+    kills), so the child keeps writing into its stdout/stderr pipes.  A child
+    whose pipe fills would block forever, and a child that exits with nobody
+    waiting would stay a zombie until this process ends.  This helper starts
+    one daemon thread that calls ``proc.communicate()`` -- which reads both
+    pipes to EOF and reaps the child -- and DISCARDS the output.
+
+    Daemon on purpose: a paused command must never hold this process open.
+    The thread is never joined and its output is never returned to anyone.
+    """
+
+    def _drain_and_reap() -> None:
+        try:
+            proc.communicate()
+        except Exception:  # pragma: no cover - reaper is best-effort
+            pass
+
+    threading.Thread(
+        target=_drain_and_reap,
+        name="host-port-pause-reaper",
+        daemon=True,
+    ).start()
+
+
 def _signal_group(proc: "subprocess.Popen[str]", sig: int) -> None:
     """Send *sig* to the whole process group of *proc* (never raises).
 
@@ -998,6 +1041,7 @@ def host_run(
     client_type: Optional[str] = None,
     effective_permissions: Optional[Mapping] = None,
     audit_dir: Any = None,
+    pause_event: Optional[threading.Event] = None,
 ) -> HostRunResult:
     """Run *command* on the host, subject to the full permission contract.
 
@@ -1035,6 +1079,31 @@ def host_run(
     off by default; a timed-out call kills the whole process group (SIGTERM,
     then SIGKILL after :data:`_KILL_GRACE_SECONDS`) and reports
     ``exit_code == -9`` / ``timed_out=True``.
+
+    ``pause_event`` (optional) is the ONE pause primitive -- the event the
+    controller owns and binds (``tools.cancellation.bind_pause_event``), normal
+    polarity: cleared = running, set = pause requested.  This port never sets
+    or clears it.
+
+    * ``None`` (the default) keeps the historical wait EXACTLY: one
+      uninterruptible ``communicate(timeout=timeout)``, so the call returns
+      only at the boundary (command exit or timeout).
+    * Given: the port OWNS the slice loop and waits the SAME deadline in
+      slices of at most :data:`PAUSE_SLICE_SECONDS`, checking ``is_set()``
+      between slices.  A pause WINS and the wait is abandoned early, returning
+      ``paused=True`` / ``timed_out=False`` / ``exit_code=None``, with ONE POST
+      audit row carrying ``"paused": true``.
+
+    **Pause NEVER kills.**  The child is NOT signalled: after a pause the
+    command CONTINUES running on the host, and the caller must NOT assume it
+    stopped.  A daemon reaper thread is started to drain both pipes and reap
+    the child, and the output it reads is DISCARDED -- a paused result's
+    ``stdout`` / ``stderr`` are EMPTY, and no partial text read before the
+    pause is returned either (``communicate`` buffers its output internally and
+    that buffer is dropped with the reaper).  The ``duration_ms`` of a paused
+    result is the elapsed wait, not a run time.  An expired deadline with an
+    unset ``pause_event`` takes the unchanged timeout path: SIGTERM, then
+    SIGKILL after :data:`_KILL_GRACE_SECONDS`.
     """
     prepared = _preflight(
         command,
@@ -1063,37 +1132,79 @@ def host_run(
     )
 
     timed_out = False
-    try:
-        stdout, stderr = proc.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        timed_out = True
-        _signal_group(proc, signal.SIGTERM)
+    paused = False
+    stdout = ""
+    stderr = ""
+    if pause_event is None:
+        # No poll hook: the historical wait, unchanged.
         try:
-            stdout, stderr = proc.communicate(timeout=_KILL_GRACE_SECONDS)
+            stdout, stderr = proc.communicate(timeout=timeout)
         except subprocess.TimeoutExpired:
-            _signal_group(proc, signal.SIGKILL)
-            stdout, stderr = proc.communicate()
+            timed_out = True
+            _signal_group(proc, signal.SIGTERM)
+            try:
+                stdout, stderr = proc.communicate(timeout=_KILL_GRACE_SECONDS)
+            except subprocess.TimeoutExpired:
+                _signal_group(proc, signal.SIGKILL)
+                stdout, stderr = proc.communicate()
+    else:
+        # The PORT owns the slice loop: the same deadline, sliced so a pause
+        # request is observed within one slice.  Pause never kills.
+        deadline = time.monotonic() + timeout
+        while True:
+            if pause_event.is_set():
+                paused = True
+                break
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                timed_out = True
+                _signal_group(proc, signal.SIGTERM)
+                try:
+                    stdout, stderr = proc.communicate(timeout=_KILL_GRACE_SECONDS)
+                except subprocess.TimeoutExpired:
+                    _signal_group(proc, signal.SIGKILL)
+                    stdout, stderr = proc.communicate()
+                break
+            try:
+                stdout, stderr = proc.communicate(
+                    timeout=min(PAUSE_SLICE_SECONDS, remaining)
+                )
+            except subprocess.TimeoutExpired:
+                continue
+            break
 
-    if timed_out:
+    if paused:
+        # Pause NEVER kills: hand the still-running child to a daemon reaper so
+        # its pipes are drained and it is reaped, and DISCARD the output.
+        _reap_in_background(proc)
+        exit_code: Optional[int] = None
+        stdout = ""
+        stderr = ""
+        duration_ms = int((time.monotonic() - prepared.started) * 1000)
+    elif timed_out:
         exit_code = TIMEOUT_EXIT_CODE
         duration_ms = int(timeout * 1000)
     else:
         exit_code = proc.returncode
         duration_ms = int((time.monotonic() - prepared.started) * 1000)
 
-    _write_audit_after_run(
-        audit_dir,
-        {
-            "timestamp": _timestamp(),
-            "event": "post",
-            "workspace_id": workspace_id,
-            "session_id": session_id,
-            "grain": grain,
-            "argv": prepared.argv,
-            "exit_code": exit_code,
-            "duration_ms": duration_ms,
-        },
-    )
+    post_record: Dict[str, Any] = {
+        "timestamp": _timestamp(),
+        "event": "post",
+        "workspace_id": workspace_id,
+        "session_id": session_id,
+        "grain": grain,
+        "argv": prepared.argv,
+        "exit_code": exit_code,
+        "duration_ms": duration_ms,
+    }
+    if paused:
+        # Explicit marker: this row records an ABANDONED wait, not a finished
+        # command.  Only the pause path adds it, so the historical POST field
+        # set is unchanged for every other outcome.
+        post_record["paused"] = True
+
+    _write_audit_after_run(audit_dir, post_record)
 
     return HostRunResult(
         exit_code=exit_code,
@@ -1103,6 +1214,7 @@ def host_run(
         timed_out=timed_out,
         argv=prepared.argv,
         grain=grain,
+        paused=paused,
     )
 
 

@@ -37,6 +37,7 @@ Audit mapping (``outcome``, ``reason``):
 * approval rejected           -> (``"deny"``, ``"host_bash: command rejected by user"``)
 * approval timed out          -> (``"deny"``, ``"host_bash: security approval timed out"``)
 * command executed            -> (``"allow"``, ``""``)
+* paused mid-wait             -> (``"paused"``, ``"paused"``)
 * subprocess timeout          -> (``"timeout"``, ``"subprocess timeout after <n>s"``)
 * unexpected execution error  -> (``"allow"``, ``"execution error: <exc>"``)
 """
@@ -54,12 +55,19 @@ from pydantic import Field
 from thoughtmachine.host_port import host_run
 
 from .base import ToolBase
+from .cancellation import active_pause_event
 
 # Localized defaults.  The shared ``agent.config.defaults`` module is not
 # present in every deployment, so the values live here (exported under the
 # historical names so existing importers keep seeing them on this module).
 HOST_BASH_TIMEOUT = 120
 HOST_BASH_APPROVAL_TIMEOUT = 120.0
+
+#: Message returned when the port abandoned its wait on a pause request.  It
+#: says what actually happened: nothing was killed.
+PAUSED_MESSAGE = (
+    "the command was paused; it continues on the host and its output is discarded"
+)
 
 
 class HostBashTool(ToolBase):
@@ -90,6 +98,16 @@ class HostBashTool(ToolBase):
     # See ``TestCheckRequiredCategoriesHostBash`` in
     # tests/security/test_security_gate.py.
     required_categories: ClassVar[List[str]] = ["host_bash:allow"]
+
+    # Signal declaration (design §3, long-running tool signals).  ClassVars, not
+    # fields: the declaration is a class-level fact and must not change the
+    # tool's pydantic schema.  ``pollable`` because the wait this tool makes is
+    # now sliced by the host port, which polls the ONE shared pause event.
+    # ``interrupt_kills`` is False: a Pause NEVER kills -- the command keeps
+    # running on the host (only a Stop/timeout kills, inside the port).
+    signal_class: ClassVar[str] = "pollable"
+    poll_slice_seconds: ClassVar[float] = 0.5
+    interrupt_kills: ClassVar[bool] = False
 
     # -- helpers -----------------------------------------------------------
 
@@ -327,7 +345,29 @@ class HostBashTool(ToolBase):
                 timeout=timeout,
                 effective_permissions=self.effective_permissions,
                 audit_dir=self._audit_dir(),
+                # The ONE pause event, bound to this thread by the controller.
+                # The PORT owns the slice loop; this tool only hands it over.
+                # ``None`` when unbound -> the wait stays uninterruptible.
+                pause_event=active_pause_event(),
             )
+            # getattr: the pause receipt is newer than the port's documented
+            # field set, so a stand-in result without it still reads as
+            # "not paused" (no behaviour change on the timeout/executed path).
+            if getattr(result, "paused", False):
+                self._audit_log("paused", "paused", cmd)
+                return json.dumps(
+                    {
+                        "success": False,
+                        "command": cmd,
+                        "stdout": result.stdout or "",
+                        "stderr": result.stderr or "",
+                        "exit_code": None,
+                        "permission_level": grain,
+                        "outcome": "paused",
+                        "message": PAUSED_MESSAGE,
+                    },
+                    default=str,
+                )
             if result.timed_out:
                 self._audit_log("timeout", f"subprocess timeout after {timeout}s", cmd)
                 return json.dumps(

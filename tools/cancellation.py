@@ -74,9 +74,26 @@ def bind_pause_event(event: Optional[threading.Event]) -> None:
     _tls.pause_event = event
 
 
-def _active_pause_event() -> Optional[threading.Event]:
-    """The pause event bound to this thread, or ``None`` when unbound."""
+def active_pause_event() -> Optional[threading.Event]:
+    """The pause event bound to this thread, or ``None`` when unbound.
+
+    The PUBLIC accessor for the ONE pause primitive: a wait loop that owns its
+    own slicing (the host port's ``host_run``) reads the event from here and
+    polls it.  This module never creates, sets or clears it -- it is owned by
+    the controller and uses normal cancel polarity (cleared = running, set =
+    pause requested).  There is deliberately no setter: a second event or a
+    second way to raise a pause would be a second thing to forget to set.
+    """
     return getattr(_tls, "pause_event", None)
+
+
+def _active_pause_event() -> Optional[threading.Event]:
+    """The pause event bound to this thread, or ``None`` when unbound.
+
+    Historical private name for :func:`active_pause_event`; kept so existing
+    callers keep working.
+    """
+    return active_pause_event()
 
 
 def pause_requested() -> bool:
