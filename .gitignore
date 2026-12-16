@@ -380,6 +380,11 @@ web_ui/frontend/.npmrc
 # 2026-12-15 — the execution-tooling limitations ledger, negated for the reason just given:
 # a ceiling in scripts/kb_size_baseline.json for a file a clone does not have is a broken invariant.
 !.thoughtmachine/knowledge/project/execution_tooling_limitations.md
+# 2026-12-16 — the contract-ledger-to-artefact link design (staleness for contract claims).
+# `.thoughtmachine/knowledge/project/**/*.md` is ignored wholesale above, so without this
+# negation the design lives only on the seat that wrote it while scripts/kb_size_baseline.json
+# carries a ceiling for a file a clone does not have.
+!.thoughtmachine/knowledge/project/contract_kb_link_design_2026-12-16.md
 
 # Gen 50 design pass: auth layer — re-included because docs/* is a catch-all.
 !docs/design-auth-layer.md
