@@ -7,8 +7,9 @@
  *   - header / save-as-default button
  *   - all 8 tab buttons
  *   - /api/tools fetch on mount (global fetch is mocked)
- *   - Permissions tab: 5 selects in order (Git, Filesystem, Network, MCP, Host
- *     Bash), canonical safe defaults when session_permissions is missing,
+ *   - Permissions tab: 8 selects in order (Git, Filesystem, Network, MCP, Host
+ *     Bash, CI, Credential, Visual), canonical safe defaults when
+ *     session_permissions is missing,
  *     container checkbox, legacy boolean network normalization (true → 'write',
  *     false → 'banned')
  *   - set_default_config flow + pending/saved button states
@@ -38,6 +39,9 @@ const TEST_PERMISSION_DEFAULTS = {
   network: 'banned',
   mcp: 'banned',
   host_bash: 'banned',
+  ci: 'banned',
+  credential: 'banned',
+  visual: 'banned',
 };
 
 const baseConfig = {
@@ -149,13 +153,16 @@ describe('Permissions tab', () => {
     const { container } = renderPanel({ config: { ...baseConfig, session_permissions: undefined } });
     fireEvent.click(screen.getByRole('button', { name: 'Permissions' }));
     const selects = container.querySelectorAll('select');
-    expect(selects).toHaveLength(5);
-    // Order must be: Git, Filesystem, Network, MCP, Host Bash
+    expect(selects).toHaveLength(8);
+    // Order must be: Git, Filesystem, Network, MCP, Host Bash, CI, Credential, Visual
     expect(selects[0].value).toBe(TEST_PERMISSION_DEFAULTS.git);        // 'read'
     expect(selects[1].value).toBe(TEST_PERMISSION_DEFAULTS.filesystem); // 'read'
     expect(selects[2].value).toBe(TEST_PERMISSION_DEFAULTS.network);    // 'banned'
     expect(selects[3].value).toBe(TEST_PERMISSION_DEFAULTS.mcp);        // 'banned'
     expect(selects[4].value).toBe(TEST_PERMISSION_DEFAULTS.host_bash);  // 'banned'
+    expect(selects[5].value).toBe(TEST_PERMISSION_DEFAULTS.ci);         // 'banned'
+    expect(selects[6].value).toBe(TEST_PERMISSION_DEFAULTS.credential); // 'banned'
+    expect(selects[7].value).toBe(TEST_PERMISSION_DEFAULTS.visual);     // 'banned'
     const checkbox = container.querySelector('input[type="checkbox"]');
     expect(checkbox).not.toBeChecked();
   });
@@ -185,13 +192,13 @@ describe('Permissions tab', () => {
     // Equivalence pin: ConfigPanel reads its canonical defaults from the store's
     // permissionDefaults slice (single owner: the backend). The rendered panel
     // must mirror the seeded store values exactly.
-    // Select order is Git, Filesystem, Network, MCP, Host Bash; container is a
-    // checkbox.
+    // Select order is Git, Filesystem, Network, MCP, Host Bash, CI, Credential,
+    // Visual; container is a checkbox.
     const { container } = renderPanel({ config: { ...baseConfig, session_permissions: undefined } });
     fireEvent.click(screen.getByRole('button', { name: 'Permissions' }));
     const selects = container.querySelectorAll('select');
-    expect(selects).toHaveLength(5);
-    const selectKeys = ['git', 'filesystem', 'network', 'mcp', 'host_bash'];
+    expect(selects).toHaveLength(8);
+    const selectKeys = ['git', 'filesystem', 'network', 'mcp', 'host_bash', 'ci', 'credential', 'visual'];
     selectKeys.forEach((key, i) => {
       expect(selects[i].value).toBe(TEST_PERMISSION_DEFAULTS[key]);
     });

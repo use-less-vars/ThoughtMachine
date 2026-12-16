@@ -16,14 +16,20 @@ const SESSION_PERMISSION_OPTION_ORDER = {
   network: ['write', 'outbound', 'ask', 'banned'],
   mcp: ['full', 'connect', 'banned'],
   host_bash: ['allow', 'ask', 'banned'],
+  // ci/credential/visual: permissive-first, matching the five above.
+  ci: ['read', 'banned'],
+  credential: ['use', 'banned'],
+  visual: ['view', 'ask', 'banned'],
 }
 // Only these keys may be PUT to /api/session/{id}/permissions (mirrors the
 // backend session-permission store schema). The list must cover EVERY grain the
 // backend persists: the PUT is a FULL REPLACE, so a grain missing from here is
 // dropped from the payload and the backend re-fills it from its safe defaults
 // (banned) -- a save would silently REVOKE grants the panel never showed.
-// ci/credential/visual have no control in this tab yet, but a stored grant for
-// them must round-trip untouched.
+// ci/credential/visual now have controls in this tab, but they stay in this list
+// because it must cover EVERY grain the backend persists: the PUT is a FULL REPLACE,
+// so a grain missing from it is dropped from the payload and the backend re-fills it
+// from its safe defaults (banned), silently REVOKING a grant.
 const CANONICAL_SESSION_PERMISSION_KEYS = ['git', 'filesystem', 'container', 'network', 'mcp', 'host_bash', 'ci', 'credential', 'visual']
 
 // Canonical-key subset of a raw permission map. BOTH sides of the permissions
@@ -1759,6 +1765,56 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
                 {grantHostBashError}
               </div>
             )}
+          </div>
+
+          <div style={{ marginBottom: '1rem' }}>
+            <label style={labelStyle}><strong>CI</strong></label>
+            <select
+              value={permsRaw.ci ?? CANONICAL_PERMISSION_DEFAULTS.ci}
+              onChange={(e) => handlePermissionChange('ci', e.target.value)}
+              style={inputStyle}
+            >
+              {SESSION_PERMISSION_OPTION_ORDER.ci.map((value) => (
+                <option key={value} value={value} style={permissionOptionStyle}>{permissionOptionLabel(value)}</option>
+              ))}
+            </select>
+            <small style={{ color: '#6c7086', fontSize: '0.75rem', marginTop: '0.25rem', display: 'block' }}>
+              Allow the agent to read CI run results. "Read" permits listing workflow runs; "Banned" refuses every CI lookup.
+            </small>
+          </div>
+
+          {/* credential:read is deliberately withheld from the UI: it is consulted nowhere
+              in the backend - only credential:use is, at agent/core/tool_executor.py:1024 - so offering it would promise a grant that does not exist. */}
+          <div style={{ marginBottom: '1rem' }}>
+            <label style={labelStyle}><strong>Credential</strong></label>
+            <select
+              value={permsRaw.credential ?? CANONICAL_PERMISSION_DEFAULTS.credential}
+              onChange={(e) => handlePermissionChange('credential', e.target.value)}
+              style={inputStyle}
+            >
+              {SESSION_PERMISSION_OPTION_ORDER.credential.map((value) => (
+                <option key={value} value={value} style={permissionOptionStyle}>{permissionOptionLabel(value)}</option>
+              ))}
+            </select>
+            <small style={{ color: '#6c7086', fontSize: '0.75rem', marginTop: '0.25rem', display: 'block' }}>
+              {'Allow the agent to use vault credentials. "Use" permits resolving {{credential:...}} placeholders in tool arguments; "Banned" refuses credential injection.'}
+            </small>
+          </div>
+
+          <div style={{ marginBottom: '1rem' }}>
+            <label style={labelStyle}><strong>Visual</strong></label>
+            <select
+              value={permsRaw.visual ?? CANONICAL_PERMISSION_DEFAULTS.visual}
+              onChange={(e) => handlePermissionChange('visual', e.target.value)}
+              style={inputStyle}
+            >
+              {SESSION_PERMISSION_OPTION_ORDER.visual.map((value) => (
+                <option key={value} value={value} style={permissionOptionStyle}>{permissionOptionLabel(value)}</option>
+              ))}
+            </select>
+            <small style={{ color: '#6c7086', fontSize: '0.75rem', marginTop: '0.25rem', display: 'block' }}>
+              Allow the agent to render an image of a workspace file. "View" permits the render (it also needs filesystem write and container access); "Ask" prompts before each render.
+            </small>
           </div>
 
           <p style={{ color: '#6c7086', fontSize: '0.8rem', fontStyle: 'italic', borderTop: '1px solid #45475a', paddingTop: '0.75rem' }}>
