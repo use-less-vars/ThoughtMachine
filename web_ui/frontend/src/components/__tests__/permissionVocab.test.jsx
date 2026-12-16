@@ -80,9 +80,15 @@ const openPermissionsTab = () => {
   fireEvent.click(screen.getByRole('button', { name: 'Permissions' }));
 };
 
-// Permissions-tab select order (DOM order: Git, Filesystem, Network, MCP, Host Bash;
-// Container is a checkbox, not a select).
-const TAB_RESOURCE_ORDER = ['git', 'filesystem', 'network', 'mcp', 'host_bash'];
+// Permissions-tab select order (DOM order: Git, Filesystem, Network, MCP, Host Bash,
+// CI, Credential, Visual; Container is a checkbox, not a select).
+const TAB_RESOURCE_ORDER = ['git', 'filesystem', 'network', 'mcp', 'host_bash', 'ci', 'credential', 'visual'];
+
+// Canonical levels the UI deliberately does NOT offer, because the backend never
+// consults them: credential:read is consulted nowhere (only credential:use is, at
+// agent/core/tool_executor.py:1024), so offering it would promise a grant that does
+// not exist. The canonical vocab still carries it, hence the per-grain carve-out.
+const WITHHELD_UI_OPTIONS = { credential: ['read'] };
 
 beforeEach(() => {
   useStore.getState().reset();
@@ -214,7 +220,7 @@ describe('effectivePermissionLabel (one word per state)', () => {
 });
 
 describe('ConfigPanel permission option drift guard', () => {
-  it('renders exactly 5 permission selects (Git, Filesystem, Network, MCP, Host Bash)', () => {
+  it('renders exactly 8 permission selects (Git, Filesystem, Network, MCP, Host Bash, CI, Credential, Visual)', () => {
     renderPanel();
     openPermissionsTab();
     const selects = Array.from(document.querySelectorAll('select'));
@@ -230,11 +236,15 @@ describe('ConfigPanel permission option drift guard', () => {
     selects.forEach((select, i) => {
       const resource = TAB_RESOURCE_ORDER[i];
       const renderedValues = Array.from(select.options).map((o) => o.value);
+      const withheld = WITHHELD_UI_OPTIONS[resource] || [];
       const vocabValues = SESSION_RESOURCE_VOCAB[resource].map(String);
       // every rendered option is a canonical value
       expect(renderedValues.every((v) => vocabValues.includes(v))).toBe(true);
-      // and every canonical value is rendered (no drift like a missing 'outbound')
-      expect([...renderedValues].sort()).toEqual([...vocabValues].sort());
+      // and every canonical value not deliberately withheld is rendered (no drift
+      // like a missing 'outbound')
+      expect([...renderedValues].sort()).toEqual(
+        [...vocabValues.filter((v) => !withheld.includes(v))].sort()
+      );
     });
   });
 
@@ -250,6 +260,9 @@ describe('ConfigPanel permission option drift guard', () => {
     expect(optionValues(2)).toEqual(['write', 'outbound', 'ask', 'banned']); // network (includes outbound)
     expect(optionValues(3)).toEqual(['full', 'connect', 'banned']); // mcp
     expect(optionValues(4)).toEqual(['allow', 'ask', 'banned']); // host_bash
+    expect(optionValues(5)).toEqual(['read', 'banned']); // ci
+    expect(optionValues(6)).toEqual(['use', 'banned']); // credential (read deliberately withheld)
+    expect(optionValues(7)).toEqual(['view', 'ask', 'banned']); // visual
   });
 
   it('capitalises rendered option labels', () => {
