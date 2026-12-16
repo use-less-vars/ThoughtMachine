@@ -24,8 +24,11 @@ Every rule here was chosen because the naive alternative lies in a specific way:
 * RECORDING routes too, and it is the only moment the question is open: a NEW
   path's ceiling joins the half that owns it (``_routed_record``), while an
   existing one is moved by the SPLIT and never re-routed. A re-record that adopts
-  nothing must consult no lister at all, and one that cannot tell who is tracked
-  writes NEITHER half - see the recording section at the foot of this file.
+  nothing must consult no lister at all, and one where GIT cannot answer the
+  question DEFERS the split and records the new path in the tracked half, saying
+  so - a list a HUMAN supplied and that cannot be used still writes NEITHER half,
+  because there the answer exists and this run failed to read it - see the
+  recording section at the foot of this file.
 
 Dependency-free beyond pytest itself: no docker, no network, no vault, and no git -
 the tracked population is named by a list, never asked of a subprocess.
@@ -474,14 +477,23 @@ def test_a_re_record_with_no_new_path_never_asks_who_is_tracked(tmp_path, capsys
     assert "Traceback" not in captured.err
 
 
-def test_a_new_path_with_undeterminable_trackedness_writes_neither_half(tmp_path, capsys,
-                                                                        monkeypatch):
+def test_a_new_path_with_git_unable_to_answer_defers_and_records_it(tmp_path, capsys,
+                                                                   monkeypatch):
+    """GIT failing DEFERS the split: the new ceiling is recorded, in the tracked half.
+
+    The population is undetermined, so no ceiling can be routed with confidence -
+    but unlike a ``--split-baseline`` run (which MOVES existing ceilings and so
+    still fails closed), a re-record is NARROW: it was only adding a new file, and
+    refusing to do that would make a machine without a usable git unable to record
+    anything at all. So the new path goes where new paths have always gone, the
+    deferral is printed with what it costs and the check that catches it, and
+    NOTHING is routed into the local half on a guess.
+    """
     kb_root = tmp_path / "kb"
     _write(kb_root, "project/tracked.md", _body(10))
     _write(kb_root, "personal/private.md", _body(20))
     baseline_path = tmp_path / "kb_size_baseline.json"
     baseline_path.write_text(_baseline_text({"project/tracked.md": 10}), encoding="utf-8")
-    before = baseline_path.read_bytes()
 
     def _boom(*args, **kwargs):
         raise RATCHET.kb_size_ratchet.TrackedPathsError("no tracked population here")
@@ -491,12 +503,15 @@ def test_a_new_path_with_undeterminable_trackedness_writes_neither_half(tmp_path
     rc = RATCHET.main(_record_argv(kb_root, baseline_path))
     captured = capsys.readouterr()
 
-    # The one wrong answer with no undo: a commit-worthy ceiling in the local file
-    # (or a gitignored doc's in the committed one) is undetectable afterwards.
-    assert rc == RATCHET.EXIT_INCOMPLETE
-    assert baseline_path.read_bytes() == before
-    assert not _local_path(kb_root).exists()
-    assert "NOTHING was written" in captured.err
+    assert rc == RATCHET.EXIT_CLEAN
+    written = json.loads(baseline_path.read_text(encoding="utf-8"))["files"]
+    assert written == {"project/tracked.md": 10, "personal/private.md": 20}
+    assert not _local_path(kb_root).exists(), (
+        "an UNKNOWN population must not route anything into the local half")
+    assert "DEFERRED" in captured.err
+    assert "personal/private.md" in captured.err
+    assert "NOTHING was written" not in captured.err
+    assert "test_kb_baseline_tracked_guard.py" in captured.err
 
 
 def test_a_new_untracked_path_over_the_admission_limit_gains_no_local_entry(tmp_path, capsys):

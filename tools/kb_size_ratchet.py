@@ -614,7 +614,7 @@ def evaluate(root: Path, baseline: Optional[Mapping[str, Any]],
             advisories.append({"kind": "shrunk", "path": rel, "bytes": current, "ceiling": ceiling,
                                "delta": delta, "message": (
                                    f"{rel}: ceiling is slack - {current} bytes now, ceiling {ceiling}; it can "
-                                   f"be lowered by {delta} bytes (re-record with --ratchet-record)")})
+                                   f"be lowered by {delta} bytes (--ratchet-down {rel})")})
 
     for rel in sorted(conflicts):
         item = conflicts[rel]
@@ -673,7 +673,8 @@ def record(root: Path, baseline: Optional[Mapping[str, Any]],
            bless: Sequence[str] = (), force: bool = False,
            now: Optional[str] = None, max_new: Optional[int] = None,
            drop_absent: bool = False,
-           local: Optional[Mapping[str, Any]] = None) -> dict[str, Any]:
+           local: Optional[Mapping[str, Any]] = None,
+           hold_existing: bool = False) -> dict[str, Any]:
     """Re-record the live tree: add new files, lower shrunk ceilings, refuse raises.
 
     The asymmetry is the point. ``record`` can always make the ratchet TIGHTER
@@ -682,6 +683,14 @@ def record(root: Path, baseline: Optional[Mapping[str, Any]],
     ``force``. Everything it does and everything it refuses is returned, so the CLI
     can print it - a raise that happens silently is the failure mode the ratchet
     exists to prevent.
+
+    ``hold_existing=True`` makes the call NARROW: an existing ceiling is never
+    changed by it at all - not raised (the default anyway) and not lowered either -
+    unless the path is named in ``bless`` or ``force`` is passed. Lowering a slack
+    ceiling is still a deliberate act, and it is ``ratchet_down``'s act; a
+    re-record that only meant to adopt new files must not quietly move a ceiling a
+    reviewer already signed off. Every ceiling it declined to lower is returned in
+    ``held`` so the caller can say so.
 
     Admission is the same rule applied to a file that has no ceiling yet: a NEW file
     larger than the admission limit is refused, not adopted, unless it is blessed or
@@ -738,6 +747,7 @@ def record(root: Path, baseline: Optional[Mapping[str, Any]],
     files: dict[str, int] = {}
     added: list[dict[str, Any]] = []
     lowered: list[dict[str, Any]] = []
+    held: list[dict[str, Any]] = []
     raised: list[dict[str, Any]] = []
     refused: list[dict[str, Any]] = []
     absent: list[dict[str, Any]] = []
@@ -771,8 +781,17 @@ def record(root: Path, baseline: Optional[Mapping[str, Any]],
                 # refusal carries the same archival remedy the finding does.
                 refused.append({**item, "remedy": _split_command(root, rel, current, ceiling)})
         elif current < ceiling:
-            files[rel] = current
-            lowered.append({"path": rel, "ceiling": ceiling, "bytes": current, "delta": ceiling - current})
+            if hold_existing and not (force or rel in blessed):
+                # NARROW: the ceiling stays where the reviewer signed off on it. A
+                # slack ceiling is lowered on purpose (``ratchet_down``), never as a
+                # side effect of a re-record that meant to adopt new files.
+                files[rel] = ceiling
+                held.append({"path": rel, "ceiling": ceiling, "bytes": current,
+                             "delta": ceiling - current})
+            else:
+                files[rel] = current
+                lowered.append({"path": rel, "ceiling": ceiling, "bytes": current,
+                                "delta": ceiling - current})
         else:
             files[rel] = current
 
@@ -818,8 +837,8 @@ def record(root: Path, baseline: Optional[Mapping[str, Any]],
     # Re-record rebuilds the ceilings, not the file: keys this module never reads (the
     # committed baseline's ``note``) survive, so recording the tree cannot erase them.
     payload.update(_extras(baseline))
-    return {"payload": payload, "added": added, "lowered": lowered, "raised": raised,
-            "refused": refused, "absent": absent,
+    return {"payload": payload, "added": added, "lowered": lowered, "held": held,
+            "raised": raised, "refused": refused, "absent": absent,
             # Every existing key above is unchanged; these four are the guard's audit
             # trail, so a re-record can never quietly forget a ceiling OR quietly
             # delete one - the caller is told which, in both modes.

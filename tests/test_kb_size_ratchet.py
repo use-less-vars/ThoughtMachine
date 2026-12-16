@@ -132,7 +132,7 @@ def test_shrink_is_only_an_advisory_suggesting_a_re_record(tmp_path):
     assert advisory["kind"] == "shrunk"
     assert advisory["delta"] == 40
     assert "lowered by 40 bytes" in advisory["message"]
-    assert "--ratchet-record" in advisory["message"]
+    assert "--ratchet-down personal/lessons.md" in advisory["message"]
 
 
 def test_absent_baseline_is_uninitialised_not_an_error(tmp_path):
@@ -646,6 +646,103 @@ def test_cli_record_exits_non_zero_when_a_path_is_refused(tmp_path, capsys):
     capsys.readouterr()
     assert json.loads(baseline_path.read_text(encoding="utf-8"))["files"]["huge.md"] == (
         RATCHET.KB_MAX_NEW_FILE_BYTES + 500)
+
+
+# --- a NARROW re-record: new files only, never an existing ceiling --------
+#
+# ``--ratchet-record`` ADOPTS new files and moves nothing already recorded - not
+# up (a raise needs a blessing) and not down either. That is what makes it safe to
+# re-run in a checkout that was split: a ceiling a reviewer signed off on cannot
+# drift as a side effect of a re-record, and the run says so rather than letting a
+# green exit read as "every entry was re-measured".
+
+
+def _record_argv(kb_root: Path, baseline_path: Path, *extra: str) -> list:
+    argv = ["--kb-root", str(kb_root), "--baseline", str(baseline_path), "--ratchet-record"]
+    return argv + list(extra)
+
+
+def test_cli_record_is_narrow_and_never_moves_an_existing_ceiling(tmp_path, capsys):
+    """A shrunk AND a grown entry keep their recorded ceiling; the run says HELD and exits 1."""
+    audit = _load_audit()
+    kb_root = tmp_path / "kb"
+    _write(kb_root, "project/shrunk.md", _body(60))
+    _write(kb_root, "project/grown.md", _body(200))
+    _write(kb_root, "project/brand-new.md", _body(40))
+    baseline_path = tmp_path / "kb_size_baseline.json"
+    _baseline_file(baseline_path, {"project/shrunk.md": 100, "project/grown.md": 150})
+    # The NEW file must be routed, and there is no git here: the list says tracked.
+    tracked = tmp_path / "tracked-path-list.txt"
+    tracked.write_text("project/brand-new.md\n", encoding="utf-8")
+    argv = _record_argv(kb_root, baseline_path, "--assume-tracked-paths", str(tracked))
+
+    assert audit.main(argv) == 1
+    printed = capsys.readouterr()
+    written = json.loads(baseline_path.read_text(encoding="utf-8"))["files"]
+    assert written["project/brand-new.md"] == 40, "a NEW file is still adopted by a narrow record"
+    # NEITHER existing ceiling moved: not lowered to the measured 60, not raised to 200.
+    assert written["project/shrunk.md"] == 100
+    assert written["project/grown.md"] == 150
+    assert "kb_audit: NEW project/brand-new.md 40 bytes" in printed.out
+    assert ("kb_audit: HELD project/shrunk.md at 100 bytes - the file is 60 bytes on disk "
+            "(-40) - --ratchet-record never changes an existing ceiling; lower it "
+            "deliberately with --ratchet-down project/shrunk.md (or re-run with "
+            "--ratchet-bless project/shrunk.md to accept 60 bytes)") in printed.out
+    # The grown entry is refused, not held: a raise is a refusal, not a deferral.
+    assert "kb_audit: REFUSED project/grown.md 150 -> 200 bytes (+50)" in printed.out
+    assert ("kb_audit: 1 existing ceiling(s) held unchanged - --ratchet-record never changes a "
+            "recorded ceiling; lower one with --ratchet-down <path> (or --ratchet-bless <path> "
+            "to accept it)") in printed.out
+    # A refusal is the last word when there is one: the run was not green for two reasons.
+    assert printed.out.splitlines()[-1].startswith("kb_audit: 1 path(s) refused")
+
+
+def test_cli_record_defers_the_split_when_git_cannot_answer(tmp_path, monkeypatch, capsys):
+    """Git failing is DEFERRED, not fail-closed: the new file is still recorded, and named."""
+    audit = _load_audit()
+    kb_root = tmp_path / "kb"
+    _write(kb_root, "personal/private.md", _body(20))
+    baseline_path = tmp_path / "kb_size_baseline.json"
+    _baseline_file(baseline_path, {})
+
+    def _git_cannot_answer(root, lister=None):
+        raise RATCHET.TrackedPathsError(
+            "git ls-files exited 128 in /nowhere - the tracked half cannot be determined")
+
+    monkeypatch.setattr(RATCHET, "tracked_paths", _git_cannot_answer)
+    argv = _record_argv(kb_root, baseline_path)
+
+    assert audit.main(argv) == 0, "a machine where git cannot answer must still be able to record"
+    printed = capsys.readouterr()
+    written = json.loads(baseline_path.read_text(encoding="utf-8"))["files"]
+    assert written == {"personal/private.md": 20}, (
+        "deferring means the ceiling is recorded - in the tracked half - not dropped")
+    assert not (tmp_path / "kb_size_baseline.local.json").exists(), (
+        "nothing may be routed into the local half on an UNKNOWN population")
+    assert "DEFERRED" in printed.err
+    assert "personal/private.md" in printed.err
+    assert "test_kb_baseline_tracked_guard.py" in printed.err
+    assert "--split-baseline" in printed.err
+    assert "NOTHING was written" not in printed.err
+
+
+def test_cli_record_bless_lowers_an_existing_ceiling_when_named(tmp_path, capsys):
+    """--ratchet-bless is the deliberate exception: a NAMED existing ceiling still moves."""
+    audit = _load_audit()
+    kb_root = tmp_path / "kb"
+    _write(kb_root, "project/blessed.md", _body(60))
+    baseline_path = tmp_path / "kb_size_baseline.json"
+    _baseline_file(baseline_path, {"project/blessed.md": 100})
+    # No NEW path, so no half is being chosen and the tracked population is never asked
+    # for - which is why no --assume-tracked-paths is needed here.
+    argv = _record_argv(kb_root, baseline_path, "--ratchet-bless", "project/blessed.md")
+
+    assert audit.main(argv) == 0
+    printed = capsys.readouterr()
+    written = json.loads(baseline_path.read_text(encoding="utf-8"))["files"]
+    assert written == {"project/blessed.md": 60}
+    assert "kb_audit: LOWER project/blessed.md 100 -> 60 bytes (-40)" in printed.out
+    assert "HELD" not in printed.out and "held unchanged" not in printed.out
 
 
 
@@ -1214,7 +1311,7 @@ def test_record_without_local_is_byte_identical_to_before(tmp_path):
 
     # Omitting ``local`` is the unchanged path: same keys, same values, same text.
     assert plain == explicit
-    assert set(plain) == {"payload", "added", "lowered", "raised", "refused", "absent",
+    assert set(plain) == {"payload", "added", "lowered", "held", "raised", "refused", "absent",
                           "carried", "carried_count", "dropped", "dropped_count", "warnings"}
     assert RATCHET.dump(plain["payload"]) == RATCHET.dump(explicit["payload"])
     # ...with every behaviour it already had, still in place.
