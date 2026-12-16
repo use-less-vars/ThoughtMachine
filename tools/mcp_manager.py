@@ -6,7 +6,7 @@ import os
 import sys
 import threading
 from pathlib import Path
-from typing import Dict, List, Optional, Any, Union, Type, get_type_hints, Literal
+from typing import Dict, List, Optional, Any, Union, Type, Tuple, get_type_hints, Literal
 from enum import Enum
 from pydantic import BaseModel, Field, create_model, model_validator
 from pydantic.json_schema import SkipJsonSchema
@@ -200,11 +200,15 @@ def create_tool_class(
     # Use class_name as tool identifier for consistency with native tools
     tool_identifier = class_name
     fields["tool"] = (Literal[tool_identifier], Field(default=tool_identifier, description="MCP tool identifier"))
-    if isinstance(client, StdioMCPClient) and "workspace_id" not in fields:
+    is_stdio_client = isinstance(client, StdioMCPClient)
+    if is_stdio_client and "workspace_id" not in fields:
         # A stdio child is spawned through the host execution port, which gates
         # the spawn on the workspace authority fact.  Declared as a
         # SkipJsonSchema field so ToolExecutor can pin it here (see
         # pinned_workspace_id below) without the model ever seeing it.
+        # ``session_id`` needs no declaration here: ToolBase already declares it
+        # (SkipJsonSchema, injected by ToolExecutor), so the instance carries
+        # the pair the client lookup is keyed on.
         fields["workspace_id"] = (
             SkipJsonSchema[Optional[str]],
             Field(default=None, exclude=True, description="Workspace ID injected by ToolExecutor"),
@@ -223,15 +227,27 @@ def create_tool_class(
                 if value is not None:
                     arguments[field_name] = value
         try:
-            if isinstance(client, StdioMCPClient) and client.process is None:
-                # The child is spawned by the host port, which needs the
-                # workspace/session authority facts.  When registration could
-                # not spawn it (no session existed yet), the call injects them
-                # (ToolExecutor pins workspace_id, inherits session_id).
-                client.workspace_id = self.workspace_id or client.workspace_id
-                client.session_id = self.session_id or client.session_id
-                client.start()
-            result = client.call_tool(tool_name, arguments)
+            active_client = client
+            if is_stdio_client:
+                # The generated class lives in ONE global registry shared by
+                # every session, so it must NEVER capture a session's client:
+                # the client is resolved at execute() time from the identity
+                # THIS tool instance carries (ToolExecutor pins workspace_id
+                # and injects session_id), keyed on
+                # (workspace_id, session_id, server).  One session's child can
+                # therefore never be handed to another session (F4).
+                active_client = get_stdio_client(
+                    self.workspace_id, self.session_id, server_name
+                )
+                if active_client is None:
+                    return (
+                        f"Error calling MCP tool {tool_name}: no workspace/session "
+                        "identity to spawn the stdio MCP server under"
+                    )
+                if active_client.process is None:
+                    # Lazy first-use spawn, under this instance's identity.
+                    active_client.start()
+            result = active_client.call_tool(tool_name, arguments)
             return self._truncate_output(str(result))
         except Exception as e:
             return f"Error calling MCP tool {tool_name}: {str(e)}"
@@ -241,7 +257,7 @@ def create_tool_class(
     # Add get_required_categories — stdio clients launch a host process, so the
     # gate asks for the mcp:connect grain (same ClassVar MCPServerConnect uses,
     # see tools/mcp_server_connect.py).
-    if isinstance(client, StdioMCPClient):
+    if is_stdio_client:
         ToolModel.required_categories = ["mcp:connect"]
         ToolModel.pinned_workspace_id = True
 
@@ -279,74 +295,130 @@ class MCPServerManager:
         self.session_id = session_id
         self.servers: Dict[str, MCPClientBase] = {}
         self.tool_classes: List[Type[ToolBase]] = []
-        
-    def start_all(self) -> None:
-        """Start all configured servers and register their tools."""
+        # ``start_all`` is idempotent (a manager starts its servers at most
+        # once), and ``servers`` is reachable from the execute-time stdio
+        # lookup, so both writers take the same lock.
+        self._start_lock = threading.RLock()
+        self._started = False
+        self._servers_lock = threading.RLock()
+
+    def has_stdio_identity(self) -> bool:
+        """True when this manager carries BOTH facts a stdio spawn is gated on."""
+        return bool(self.workspace_id and self.session_id)
+
+    def server_config(self, name: str) -> Optional[MCPServerConfig]:
+        """The configured server named *name*, or None when it is not configured."""
         for server_config in self.config.servers:
-            try:
-                # Get API key from environment if specified
-                api_key = None
-                if server_config.api_key_env_var:
-                    api_key = os.environ.get(server_config.api_key_env_var)
-                    if not api_key:
-                        logger.warning(
-                            f"Server {server_config.name}: API key environment variable "
-                            f"'{server_config.api_key_env_var}' not set"
-                        )
-                
-                # Create client based on transport type
-                client = create_mcp_client(
-                    transport=server_config.transport.value,
-                    command=server_config.command,
-                    args=server_config.args,
-                    env=server_config.env,
-                    url=server_config.url,
-                    headers=server_config.headers,
-                    api_key=api_key,
-                    workspace_id=self.workspace_id,
-                    session_id=self.session_id
+            if server_config.name == name:
+                return server_config
+        return None
+
+    def _build_client(self, server_config: MCPServerConfig) -> MCPClientBase:
+        """Build (but never start) the client for *server_config* under THIS identity."""
+        # Get API key from environment if specified
+        api_key = None
+        if server_config.api_key_env_var:
+            api_key = os.environ.get(server_config.api_key_env_var)
+            if not api_key:
+                logger.warning(
+                    f"Server {server_config.name}: API key environment variable "
+                    f"'{server_config.api_key_env_var}' not set"
                 )
-                
-                if isinstance(client, StdioMCPClient) and not (self.workspace_id and self.session_id):
-                    # A stdio child is spawned through the host execution port,
-                    # which gates the spawn on the workspace/session authority
-                    # facts.  Background registration at agent start has
-                    # neither, so the server cannot be spawned here: skip it
-                    # (a session-scoped caller can pass the identity to
-                    # start_all() and start it under that identity).
-                    logger.warning(
-                        f"Skipping stdio MCP server {server_config.name}: no "
-                        "workspace/session identity to spawn the child under "
-                        "(the host port gates the spawn on it)"
-                    )
-                    continue
-                
-                client.start()
-                self.servers[server_config.name] = client
-                
-                tools = client.list_tools()
-                logger.info(f"Server {server_config.name} ({server_config.transport}) provided {len(tools)} tools")
-                
-                for tool_def in tools:
-                    tool_class = create_tool_class(server_config.name, tool_def, client)
-                    self.tool_classes.append(tool_class)
-                    
-            except NotImplementedError as e:
-                logger.warning(f"Skipping server {server_config.name}: {e}")
-            except Exception as e:
-                logger.error(f"Failed to start MCP server {server_config.name}: {e}")
+        return create_mcp_client(
+            transport=server_config.transport.value,
+            command=server_config.command,
+            args=server_config.args,
+            env=server_config.env,
+            url=server_config.url,
+            headers=server_config.headers,
+            api_key=api_key,
+            workspace_id=self.workspace_id,
+            session_id=self.session_id,
+        )
+
+    def client_for_server(self, name: str) -> Optional[MCPClientBase]:
+        """The client for *name* under THIS manager's identity, built on demand.
+
+        Never starts it: ``start_all`` spawns at registration and the generated
+        tool class spawns lazily on first execute, and both go through here so
+        a server has exactly ONE child per ``(workspace_id, session_id)``.
+
+        Returns None when the server is not configured.
+        """
+        with self._servers_lock:
+            client = self.servers.get(name)
+        if client is not None:
+            return client
+        server_config = self.server_config(name)
+        if server_config is None:
+            return None
+        client = self._build_client(server_config)
+        with self._servers_lock:
+            return self.servers.setdefault(name, client)
+
+    def start_all(self) -> None:
+        """Start every configured server THIS manager has authority for.
+
+        The identity is the manager's own: a manager is keyed on
+        ``(workspace_id, session_id)`` when it is created (see
+        ``get_mcp_manager``), so a caller cannot hand a different authority to
+        a manager that already belongs to a session.
+
+        HTTP/SSE servers carry no session authority and are therefore started
+        even by an identity-less manager (discovery-only: their tool classes
+        are usable without a session).  A stdio server is a host process whose
+        spawn is gated on the workspace/session authority facts, so a manager
+        missing EITHER skips it (fail-closed) and generates no tool class for
+        it -- the only remaining way such a server can run is a session-scoped
+        caller passing its own identity.
+
+        Idempotent: the second call is a no-op, which is what makes the lazy
+        execute-time spawn safe (a client is started at most once).
+        """
+        with self._start_lock:
+            if self._started:
+                return
+            self._started = True
+            for server_config in self.config.servers:
+                try:
+                    if (server_config.transport == TransportType.STDIO
+                            and not self.has_stdio_identity()):
+                        logger.warning(
+                            f"Skipping stdio MCP server {server_config.name}: no "
+                            "workspace/session identity to spawn the child under "
+                            "(the host port gates the spawn on it)"
+                        )
+                        continue
+
+                    client = self.client_for_server(server_config.name)
+                    if getattr(client, 'process', None) is None:
+                        client.start()
+
+                    tools = client.list_tools()
+                    logger.info(f"Server {server_config.name} ({server_config.transport}) provided {len(tools)} tools")
+
+                    for tool_def in tools:
+                        tool_class = create_tool_class(server_config.name, tool_def, client)
+                        self.tool_classes.append(tool_class)
+
+                except NotImplementedError as e:
+                    logger.warning(f"Skipping server {server_config.name}: {e}")
+                except Exception as e:
+                    logger.error(f"Failed to start MCP server {server_config.name}: {e}")
                 
     def stop_all(self) -> None:
         """Stop all running MCP server connections.
         
         graceful shutdown with appropriate transport-specific cleanup.
         """
-        for name, client in self.servers.items():
+        with self._servers_lock:
+            clients = list(self.servers.items())
+            self.servers.clear()
+        for name, client in clients:
             try:
                 client.stop()
             except Exception as e:
                 logger.error(f"Error stopping server {name}: {e}")
-        self.servers.clear()
         
     def get_tool_classes(self) -> List[Type[ToolBase]]:
         """Return list of dynamically generated tool classes.
@@ -357,27 +429,64 @@ class MCPServerManager:
         return self.tool_classes
 
 
-# Global instance
-_manager: Optional[MCPServerManager] = None
+# Managers are keyed PER (workspace_id, session_id) -- never one global
+# singleton: a manager owns the stdio children spawned under its session's
+# authority, so handing one session's manager to another session would hand
+# over that authority (F4).  The (None, None) key is the discovery-only
+# bucket: such a manager cannot spawn a stdio child at all (see ``start_all``).
+_managers: Dict[Tuple[Optional[str], Optional[str]], MCPServerManager] = {}
+_managers_lock = threading.RLock()
+
+def _manager_for(workspace_id: Optional[str] = None,
+                 session_id: Optional[str] = None) -> MCPServerManager:
+    """The manager record for this identity, created on demand (NOT started)."""
+    key = (workspace_id or None, session_id or None)
+    with _managers_lock:
+        manager = _managers.get(key)
+        if manager is None:
+            manager = MCPServerManager(MCPConfig.load(), workspace_id=key[0],
+                                       session_id=key[1])
+            _managers[key] = manager
+        return manager
 
 def get_mcp_manager(workspace_id: Optional[str] = None,
                     session_id: Optional[str] = None) -> MCPServerManager:
-    """Get or create the global MCP server manager singleton.
+    """Get or create the MCP server manager for ONE (workspace_id, session_id).
     
-    Uses lazy initialization: on first call, loads config and starts
-    all configured servers. Subsequent calls return the same manager.
+    Uses lazy initialization: on first call for an identity, loads config and
+    starts the servers that identity has authority for. Subsequent calls for the
+    SAME identity return the same manager; a DIFFERENT identity gets its own.
     
     Returns:
         MCPServerManager instance
     """
-    global _manager
-    if _manager is None:
-        config = MCPConfig.load()
-        _manager = MCPServerManager(config, workspace_id=workspace_id, session_id=session_id)
-        _manager.start_all()
-    return _manager
+    manager = _manager_for(workspace_id, session_id)
+    manager.start_all()
+    return manager
 
-def register_mcp_tools(timeout: float = 5.0) -> None:
+def get_stdio_client(workspace_id: Optional[str], session_id: Optional[str],
+                     server_name: str) -> Optional[MCPClientBase]:
+    """Resolve the stdio client owned by (workspace_id, session_id, server_name).
+
+    Keyed on ALL THREE facts, and the identity is the one the calling tool
+    INSTANCE carries (injected by ToolExecutor), never one captured at
+    registration: the generated tool classes live in one global registry shared
+    by every session, so this lookup is what keeps one session's MCP child out
+    of another session's hands (F4).
+
+    Returns None when the identity is incomplete or the server is not
+    configured -- the caller must then refuse rather than spawn.
+    """
+    if not workspace_id or not session_id:
+        return None
+    manager = _manager_for(workspace_id, session_id)
+    client = manager.client_for_server(server_name)
+    if not isinstance(client, StdioMCPClient):
+        return None
+    return client
+
+def register_mcp_tools(timeout: float = 5.0, workspace_id: Optional[str] = None,
+                       session_id: Optional[str] = None) -> None:
     """Register MCP-generated tool classes with the global TOOL_CLASSES.
 
     NON-BLOCKING: This function returns immediately and runs MCP server
@@ -387,8 +496,15 @@ def register_mcp_tools(timeout: float = 5.0) -> None:
     Called lazily from agent initialization (not during module import)
     to avoid hangs when MCP servers are unavailable.
 
+    The identity is the SESSION's, supplied by the caller (Agent.__init__): a
+    stdio MCP server is a host process the port gates on the workspace/session
+    authority facts, so without them it is skipped (fail-closed).  An
+    identity-less call is therefore discovery-only: HTTP/SSE servers only.
+
     Args:
         timeout: Ignored in non-blocking mode. Kept for API compatibility.
+        workspace_id: Workspace that owns the stdio children (authority fact).
+        session_id: Session that owns the stdio children (authority fact).
     """
     # Fast path: check if config file exists before doing anything
     config_path = os.environ.get("MCP_CONFIG_PATH", "mcp_config.json")
@@ -401,11 +517,19 @@ def register_mcp_tools(timeout: float = 5.0) -> None:
     def _do_register():
         """Perform actual MCP tool registration in background."""
         try:
-            manager = get_mcp_manager()
-            from . import register_tool_class
+            manager = get_mcp_manager(workspace_id=workspace_id, session_id=session_id)
+            from . import get_tool_class, register_tool_class
             tool_classes = manager.get_tool_classes()
             count = 0
             for cls in tool_classes:
+                # The registry is global and a generated class now carries no
+                # session authority (its stdio client is resolved per identity
+                # at execute() time), so a class already registered -- by an
+                # earlier Agent init or another session -- IS this tool:
+                # re-registering it would only add a duplicate under the same
+                # name.
+                if get_tool_class(cls.__name__) is not None:
+                    continue
                 if register_tool_class(cls):
                     count += 1
             logger.info(f"Registered {count} MCP tool(s) in background")
