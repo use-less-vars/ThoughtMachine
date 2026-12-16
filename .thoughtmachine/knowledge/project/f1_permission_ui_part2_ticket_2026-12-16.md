@@ -3,7 +3,7 @@ tier: 2
 title: F1 permission UI part 2 - ci/credential/visual controls in ConfigPanel
 owner: infra
 last_verified: 2026-12-16
-verified_against: [web_ui/frontend/src/components/ConfigPanel.jsx, web_ui/frontend/src/data/permissionVocab.js, web_ui/frontend/src/components/SessionWorkspaceTab.jsx, web_ui/frontend/src/components/__tests__/permissionVocab.test.jsx, thoughtmachine/security/resource_catalog.py]
+verified_against: [web_ui/frontend/src/components/ConfigPanel.jsx, web_ui/frontend/src/data/permissionVocab.js, web_ui/frontend/src/components/SessionWorkspaceTab.jsx, web_ui/frontend/src/components/__tests__/permissionVocab.test.jsx, security/resource_catalog.py]
 expires_when: never
 ---
 
@@ -23,7 +23,7 @@ expires_when: never
 
 ## What already exists and needs no new text
 
-[MEASURED] `src/data/permissionVocab.js` `SESSION_RESOURCE_VOCAB` (:22-31) already lists all three at the correct backend values - ci: banned|read, credential: banned|read|use, visual: banned|ask|view - matching thoughtmachine/security/resource_catalog.py:149-151.
+[MEASURED] `src/data/permissionVocab.js` `SESSION_RESOURCE_VOCAB` (:22-31) already lists all three at the correct backend values - ci: banned|read, credential: banned|read|use, visual: banned|ask|view - matching security/resource_catalog.py:149-151.
 
 [MEASURED] Value display words are generic, so no per-grain value map is needed: `permissionOptionLabel` (ConfigPanel.jsx:36-39) yields Banned/Read/Use/View/Ask, and `PILL_COLORS` (permissionVocab.js) already carries use:'Use' and view:'View'.
 
