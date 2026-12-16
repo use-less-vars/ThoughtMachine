@@ -1812,7 +1812,15 @@ class GitWriteTool(GitReadTool):
         # currently holding the requested branch, so neither refusal needs a
         # second git call. Refuse without running `git worktree add` (which
         # would fail or reuse the registration).
-        target_norm = self._resolved_worktree_path(target_abs)
+        # Namespace-aware match (see ``_worktree_path_aliases``): the probe
+        # reports worktree paths in the git backend's namespace (``/workspace...``
+        # in container mode) while ``target_abs`` is a HOST path, so the match
+        # is made on the alias SETS -- a bare compare silently skipped this
+        # refusal in container mode.
+        container_mode = self._use_container_mode()
+        target_aliases = set(
+            self._worktree_path_aliases(str(target_abs), container_mode)
+        )
         existing_reg = None
         holder = None
         current = None
@@ -1823,7 +1831,10 @@ class GitWriteTool(GitReadTool):
             for line in probe_out.splitlines():
                 if line.startswith("worktree "):
                     current = line[len("worktree "):].strip()
-                    if self._resolved_worktree_path(current) == target_norm:
+                    if (
+                        set(self._worktree_path_aliases(current, container_mode))
+                        & target_aliases
+                    ):
                         existing_reg = current
                 elif (
                     branch
@@ -1963,9 +1974,18 @@ class GitWriteTool(GitReadTool):
                     line == "locked" or line.startswith("locked ")
                 ):
                     entries[current] = True
-            target_norm = self._resolved_worktree_path(target_abs)
+            # Namespace-aware match (see ``_worktree_path_aliases``): the probe
+            # reports ``/workspace...`` in container mode while ``target_abs`` is
+            # a HOST path, so the two are compared as alias SETS.
+            container_mode = self._use_container_mode()
+            target_aliases = set(
+                self._worktree_path_aliases(str(target_abs), container_mode)
+            )
             for candidate in order:
-                if self._resolved_worktree_path(candidate) == target_norm:
+                if (
+                    set(self._worktree_path_aliases(candidate, container_mode))
+                    & target_aliases
+                ):
                     registered = True
                     locked = entries[candidate]
                     break

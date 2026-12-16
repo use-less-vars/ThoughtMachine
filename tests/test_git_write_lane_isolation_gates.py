@@ -587,6 +587,70 @@ def test_worktree_add_head_ref_unknown_when_probe_fails(tmp_path):
     )
 
 
+def test_worktree_add_container_reported_existing_target_is_refused(tmp_path):
+    # The probe reports the ALREADY-REGISTERED target under the container mount
+    # while the target path the tool holds is a HOST path: the SAME directory,
+    # so the pre-refusal must fire (a bare compare skipped it in container
+    # mode and let a re-registered target reach `git worktree add`).
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    tool = _containerized(
+        _write_tool(
+            operation="worktree_add", path=".worktrees/lane", branch="feat/t"
+        ),
+        ws,
+    )
+    raw = _RawRecorder(
+        (0, f"{_SHA}\n", ""),  # branch tip resolves
+        (0, _worktree_list("/workspace", "/workspace/.worktrees/lane"), ""),
+    )
+    calls = []
+    tool._run_git_raw = raw  # noqa: SLF001
+    tool._run_git = _branch_fake(calls, "feat/t")  # noqa: SLF001
+
+    result = tool._git_worktree_add(ws)  # noqa: SLF001
+
+    assert result.startswith(
+        "Error: a worktree is already registered at '.worktrees/lane'"
+    )
+    assert "remove it before adding" in result
+    # Refused before any `git worktree add`: no worktree argv ran.
+    assert calls == []
+
+
+def test_worktree_remove_container_reported_registered_target_is_refused(
+    tmp_path,
+):
+    # The probe reports the locked worktree under the container mount while the
+    # target path the tool holds is a HOST path: the SAME worktree, so the
+    # remove is refused without force (a bare compare skipped the pre-refusal
+    # in container mode and let `git worktree remove` run).
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    tool = _containerized(
+        _write_tool(operation="worktree_remove", path=".worktrees/lane"), ws
+    )
+    raw = _RawRecorder(
+        (
+            0,
+            _worktree_list("/workspace", "/workspace/.worktrees/lane") + "locked\n",
+            "",
+        )
+    )
+    calls = []
+    tool._run_git_raw = raw  # noqa: SLF001
+    tool._run_git = _branch_fake(calls, "ok")  # noqa: SLF001
+
+    result = tool._git_worktree_remove(ws)  # noqa: SLF001
+
+    assert result.startswith(
+        "Error: refusing to remove worktree '.worktrees/lane': it is locked; "
+        "retry with force=true"
+    )
+    # Refused before any `git worktree remove`: no remove argv ran.
+    assert calls == []
+
+
 # ---------------------------------------------------------------------------
 # Hardening: a git backend that cannot RUN must not escape the gates.
 #
