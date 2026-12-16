@@ -18,8 +18,13 @@ const SESSION_PERMISSION_OPTION_ORDER = {
   host_bash: ['allow', 'ask', 'banned'],
 }
 // Only these keys may be PUT to /api/session/{id}/permissions (mirrors the
-// backend session-permission store schema).
-const CANONICAL_SESSION_PERMISSION_KEYS = ['git', 'filesystem', 'container', 'network', 'mcp', 'host_bash']
+// backend session-permission store schema). The list must cover EVERY grain the
+// backend persists: the PUT is a FULL REPLACE, so a grain missing from here is
+// dropped from the payload and the backend re-fills it from its safe defaults
+// (banned) -- a save would silently REVOKE grants the panel never showed.
+// ci/credential/visual have no control in this tab yet, but a stored grant for
+// them must round-trip untouched.
+const CANONICAL_SESSION_PERMISSION_KEYS = ['git', 'filesystem', 'container', 'network', 'mcp', 'host_bash', 'ci', 'credential', 'visual']
 
 // Canonical-key subset of a raw permission map. BOTH sides of the permissions
 // dirty compare go through this: a GET can carry legacy `system`/`execution` or
