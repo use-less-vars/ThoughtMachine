@@ -185,6 +185,13 @@ class HostRunResult:
     status to report -- the child was NOT killed and is still running -- so
     ``exit_code`` is ``None``.  It is typed ``Optional[int]`` for exactly that
     case: ``None`` is not a success and must never be read as one.
+
+    ``stopped`` is ``True`` only for the stop receipt: the wait was abandoned
+    because the CALLER asked to stop (``stop_event`` was set), and the child's
+    process group WAS terminated -- SIGTERM, then SIGKILL after
+    :data:`_KILL_GRACE_SECONDS` -- at the requester's command.  It is NOT a
+    timeout and NOT a pause: ``timed_out`` stays ``False``, ``paused`` stays
+    ``False``, and ``exit_code`` is the child's real exit status.
     """
 
     exit_code: Optional[int]
@@ -196,11 +203,18 @@ class HostRunResult:
     grain: str
     #: ``True`` when the wait was abandoned on a pause request (never a kill).
     paused: bool = False
+    #: ``True`` when the caller's stop request killed the child's process group.
+    stopped: bool = False
 
     @property
     def ok(self) -> bool:
         """``True`` only for a completed run whose exit status was 0."""
-        return self.exit_code == 0 and not self.timed_out and not self.paused
+        return (
+            self.exit_code == 0
+            and not self.timed_out
+            and not self.paused
+            and not self.stopped
+        )
 
 
 class HostRunHandle:
@@ -1042,6 +1056,7 @@ def host_run(
     effective_permissions: Optional[Mapping] = None,
     audit_dir: Any = None,
     pause_event: Optional[threading.Event] = None,
+    stop_event: Optional[threading.Event] = None,
 ) -> HostRunResult:
     """Run *command* on the host, subject to the full permission contract.
 
@@ -1104,6 +1119,19 @@ def host_run(
     result is the elapsed wait, not a run time.  An expired deadline with an
     unset ``pause_event`` takes the unchanged timeout path: SIGTERM, then
     SIGKILL after :data:`_KILL_GRACE_SECONDS`.
+
+    ``stop_event`` (optional) is the STOP signal: the same normal polarity
+    (cleared = running, set = stop requested), and this port never sets or
+    clears it either.  Unlike a pause, a stop is a REQUEST TO KILL: the child's
+    process group is signalled (SIGTERM, then SIGKILL after
+    :data:`_KILL_GRACE_SECONDS` -- the timeout path's kill shape), and the call
+    returns ``stopped=True`` / ``timed_out=False`` with the child's real
+    ``exit_code`` and ONE POST audit row carrying ``"stopped": true`` (never
+    ``"paused"``).  ``duration_ms`` is the elapsed wait since the call started.
+    A stop is checked BEFORE a pause inside the slice loop, so when both are set
+    the stop wins.  Supplying EITHER ``pause_event`` or ``stop_event`` puts the
+    wait in the slice loop; supplying neither keeps the historical
+    uninterruptible ``communicate(timeout=timeout)``.
     """
     prepared = _preflight(
         command,
@@ -1133,9 +1161,10 @@ def host_run(
 
     timed_out = False
     paused = False
+    stopped = False
     stdout = ""
     stderr = ""
-    if pause_event is None:
+    if pause_event is None and stop_event is None:
         # No poll hook: the historical wait, unchanged.
         try:
             stdout, stderr = proc.communicate(timeout=timeout)
@@ -1149,10 +1178,21 @@ def host_run(
                 stdout, stderr = proc.communicate()
     else:
         # The PORT owns the slice loop: the same deadline, sliced so a pause
-        # request is observed within one slice.  Pause never kills.
+        # request is observed within one slice.  Pause never kills; a stop DOES
+        # kill (the timeout path's SIGTERM/SIGKILL shape).
         deadline = time.monotonic() + timeout
         while True:
-            if pause_event.is_set():
+            if stop_event is not None and stop_event.is_set():
+                # STOP WINS: the caller asked for the child to be killed.
+                stopped = True
+                _signal_group(proc, signal.SIGTERM)
+                try:
+                    stdout, stderr = proc.communicate(timeout=_KILL_GRACE_SECONDS)
+                except subprocess.TimeoutExpired:
+                    _signal_group(proc, signal.SIGKILL)
+                    stdout, stderr = proc.communicate()
+                break
+            if pause_event is not None and pause_event.is_set():
                 paused = True
                 break
             remaining = deadline - time.monotonic()
@@ -1181,6 +1221,11 @@ def host_run(
         stdout = ""
         stderr = ""
         duration_ms = int((time.monotonic() - prepared.started) * 1000)
+    elif stopped:
+        # The caller's stop killed the process group; the exit status is the
+        # child's own (NOT the timeout sentinel) and the wait is over.
+        exit_code = proc.returncode
+        duration_ms = int((time.monotonic() - prepared.started) * 1000)
     elif timed_out:
         exit_code = TIMEOUT_EXIT_CODE
         duration_ms = int(timeout * 1000)
@@ -1203,6 +1248,10 @@ def host_run(
         # command.  Only the pause path adds it, so the historical POST field
         # set is unchanged for every other outcome.
         post_record["paused"] = True
+    if stopped:
+        # A different marker from ``paused``: a stopped row never carries
+        # ``paused``, and a paused row never carries ``stopped``.
+        post_record["stopped"] = True
 
     _write_audit_after_run(audit_dir, post_record)
 
@@ -1215,6 +1264,7 @@ def host_run(
         argv=prepared.argv,
         grain=grain,
         paused=paused,
+        stopped=stopped,
     )
 
 

@@ -5493,6 +5493,7 @@ class WorkerThread(threading.Thread):
         # the turn boundary is the narrowest point that covers every tool call
         # without touching the executor.
         from tools.sleep_tool import bind_pause_event as _bind_pause_event
+        from tools.sleep_tool import bind_stop_event as _bind_stop_event
         from tools.sleep_tool import bind_turn_cancel as _bind_turn_cancel
         from tools.sleep_tool import unbind as _unbind_turn_cancel
         _bind_turn_cancel(self._turn_cancel)
@@ -5508,6 +5509,12 @@ class WorkerThread(threading.Thread):
         # never set or cleared here: it belongs to the worker, and
         # ``pause()``/``resume()`` own it.
         _bind_pause_event(self._pause_event)
+        # STOP PLUMBING: this worker's OWN turn token (``_turn_cancel``) is also
+        # the STOP signal, so a ``host_bash`` running inside a worker turn can
+        # be killed by detach()/kill().  It is the SAME event bound as the turn
+        # cancel above -- cleared at every turn start (``_run_tool_loop``), so a
+        # previous turn's cancel can never be read as this turn's stop.
+        _bind_stop_event(self._turn_cancel)
 
         # ── S7b-4a: ADOPT the dead predecessor's turn, ONCE, before WP1 ─────
         # A crashed incarnation leaves an ``inflight`` record in THIS directory
@@ -5952,6 +5959,7 @@ class WorkerThread(threading.Thread):
             # boundary stays readable).  The event itself is untouched: it is
             # the worker's, not this module's.
             _bind_pause_event(None)
+            _bind_stop_event(None)
             _unbind_turn_cancel()
             if _worker_ctx_token is not None and WORKER_NAME_CONTEXTVAR is not None:
                 WORKER_NAME_CONTEXTVAR.reset(_worker_ctx_token)

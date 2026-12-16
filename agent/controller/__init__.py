@@ -11,7 +11,7 @@ from typing import Optional, Callable, List, Dict, Any
 from agent.logging import log
 from agent.core.state import ExecutionState
 from thoughtmachine.security import cancel_pending_prompts
-from tools.cancellation import bind_pause_event
+from tools.cancellation import bind_pause_event, bind_stop_event
 
 
 def _queue_payload(query, images=None):
@@ -878,6 +878,12 @@ class AgentController:
                     # event itself is never set or cleared here; released in the
                     # finally below on every exit path.
                     bind_pause_event(self.pause_event)
+                    # STOP PLUMBING: the same per-thread reference for the STOP
+                    # signal -- the turn-level halt request the Stop button
+                    # raises through request_halt().  A pause abandons a tool's
+                    # wait; a STOP kills the in-flight host command, so the two
+                    # are different events and are bound separately.
+                    bind_stop_event(self.halt_event)
                     local_agent = self.agent
                     if local_agent is not None:
                         if hasattr(local_agent, 'conversation'):
@@ -909,6 +915,9 @@ class AgentController:
                     # turn-cancel token on this same thread, and only the pause
                     # slot is ours to release.
                     bind_pause_event(None)
+                    # Drop the stop reference too, on the same terms: only this
+                    # slot is ours to release.
+                    bind_stop_event(None)
                     # A halt is scoped to the turn that was running; clear it so
                     # the next query is not truncated immediately.
                     self.halt_event.clear()
