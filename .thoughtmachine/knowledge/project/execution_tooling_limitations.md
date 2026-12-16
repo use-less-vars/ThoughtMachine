@@ -2,12 +2,12 @@
 tier: 2
 title: Execution tooling limitations ledger
 owner: infra
-last_verified: 2026-12-15
+last_verified: 2026-12-16
 verified_against: [scripts/kb_size_baseline.json, tools/docker_code_runner.py, tools/git_write_tool.py, tools/knowledge_base.py, infra/container_manager.py, agent/config/defaults.py, resources/default_dockerfile.txt, .gitignore]
-expires_when: when resources/default_dockerfile.txt sets TMPDIR (item 1) and the code-runner timeout path drains its output (item 2)
+expires_when: when resources/default_dockerfile.txt sets TMPDIR (item 1) and the code-runner timeout path drains its output (item 2) and worktrees are registered with host-relative paths so both namespaces resolve them (item 8)
 ---
 
-[MEASURED] This ledger records seven limits of the execution tooling that each cost
+[MEASURED] This ledger records eleven limits of the execution tooling that each cost
 real work, one line of what was measured and one of the fix. All line numbers in
 this file are as of bd1b6e6a.
 
@@ -118,3 +118,75 @@ can write.
 operation - either stop that assignment and pass the root explicitly, or
 snapshot the backend choice at dispatch entry so no mid-operation mutation can
 reroute a later subprocess.
+
+## 8. Worktree paths do not resolve across the container/host mount split
+
+[MEASURED] `/workspace` inside the container is a bind mount of the host
+checkout `~/PycharmProjects/ThoughtMachine-dev`, and both namespaces share one
+`.git`. A worktree created by the container-side `git_write worktree_add` is
+therefore registered in `.git/worktrees/<lane>/gitdir` with the CONTAINER path
+(`/workspace/.worktrees/<lane>`), which the host cannot resolve: the host's
+`git worktree list` prints live trees as `prunable`. Measured consequence:
+`git worktree prune` run on the host removed the admin entry for
+`.worktrees/gates-lane` while its directory and branch ref survived, and
+`git -C .worktrees/gates-lane` now fails with "not a git repository" (dangling;
+`.worktrees/kb-lane` is dangling the same way). Inventory at 2026-12-16: 30
+worktree entries - 12 under `.worktrees/`, 19 under `wt/`, plus two host-only
+trees (`~/tm-rb`, `~/PycharmProjects/ThoughtMachine-addendum`); the bare repo is
+`~/PycharmProjects/ThoughtMachine`.
+
+[PLAN] Register worktrees with host-relative paths so both namespaces resolve:
+`git config worktree.useRelativePaths true` (git >= 2.48) pinned in the
+workspace bootstrap, or create the worktree from the host. A prune tool must
+refuse any entry that fails to resolve while its basename exists under a known
+alternate mount: unresolvable is not dead.
+
+## 9. Under squash merges, ancestry is not evidence: compare content
+
+[MEASURED] Every PR lands on `dev` as one squashed commit (`#704`-`#709` are
+single commits, not merges), so `git branch --merged dev` is not a cleanup list.
+Measured 2026-12-16: it named 3 of ~30 local branches
+(`fix/provider-read-timeout`, `feat/worker-hierarchy-panel`,
+`docs/brief-sysprompt-amendments`) and omitted branches whose work had already
+been squashed into `dev`. The sound test is content:
+`git diff <branch> dev -- <paths that branch touched>` empty means
+content-merged.
+
+[PLAN] Cleanup compares content, never ancestry, and deletes a branch only when
+that diff is empty AND its worktree is clean. An unclean worktree is never
+auto-removed: `wt/provider-timeout` is content-merged yet holds 4 modified
+tracked files (+106/-4) that exist in no commit - an operator ruling, not a
+script decision.
+
+## 10. KB writes land in the primary checkout from any working directory
+
+[MEASURED] `KnowledgeBaseTool` resolves the workspace root to the PRIMARY
+checkout, so an append issued while a lane worktree is the working directory is
+written to `/workspace/.thoughtmachine/knowledge/...` and appears in NO lane
+diff - it sits uncommitted in the primary checkout, where a commit made from the
+lane cannot see it.
+
+[PLAN] KB writes are primary-checkout-only, and they ride in the commit of the
+worktree that has them in its tree: copy the entry into the lane checkout and
+commit it there deliberately (this is how the two friction entries written on
+2026-12-16 reached the commit that carries items 8 and 9).
+
+## 11. Three smaller notes carried from this session
+
+[MEASURED] The worker sandbox shell is `/bin/sh -> dash`: `ls -l /bin/sh` prints
+`lrwxrwxrwx 1 root root 4 Feb  4  2025 /bin/sh -> dash` and
+`readlink -f /bin/sh` prints `/usr/bin/dash`. Bash-only syntax is therefore not
+available in worker shell commands; every command must be POSIX sh.
+
+[MEASURED] The `measure_text` layout primitive was not found: a repo-wide
+`grep -rn "def measure_text" .` over the checkout at 2026-12-16 returns 0
+matches, and the bare string `measure_text` matches no file in the tree. The
+nearest real primitive is `render_addendum_block(session) -> str`
+(`agent/core/llm_client.py:137`), which takes a session and returns the
+addendum's entry texts joined into one prompt block (or `''` when there are
+none); its size is measured only as `"block_chars": _count(rendered_block)`
+(`web_ui/backend/addendum_routes.py:678`), a character count of that string.
+
+[PLAN] When the token ceiling forces a finish, nothing has checkpointed the
+in-flight design: the fix is an automatic WorkingDocument write at the cap
+(logged, not built).
