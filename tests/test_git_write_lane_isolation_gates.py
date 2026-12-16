@@ -12,7 +12,10 @@ and the refusal names those residual paths.
 Gate 2 -- ``checkout`` / ``branch_create`` are REFUSED when they run in the
 PRIMARY worktree (the shared checkout).  The refusal names the current branch
 and the literal remedy ``worktree_add path=.worktrees/<lane> branch=<branch>``.
-A linked (lane) worktree is unaffected.
+A linked (lane) worktree is unaffected.  The gate FAILS CLOSED: a worktree-list
+probe that raises, exits non-zero or prints no usable entry is a REFUSAL too,
+and the comparison is namespace-aware (container mode reports ``/workspace``
+while ``repo_root`` is a HOST path).
 
 Gate 4 -- ``worktree_add`` without ``branch=`` is refused unless the caller
 passes ``detached_inspection=true`` (a branchless worktree is created DETACHED
@@ -335,9 +338,10 @@ def test_branch_create_allowed_in_linked_lane_worktree(tmp_path):
     ]
 
 
-def test_gate_2_allows_when_worktree_list_is_unreadable(tmp_path):
-    # Unreadable primary root: the checkout cannot be PROVEN primary, so the
-    # gate stays out of the way rather than guessing.
+def test_gate_2_refuses_when_worktree_list_is_unreadable(tmp_path):
+    # Unreadable worktree list (non-zero exit): this checkout cannot be PROVEN
+    # to be a lane, so the gate FAILS CLOSED and names the probe failure.
+    # (This test used to assert the opposite -- the old fail-open.)
     tool = _write_tool(operation="branch_create", branch="feat/new")
     raw = _RawRecorder((1, "", "fatal: not a worktree"), (0, f"{_SHA}\n", ""))
     calls = []
@@ -346,8 +350,133 @@ def test_gate_2_allows_when_worktree_list_is_unreadable(tmp_path):
 
     result = tool._git_branch_create(tmp_path)  # noqa: SLF001
 
+    assert result.startswith(
+        "Error: branch_create refused: the worktree state could not be read"
+    )
+    assert (
+        "worktree-list probe failed: git worktree list failed: "
+        "fatal: not a worktree" in result
+    )
+    assert "Nothing was changed" in result
+    assert _REMEDY in result
+    # Refused before any git write: no branch argv ran.
+    assert calls == []
+
+
+def test_gate_2_refuses_when_worktree_list_output_has_no_entry(tmp_path):
+    # Parsable but EMPTY output proves nothing either: refused, naming it.
+    tool = _write_tool(operation="checkout", branch="feat/x")
+    raw = _RawRecorder((0, "not porcelain at all\n", ""), (0, f"{_SHA}\n", ""))
+    calls = []
+    tool._run_git_raw = raw  # noqa: SLF001
+    tool._run_git = _branch_fake(calls, "feat/x")  # noqa: SLF001
+
+    result = tool._git_checkout(tmp_path)  # noqa: SLF001
+
+    assert result.startswith(
+        "Error: checkout refused: the worktree state could not be read"
+    )
+    assert (
+        "worktree-list probe failed: git worktree list printed no worktree "
+        "entry" in result
+    )
+    assert calls == []
+
+
+def _containerized(tool, workspace_root):
+    """Put ``tool`` in CONTAINERIZED mode bound to ``workspace_root`` (HOST path).
+
+    The git backend then reports worktree paths under the container mount
+    (``/workspace...``) while every ``repo_root`` the tool holds stays a HOST
+    path. That mix is exactly what used to make Gate 2 fail OPEN.
+    """
+    tool._use_container_mode = lambda: True  # noqa: SLF001
+    tool._resolved_workspace_path = str(workspace_root)  # noqa: SLF001
+    return tool
+
+
+def test_gate_2_refuses_container_reported_primary_branch_create(tmp_path):
+    # Probe reports the container mount, repo_root is the HOST workspace root:
+    # the SAME tree, so branch_create is refused.
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    tool = _containerized(
+        _write_tool(operation="branch_create", branch="feat/new"), ws
+    )
+    raw = _RawRecorder(
+        (0, _worktree_list("/workspace", "/workspace/.worktrees/lane"), ""),
+        (0, "feat/x\n", ""),
+    )
+    calls = []
+    tool._run_git_raw = raw  # noqa: SLF001
+    tool._run_git = _branch_fake(calls, "feat/x")  # noqa: SLF001
+
+    result = tool._git_branch_create(ws)  # noqa: SLF001
+
+    assert result.startswith(
+        "Error: branch_create is refused in the PRIMARY worktree ('/workspace')"
+    )
+    assert "branch 'feat/x'" in result
+    assert _REMEDY in result
+    assert calls == []
+
+
+def test_gate_2_refuses_container_reported_primary_checkout(tmp_path):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    tool = _containerized(_write_tool(operation="checkout", branch="feat/x"), ws)
+    raw = _RawRecorder(
+        (0, _worktree_list("/workspace", "/workspace/.worktrees/lane"), ""),
+        (0, "feat/x\n", ""),
+    )
+    calls = []
+    tool._run_git_raw = raw  # noqa: SLF001
+    tool._run_git = _branch_fake(calls, "feat/x")  # noqa: SLF001
+
+    result = tool._git_checkout(ws)  # noqa: SLF001
+
+    assert result.startswith(
+        "Error: checkout is refused in the PRIMARY worktree ('/workspace')"
+    )
+    assert _REMEDY in result
+    assert calls == []
+
+
+def test_gate_2_allows_container_reported_lane_worktree(tmp_path):
+    # Containerized, but the repo_root is the LINKED worktree (a lane): the
+    # shared ``/workspace`` primary the probe reports is a DIFFERENT tree, so
+    # the gate stays out of the way.
+    ws = tmp_path / "ws"
+    lane = ws / ".worktrees" / "foo"
+    lane.mkdir(parents=True)
+    listing = _worktree_list("/workspace", "/workspace/.worktrees/foo")
+
+    tool = _containerized(
+        _write_tool(operation="branch_create", branch="feat/new"), ws
+    )
+    raw = _RawRecorder((0, listing, ""), (0, f"{_SHA}\n", ""))
+    calls = []
+    tool._run_git_raw = raw  # noqa: SLF001
+    tool._run_git = _branch_fake(calls, "feat/lane")  # noqa: SLF001
+
+    result = tool._git_branch_create(lane)  # noqa: SLF001
+
     assert f"Created branch 'feat/new' at {_SHA}" in result
     assert ["branch", "feat/new", _SHA] in calls
+
+    tool = _containerized(_write_tool(operation="checkout", branch="feat/x"), ws)
+    raw = _RawRecorder(
+        (0, listing, ""), (0, "feat/lane\n", ""), (0, f"{_SHA}\n", "")
+    )
+    calls = []
+    tool._run_git_raw = raw  # noqa: SLF001
+    tool._run_git = _branch_fake(calls, "feat/lane")  # noqa: SLF001
+
+    result = tool._git_checkout(lane)  # noqa: SLF001
+
+    assert "Checked out 'feat/x'." in result
+    assert "previous state: branch 'feat/lane'" in result
+    assert calls == [["checkout", "feat/x"]]
 
 
 # ---------------------------------------------------------------------------

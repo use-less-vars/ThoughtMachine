@@ -86,6 +86,13 @@ _RESIDUAL_DIRTY_CAP = 20
 # refusal names verbatim, so the caller can copy it.
 _LANE_WORKTREE_REMEDY = "worktree_add path=.worktrees/<lane> branch=<branch>"
 
+# The workspace's mount path INSIDE the git execution container. ``git worktree
+# list --porcelain`` reports worktree paths relative to THIS namespace in
+# container mode, while ``repo_root`` is always a HOST path (the backend
+# reverse-maps it at ``_git_repo_root``). Gate 2 compares the two through
+# ``_worktree_path_aliases``; it is never a bare string comparison.
+_CONTAINER_WORKSPACE_MOUNT = "/workspace"
+
 
 def _ambient_git_identity(environ=None) -> Optional[dict]:
     """Return the ambient ``{"name", "email"}`` identity, or ``None``.
@@ -682,29 +689,36 @@ class GitWriteTool(GitReadTool):
     def _primary_worktree_probe(self, repo_root: Path) -> tuple[Optional[str], str]:
         """Read ``git worktree list --porcelain``: ``(primary_root, why_failed)``.
 
-        ``(root, "")``  -- the primary root was read.
-        ``(None, "")``  -- unreadable OUTPUT (non-zero exit, no entry): the
-                           checkout cannot be proven primary, so the gates
-                           below stay out of the way (unchanged).
-        ``(None, why)`` -- the probe itself could not RUN: the execution backend
-                           is unusable and ``_run_git_raw`` raised (no host-side
-                           git policy / no workspace binding / no containerized
-                           git workspace). The exception NEVER propagates; the
-                           caller turns this into a FAIL-CLOSED refusal.
+        ``(root, "")``  -- the primary root was read, in the namespace of the
+                           git backend that produced it: a HOST path in host
+                           mode, the container mount (``/workspace...``) in
+                           container mode. See ``_worktree_path_aliases``.
+        ``(None, why)`` -- the checkout cannot be shown to be a lane worktree.
+                           ``why`` is NON-EMPTY for EVERY failure: the probe
+                           RAISED (execution backend unusable: no host-side git
+                           policy / no workspace binding / no containerized git
+                           workspace), git exited non-zero, or the output
+                           carried no usable ``worktree <path>`` entry. The
+                           exception NEVER propagates and NO failure is ever an
+                           allow: the caller turns each one into a FAIL-CLOSED
+                           refusal.
         """
         try:
-            exit_code, stdout, _stderr = self._run_git_raw(
+            exit_code, stdout, stderr = self._run_git_raw(
                 repo_root, ["worktree", "list", "--porcelain"], timeout=30
             )
         except Exception as e:  # backend unusable -> caller FAILS CLOSED
             logger.warning("worktree-list probe raised: %s", e)
             return None, str(e) or type(e).__name__
         if exit_code != 0:
-            return None, ""
+            detail = (stderr or "").strip() or f"exit code {exit_code}"
+            return None, f"git worktree list failed: {detail}"
         for line in (stdout or "").splitlines():
             if line.startswith("worktree "):
-                return line[len("worktree "):].strip(), ""
-        return None, ""
+                primary = line[len("worktree "):].strip()
+                if primary:
+                    return primary, ""
+        return None, "git worktree list printed no worktree entry"
 
     def _primary_worktree_root(self, repo_root: Path) -> Optional[str]:
         """Return the PRIMARY worktree root, or ``None`` when unreadable.
@@ -718,33 +732,93 @@ class GitWriteTool(GitReadTool):
         root, _backend_error = self._primary_worktree_probe(repo_root)
         return root
 
+    def _worktree_path_aliases(self, path: str, container_mode: bool) -> List[str]:
+        """Every namespace form of ``path`` that this call can compare against.
+
+        ``git worktree list --porcelain`` prints worktree paths in the namespace
+        of the git backend that ran it (the container mount ``/workspace...`` in
+        container mode) while ``repo_root`` is always a HOST path. The two are
+        therefore comparable only through an explicit mapping, which this helper
+        supplies: the raw form PLUS the reverse-mapped form (container probe
+        path -> host path) and the forward-mapped form (host path -> container
+        path), so a match in EITHER direction is found.
+
+        ``container_mode`` is passed IN, never re-resolved here: the mode is
+        decided ONCE per call by ``_is_primary_worktree``, so a mid-comparison
+        re-selection can never put the two sides in different namespaces.
+        """
+        raw = str(path).strip()
+        aliases = [self._resolved_worktree_path(raw)]
+        if not raw or not container_mode:
+            return aliases
+        if raw == _CONTAINER_WORKSPACE_MOUNT or raw.startswith(
+            _CONTAINER_WORKSPACE_MOUNT + "/"
+        ):
+            # Reverse map: the probe reported a path inside the container
+            # mount. ONLY a genuinely mount-shaped path is mapped --
+            # ``_from_container_path`` falls back to ``<ws>/<path>`` for
+            # anything else, which would turn a HOST path into a meaningless
+            # path and silently re-open the gate.
+            try:
+                aliases.append(
+                    self._resolved_worktree_path(str(self._from_container_path(raw)))
+                )
+            except Exception as e:  # unmappable -> the raw form still decides
+                logger.warning("container-path reverse map failed: %s", e)
+        # Forward map: the counterpart of a HOST path (``repo_root``) inside
+        # the container mount. A path outside the workspace has no counterpart;
+        # that is expected, not an error.
+        try:
+            aliases.append(self._resolved_worktree_path(self._to_container_path(raw)))
+        except Exception:
+            pass
+        return aliases
+
+    def _is_primary_worktree(self, probe_primary: str, repo_root: Path) -> bool:
+        """True when the probe-reported primary root IS ``repo_root``.
+
+        Both sides are expanded into every namespace form they have in this
+        call's execution mode (see ``_worktree_path_aliases``), so a
+        container-reported ``/workspace`` matches the HOST ``repo_root`` it
+        belongs to, and a container ``repo_root`` matches a HOST primary path.
+        """
+        # ONCE per call: the namespace decision is taken here, from the same
+        # predicate the git backend dispatches on, and threaded through BOTH
+        # sides of the comparison.
+        container_mode = self._use_container_mode()
+        repo_aliases = set(self._worktree_path_aliases(str(repo_root), container_mode))
+        return any(
+            alias in repo_aliases
+            for alias in self._worktree_path_aliases(probe_primary, container_mode)
+        )
+
     def _primary_worktree_refusal(self, repo_root: Path, op_label: str) -> Optional[str]:
         """Gate 2: refuse a branch-moving op in the PRIMARY worktree.
 
         ``checkout`` and ``branch_create`` act on the branch of the tree they
         run in. In the PRIMARY worktree that tree is the shared checkout, so
         the refusal names the current branch and the remedy -- a lane worktree
-        of the caller's own. A linked worktree IS a lane and is unaffected; so
-        is a checkout whose primary root cannot be read.
+        of the caller's own. A linked worktree IS a lane and is unaffected.
+
+        FAIL CLOSED: a probe that raised, exited non-zero or printed no usable
+        worktree entry proves nothing about WHICH tree this is, so it is
+        REFUSED naming the probe failure -- never allowed.
         """
-        primary, backend_error = self._primary_worktree_probe(repo_root)
-        if backend_error:
-            # FAIL CLOSED: the probe never ran, so "this is a lane worktree"
-            # cannot be established either. Refuse, name why, offer the same
-            # remedy -- never allow and never raise.
+        primary, probe_failure = self._primary_worktree_probe(repo_root)
+        if probe_failure or not primary:
+            # FAIL CLOSED: the probe produced no primary root, so "this is a
+            # lane worktree" cannot be established either. Refuse, name why,
+            # offer the same remedy -- never allow and never raise.
+            detail = probe_failure or "no worktree entry in the probe output"
             return self._truncate_output(
                 f"Error: {op_label} refused: the worktree state could not be "
-                f"read ({backend_error}), so this checkout cannot be shown to "
-                "be a lane worktree of its own. Nothing was changed. Remedy: "
-                f"run it in a lane worktree of its own -- "
-                f"{_LANE_WORKTREE_REMEDY} -- and pass "
+                f"read (worktree-list probe failed: {detail}), so this "
+                "checkout cannot be shown to be a lane worktree of its own. "
+                "Nothing was changed. Remedy: run it in a lane worktree of "
+                f"its own -- {_LANE_WORKTREE_REMEDY} -- and pass "
                 "working_dir=<that lane worktree path>."
             )
-        if not primary:
-            return None
-        if self._resolved_worktree_path(primary) != self._resolved_worktree_path(
-            str(repo_root)
-        ):
+        if not self._is_primary_worktree(primary, repo_root):
             return None
         head = self._describe_head(repo_root)
         return self._truncate_output(

@@ -54,7 +54,15 @@ class _FakeSandbox:
 
     def run(self, command, **kwargs):
         self.calls.append((command, kwargs))
-        return SimpleNamespace(returncode=0, stdout="ok", stderr="")
+        # Gate 2's read-only `worktree list` probe runs before branch_create /
+        # checkout: answer it as a LINKED lane worktree (a primary root that is
+        # NOT this checkout) so the verb under test reaches git.  Gate 2's own
+        # refusals live in tests/test_git_write_lane_isolation_gates.py.
+        flat = command if isinstance(command, str) else " ".join(map(str, command))
+        stdout = "ok"
+        if "worktree" in flat and "list" in flat:
+            stdout = "worktree /tmp/fake-primary-lane"
+        return SimpleNamespace(returncode=0, stdout=stdout, stderr="")
 
 
 class _FakeManager:
@@ -84,7 +92,14 @@ class _FakeManager:
 
     def exec(self, command, **kwargs):
         self.calls.append(("exec", command, kwargs))
-        return {"exit_code": 0, "stdout": "ok", "stderr": ""}
+        # Gate 2's read-only `worktree list` probe runs first: answer it as a
+        # LINKED lane worktree so branch_create / checkout reach git.  Gate 2's
+        # own refusals live in tests/test_git_write_lane_isolation_gates.py.
+        flat = command if isinstance(command, str) else " ".join(map(str, command))
+        stdout = "ok"
+        if "worktree" in flat and "list" in flat:
+            stdout = "worktree /tmp/fake-primary-lane"
+        return {"exit_code": 0, "stdout": stdout, "stderr": ""}
 
 
 @pytest.fixture
@@ -1419,6 +1434,11 @@ def _shadow_run_git_raw(tool, stdout="ok", exit_code=0, stderr=""):
 
     def fake(repo_root, args, timeout=30):
         calls.append(list(args))
+        if list(args)[:2] == ["worktree", "list"]:
+            # Gate 2 worktree probe: answer as a LINKED lane worktree so
+            # the verb under test runs.  Gate 2 itself is covered by
+            # tests/test_git_write_lane_isolation_gates.py.
+            return (0, "worktree /tmp/fake-primary-lane\n", "")
         return (exit_code, stdout, stderr)
 
     object.__setattr__(tool, "_run_git_raw", fake)
