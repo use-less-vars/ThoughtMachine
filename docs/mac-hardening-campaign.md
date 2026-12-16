@@ -203,13 +203,12 @@ asserts any of them.
 
 ## 7. Decisions needed from the operator
 
-**D1 — the git-identity default.** Today a blank `git_identity` is seeded
-(workspace_capabilities.py:480) and the first commit is refused with an actionable message
-(git_write_tool.py:38-41). The alternative is to seed a fictional author, for example
-`ThoughtMachine Agent <agent@thoughtmachine.local>`, so out-of-the-box commits succeed.
-Trade-off: a fictional author on every agent commit and in the history the partner may later
-share, versus a first-run failure the partner must understand and fix. Both are defensible;
-this document resolves neither.
+**D1 — the git-identity default.** RESOLVED by the landed behaviour: a new workspace seeds
+`git_identity` with `DEFAULT_GIT_IDENTITY` (`ThoughtMachine Agent
+<agent@thoughtmachine.local>`; workspace_capabilities.py:28-37), seeded at
+workspace_capabilities.py:498 and web_ui/backend/workspace_routes.py:3442-3446. An
+operator-supplied identity wins and is stored verbatim; a blank pair the operator supplies
+still reads as "not configured" and the commit is refused (git_write_tool.py:40-46).
 
 **D2 — first launch when frontend dependencies are absent.** Today the launcher exits 1 after
 `FAILED: production build failed.` (launcher:745, :748). Options: (a) auto-run `npm ci`, which
