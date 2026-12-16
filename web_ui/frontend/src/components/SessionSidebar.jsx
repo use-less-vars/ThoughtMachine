@@ -12,6 +12,23 @@ const WORKER_STATUS_COLORS = {
   stopped: '#6c7086',
 }
 
+// Display LABEL for a worker status token. Keyed on the RAW token the API
+// returns (the colour map above stays keyed on the same raw tokens) so the
+// visible text matches the panel's vocabulary.
+//
+// `detached` is the token a PARKED-BY-DETACH worker actually carries:
+// WorkerThread.stop() is an alias for detach(), which sets status
+// 'detaching' -> 'detached' (tools/workspace/worker_thread.py), and
+// GET /workers/active emits `getattr(thread, "status", "unknown")` verbatim.
+// No entry is added for `stopped`: it is NOT the detach token (nothing in the
+// current WorkerThread assigns it to `thread.status`), so relabelling it
+// "Detached" would be a lie.
+const WORKER_STATUS_LABELS = {
+  detached: 'Detached',
+}
+
+const workerStatusLabel = (status) => WORKER_STATUS_LABELS[status] || status
+
 const isRunningStatus = (status) => /^(running|active|up|started)$/i.test(status || '')
 
 // container is the one boolean session resource; render its raw boolean as a
@@ -319,7 +336,7 @@ export default function SessionSidebar({ workspaceId, config, tools, sendCommand
                     <span className="session-sidebar-dot" style={{ background: color }} />
                     <div className="session-sidebar-worker-info">
                       <span className="session-sidebar-worker-name">{w.name}</span>
-                      <span className="session-sidebar-worker-status">{status}</span>
+                      <span className="session-sidebar-worker-status">{workerStatusLabel(status)}</span>
                     </div>
                     <button className="session-sidebar-stop-btn" onClick={() => handleStopWorker(w.name, w.instance_id)}>
                       Detach

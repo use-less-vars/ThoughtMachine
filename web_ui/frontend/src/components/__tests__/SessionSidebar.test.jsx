@@ -657,6 +657,17 @@ describe('SessionSidebar — workers', () => {
     expect(screen.queryByRole('button', { name: 'Detach' })).not.toBeInTheDocument()
   })
 
+  it('renders a detached worker as "Detached", not the raw backend token', async () => {
+    stubBackend({
+      '/api/workspace/ws-1/workers/active': jsonOk([
+        { worker_name: 'w1', instance_id: 1, status: 'detached' },
+      ]),
+    })
+    renderSidebar({ tools: [] })
+    expect(await screen.findByText('Detached')).toBeInTheDocument()
+    expect(screen.queryByText('detached')).not.toBeInTheDocument()
+  })
+
   it('surfaces an active-workers fetch error under the Workers section', async () => {
     stubBackend({
       '/api/workspace/ws-1/workers/active': jsonErr({ error: 'boom' }, 503),
