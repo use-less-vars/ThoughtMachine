@@ -530,6 +530,54 @@ describe('ConfigPanel draft persistence (disk-pure permissions flow)', () => {
     expect(container.querySelector('input[type="checkbox"]').checked).toBe(true)
   })
 
+  it('a permission save never revokes grains the UI did not show (ci/credential/visual round-trip untouched)', async () => {
+    // The PUT is a FULL REPLACE: the body IS the whole stored sidecar, and the
+    // backend coerces the omitted grains over its schema, filling them from its
+    // safe defaults (banned). This tab renders controls for six grains only, so
+    // a grain missing from CANONICAL_SESSION_PERMISSION_KEYS is dropped from the
+    // payload and silently REVOKED by a save the operator made for another
+    // grain. Seed the stored profile with non-banned ci/credential/visual grants
+    // and save an unrelated edit.
+    const GATE_RAW = { ...RAW_PROFILE, ci: 'read', credential: 'use', visual: 'view' }
+    const fetchMock = vi.fn(async (url, options) => {
+      const s = String(url)
+      if (s.includes('/api/session/s1/permissions')) {
+        if (options && options.method === 'PUT') {
+          return jsonOk(PERMISSIONS_RESPONSE(JSON.parse(options.body)))
+        }
+        return jsonOk(PERMISSIONS_RESPONSE(GATE_RAW))
+      }
+      const key = Object.keys(DEFAULT_ROUTES).filter((k) => s.includes(k)).sort((a, b) => b.length - a.length)[0]
+      return DEFAULT_ROUTES[key] || DEFAULT_FALLBACK
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    renderPanel()
+    const select = await openPermissionsTabLoaded()
+    // The ONLY edit is network; the three unshown grains are never touched.
+    fireEvent.change(select, { target: { value: 'ask' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }))
+
+    const findPut = () => fetchMock.mock.calls.find(
+      ([url, opts]) => String(url).includes('/api/session/s1/permissions') && opts && opts.method === 'PUT'
+    )
+    await waitFor(() => expect(findPut()).toBeTruthy())
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Apply' })).toBeEnabled())
+
+    const body = JSON.parse(findPut()[1].body)
+    // The edit that was actually made...
+    expect(body.network).toBe('ask')
+    // ...and every unshown grain is present at its ORIGINAL value: not dropped
+    // from the payload, never reset to the safe default 'banned'.
+    expect(body.ci).toBe('read')
+    expect(body.credential).toBe('use')
+    expect(body.visual).toBe('view')
+    // Exact payload: the stored grants plus the one edit, nothing invented.
+    expect(body).toEqual({ ...GATE_RAW, network: 'ask' })
+    // The save landed clean (no phantom dirty state from the extra keys).
+    expect(screen.queryByText('Unsaved permission changes')).not.toBeInTheDocument()
+  })
+
   it('store actions round-trip session drafts (setSessionDraft/clearSessionDraft)', () => {
     // Drafts carry config keys only — never session_permissions.
     const draft = { mode: 'custom', temperature: 0.9, system_prompt: 'Be nice' }
