@@ -48,3 +48,28 @@ expires_when: never
 [PLAN] Update the three pinned tests in permissionVocab.test.jsx and add a ConfigPanel test that editing one of the three grains PUTs the new value while the other two stay at their stored values.
 
 [PLAN] Done when a ci/credential/visual grant can be edited and saved from the Permissions tab, the drift guard pins nine grains, and the grain labels have one home.
+
+## Proposed copy (draft, awaiting operator ruling)
+
+[MEASURED] All three grains ARE consulted by security_gate.check_required_categories (security/security_gate.py:1730) — the same mechanism the five working grains use (git:write, network:outbound, host_bash:allow, container:true, filesystem:write).
+
+[MEASURED] ci is fully enforced: tools/ci_read_tool.py:176-183 declares get_required_categories -> ["ci:read"]; its docstring states a session grant of `ci: read` allows the call and the default `ci: banned` denies it. Only two legal values exist (resource_catalog.py:149-151), so both are meaningful.
+
+[MEASURED] visual is fully enforced: tools/visual_tool.py:298-302 declares required_categories = ["visual:view", "container:true", "filesystem:write"]. `view` is the required level; `ask` is handled by the generic ask path (security/gate_helpers.py:30,85 _ASK_SILENT_MAX_RANK) and `view` (rank 2.5) sits above `ask` (2.0) so `ask` is not silently satisfied. A render also needs filesystem write and container access, so "view" alone grants nothing.
+
+[MEASURED] credential is only PARTIALLY enforced: only `credential:use` is consulted, and only for {{credential:<name>}} placeholder resolution (agent/core/tool_executor.py:1024 check_required_categories(['credential:use'], ...), fail-closed when the gate is unavailable at :1038-1045). `credential:read` is consulted NOWHERE — no tool declares a credential category and there is no read-level credential surface, so banned-vs-read is a distinction nothing checks today.
+
+[MEASURED] All three also ride the plumbing only: security_gate.py:229-231 (workspace-ceiling map) and :835-837 (effective snapshot); catalog values at security/resource_catalog.py:149-151.
+
+[MEASURED] House tone, quoted from ConfigPanel.jsx: Git (.git block, :1655) "Access level for Git operations. "Ask" prompts for approval on each write operation (commit, push, pull, etc.); "Write on feature branches" restricts writes to feature branches." Network (:1707) "Allow the agent to make network requests."
+
+[PLAN] Proposed CI control — label `CI`; options `read`, `banned`; description: Allow the agent to read CI run results. "Read" permits listing workflow runs; "Banned" refuses every CI lookup. Gloss: read = read-only CI run lookup via CiReadTool (enforced, ci:read); banned = every CI call denied (the default).
+
+[PLAN] Proposed Credential control — label `Credential`; options `use`, `banned`; description: Allow the agent to use vault credentials. "Use" permits resolving {{credential:...}} placeholders in tool arguments; "Banned" refuses credential injection. Gloss: use = placeholder resolution gated by credential:use; banned = injection denied. `read` is deliberately WITHHELD from the UI: it has no consumer, so banned-vs-read is a distinction nothing checks — offering the control would promise a grant that does not exist. If it is ever exposed, it must carry an explicit "(not yet enforced)" hedge.
+
+[PLAN] Proposed Visual control — label `Visual`; options `view`, `ask`, `banned`; description: Allow the agent to render an image of a workspace file. "View" permits the render (it also needs filesystem write and container access); "Ask" prompts before each render. Gloss: view = render allowed (enforced, visual:view + container + filesystem write); ask = prompt per render; banned = render refused.
+
+[PLAN] Recommendation: expose CI and Visual as controls today — both are genuinely gated. Ship Credential restricted to banned|use until something consults credential:read.
+
+[PLAN] The control labels already exist, file-private, in SessionWorkspaceTab.jsx:48-50 (CI / Credential / Visual) and should move to one shared home (src/data/permissionVocab.js) when the controls land.
+
