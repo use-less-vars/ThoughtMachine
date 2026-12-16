@@ -7,7 +7,7 @@ verified_against: [scripts/kb_size_baseline.json, tools/docker_code_runner.py, t
 expires_when: when resources/default_dockerfile.txt sets TMPDIR (item 1) and the code-runner timeout path drains its output (item 2) and worktrees are registered with host-relative paths so both namespaces resolve them (item 8)
 ---
 
-[MEASURED] This ledger records fourteen limits of the execution tooling that each cost
+[MEASURED] This ledger records fifteen limits of the execution tooling that each cost
 real work, one line of what was measured and one of the fix. All line numbers in
 this file are as of bd1b6e6a.
 
@@ -253,3 +253,20 @@ operator ruling.
 
 [MEASURED] Follow-up to item 13 (2026-12-16): inside the container the PRIMARY checkout's `/workspace/.git` is a 0-byte regular FILE, not a `gitdir:` pointer and not a directory (measured: `ls -ld` shows `-rw-rw-r-- ... /workspace/.git`, `head -c 200` prints nothing), while `.worktrees/<name>/.git` is a real 82-byte `gitdir: /home/jojo/PycharmProjects/ThoughtMachine/.git/worktrees/<name>`.
 [INFERRED] Because `linked_worktree_of` requires a `gitdir:` line, the empty stub is NOT classified as a linked worktree, so the refusal guard leaves container-side /workspace baseline writes ALLOWED and refuses only real `/workspace/.worktrees/*` lanes — the earlier "REFUSED - . is a LINKED WORKTREE" line seen from /workspace came from a RELATIVE baseline path invoked with cwd in a lane, not from the primary.
+
+## 15. Two code-runner arguments fail silently
+
+[MEASURED] `DockerCodeRunner` ignores `workdir=` and, when `script` is empty,
+ignores `command` as well: a call carrying only `command=` ran a no-op and
+reported no error, and a command that named a directory via `workdir=` ran in
+the PRIMARY checkout instead. Measured consequence: a lane verification issued
+that way either executed nothing (and looked harmless) or ran against
+`/workspace` rather than the lane. Pass `working_dir=` and a non-empty script,
+and read back the `stdout` of the first call before trusting a green result. No
+line numbers are claimed: the argument-mapping path inside the runner was not
+traced.
+
+[PLAN] Make the runner refuse an arguments combination it cannot honour (a
+`command=` with an empty `script`, or a `workdir=` it does not map) instead of
+running a no-op. Until then the caller must pass `working_dir=` plus a non-empty
+script and check the returned stdout is non-empty.
