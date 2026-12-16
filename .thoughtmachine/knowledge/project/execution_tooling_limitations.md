@@ -250,3 +250,6 @@ worktree-list comparisons, fixed in the gate-2 alias follow-up.
 `development_guides`, `operator_observations`) stand until 2027-03-31 and
 `friction.jsonl` has no absolute cap: a standing exemption, no action pending an
 operator ruling.
+
+[MEASURED] Follow-up to item 13 (2026-12-16): inside the container the PRIMARY checkout's `/workspace/.git` is a 0-byte regular FILE, not a `gitdir:` pointer and not a directory (measured: `ls -ld` shows `-rw-rw-r-- ... /workspace/.git`, `head -c 200` prints nothing), while `.worktrees/<name>/.git` is a real 82-byte `gitdir: /home/jojo/PycharmProjects/ThoughtMachine/.git/worktrees/<name>`.
+[INFERRED] Because `linked_worktree_of` requires a `gitdir:` line, the empty stub is NOT classified as a linked worktree, so the refusal guard leaves container-side /workspace baseline writes ALLOWED and refuses only real `/workspace/.worktrees/*` lanes — the earlier "REFUSED - . is a LINKED WORKTREE" line seen from /workspace came from a RELATIVE baseline path invoked with cwd in a lane, not from the primary.
