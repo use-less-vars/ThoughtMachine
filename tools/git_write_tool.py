@@ -679,23 +679,44 @@ class GitWriteTool(GitReadTool):
         lines.extend(self._capped_path_lines(residual))
         return "\n".join(lines)
 
+    def _primary_worktree_probe(self, repo_root: Path) -> tuple[Optional[str], str]:
+        """Read ``git worktree list --porcelain``: ``(primary_root, why_failed)``.
+
+        ``(root, "")``  -- the primary root was read.
+        ``(None, "")``  -- unreadable OUTPUT (non-zero exit, no entry): the
+                           checkout cannot be proven primary, so the gates
+                           below stay out of the way (unchanged).
+        ``(None, why)`` -- the probe itself could not RUN: the execution backend
+                           is unusable and ``_run_git_raw`` raised (no host-side
+                           git policy / no workspace binding / no containerized
+                           git workspace). The exception NEVER propagates; the
+                           caller turns this into a FAIL-CLOSED refusal.
+        """
+        try:
+            exit_code, stdout, _stderr = self._run_git_raw(
+                repo_root, ["worktree", "list", "--porcelain"], timeout=30
+            )
+        except Exception as e:  # backend unusable -> caller FAILS CLOSED
+            logger.warning("worktree-list probe raised: %s", e)
+            return None, str(e) or type(e).__name__
+        if exit_code != 0:
+            return None, ""
+        for line in (stdout or "").splitlines():
+            if line.startswith("worktree "):
+                return line[len("worktree "):].strip(), ""
+        return None, ""
+
     def _primary_worktree_root(self, repo_root: Path) -> Optional[str]:
         """Return the PRIMARY worktree root, or ``None`` when unreadable.
 
         ``git worktree list --porcelain`` lists the main worktree FIRST, so the
         first ``worktree <path>`` line is the primary root. Unreadable output
-        (non-zero exit, no entry) yields ``None``: the checkout then cannot be
-        proven primary and the gates below stay out of the way.
+        yields ``None``; an unusable git backend also yields ``None`` here and
+        NEVER raises -- ``_primary_worktree_refusal`` reads that failure through
+        ``_primary_worktree_probe`` and refuses.
         """
-        exit_code, stdout, _stderr = self._run_git_raw(
-            repo_root, ["worktree", "list", "--porcelain"], timeout=30
-        )
-        if exit_code != 0:
-            return None
-        for line in (stdout or "").splitlines():
-            if line.startswith("worktree "):
-                return line[len("worktree "):].strip()
-        return None
+        root, _backend_error = self._primary_worktree_probe(repo_root)
+        return root
 
     def _primary_worktree_refusal(self, repo_root: Path, op_label: str) -> Optional[str]:
         """Gate 2: refuse a branch-moving op in the PRIMARY worktree.
@@ -706,7 +727,19 @@ class GitWriteTool(GitReadTool):
         of the caller's own. A linked worktree IS a lane and is unaffected; so
         is a checkout whose primary root cannot be read.
         """
-        primary = self._primary_worktree_root(repo_root)
+        primary, backend_error = self._primary_worktree_probe(repo_root)
+        if backend_error:
+            # FAIL CLOSED: the probe never ran, so "this is a lane worktree"
+            # cannot be established either. Refuse, name why, offer the same
+            # remedy -- never allow and never raise.
+            return self._truncate_output(
+                f"Error: {op_label} refused: the worktree state could not be "
+                f"read ({backend_error}), so this checkout cannot be shown to "
+                "be a lane worktree of its own. Nothing was changed. Remedy: "
+                f"run it in a lane worktree of its own -- "
+                f"{_LANE_WORKTREE_REMEDY} -- and pass "
+                "working_dir=<that lane worktree path>."
+            )
         if not primary:
             return None
         if self._resolved_worktree_path(primary) != self._resolved_worktree_path(
@@ -944,17 +977,24 @@ class GitWriteTool(GitReadTool):
         ``DETACHED (<reason>)``) when HEAD is detached, and an explicit
         ``UNKNOWN (...)`` string -- never a guess -- when it cannot be read.
         """
-        exit_code, stdout, stderr = self._run_git_raw(
-            repo_root, ["rev-parse", "--abbrev-ref", "HEAD"], timeout=30
-        )
-        ref = (stdout or "").strip()
-        if exit_code != 0 or not ref:
-            detail = (stderr or stdout or "").strip() or "no output from git"
-            return f"UNKNOWN (HEAD ref could not be read: {detail})"
-        if ref == "HEAD":
-            sha, note = self._head_sha(repo_root)
-            return f"DETACHED at {sha}" if sha else f"DETACHED ({note})"
-        return f"branch '{ref}'"
+        try:
+            exit_code, stdout, stderr = self._run_git_raw(
+                repo_root, ["rev-parse", "--abbrev-ref", "HEAD"], timeout=30
+            )
+            ref = (stdout or "").strip()
+            if exit_code != 0 or not ref:
+                detail = (stderr or stdout or "").strip() or "no output from git"
+                return f"UNKNOWN (HEAD ref could not be read: {detail})"
+            if ref == "HEAD":
+                sha, note = self._head_sha(repo_root)
+                return f"DETACHED at {sha}" if sha else f"DETACHED ({note})"
+            return f"branch '{ref}'"
+        except Exception as e:  # backend unusable -> report UNKNOWN, never raise
+            logger.warning("HEAD ref description raised: %s", e)
+            return (
+                "UNKNOWN (HEAD ref could not be read: "
+                f"{str(e) or type(e).__name__})"
+            )
 
     def _head_sha(self, repo_root: Path) -> tuple[str, str]:
         """Return ``(sha, "")`` for the workspace HEAD commit, else ``("", why)``."""
@@ -1753,14 +1793,21 @@ class GitWriteTool(GitReadTool):
         # on: `git rev-parse --abbrev-ref HEAD` returns the branch name for an
         # attached checkout and the literal `HEAD` for a detached one, so the
         # caller can tell the two apart without guessing.
-        ref_exit, ref_out, ref_err = self._run_git_raw(
-            repo_root, ["-C", rel, "rev-parse", "--abbrev-ref", "HEAD"], timeout=30
-        )
-        head_ref = (ref_out or "").strip() if ref_exit == 0 else ""
+        try:
+            ref_exit, ref_out, ref_err = self._run_git_raw(
+                repo_root,
+                ["-C", rel, "rev-parse", "--abbrev-ref", "HEAD"],
+                timeout=30,
+            )
+            head_ref = (ref_out or "").strip() if ref_exit == 0 else ""
+            detail = (ref_err or "").strip() or "no output from git"
+        except Exception as e:  # backend unusable -> the UNKNOWN head_ref path
+            logger.warning("worktree head_ref probe raised: %s", e)
+            head_ref = ""
+            detail = str(e) or type(e).__name__
         if head_ref:
             head_ref_line = f"head_ref: {head_ref}"
         else:
-            detail = (ref_err or "").strip() or "no output from git"
             head_ref_line = (
                 f"head_ref: UNKNOWN (rev-parse --abbrev-ref HEAD failed: {detail})"
             )

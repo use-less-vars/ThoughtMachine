@@ -25,6 +25,8 @@ Hermetic: every git call is faked at the ``_run_git`` / ``_run_git_raw`` seam
 and no execution backend is ever reached.
 """
 
+import pytest
+
 from tools.git_write_tool import GitWriteTool
 
 _TRAILER = "execution_mode: unavailable\nfailure_reason: none"
@@ -454,3 +456,100 @@ def test_worktree_add_head_ref_unknown_when_probe_fails(tmp_path):
         "head_ref: UNKNOWN (rev-parse --abbrev-ref HEAD failed: "
         "fatal: cannot read HEAD)" in result
     )
+
+
+# ---------------------------------------------------------------------------
+# Hardening: a git backend that cannot RUN must not escape the gates.
+#
+# Every other test above fakes ``_run_git_raw`` (the probe seam) too, which
+# HIDES the defect these gates used to have: when the execution backend is
+# unusable the real probe RAISES (``RuntimeError``: no host-side git policy /
+# no workspace binding), and that exception used to escape ``checkout``,
+# ``branch_create`` and ``worktree_add``. Here the probe seam is left REAL --
+# only ``_run_git`` (the subprocess seam) is faked, so no subprocess ever runs.
+# ---------------------------------------------------------------------------
+
+
+def _real_backend_raises(tool, repo_root):
+    """True when the REAL execution backend raises for a git probe here."""
+    try:
+        tool._run_git_raw(  # noqa: SLF001
+            repo_root, ["worktree", "list", "--porcelain"], timeout=30
+        )
+    except Exception:
+        return True
+    return False
+
+
+def test_gate_probes_contain_a_raising_backend_and_fail_closed(tmp_path):
+    """A backend that raises is contained; branch-moving ops FAIL CLOSED."""
+    probe = _write_tool(operation="checkout", branch="feat/new")
+    if not _real_backend_raises(probe, tmp_path):
+        pytest.skip(
+            "the execution backend resolves a git run in this environment, so "
+            "the raising-backend path cannot be exercised"
+        )
+
+    # checkout / branch_create: the worktree probe never ran, so "this is a
+    # lane worktree" cannot be shown either -> REFUSED, nothing run at all.
+    for operation in ("checkout", "branch_create"):
+        tool = _write_tool(operation=operation, branch="feat/new")
+        calls = []
+        tool._run_git = _branch_fake(calls, "feat/x")  # noqa: SLF001
+        # _run_git_raw is deliberately NOT replaced: it raises for real.
+
+        result = (
+            tool._git_checkout(tmp_path)  # noqa: SLF001
+            if operation == "checkout"
+            else tool._git_branch_create(tmp_path)  # noqa: SLF001
+        )
+
+        # (a) no exception escaped, (b) the refusal FAILS CLOSED ...
+        assert result.startswith(
+            f"Error: {operation} refused: the worktree state could not be read"
+        ), result
+        assert _REMEDY in result
+        assert "Nothing was changed" in result
+        # ... (c) and no git verb ran: nothing staged, created or switched.
+        assert calls == []
+
+    # worktree_add: the unreadable head_ref is REPORTED as UNKNOWN with the
+    # backend's own reason, and the response is still built.
+    tool = _write_tool(
+        operation="worktree_add", path="wt", detached_inspection=True
+    )
+    real_raw = tool._run_git_raw  # noqa: SLF001
+    canned = [
+        (0, "", ""),  # worktree list --porcelain (pre-existing probe)
+        (0, f"{_SHA}\n", ""),  # -C wt rev-parse HEAD (pre-existing probe)
+    ]
+
+    def raw(repo_root, args, timeout=30):
+        if args[:4] == ["-C", "wt", "rev-parse", "--abbrev-ref"]:
+            # The probe under test: delegate to the REAL backend, which raises.
+            return real_raw(repo_root, args, timeout=timeout)
+        return canned.pop(0) if canned else (0, "", "")
+
+    calls = []
+    tool._run_git_raw = raw  # noqa: SLF001
+    tool._run_git = _branch_fake(calls, "ok")  # noqa: SLF001
+
+    result = tool._git_worktree_add(tmp_path)  # noqa: SLF001
+
+    head_ref_lines = [
+        line for line in result.splitlines() if line.startswith("head_ref:")
+    ]
+    assert len(head_ref_lines) == 1, result
+    assert head_ref_lines[0].startswith(
+        "head_ref: UNKNOWN (rev-parse --abbrev-ref HEAD failed: "
+    )
+    # The detail is the exception's own text, not the empty-output fallback:
+    # the raising path really was taken.
+    assert "no output from git" not in head_ref_lines[0]
+    assert f"Created worktree at 'wt': DETACHED at {_SHA} (base: HEAD)" in result
+    # Only the detached-HEAD read and the single `worktree add` were issued.
+    assert calls == [
+        ["rev-parse", "--abbrev-ref", "HEAD"],
+        ["worktree", "add", "wt", "HEAD"],
+    ]
+
