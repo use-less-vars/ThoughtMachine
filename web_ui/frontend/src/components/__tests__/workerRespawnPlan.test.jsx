@@ -1,6 +1,7 @@
 // Focused test for the single-predicate button contract (W9).
 // `workerRespawnPlan` is the ONE decision behind the button's label, its
-// clickability and whether `handleForceRespawn` kills after applying. The
+// clickability and whether `handleForceRespawn` kills after applying (now
+// NO state does: the button never advertises a kill). The
 // handler recomputes this same object at click time, so these four states are
 // the whole contract: if a state is not here, the button cannot express it.
 import { describe, it, expect } from 'vitest';
@@ -32,11 +33,14 @@ describe('workerRespawnPlan — the button contract', () => {
     expect(plan.killAfterApply).toBe(false);
   });
 
-  it('advertises the kill when a requires_respawn field is in the patch', () => {
+  it('labels a requires_respawn patch "Apply config" and promises no kill', () => {
     const plan = workerRespawnPlan(REQUIRE_DEF, TIERS, true);
-    expect(plan.label).toBe('Apply & Kill Worker');
+    expect(plan.label).toBe('Apply config');
     expect(plan.disabled).toBe(false);
-    expect(plan.killAfterApply).toBe(true);
+    // The patch has a requires_respawn field, so it takes effect only after a
+    // fresh runtime -- but the button still advertises NO kill: killing is the
+    // Kill button's job, never this one's.
+    expect(plan.killAfterApply).toBe(false);
   });
 
   it('promises no restart when every field is hot_swap', () => {
@@ -46,7 +50,7 @@ describe('workerRespawnPlan — the button contract', () => {
     expect(plan.killAfterApply).toBe(false);
   });
 
-  it('killAfterApply is exactly "the label advertises a kill"', () => {
+  it('no plan advertises a kill: killAfterApply is false in every state', () => {
     const plans = [
       workerRespawnPlan(undefined, TIERS, false),
       workerRespawnPlan(undefined, TIERS, true),
@@ -54,7 +58,8 @@ describe('workerRespawnPlan — the button contract', () => {
       workerRespawnPlan(HOT_ONLY_DEF, TIERS, true),
     ];
     plans.forEach((plan) => {
-      expect(plan.killAfterApply).toBe(plan.label === 'Apply & Kill Worker');
+      expect(plan.killAfterApply).toBe(false);
+      expect(plan.label).not.toMatch(/kill/i);
     });
   });
 });

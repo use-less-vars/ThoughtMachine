@@ -584,7 +584,7 @@ describe('SessionSidebar — active tools', () => {
 })
 
 // ===========================================================================
-// Workers: status dots, Stop action, error surfacing
+// Workers: status dots, Detach action, error surfacing
 // ===========================================================================
 describe('SessionSidebar — workers', () => {
   it('renders worker names, statuses and a colored dot per worker', async () => {
@@ -596,14 +596,14 @@ describe('SessionSidebar — workers', () => {
     expect(screen.getByText('ready')).toBeInTheDocument()
     expect(screen.getByText('busy')).toBeInTheDocument()
     expect(document.querySelectorAll('.session-sidebar-dot')).toHaveLength(2)
-    expect(screen.getAllByRole('button', { name: 'Stop' })).toHaveLength(2)
+    expect(screen.getAllByRole('button', { name: 'Detach' })).toHaveLength(2)
   })
 
   it('stops a worker via POST /api/workspace/{ws}/workers/{name}/stop', async () => {
     const fetchMock = stubBackend()
     renderSidebar({ tools: [] })
     await act(async () => {})
-    fireEvent.click(screen.getAllByRole('button', { name: 'Stop' })[0]) // w1
+    fireEvent.click(screen.getAllByRole('button', { name: 'Detach' })[0]) // w1
     await act(async () => {})
     const calls = fetchMock.mock.calls.map(([url, opts]) => [String(url), opts])
     expect(
@@ -617,12 +617,12 @@ describe('SessionSidebar — workers', () => {
     stubBackend({ '/api/workspace/ws-1/workers/w1/stop': jsonErr({ error: 'worker busy' }) })
     renderSidebar({ tools: [] })
     await act(async () => {})
-    fireEvent.click(screen.getAllByRole('button', { name: 'Stop' })[0]) // w1
+    fireEvent.click(screen.getAllByRole('button', { name: 'Detach' })[0]) // w1
     expect(await screen.findByText('worker busy')).toBeInTheDocument()
   })
 
   it('scopes the stop request to the worker instance via ?instance_id=', async () => {
-    // The active-workers payload carries the instance id; the Stop action must
+    // The active-workers payload carries the instance id; the Detach action must
     // forward it as the instance query.
     const fetchMock = stubBackend({
       '/api/workspace/ws-1/workers/active': jsonOk([
@@ -631,7 +631,7 @@ describe('SessionSidebar — workers', () => {
     })
     renderSidebar({ tools: [] })
     await act(async () => {})
-    fireEvent.click(screen.getByRole('button', { name: 'Stop' })) // w1#4242
+    fireEvent.click(screen.getByRole('button', { name: 'Detach' })) // w1#4242
     await act(async () => {})
     const calls = fetchMock.mock.calls.map(([url, opts]) => [String(url), opts])
     expect(
@@ -654,7 +654,7 @@ describe('SessionSidebar — workers', () => {
     await act(async () => {})
     expect(screen.getByText('No active workers in this workspace.')).toBeInTheDocument()
     expect(screen.queryByText('configured-but-idle')).not.toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: 'Stop' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Detach' })).not.toBeInTheDocument()
   })
 
   it('surfaces an active-workers fetch error under the Workers section', async () => {

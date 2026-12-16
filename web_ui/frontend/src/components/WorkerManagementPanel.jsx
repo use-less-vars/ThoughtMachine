@@ -244,11 +244,11 @@ export function workerRespawnPlan(definition, configTiers, definitionsLoaded) {
   }
   if (patchNeedsRespawn(workerConfigPatch(definition, configTiers), configTiers)) {
     return {
-      label: 'Apply & Kill Worker',
+      label: 'Apply config',
       title:
-        'persist the definition, push it at the live worker, then kill the instance: the stored config has a requires_respawn field, so the worker must be rebuilt to take it',
+        'persist the definition and push it at the live worker only -- NO kill: the stored config has a requires_respawn field, so it takes effect only after this instance is killed and respawned (use the Kill button for that)',
       disabled: false,
-      killAfterApply: true,
+      killAfterApply: false,
     };
   }
   return {
@@ -389,7 +389,18 @@ function DeleteConfirm({ name, onConfirm, onCancel }) {
 }
 
 // ── Stop all workers confirmation dialog ───────────────────────────────────
-function StopAllConfirm({ onConfirm, onCancel }) {
+function StopAllConfirm({ count, sessionScoped, onConfirm, onCancel }) {
+  // Scope and count are taken from the REQUEST and from the rows, never from
+  // the copy: `handleStopAll` sends `{session_id}` when the panel has a
+  // session, so the server detaches that session's workers only; and the count
+  // is `workers.length`, the same list the optimistic update in `handleStopAll`
+  // marks detached. When no count is derivable the dialog says "every worker
+  // instance" instead of inventing a number.
+  const scope = sessionScoped ? 'in this session' : 'in this workspace';
+  const counted = typeof count === 'number' && Number.isFinite(count);
+  const subject = counted
+    ? `${count} worker ${count === 1 ? 'instance' : 'instances'} ${scope}`
+    : `every worker instance ${scope}`;
   return (
     <div style={modalOverlay} onClick={onCancel}>
       <div
@@ -398,17 +409,17 @@ function StopAllConfirm({ onConfirm, onCancel }) {
         onClick={(e) => e.stopPropagation()}
       >
         <h3 style={{ margin: '0 0 0.5rem', fontSize: '1rem', color: '#f38ba8' }}>
-          Stop All Workers
+          Detach All Workers
         </h3>
         <p style={{ fontSize: '0.85rem', color: '#a6adc8', margin: '0 0 1rem' }}>
-          Stop every running worker instance in this workspace? They park as detached and can be resumed later.
+          Detach {subject}? They park as detached and can be resumed later.
         </p>
         <div style={{ display: 'flex', gap: '0.5rem', justifyContent: 'flex-end' }}>
           <button style={{ ...btnGhost, color: '#cdd6f4', borderColor: '#585b70' }} onClick={onCancel}>
             Cancel
           </button>
           <button style={btnDanger} onClick={onConfirm}>
-            Stop All
+            Detach All
           </button>
         </div>
       </div>
@@ -439,7 +450,7 @@ function KillConfirm({ label, queuedCount, onConfirm, onCancel }) {
         <p style={{ fontSize: '0.85rem', color: '#a6adc8', margin: '0 0 1rem' }}>
           Terminate <strong>{label}</strong>? Killing rejects {queueText} and
           cannot be undone — the worker cannot be resumed afterwards. Use{' '}
-          <strong>Stop</strong> instead to detach it and keep it recoverable.
+          <strong>Detach</strong> instead to park it as detached and keep it recoverable.
         </p>
         <div style={{ display: 'flex', gap: '0.5rem', justifyContent: 'flex-end' }}>
           <button style={{ ...btnGhost, color: '#cdd6f4', borderColor: '#585b70' }} onClick={onCancel}>
@@ -1183,10 +1194,12 @@ export default function WorkerManagementPanel({
         const ackStatus = ack?.status || 'no status in the config ack';
 
         if (!plan.killAfterApply) {
-          // The label said "no restart", so no kill happens here -- not even if
-          // the ack says the config did not go live. That contradiction is
-          // surfaced on the row instead; it never converts this button into a
-          // kill the operator was not promised.
+          // No plan advertises a kill any more (a requires_respawn field is
+          // APPLIED only; the operator kills with the Kill button), so no kill
+          // happens here -- not even if the ack says the config did not go
+          // live. That contradiction is surfaced on the row instead; it never
+          // converts this button into a kill the operator was not promised.
+          // This early return is what keeps the kill branch below unreachable.
           setStopErrors((prev) => {
             const n = { ...prev };
             if (ack?.applied_live) {
@@ -1394,7 +1407,7 @@ export default function WorkerManagementPanel({
           From Template
         </button>
         <button style={btnDanger} onClick={() => setShowStopAllConfirm(true)}>
-          Stop All Workers
+          Detach All Workers
         </button>
       </div>
 
@@ -1826,9 +1839,9 @@ export default function WorkerManagementPanel({
                             fontSize: '0.65rem',
                             lineHeight: '1.4',
                           }}
-                          title={`Stop ${dispLabel} — detach (recoverable, queued queries are kept)`}
+                          title={`Detach ${dispLabel} — parks as detached (recoverable, queued queries are kept)`}
                         >
-                          Stop
+                          Detach
                         </button>
                       )}
                       {/* Kill button — TERMINATE (unrecoverable, queue rejected).
@@ -2219,6 +2232,8 @@ export default function WorkerManagementPanel({
       {/* Stop all workers confirmation */}
       {showStopAllConfirm && (
         <StopAllConfirm
+          count={workers.length}
+          sessionScoped={!!sessionId}
           onConfirm={handleStopAll}
           onCancel={() => setShowStopAllConfirm(false)}
         />

@@ -94,7 +94,7 @@ const isCapOnly = (name, ceiling, grant) => {
  * Four read-only/action sections:
  *  1. Permissions  — workspace ceiling + session grant + effective (read-only)
  *  2. Active Tools — session tools checkboxes, applied via apply_config
- *  3. Workers      — runtime status per worker + Stop action
+ *  3. Workers      — runtime status per worker + Detach action
  *  4. Containers   — workspace containers (kind==='resource' excluded) + Start/Stop
  */
 export default function SessionSidebar({ workspaceId, config, tools, sendCommand, onClose }) {
@@ -322,7 +322,7 @@ export default function SessionSidebar({ workspaceId, config, tools, sendCommand
                       <span className="session-sidebar-worker-status">{status}</span>
                     </div>
                     <button className="session-sidebar-stop-btn" onClick={() => handleStopWorker(w.name, w.instance_id)}>
-                      Stop
+                      Detach
                     </button>
                   </li>
                 )
