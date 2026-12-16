@@ -121,8 +121,10 @@ EXIT_INCOMPLETE = 2
 #
 # A threshold would fail on day one: every current file is already too big. A
 # ratchet freezes the size each file has TODAY as a ceiling and only ever
-# complains about growth. Lowering a ceiling is always allowed; raising one is
-# a reviewed act, printed to the terminal so a reviewer sees it.
+# complains about growth. Raising a ceiling is a reviewed act, printed to the
+# terminal so a reviewer sees it; lowering one is a deliberate act of its own
+# (``--ratchet-down``, or ``--ratchet-bless`` under ``--ratchet-record``), never a
+# side effect of a routine re-record.
 DEFAULT_BASELINE_PATH = Path(__file__).resolve().parent / "kb_size_baseline.json"
 DEFAULT_FREE_BYTES = 16384
 BASELINE_VERSION = 1
@@ -982,11 +984,12 @@ def write_baseline(path: Path, kb_root: Path, free_bytes: Optional[int] = None,
 def lower_baseline(path: Path, kb_root: Path, paths: Sequence[str]) -> int:
     """Lower the ceilings of exactly the named paths, atomically, and report refusals.
 
-    ``--ratchet-record`` rebuilds every ceiling from the live tree, so after an
-    operation that touched ONE file it re-stamps entries nobody measured. This
-    writes only the entries named on the command line and copies every other key
-    and value through untouched, so the baseline diff is the list of files that
-    shrank. The payload handed to ``ratchet_down`` is ``load_baseline``'s
+    ``--ratchet-record`` holds every EXISTING ceiling, but it still rebuilds the
+    whole baseline from the live tree, so after an operation that touched ONE file
+    it re-stamps the run's timestamp and re-lists absent entries and new files.
+    This writes only the entries named on the command line and copies every other
+    key and value through untouched, so the baseline diff is the list of files
+    that shrank. The payload handed to ``ratchet_down`` is ``load_baseline``'s
     normalised one - integer ceilings, not ``{"bytes": N}`` wrappers.
 
     The exit code is 0 only when every named ceiling actually came down: a refusal

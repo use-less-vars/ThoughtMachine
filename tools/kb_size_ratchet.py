@@ -11,16 +11,20 @@ Five outcomes, and exactly two of them are findings (they fail ``--strict``):
 * ``grown`` - a baselined path is bigger than its frozen ceiling.
 * ``oversized-new`` - a path with no ceiling is bigger than
   ``KB_MAX_NEW_FILE_BYTES``: a new file may not be born huge without a review.
-* ``shrunk`` - advisory: the ceiling can be lowered by re-recording.
+* ``shrunk`` - advisory: the ceiling is lowered deliberately with ``--ratchet-down``.
 * ``absent`` - advisory: a baselined path is not on disk here. That is NOT the same
   as deleted, so re-recording CARRIES the entry over at its ceiling by default and
   only ``--drop-absent`` removes it.
 * ``unbaselined`` - advisory: free, but only up to the admission limit.
 
 Recording is the ratchet's one dangerous operation, so it is asymmetric: adding an
-entry and lowering a ceiling are always allowed, raising one requires the caller to
-name the path (``bless``) or to force every raise. Refused raises are returned, not
-applied, and never silently dropped.
+entry is always allowed, raising a ceiling requires the caller to name the path
+(``bless``) or to force every raise, and LOWERING one is a deliberate act of its
+own (``--ratchet-down``). The CLI's re-record HOLDS every existing ceiling
+(``hold_existing=True``), so a routine re-record neither raises nor lowers one; a
+bare ``record()`` call still defaults to ``hold_existing=False`` and so lowers the
+ceilings it finds slack. Refused raises are returned, not applied, and never
+silently dropped.
 
 Nothing here reads the clock, prints, or touches argv: every function takes its
 inputs and returns plain data, so the whole policy is testable in a tmp dir. The
@@ -675,11 +679,13 @@ def record(root: Path, baseline: Optional[Mapping[str, Any]],
            drop_absent: bool = False,
            local: Optional[Mapping[str, Any]] = None,
            hold_existing: bool = False) -> dict[str, Any]:
-    """Re-record the live tree: add new files, lower shrunk ceilings, refuse raises.
+    """Re-record the live tree: add new files, refuse raises, and hold shrunk
+    ceilings unless ``hold_existing`` is False (the CLI passes True).
 
     The asymmetry is the point. ``record`` can always make the ratchet TIGHTER
-    (lower a ceiling, adopt a new file at its current size) and never looser on its
-    own: a raise applies only when the caller names the path in ``bless`` or passes
+    (adopt a new file at its current size, and lower a ceiling unless
+    ``hold_existing`` forbids it) and never looser on its own: a raise applies only
+    when the caller names the path in ``bless`` or passes
     ``force``. Everything it does and everything it refuses is returned, so the CLI
     can print it - a raise that happens silently is the failure mode the ratchet
     exists to prevent.
@@ -854,11 +860,13 @@ def ratchet_down(root: Path, baseline: Optional[Mapping[str, Any]], paths: Seque
                  baseline_path: Optional[Path] = None) -> dict[str, Any]:
     """Lower the ceilings of the NAMED paths to their measured bytes, nothing else.
 
-    ``record`` is the wrong tool after a split. It rebuilds every ceiling from the
-    live tree in one pass, so an operation that touched ONE file re-stamps entries
-    nobody measured: the run's timestamp moves for the whole baseline, absent
-    entries are re-listed, new files are adopted, and the diff of the baseline
-    stops being readable as evidence of what the split actually changed. This
+    ``record`` is still the wrong tool after a split: even with
+    ``hold_existing=True`` - where every existing ceiling is held, neither raised
+    nor lowered - it rebuilds the baseline from the live tree in one pass, so an
+    operation that touched ONE file moves the run's timestamp for the whole
+    baseline, re-lists absent entries, and adopts new files, and the diff of the
+    baseline stops being readable as evidence of what the split actually changed.
+    This
     function rewrites exactly the entries it was handed and copies every other key
     and value through untouched, so a baseline diff is the list of files that
     shrank - where "the baseline" is the payload this function holds. The FILE is
