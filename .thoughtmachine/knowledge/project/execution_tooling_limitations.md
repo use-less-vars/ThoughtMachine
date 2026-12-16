@@ -7,7 +7,7 @@ verified_against: [scripts/kb_size_baseline.json, tools/docker_code_runner.py, t
 expires_when: when resources/default_dockerfile.txt sets TMPDIR (item 1) and the code-runner timeout path drains its output (item 2)
 ---
 
-[MEASURED] This ledger records five limits of the execution tooling that each cost
+[MEASURED] This ledger records seven limits of the execution tooling that each cost
 real work, one line of what was measured and one of the fix. All line numbers in
 this file are as of bd1b6e6a.
 
@@ -89,3 +89,32 @@ judgment.
 [PLAN] This is a known ceiling, not a sprint item - no fix is proposed here. A
 worker cannot self-verify appearance, so every UI task must end with an
 operator look.
+
+## 6. `git_read log` with `file_path` and no `commit` returns empty
+
+[MEASURED] `git_read` `log` given `file_path` and NO `commit` returns an EMPTY
+result instead of erroring; the same call with `commit=HEAD` returns the log
+correctly. Observed live in this project's agent sessions; the exact tool path
+that produces the empty result was not traced, so no line number is claimed
+here.
+
+[PLAN] Pick one behaviour at `log` dispatch: treat a missing `commit` as `HEAD`,
+or refuse with a message naming the missing `commit` argument.
+
+## 7. Backend selection reads mutable instance state
+
+[MEASURED] `GitReadTool._host_commit_hook_dirs` assigns
+`self._resolved_workspace_path = workspace_root` (`tools/git_info_tool.py:1383`)
+as the side effect of a getter-ish helper. On a tool that has a resolved
+workspace id this flips `_use_container_mode()` (`:1751`, which reads that
+attribute at `:1762`) from False to True MID-OPERATION: a host-mode `commit`
+runs its `add`/`commit` on the host sandbox while a later `git status` probe in
+the same operation dispatches to the container backend and raises
+`DockerException` in unit tests with no docker daemon. Generalised class:
+backend selection derived from mutable instance state that unrelated helpers
+can write.
+
+[PLAN] A predicate like `_use_container_mode()` must be decided ONCE per
+operation - either stop that assignment and pass the root explicitly, or
+snapshot the backend choice at dispatch entry so no mid-operation mutation can
+reroute a later subprocess.
