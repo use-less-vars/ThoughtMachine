@@ -151,7 +151,9 @@ def test_branch_create_never_emits_checkout_or_switch(tmp_path):
 
     verbs = [call[0] for call in argv if call]
     assert "checkout" not in verbs and "switch" not in verbs, argv
-    assert verbs == ["rev-parse", "branch"], argv
+    # The lane-isolation probe runs FIRST (read-only `worktree list`), then the
+    # base resolves, then the branch is created. Still create-only.
+    assert verbs == ["worktree", "rev-parse", "branch"], argv
 
 
 def test_branch_create_reports_base_sha_and_untouched_tree(tmp_path):
