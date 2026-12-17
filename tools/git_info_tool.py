@@ -106,6 +106,7 @@ _GIT_OPERATION_FIELDS: Dict[str, frozenset] = {
         "source", "ref", "path", "line_start", "line_end", "token_limit",
     }),
     "check_ignore": frozenset({"path"}),
+    "worktree_list": frozenset(),
 }
 
 #: Field-name mix-ups worth naming in the refusal: the caller reached for the
@@ -495,8 +496,9 @@ class GitReadTool(ToolBase):
 
     Operations: status, diff, diff_cached, log, branch, branch_list, show,
     remote, blame, config, rev_parse, show_ref, for_each_ref, ls_tree,
-    cat_file, merge_base, stash_list, reflog, show_file, check_ignore.
-    Write operations (commit, init, clone,
+    cat_file, merge_base, stash_list, reflog, show_file, check_ignore,
+    worktree_list.
+    Write operations (commit, init, clone, branch_delete,
     branch_create, checkout, stage, unstage) live in ``GitWriteTool``
     (tools/git_write_tool.py), which gates every write on the session
     ``git_write`` permission (``session_permissions['git_write']`` / the
@@ -640,14 +642,17 @@ class GitReadTool(ToolBase):
         "show", "remote", "blame", "config",
         "rev_parse", "show_ref", "for_each_ref", "ls_tree", "cat_file",
         "merge_base", "stash_list", "reflog", "show_file", "check_ignore",
+        "worktree_list",
     ] = Field(
         description="Git read operation to perform: status, diff, diff_cached, log, "
         "branch, branch_list, show, remote, blame, config, rev_parse, "
         "show_ref, for_each_ref, ls_tree, cat_file, merge_base, stash_list, "
-        "reflog, show_file, check_ignore. check_ignore takes path=<path> and "
+        "reflog, show_file, check_ignore, worktree_list. check_ignore takes "
+        "path=<path> and "
         "reports the matching ignore rule (source:linenum:pattern) plus a "
         "verdict: ignored | re-included (negated rule) | not ignored (no "
-        "matching rule)."
+        "matching rule). worktree_list takes NO arguments and reports every "
+        "worktree of the repository (path, head, branch, locked, prunable)."
     )
     
     # Common parameters
@@ -1148,6 +1153,8 @@ class GitReadTool(ToolBase):
                 return self._git_show_file(repo_root)
             elif self.operation == "check_ignore":
                 return self._git_check_ignore(repo_root)
+            elif self.operation == "worktree_list":
+                return self._git_worktree_list(repo_root)
             else:
                 return self._truncate_output(f"Unknown operation: {self.operation}")
         
@@ -1985,6 +1992,7 @@ class GitReadTool(ToolBase):
         if self.operation in (
             "commit", "init", "clone", "push", "branch_create", "checkout",
             "stage", "unstage", "worktree_add", "worktree_remove",
+            "branch_delete",
             "stash_push", "stash_pop", "stash_drop", "restore_path",
         ):
             return "write"
@@ -3440,6 +3448,133 @@ class GitReadTool(ToolBase):
         return self._with_mode(self._truncate_output(
             f"{verdict}\n{header}\nrule: {rule_line}"
         ))
+
+    @staticmethod
+    def _parse_worktree_porcelain(stdout: str) -> list:
+        """Parse ``git worktree list --porcelain`` into an ordered list of dicts.
+
+        Porcelain output is a sequence of blocks: a block OPENS with
+        ``worktree <path>`` and carries one ``HEAD <sha>``, a ``branch
+        refs/heads/<name>`` OR a bare ``detached`` marker, and optionally
+        ``locked``/``prunable`` -- each of those two either bare (present, no
+        reason recorded) or followed by a reason.  ``branch`` is reported as the
+        SHORT branch name (``refs/heads/`` stripped), the way ``branch_list``
+        reports it; a detached worktree reports no branch at all and is flagged.
+
+        Anything before the first ``worktree <path>`` line, and any line this
+        parser does not recognise, is ignored rather than guessed at: a block
+        that is missing a field reports it as missing (``None``) and never
+        inherits one from its neighbour.
+        """
+        entries = []
+        current = None
+        for raw_line in stdout.splitlines():
+            line = raw_line.strip()
+            if not line:
+                continue
+            if line.startswith("worktree "):
+                current = {
+                    "path": line[len("worktree "):],
+                    "head": None,
+                    "branch": None,
+                    "detached": False,
+                    "locked": None,
+                    "prunable": None,
+                }
+                entries.append(current)
+                continue
+            if current is None:
+                continue
+            if line.startswith("HEAD "):
+                current["head"] = line[len("HEAD "):]
+            elif line.startswith("branch "):
+                ref = line[len("branch "):]
+                prefix = "refs/heads/"
+                current["branch"] = (
+                    ref[len(prefix):] if ref.startswith(prefix) else ref
+                )
+            elif line == "detached" or line.startswith("detached "):
+                current["detached"] = True
+                current["branch"] = None
+            elif line == "locked":
+                current["locked"] = ""
+            elif line.startswith("locked "):
+                current["locked"] = line[len("locked "):]
+            elif line == "prunable":
+                current["prunable"] = ""
+            elif line.startswith("prunable "):
+                current["prunable"] = line[len("prunable "):]
+        return entries
+
+    @staticmethod
+    def _render_worktree_entry(entry: dict) -> list:
+        """Render ONE parsed worktree block as labelled ``key: value`` lines.
+
+        ``branch`` is a short branch name, ``none (detached)`` for a detached
+        worktree, or ``none`` when the block named no branch and was not marked
+        detached.  ``locked`` is ``false`` / ``true`` / ``true (<reason>)``.
+        ``prunable`` is ``none``, ``yes`` (marked prunable with no reason) or
+        the reason git gave.  Each line is labelled, so a caller never has to
+        count fields to find one.
+        """
+        head = entry.get("head") or "unknown"
+        branch = entry.get("branch")
+        if branch:
+            branch_field = branch
+        elif entry.get("detached"):
+            branch_field = "none (detached)"
+        else:
+            branch_field = "none"
+        locked = entry.get("locked")
+        if locked is None:
+            locked_field = "false"
+        elif locked == "":
+            locked_field = "true"
+        else:
+            locked_field = f"true ({locked})"
+        prunable = entry.get("prunable")
+        if prunable is None:
+            prunable_field = "none"
+        elif prunable == "":
+            prunable_field = "yes"
+        else:
+            prunable_field = prunable
+        return [
+            f"- path: {entry.get('path', '')}",
+            f"  head: {head}",
+            f"  branch: {branch_field}",
+            f"  locked: {locked_field}",
+            f"  prunable: {prunable_field}",
+        ]
+
+    def _git_worktree_list(self, repo_root: Path) -> str:
+        """List every worktree of the repository.
+
+        Fixed argv: ``worktree list --porcelain`` -- no agent-supplied flag ever
+        reaches git, and the operation takes no arguments at all.  The porcelain
+        form is used (not the aligned human table) because the aligned form is
+        padded to the longest path and cannot be parsed reliably.
+
+        A non-zero exit is returned as git's stderr, never a silent empty list.
+        An exit 0 that names no worktree is reported as an ``Error:`` -- an
+        empty listing would otherwise look exactly like a repository with no
+        worktrees, which cannot happen for a repo this tool reached.
+        """
+        args = ["worktree", "list", "--porcelain"]
+        exit_code, stdout, stderr = self._run_git_raw(repo_root, args)
+        if exit_code != 0:
+            return self._with_mode(self._truncate_output(
+                f"Git command failed (exit code {exit_code}):\n{stderr}"
+            ))
+        entries = self._parse_worktree_porcelain(stdout)
+        if not entries:
+            return self._with_mode(self._truncate_output(
+                "Error: worktree list exited 0 but reported no worktrees"
+            ))
+        lines = [f"worktrees: {len(entries)}"]
+        for entry in entries:
+            lines.extend(self._render_worktree_entry(entry))
+        return self._with_mode(self._truncate_output("\n".join(lines)))
 
 # Backward-compatible alias: legacy code, imports and tests reference the old
 # class name; the canonical identifier is now ``GitReadTool`` with the stable
