@@ -33,6 +33,13 @@ logger = logging.getLogger(__name__)
 #: nothing.  Named so the one clock has one fallback instead of a literal.
 JOIN_DEFAULT_WAIT_SECONDS = 60
 
+#: Slice length of the ``join`` / ``wait_for_job`` wait.  The loop does NOT
+#: sleep-poll the job registry -- it blocks on the registry's condition
+#: variable (``WorkerJobRegistry.wait_for_change``).  This slice only bounds how
+#: often the NON-registry wake conditions (turn cancel, pause, thread death,
+#: deadline) are re-checked.
+JOIN_POLL_SLICE_SECONDS = 0.25
+
 
 def _worker_timeout_detected(agent_state: Any, last_elapsed_val: Any, timeout_seconds: Any) -> bool:
     """Return True when the agent state indicates a soft timeout (D3).
