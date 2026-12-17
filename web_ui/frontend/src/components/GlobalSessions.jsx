@@ -4,6 +4,7 @@
 
 import React from 'react'
 import { useNavigate } from '../router'
+import { shortSessionId } from '../sessionLabel'
 
 function formatStartedAt(iso) {
   if (!iso) return ''
@@ -40,7 +41,7 @@ export default function GlobalSessions({ sessions = [], workspaces = [] }) {
                 key={s.session_id}
                 onClick={() => navigate(`/session/${encodeURIComponent(s.session_id)}`)}
               >
-                <span className="gms-session-name">{s.name || 'Untitled Session'}</span>
+                <span className="gms-session-name" title={s.name || s.session_id}>{s.name || shortSessionId(s.session_id)}</span>
                 <span className="gms-session-mode">{s.mode}</span>
                 <span className="gms-session-workers">{s.worker_count ?? 0} workers</span>
                 <span className="gms-session-started">{formatStartedAt(s.started_at)}</span>

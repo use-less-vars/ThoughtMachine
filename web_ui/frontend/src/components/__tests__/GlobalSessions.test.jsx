@@ -140,14 +140,14 @@ describe('GlobalSessions', () => {
     expect(window.location.hash).toBe('#/session/s-x')
   })
 
-  it('shows Untitled Session and tolerates missing fields', () => {
+  it('names an unnamed session by its real id prefix and tolerates missing fields', () => {
     render(
       <GlobalSessions
-        sessions={[{ session_id: 's-u', workspace_id: 'ws-a', mode: 'research', started_at: 'not-a-date' }]}
+        sessions={[{ session_id: 'abcdef12-3456-7890-abcd-ef1234567890', workspace_id: 'ws-a', mode: 'research', started_at: 'not-a-date' }]}
         workspaces={WORKSPACES}
       />
     )
-    expect(screen.getByText('Untitled Session')).toBeInTheDocument()
+    expect(screen.getByText('abcdef12')).toBeInTheDocument()
     expect(screen.getByText('0 workers')).toBeInTheDocument()
     expect(screen.getByText('Alpha Workspace')).toBeInTheDocument()
   })

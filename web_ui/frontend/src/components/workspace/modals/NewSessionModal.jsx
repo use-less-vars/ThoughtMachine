@@ -7,6 +7,7 @@
 
 import React, { useEffect, useState } from 'react'
 import useWorkspaceStore from '../../../store/workspaceStore'
+import { shortSessionId } from '../../../sessionLabel'
 import '../WorkspacePanel.css'
 
 // True when a path is absolute: Windows drive (C:\/C:/) or POSIX (/) root.
@@ -80,7 +81,7 @@ export default function NewSessionModal({ workspace, onClose }) {
   }
 
   const handleDelete = async (sessionId, sessionName) => {
-    if (!window.confirm(`Delete session "${sessionName || 'Untitled'}"?`)) return
+    if (!window.confirm(`Delete session "${sessionName || shortSessionId(sessionId)}"?`)) return
     setDeletingId(sessionId)
     setError('')
     try {
@@ -188,7 +189,7 @@ export default function NewSessionModal({ workspace, onClose }) {
             sessions.map((s) => (
               <div className="wp-session-row" key={s.session_id}>
                 <div className="wp-session-info">
-                  <span className="wp-session-name">{s.name || 'Untitled'}</span>
+                  <span className="wp-session-name" title={s.name || s.session_id}>{s.name || shortSessionId(s.session_id)}</span>
                   <span className="wp-session-meta">
                     <span className={`wp-mode-badge wp-mode-badge-${s.mode || 'agent'}`}>{s.mode || 'agent'}</span>
                     {formatTime(s.updated_at)}

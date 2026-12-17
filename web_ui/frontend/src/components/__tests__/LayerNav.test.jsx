@@ -121,11 +121,15 @@ describe('LayerNav — Case C: legacy session view (no workspaceId)', () => {
     expect(current.textContent).toBe('Chat')
   })
 
-  it('falls back to "Session" when sessionLabel is null', () => {
+  it('falls back to the id prefix (not an invented word) when sessionLabel is null', () => {
     const { container } = render(
-      <LayerNav route={{ view: 'session', id: 's1' }} workspaceLabel={null} sessionLabel={null} />
+      <LayerNav
+        route={{ view: 'session', id: 'abcdef12-3456-7890' }}
+        workspaceLabel={null}
+        sessionLabel={null}
+      />
     )
-    expect(navOf(container).querySelector('[aria-current="page"]').textContent).toBe('Session')
+    expect(navOf(container).querySelector('[aria-current="page"]').textContent).toBe('abcdef12')
   })
 })
 
