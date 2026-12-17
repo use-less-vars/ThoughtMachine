@@ -35,7 +35,8 @@ on:
   pull_request:
 
 concurrency:
-  group: first-start-ci-${{ github.ref }}
+  # Keyed on the commit SHA too: a rerun of an OLD run has an old SHA, so it lands in its own group and cannot cancel a newer run (cancel-in-progress then only collapses duplicate runs of the SAME commit).
+  group: first-start-ci-${{ github.ref }}-${{ github.sha }}
   cancel-in-progress: true
 
 jobs:
