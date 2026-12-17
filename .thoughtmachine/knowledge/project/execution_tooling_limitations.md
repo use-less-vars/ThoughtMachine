@@ -254,44 +254,64 @@ operator ruling.
 [MEASURED] Follow-up to item 13 (2026-12-16): inside the container the PRIMARY checkout's `/workspace/.git` is a 0-byte regular FILE, not a `gitdir:` pointer and not a directory (measured: `ls -ld` shows `-rw-rw-r-- ... /workspace/.git`, `head -c 200` prints nothing), while `.worktrees/<name>/.git` is a real 82-byte `gitdir: /home/jojo/PycharmProjects/ThoughtMachine/.git/worktrees/<name>`.
 [INFERRED] Because `linked_worktree_of` requires a `gitdir:` line, the empty stub is NOT classified as a linked worktree, so the refusal guard leaves container-side /workspace baseline writes ALLOWED and refuses only real `/workspace/.worktrees/*` lanes — the earlier "REFUSED - . is a LINKED WORKTREE" line seen from /workspace came from a RELATIVE baseline path invoked with cwd in a lane, not from the primary.
 
-## 15. Two code-runner arguments fail silently
+## 15. Blank `script` shadowed `command` (FIXED in #737); `workdir=` was never a field (REFUTED)
 
-[MEASURED] `DockerCodeRunner` ignores `workdir=` and, when `script` is empty,
-ignores `command` as well: a call carrying only `command=` ran a no-op and
-reported no error, and a command that named a directory via `workdir=` ran in
-the PRIMARY checkout instead. Measured consequence: a lane verification issued
-that way either executed nothing (and looked harmless) or ran against
-`/workspace` rather than the lane. Pass `working_dir=` and a non-empty script,
-and read back the `stdout` of the first call before trusting a green result. No
-line numbers are claimed: the argument-mapping path inside the runner was not
-traced.
+[MEASURED] The blank-script half is FIXED in `8634637c` (PR #737, "a blank script no
+longer shadows command; neither runnable -> refuse"): `DockerCodeRunner._script_is_present`
+(`tools/docker_code_runner.py:225-231`) treats `None`, `''` and whitespace-only as ABSENT,
+so a blank `script` no longer shadows `command` (the dispatch at
+`tools/docker_code_runner.py:386-393` takes `command` unless `_script_is_present()`), and
+the after-validator `validate_command_or_script` (`tools/docker_code_runner.py:205-223`)
+REFUSES when neither field is non-blank: "Either 'command' or 'script' must be provided
+with a non-blank value: both are missing or blank, so there is nothing to run." Measured on
+this checkout: `DockerCodeRunner(script='  ')` raises that ValueError, and
+`DockerCodeRunner(script='   ', command='echo hi')` validates with
+`_script_is_present() == False`.
 
-[PLAN] Make the runner refuse an arguments combination it cannot honour (a
-`command=` with an empty `script`, or a `workdir=` it does not map) instead of
-running a no-op. Until then the caller must pass `working_dir=` plus a non-empty
-script and check the returned stdout is non-empty.
+[REFUTED] The other half - "`DockerCodeRunner` ignores `workdir=`" - as written. There is
+no `workdir` field to ignore: `ToolBase` is `ConfigDict(extra="forbid")` (`tools/base.py:46`)
+and `DockerCodeRunner(workdir='/tmp', script='echo hi')` raises `extra_forbidden` on
+`('workdir',)`. The real field is `working_dir` (`tools/docker_code_runner.py:150`), and it
+is honoured end to end: the runner normalises it into a `workdir` (`:346-371` - default
+`/workspace`, refusing `..` traversal and absolute paths outside `/workspace`), passes
+`workdir=workdir` to `manager.exec(...)` (`:480-485`), which forwards it in `exec_kwargs`
+(`infra/container_manager.py:2687-2691`) and splats that into
+`container.exec_run(**exec_kwargs)` (`:2723`). "Ran in the PRIMARY checkout" is what a call
+that never set `working_dir` looks like: `workdir=` is refused outright at validation
+(`ToolBase` `extra="forbid"`, `tools/base.py:46`), and an unset `working_dir` gets the
+default `/workspace` (`tools/docker_code_runner.py:346`).
 
-## 16. No read operation reports a .gitignore verdict for a path
+[PLAN] Nothing is open on this item. Callers pass `working_dir=` (not `workdir=`) plus a
+non-blank script or command, and a combination the runner cannot honour now fails loudly
+instead of running a no-op. Line numbers are as of `c6c5b4a0`.
 
-[MEASURED] `git_read` has no operation that answers "is this path ignored by
-`.gitignore`?": the read surface is 19 operations (`tools/git_info_tool.py:615-626`
-- status, diff, diff_cached, log, branch, branch_list, show, remote, blame,
-config, rev_parse, show_ref, for_each_ref, ls_tree, cat_file, merge_base,
-stash_list, reflog, show_file) and none of them exposes git's `check-ignore`
-verdict; a grep of `tools/` for `check-ignore` / `check_ignore` returns 0 code
-hits (prose in `docs/` only).
+## 16. `git_read check_ignore` reports the .gitignore verdict (LANDED in #738)
 
-[INFERRED] Because the verdict cannot be READ, the only way to learn it is to
-attempt the write: `git add` over a path list holding ignored entries stages the
-rest and still reports success for the command, so a lane can be silently
-under-staged with nothing afterwards naming the dropped files. Not measured for
-this entry - no `git add` over an ignored path was run here.
+[MEASURED] The requested operation LANDED in `4b34a0d2` (PR #738, "feat(git_read):
+check_ignore operation - which .gitignore rule ignores PATH (or re-includes it)"):
+`git_read operation="check_ignore"` takes `path=` and reports the matching rule plus one
+verdict line. The read surface is therefore now 20 operations
+(`tools/git_info_tool.py:638-642`: status, diff, diff_cached, log, branch, branch_list,
+show, remote, blame, config, rev_parse, show_ref, for_each_ref, ls_tree, cat_file,
+merge_base, stash_list, reflog, show_file, check_ignore), with its own
+`_GIT_OPERATION_FIELDS` entry `"check_ignore": frozenset({"path"})` (`:108`), so any other
+argument is refused rather than dropped. The argv is fixed and built at `:3410`:
+`args = ["check-ignore", "-v", "--no-index", "--", rel]` - verbatim
+`git check-ignore -v --no-index -- <path>`, no caller-supplied flags; dispatch at
+`:1149-1150` into `_git_check_ignore` (`:3380`), which answers "verdict: not ignored (no
+matching rule)" on exit 1 (`:3412-3415`) and refuses to report a verdict when git exits 0
+without a verbose rule line (`:3422-3429`).
 
-[PLAN] Requested: a read-only `git_read operation="check_ignore"` (taking
-`path=`) that asks git for the ignore verdict and writes nothing. Main Agent is
-implementing that operation now, under another workspace's request. This entry
-records the GAP: the op does not exist on this checkout, and nothing may cite
-`check_ignore` as available until the implementing change lands.
+[MEASURED] The earlier warning - "nothing may cite `check_ignore` as available until the
+implementing change lands" - is superseded: `check_ignore` IS available as of `4b34a0d2`,
+so a lane may cite it and read the ignore verdict before a write instead of inferring it
+afterwards from a staged-path list.
+
+[INFERRED] The gap this entry recorded is closed. What remains is the general caution from
+the old `[INFERRED]` paragraph: `git add` over a path list holding ignored entries still
+stages the rest and reports success for the command, so the verdict now has to be READ
+before the write - nothing in `git add` itself names the dropped files. Line numbers are as
+of `c6c5b4a0`.
 
 ## 17. The KB domain lookup normalises on one side only (KB tool)
 
