@@ -3656,6 +3656,18 @@ class WebAgentBridge:
             except Exception:
                 log('WARNING', 'server.bridge', 'Error shutting down workers during session close')
 
+        # O3 lifetime: the stdio MCP children this session spawned are owned by
+        # (workspace_id, session_id) and must not outlive the session.  Kill
+        # them and evict the manager entry keyed on that identity; the global
+        # tool classes stay (they carry no session authority).  Scoped to this
+        # session only: without a resolvable id nothing is released.
+        if sid:
+            try:
+                from tools.mcp_manager import release_session
+                release_session(getattr(self, "_workspace_id", None), sid)
+            except Exception:
+                log('WARNING', 'server.bridge', 'Error releasing MCP session children during session close')
+
         # Clear persisted worker contexts
         self._persisted_workers.clear()
 
