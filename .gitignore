@@ -401,6 +401,11 @@ web_ui/frontend/.npmrc
 # negation the design lives only on the seat that wrote it while scripts/kb_size_baseline.json
 # carries a ceiling for a file a clone does not have.
 !.thoughtmachine/knowledge/project/contract_kb_link_design_2026-12-16.md
+# 2026-12-17 - the Resource model design (add a resource to the machine safely and
+# gated). `.thoughtmachine/knowledge/project/**/*.md` is ignored wholesale above, so
+# without this negation the design lives only on the seat that wrote it while
+# scripts/kb_size_baseline.json carries a ceiling for a file a clone does not have.
+!.thoughtmachine/knowledge/project/resource_model_design_2026-12-17.md
 
 # Gen 50 design pass: auth layer — re-included because docs/* is a catch-all.
 !docs/design-auth-layer.md
