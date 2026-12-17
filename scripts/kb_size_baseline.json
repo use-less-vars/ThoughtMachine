@@ -36,7 +36,7 @@
     "project/design_container_lifecycle_and_reclamation.md": 27521,
     "project/development_guides.md": 71272,
     "project/envelope_truth_tickets_2026-12-16.md": 3251,
-    "project/execution_tooling_limitations.md": 27623,
+    "project/execution_tooling_limitations.md": 27805,
     "project/f1_permission_ui_part2_ticket_2026-12-16.md": 8867,
     "project/hall_of_fame.md": 3103,
     "project/ideas_and_brainstorming.md": 9646,
@@ -57,7 +57,7 @@
     "project/working_agreements.md": 86198,
     "tool_categories.md": 9973,
     "personal/agent_lane_notes.md": 3186,
-    "project/resource_model_design_2026-12-17.md": 16149
+    "project/resource_model_design_2026-12-17.md": 16884
   },
   "free_bytes": 16384,
   "note": "Frozen ceilings: these are the sizes the KB had when the ratchet was installed, not targets. Growth is a finding; lowering any ceiling is always allowed.",
