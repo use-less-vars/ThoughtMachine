@@ -90,6 +90,8 @@ class DockerCodeRunner(ToolBase):
       "command": str,
       "duration": float,
       "timed_out": bool,
+      "workspace_root": str,
+      "working_dir": str | null,
       "error": str (optional)
     }
 
@@ -300,9 +302,17 @@ chmod +x "{script_path}"
         command: str = "",
         duration: float = 0.0,
         error: str = "",
-        timed_out: bool = False
+        timed_out: bool = False,
+        workspace_root: str = "/workspace",
+        working_dir: Optional[str] = None
     ) -> str:
         """Build structured JSON response for Docker execution."""
+        # Tree identity: ``workspace_root`` is the container-side mount target
+        # the workspace tree is bind-mounted at, ``working_dir`` is the
+        # directory the command actually ran in (``None`` when the invocation
+        # refused before an effective workdir existed).  Both keys are ALWAYS
+        # present so a caller can tell WHICH tree and WHICH directory a result
+        # came from instead of assuming the workspace root.
         response = {
             "success": success,
             "exit_code": exit_code,
@@ -311,6 +321,8 @@ chmod +x "{script_path}"
             "command": command,
             "duration": duration,
             "timed_out": timed_out,
+            "workspace_root": workspace_root,
+            "working_dir": working_dir,
             "error": error
         }
         # Remove empty optional fields
@@ -321,6 +333,10 @@ chmod +x "{script_path}"
     def execute(self) -> str:
         start_time = time.time()
         duration = 0.0
+        # Tree identity reported in EVERY payload: the container-side mount
+        # target of the workspace bind mount (the workspace tree is mounted at
+        # the literal "/workspace", infra/container_manager.py).
+        workspace_root = "/workspace"
 
         if not DOCKER_AVAILABLE:
             duration = time.time() - start_time
@@ -328,7 +344,9 @@ chmod +x "{script_path}"
                 success=False,
                 exit_code=-1,
                 error="Docker Python SDK not installed. Install with 'pip install docker'.",
-                duration=duration
+                duration=duration,
+                workspace_root=workspace_root,
+                working_dir=None
             ))
 
         # Validate workspace path (worktree_root narrows this to the worktree
@@ -353,7 +371,9 @@ chmod +x "{script_path}"
                     success=False,
                     exit_code=-1,
                     error=f"working_dir '{self.working_dir}' must not traverse upwards.",
-                    duration=duration
+                    duration=duration,
+                    workspace_root=workspace_root,
+                    working_dir=None
                 ))
             # Allow absolute paths under /workspace (e.g., /workspace/subdir)
             if os.path.isabs(rel_path):
@@ -365,7 +385,9 @@ chmod +x "{script_path}"
                         success=False,
                         exit_code=-1,
                         error=f"working_dir '{self.working_dir}' absolute path must be under /workspace.",
-                        duration=duration
+                        duration=duration,
+                        workspace_root=workspace_root,
+                        working_dir=None
                     ))
             else:
                 workdir = os.path.join("/workspace", rel_path)
@@ -376,7 +398,9 @@ chmod +x "{script_path}"
                 success=False,
                 exit_code=-1,
                 error="Could not import ContainerManager. Make sure docker package is installed and infra.container_manager.py exists.",
-                duration=duration
+                duration=duration,
+                workspace_root=workspace_root,
+                working_dir=workdir
             ))
 
         # Determine actual command to execute (a NON-BLANK script takes
@@ -397,7 +421,9 @@ chmod +x "{script_path}"
                 success=False,
                 exit_code=-1,
                 error=f"Failed to prepare command/script: {e}",
-                duration=duration
+                duration=duration,
+                workspace_root=workspace_root,
+                working_dir=workdir
             ))
 
         # Resolve workspace ID for the security gate
@@ -506,6 +532,8 @@ chmod +x "{script_path}"
                     "command": actual_command,
                     "duration": time.time() - start_time,
                     "timed_out": False,
+                    "workspace_root": workspace_root,
+                    "working_dir": workdir,
                     # The manager's verdict verbatim; the constant below is the
                     # fallback for a payload that carries no verdict at all.
                     "error": (
@@ -542,7 +570,9 @@ chmod +x "{script_path}"
                 stderr=stderr,
                 command=actual_command,
                 duration=duration,
-                timed_out=timed_out
+                timed_out=timed_out,
+                workspace_root=workspace_root,
+                working_dir=workdir
             ))
 
         except RuntimeError as e:
@@ -551,7 +581,9 @@ chmod +x "{script_path}"
                 success=False,
                 exit_code=-1,
                 error=str(e),
-                duration=duration
+                duration=duration,
+                workspace_root=workspace_root,
+                working_dir=workdir
             ))
         except TimeoutError as e:
             duration = time.time() - start_time
@@ -560,7 +592,9 @@ chmod +x "{script_path}"
                 exit_code=-2,
                 error=f"Command timed out after {self.timeout} seconds",
                 duration=duration,
-                timed_out=True
+                timed_out=True,
+                workspace_root=workspace_root,
+                working_dir=workdir
             ))
         except Exception as e:
             duration = time.time() - start_time
@@ -568,7 +602,9 @@ chmod +x "{script_path}"
                 success=False,
                 exit_code=-1,
                 error=f"Unexpected error: {e}",
-                duration=duration
+                duration=duration,
+                workspace_root=workspace_root,
+                working_dir=workdir
             ))
 
     def _build_image(self, client, image_name):
