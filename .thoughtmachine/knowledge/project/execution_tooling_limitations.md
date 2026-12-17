@@ -7,7 +7,7 @@ verified_against: [scripts/kb_size_baseline.json, tools/docker_code_runner.py, t
 expires_when: never
 ---
 
-[MEASURED] This ledger records eighteen limits of the execution tooling that each
+[MEASURED] This ledger records nineteen limits of the execution tooling that each
 cost real work, one line of what was measured and one of the fix. All line numbers
 in this file are as of bd1b6e6a unless an entry names its own. Expiry (front matter
 may hold only a date or `never`): the file expires when
@@ -378,3 +378,69 @@ refuse a pause for side-effecting commands, or require an explicit
 acknowledgement that the command keeps running; (c) accept as residual, since
 `PAUSED_MESSAGE` already states that the command continues and that its output
 is discarded. Filed as a plan only; no code in this change.
+
+## 19. `DockerCodeRunner` mounts the PRIMARY checkout, never the lane worktree
+
+[MEASURED] The bind SOURCE of the code runner's `/workspace` mount is the
+REGISTERED workspace root, not the tree the caller is editing.
+`DockerCodeRunner.execute` resolves it with `self._resolve_workspace_root()`
+(`tools/docker_code_runner.py:336`), which ignores a configured `worktree_root`
+by design: the docstring at `tools/base.py:396-413` says "A configured
+`worktree_root` no longer narrows anything" and gives the reason at
+`:409-412` - "Narrowing only the write side is what let `ReadFile` read the
+main checkout while `FileEditor` wrote a `.worktrees/<uuid>` tree that no
+diff, commit, CI run or container mount could see." The body matches: the
+worktree value is read only to be reported as ignored, and what is RETURNED is
+`registered` (`tools/base.py:414-418`). That path is handed to the manager as
+`workspace_path=workspace` (`tools/docker_code_runner.py:422-423`) and becomes
+the mount source - `Mount(target="/workspace", source=self.workspace_path,
+type="bind", read_only=(workspace_mode != "rw"))`
+(`infra/container_manager.py:2391-2394`, with
+`self.workspace_path = os.path.abspath(workspace_path).rstrip("/")` at `:904`) -
+and the `.git` shadow spec is keyed on the same path
+(`infra/container_manager.py:2379-2387`), where `dot_git` is built as
+`os.path.join(str(workspace_path), ".git")` (`infra/container_create.py:134`)
+and the mask target is `/workspace/.git` (`:99`). Inside that container
+`working_dir` defaults to `/workspace` (`tools/docker_code_runner.py:346`), a
+relative one is joined under it (`:371`), and an absolute one is accepted on
+`rel_path.startswith("/workspace")` (`:360`). Consequence, derived from the code
+path above: editing a lane worktree at `.worktrees/<lane>` and then running a
+code-runner command with a relative path reads the PRIMARY checkout - the
+stale/old file, or `No such file` for a file the lane added - and nothing in
+the answer names the tree it came from: `_build_json_response`
+(`tools/docker_code_runner.py:295-319`) emits only `success`, `exit_code`,
+`stdout`, `stderr`, `command`, `duration`, `timed_out` and `error`. Workaround
+that works today: `cd /workspace/.worktrees/<lane>` or set `working_dir`.
+
+[MEASURED] Fix exists on branch `fix/docker-code-runner-stale-snapshot` at
+`6fde96c3` (PR #750, unmerged at dev `2e3ac8f8` when this entry was written):
+`_build_json_response` takes `workspace_root: str = "/workspace"` and
+`working_dir: Optional[str] = None` and emits BOTH keys on every payload
+(`tools/docker_code_runner.py:306-307`, `:324-325` there; the literal
+`workspace_root = "/workspace"` is set once at `:339`), and all 9 call sites in
+`execute` (`:343`, `:370`, `:384`, `:397`, `:420`, `:566`, `:580`, `:590`,
+`:601`) pass a `workspace_root=`/`working_dir=` pair - `working_dir=None` on the
+three refusals that precede an effective workdir (`:348-349`, `:375-376`,
+`:389-390`), the effective `workdir` on the other six (`:402-403`, `:425-426`,
+`:574-575`, `:585-586`, `:596-597`, `:606-607`).
+`tests/test_docker_code_runner_tree_identity.py` pins it (11 test functions, 18
+collected cases).
+
+[PLAN] The report keys alone leave the wrong tree silent to the CONTAINER side,
+and three paths would each accept a stale-source container, so the mount source
+is the durable half. `_exec_live_isolation` (`infra/container_manager.py:459-499`)
+ranks a container by the `/workspace` Destination alone - `live_ws = "rw" if
+mount.get("RW") else "ro"` (`:497`), `"absent"` when no such Destination exists
+(`:494-496`) - and never reads `mount.get("Source")`; `_config_matches`
+(`:5565-5596`) compares only `Destination == "/workspace"` plus the RW boolean
+(`:5585-5591`, `:5593-5596`); and `_reuse_container` (`:5347-5361`) reuses a
+container by `docker_id` - `self.client.containers.get(container_id)` (`:5357`) -
+with no comparison of the mount source at all. Planned, in order: (a) compare
+the live `mount.get("Source")` against `self.workspace_path` in
+`_exec_live_isolation` and `_config_matches`, and refuse a reuse whose source
+differs; (b) replace the `startswith("/workspace")` prefix test at
+`tools/docker_code_runner.py:360` with a path-component test, since as written
+it also accepts `/workspace-evil`, which is not under `/workspace` at all; (c)
+land the branch above so the payload announces the tree and the directory it
+answered from. Filed as a plan only; no code in this change. Line numbers as of
+`2e3ac8f8`.
