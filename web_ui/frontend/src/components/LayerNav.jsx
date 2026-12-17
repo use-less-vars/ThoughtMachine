@@ -1,4 +1,5 @@
 import React from 'react'
+import { shortSessionId } from '../sessionLabel'
 
 /*
  * LayerNav — shared top-left breadcrumb for the three-layer model
@@ -68,7 +69,7 @@ export default function LayerNav({ route, workspaceLabel, sessionLabel }) {
             {workspaceLabel ?? route.workspaceId ?? 'Workspace'}
           </a>
           {sep('sep-session')}
-          <span aria-current="page" style={styles.current}>{sessionLabel ?? 'Session'}</span>
+          <span aria-current="page" style={styles.current}>{sessionLabel ?? (route.id ? shortSessionId(route.id) : 'Session')}</span>
         </div>
       )
     }
@@ -76,7 +77,7 @@ export default function LayerNav({ route, workspaceLabel, sessionLabel }) {
       <div data-testid="layer-nav" style={styles.nav}>
         <a href="#/workspaces" style={styles.link}>Workspaces</a>
         {sep('sep-session')}
-        <span aria-current="page" style={styles.current}>{sessionLabel ?? 'Session'}</span>
+        <span aria-current="page" style={styles.current}>{sessionLabel ?? (route.id ? shortSessionId(route.id) : 'Session')}</span>
       </div>
     )
   }

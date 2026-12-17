@@ -166,12 +166,12 @@ describe('NewSessionModal — sessions list', () => {
     stubBackend({
       '/api/session/list?workspace_id=ws-1': jsonOk([
         { session_id: 's-1', name: 'Auth refactor', mode: 'engineer', updated_at: '2026-01-01T00:00:00Z' },
-        { session_id: 's-2', name: '', mode: 'agent', updated_at: null },
+        { session_id: 'abcdef12-3456-7890', name: '', mode: 'agent', updated_at: null },
       ]),
     })
     renderModal()
     await waitFor(() => expect(screen.getByText('Auth refactor')).toBeInTheDocument())
-    expect(screen.getByText('Untitled')).toBeInTheDocument()
+    expect(screen.getByText('abcdef12')).toBeInTheDocument()
     expect(screen.getByText('engineer')).toBeInTheDocument()
     expect(screen.getByText('agent')).toBeInTheDocument()
     expect(screen.getAllByRole('button', { name: 'Open' })).toHaveLength(2)
@@ -249,9 +249,9 @@ describe('NewSessionModal — deletion', () => {
     })
     vi.spyOn(window, 'confirm').mockReturnValue(false)
     renderModal()
-    await waitFor(() => expect(screen.getByText('Untitled')).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText('s-1')).toBeInTheDocument())
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
-    expect(window.confirm).toHaveBeenCalledWith('Delete session "Untitled"?')
+    expect(window.confirm).toHaveBeenCalledWith('Delete session "s-1"?')
     await new Promise((r) => setTimeout(r, 0))
     const del = fetchMock.mock.calls.find(
       ([u, o]) => String(u).includes('/api/session/s-1') && o?.method === 'DELETE'
