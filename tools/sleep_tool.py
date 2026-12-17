@@ -56,6 +56,7 @@ from .cancellation import (  # noqa: F401  (re-exported public API)
     _active_event,
     _tls,
     bind_pause_event,
+    bind_stop_event,
     bind_turn_cancel,
     cancel_reason,
     interrupt,

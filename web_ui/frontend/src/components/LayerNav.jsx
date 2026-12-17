@@ -8,6 +8,12 @@ import React from 'react'
  * single breadcrumb bar where ancestor layers are real anchors (<a href=…>)
  * and the current layer is a non-link <span aria-current="page">. Crumbs are
  * separated by ' / '. Inline styles only — no stylesheet.
+ *
+ * Crumb labels are only ever REAL values: the live workspace label when the
+ * workspace list has it, else the workspace id carried by the ROUTE, and for
+ * a route that carries no workspace at all (the legacy #/session/:id) NO
+ * workspace crumb rather than an invented one. The literal 'Workspace' is a
+ * last-resort guard only, never a stand-in for a workspace we can name.
  */
 const styles = {
   nav: {
@@ -44,7 +50,7 @@ export default function LayerNav({ route, workspaceLabel, sessionLabel }) {
       <div data-testid="layer-nav" style={styles.nav}>
         <a href="#/workspaces" style={styles.link}>Workspaces</a>
         {sep('sep-ws')}
-        <span aria-current="page" style={styles.current}>{workspaceLabel ?? 'Workspace'}</span>
+        <span aria-current="page" style={styles.current}>{workspaceLabel ?? route.id ?? 'Workspace'}</span>
       </div>
     )
   }
@@ -59,7 +65,7 @@ export default function LayerNav({ route, workspaceLabel, sessionLabel }) {
             href={`#/workspace/${encodeURIComponent(route.workspaceId)}`}
             style={styles.link}
           >
-            {workspaceLabel ?? 'Workspace'}
+            {workspaceLabel ?? route.workspaceId ?? 'Workspace'}
           </a>
           {sep('sep-session')}
           <span aria-current="page" style={styles.current}>{sessionLabel ?? 'Session'}</span>

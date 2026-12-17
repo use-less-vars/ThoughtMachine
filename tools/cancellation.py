@@ -54,6 +54,7 @@ def unbind() -> None:
     _tls.event = None
     _tls.reason = None
     _tls.pause_event = None
+    _tls.stop_event = None
     # C12: a sticky fallback event would leak this turn's cancel into the next
     # one on this thread.  Clear it if it exists -- never create one here, or
     # unbind() would allocate state in threads that never needed it.
@@ -94,6 +95,36 @@ def _active_pause_event() -> Optional[threading.Event]:
     callers keep working.
     """
     return active_pause_event()
+
+
+def bind_stop_event(event: Optional[threading.Event]) -> None:
+    """Bind *event* as the CURRENT thread's STOP-REQUESTED signal.
+
+    STOP is a REQUEST TO KILL the in-flight host command: the wait is abandoned
+    AND the child's process group is terminated.  PAUSE merely abandons the
+    wait and NEVER kills.  They are two DIFFERENT signals with two different
+    consequences, so they are two different events -- never one event wearing
+    two hats.
+
+    ``event`` is OWNED BY THE CALLER (the controller) and uses normal cancel
+    polarity: **cleared = running, set = stop requested**.  This module never
+    creates it, never sets it and never clears it -- it only keeps a reference
+    so a wait loop on this thread can see the request.  Passing ``None`` clears
+    the binding.
+    """
+    _tls.stop_event = event
+
+
+def active_stop_event() -> Optional[threading.Event]:
+    """The stop event bound to this thread, or ``None`` when unbound.
+
+    The PUBLIC accessor for the STOP primitive: a wait loop that owns its own
+    slicing (the host port's ``host_run``) reads it from here and polls it, and
+    a set event means the caller asked for the child to be KILLED.  This module
+    never creates, sets or clears it -- it is owned by the controller and uses
+    normal cancel polarity (cleared = running, set = stop requested).
+    """
+    return getattr(_tls, "stop_event", None)
 
 
 def pause_requested() -> bool:

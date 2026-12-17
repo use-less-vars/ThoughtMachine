@@ -36,7 +36,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: contract-gate-${{ github.event.pull_request.number || github.ref }}
+  # Keyed on the commit SHA too: a rerun of an OLD run has an old SHA, so it lands in its own group and cannot cancel a newer run (cancel-in-progress then only collapses duplicate runs of the SAME commit).
+  group: contract-gate-${{ github.event.pull_request.number || github.ref }}-${{ github.sha }}
   cancel-in-progress: true
 
 jobs:

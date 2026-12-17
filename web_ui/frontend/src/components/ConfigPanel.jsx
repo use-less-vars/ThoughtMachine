@@ -163,6 +163,13 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
   // `permissionDefaults` slice (hydrated from GET /api/permission-defaults);
   // {} until the fetch resolves (fail-closed).  No hand-copied literal here.
   const CANONICAL_PERMISSION_DEFAULTS = useStore((s) => s.permissionDefaults) || {};
+  // Hydration gate: the slice is {} until the boot fetch of GET
+  // /api/permission-defaults resolves, and EMPTY MEANS UNKNOWN (not "all
+  // banned") -- the frontend is not a second source of truth for defaults.
+  // While it is unknown the grain controls below must not render a value:
+  // a <select value={undefined}> is UNCONTROLLED and the browser paints its
+  // FIRST option, which is the most permissive one on every grain.
+  const permissionDefaultsHydrated = Object.keys(CANONICAL_PERMISSION_DEFAULTS).length > 0;
   const normalizeSessionPermissions = (permissions) => {
     const normalized = {
       ...CANONICAL_PERMISSION_DEFAULTS,
@@ -580,6 +587,7 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
   // ── Permissions tab: raw-map edits (tab-local state only) ──────────
   const handlePermissionChange = (key, value) => {
     if (!sessionPerms) return; // display-only fallback (no session REST source)
+    if (!permissionDefaultsHydrated) return; // defaults unknown: fail closed
     setSessionPerms({ ...sessionPerms, raw: { ...(sessionPerms.raw ?? {}), [key]: value } });
   }
 
@@ -591,6 +599,13 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
   // silently swallowed by echo adoption. Used by Apply AND the host_bash quick
   // action, so the fetch/error-decoding lives here only.
   const putSessionPermissions = async (rawMap) => {
+    // Fail closed: while the defaults mirror is {} the panel does not know a
+    // grain's value, so it must not write one either -- a PUT built on the
+    // browser's first-option fallback would grant the most permissive level
+    // nobody chose.  This is the single write path, so every caller is covered.
+    if (!permissionDefaultsHydrated) {
+      throw new Error('Permission defaults are still loading')
+    }
     // PUT only canonical session-permission keys — the backend schema rejects
     // any other key (legacy system/execution or gate grains).
     const payload = canonicalPermKeySubset(rawMap)
@@ -1629,6 +1644,16 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
               ⚠ {permsLoadError}
             </div>
           )}
+          {/* Fail-closed gate: the defaults mirror is {} until the boot fetch of
+              GET /api/permission-defaults resolves.  Until then every grain
+              control is disabled (a <select value={undefined}> is uncontrolled
+              and paints its FIRST option - the most permissive on each grain),
+              so the panel shows no value it cannot back. */}
+          {!permissionDefaultsHydrated && (
+            <div style={{ color: '#f9e2af', fontSize: '0.75rem', fontStyle: 'italic', marginBottom: '0.5rem' }}>
+              Loading permission defaults… controls are disabled until they arrive
+            </div>
+          )}
           {enforcedPermissions && (
             <div style={{ marginBottom: '0.75rem', padding: '0.4rem 0.6rem', background: '#1e1e2e', border: '1px solid #45475a', borderRadius: '4px', fontSize: '0.75rem', color: '#a6adc8' }}>
               <strong>Effective profile (enforced):</strong>{' '}
@@ -1657,6 +1682,7 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
             <select
               value={permsRaw.git ?? CANONICAL_PERMISSION_DEFAULTS.git}
               onChange={(e) => handlePermissionChange('git', e.target.value)}
+              disabled={!permissionDefaultsHydrated}
               style={inputStyle}
             >
               {SESSION_PERMISSION_OPTION_ORDER.git.map((value) => (
@@ -1673,6 +1699,7 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
             <select
               value={permsRaw.filesystem ?? CANONICAL_PERMISSION_DEFAULTS.filesystem}
               onChange={(e) => handlePermissionChange('filesystem', e.target.value)}
+              disabled={!permissionDefaultsHydrated}
               style={inputStyle}
             >
               {SESSION_PERMISSION_OPTION_ORDER.filesystem.map((value) => (
@@ -1692,11 +1719,12 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
                   type="checkbox"
                   checked={permsRaw.container ?? CANONICAL_PERMISSION_DEFAULTS.container}
                   onChange={(e) => handlePermissionChange('container', e.target.checked)}
+                  disabled={!permissionDefaultsHydrated}
                 />
                 <span className="toggle-slider"></span>
               </label>
               <span style={{ fontSize: '0.85rem', color: permsRaw.container ? '#a6e3a1' : '#f38ba8' }}>
-                {permsRaw.container ? 'Enabled' : 'Disabled'}
+                {!permissionDefaultsHydrated ? '—' : (permsRaw.container ? 'Enabled' : 'Disabled')}
               </span>
             </div>
             <small style={{ color: '#6c7086', fontSize: '0.75rem', marginTop: '0.25rem', display: 'block' }}>
@@ -1709,6 +1737,7 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
             <select
               value={permsRaw.network ?? CANONICAL_PERMISSION_DEFAULTS.network}
               onChange={(e) => handlePermissionChange('network', e.target.value)}
+              disabled={!permissionDefaultsHydrated}
               style={inputStyle}
             >
               {SESSION_PERMISSION_OPTION_ORDER.network.map((value) => (
@@ -1725,6 +1754,7 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
             <select
               value={permsRaw.mcp ?? CANONICAL_PERMISSION_DEFAULTS.mcp}
               onChange={(e) => handlePermissionChange('mcp', e.target.value)}
+              disabled={!permissionDefaultsHydrated}
               style={inputStyle}
             >
               {SESSION_PERMISSION_OPTION_ORDER.mcp.map((value) => (
@@ -1741,6 +1771,7 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
             <select
               value={permsRaw.host_bash ?? CANONICAL_PERMISSION_DEFAULTS.host_bash}
               onChange={(e) => handlePermissionChange('host_bash', e.target.value)}
+              disabled={!permissionDefaultsHydrated}
               style={inputStyle}
             >
               {SESSION_PERMISSION_OPTION_ORDER.host_bash.map((value) => (
@@ -1755,7 +1786,7 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
             <button
               type="button"
               onClick={handleGrantHostBash}
-              disabled={(permsRaw.host_bash ?? CANONICAL_PERMISSION_DEFAULTS.host_bash) === 'allow'}
+              disabled={!permissionDefaultsHydrated || (permsRaw.host_bash ?? CANONICAL_PERMISSION_DEFAULTS.host_bash) === 'allow'}
               style={{ marginTop: '0.4rem', padding: '0.3rem 0.6rem', background: '#313244', color: '#cdd6f4', border: '1px solid #45475a', borderRadius: '4px', fontSize: '0.75rem', cursor: 'pointer' }}
             >
               Grant host_bash: allow to this session
@@ -1772,6 +1803,7 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
             <select
               value={permsRaw.ci ?? CANONICAL_PERMISSION_DEFAULTS.ci}
               onChange={(e) => handlePermissionChange('ci', e.target.value)}
+              disabled={!permissionDefaultsHydrated}
               style={inputStyle}
             >
               {SESSION_PERMISSION_OPTION_ORDER.ci.map((value) => (
@@ -1790,6 +1822,7 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
             <select
               value={permsRaw.credential ?? CANONICAL_PERMISSION_DEFAULTS.credential}
               onChange={(e) => handlePermissionChange('credential', e.target.value)}
+              disabled={!permissionDefaultsHydrated}
               style={inputStyle}
             >
               {SESSION_PERMISSION_OPTION_ORDER.credential.map((value) => (
@@ -1806,6 +1839,7 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
             <select
               value={permsRaw.visual ?? CANONICAL_PERMISSION_DEFAULTS.visual}
               onChange={(e) => handlePermissionChange('visual', e.target.value)}
+              disabled={!permissionDefaultsHydrated}
               style={inputStyle}
             >
               {SESSION_PERMISSION_OPTION_ORDER.visual.map((value) => (
@@ -1958,7 +1992,7 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
           onClick={() => {
             handleApply();
           }}
-          disabled={!wsConnected || isApplying}
+          disabled={!wsConnected || isApplying || (!permissionDefaultsHydrated && activeTab === 'permissions')}
           style={{
             background: !wsConnected ? '#585b70' : isApplying ? '#585b70' : (isDirty || permsDirty || providerVersion > 0) ? '#89b4fa' : '#45475a',
             color: !wsConnected || (!isDirty && !permsDirty && !isApplying && providerVersion === 0) ? '#6c7086' : '#1e1e2e',

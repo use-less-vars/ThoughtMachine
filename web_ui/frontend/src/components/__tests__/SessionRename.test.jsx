@@ -94,6 +94,9 @@ function stubFetchByUrl(routes, defaultResponse = DEFAULT_FALLBACK) {
 }
 
 const ENTRY = { id: 'ws-test-1', label: 'Code Development', root: '~/workspaces/ws-test-1' }
+// A SECOND workspace: the rename tests below need a bucket that is NOT the
+// workspace on screen.
+const ENTRY2 = { id: 'ws-test-2', label: 'Second Workspace', root: '~/workspaces/ws-test-2' }
 
 function stubBackend(entry = ENTRY, extra = {}) {
   const id = entry.id
@@ -375,5 +378,122 @@ describe('App session rename — tab title updates immediately', () => {
     expect(persisted).toHaveLength(2)
     expect(persisted.find((t) => t.sessionId === 'sess-1').title).toBe('Persisted Name')
     expect(within(tabBar()).getAllByText('Persisted Name')).toHaveLength(1)
+  })
+})
+
+describe('App layer-nav session crumb -- the live store name, never a stale or empty tab title', () => {
+  const crumb = () => document.querySelector('[data-testid="layer-nav"] [aria-current="page"]')?.textContent ?? null
+
+  it('shows the live store name when the strip tab title is EMPTY', async () => {
+    // sessions_list (the registry) knows the name; open_sessions reports an
+    // EMPTY name for the same session, so the strip tab is created with
+    // title '' and the `else if (s.name)` repair cannot fill it. The old
+    // breadcrumb (tab title only) showed the "" hole until F5; the live store
+    // subscription must close it.
+    render(<App />)
+    const hub = await connectHub()
+    await act(async () =>
+      hub.receive({
+        type: 'sessions_list',
+        sessions: [{ session_id: 'sess-1', workspace_id: ENTRY.id, name: 'Live From Store' }],
+      })
+    )
+    await act(async () =>
+      hub.receive({
+        type: 'open_sessions',
+        sessions: [{ session_id: 'sess-1', workspace_id: ENTRY.id, name: '' }],
+      })
+    )
+    await waitFor(() => {
+      expect(
+        useSessionTabsStore.getState().byWorkspace[ENTRY.id]?.tabs.find((t) => t.sessionId === 'sess-1')
+      ).toBeTruthy()
+    })
+    expect(
+      useSessionTabsStore.getState().byWorkspace[ENTRY.id].tabs.find((t) => t.sessionId === 'sess-1').title
+    ).toBe('')
+    await waitFor(() => {
+      expect(crumb()).toBe('Live From Store')
+    })
+  })
+
+  it('shows the live store name even when the persisted tab title is STALE', async () => {
+    // A tab title persisted by an earlier load can be stale; open_sessions here
+    // reports NO name, so nothing repairs the tab. The breadcrumb must read the
+    // live registry name, not the stale tab title the strip still holds.
+    localStorage.setItem(
+      `tm.sessionTabs.${ENTRY.id}`,
+      JSON.stringify({
+        v: 1,
+        tabs: [{ sessionId: 'sess-1', title: 'Stale Title' }],
+        activeSessionId: 'sess-1',
+      })
+    )
+    render(<App />)
+    const hub = await connectHub()
+    await act(async () =>
+      hub.receive({
+        type: 'sessions_list',
+        sessions: [{ session_id: 'sess-1', workspace_id: ENTRY.id, name: 'Fresh From Store' }],
+      })
+    )
+    await act(async () =>
+      hub.receive({
+        type: 'open_sessions',
+        sessions: [{ session_id: 'sess-1', workspace_id: ENTRY.id, name: '' }],
+      })
+    )
+    await waitFor(() => {
+      expect(
+        useSessionTabsStore.getState().byWorkspace[ENTRY.id]?.tabs.find((t) => t.sessionId === 'sess-1')
+      ).toBeTruthy()
+    })
+    expect(
+      useSessionTabsStore.getState().byWorkspace[ENTRY.id].tabs.find((t) => t.sessionId === 'sess-1').title
+    ).toBe('Stale Title')
+    await waitFor(() => {
+      expect(crumb()).toBe('Fresh From Store')
+    })
+  })
+
+  it('a rename writes into the bucket that OWNS the session, not the workspace on screen', async () => {
+    // The operator is looking at ENTRY, but the renamed session's tab lives in
+    // ENTRY2's strip (persisted). Resolving the bucket from "the workspace on
+    // screen" (lastKnown / current refs) targets ENTRY, where setTabTitle
+    // no-ops on a missing tab -- the real strip tab would keep its stale title
+    // forever. The owning bucket must be found by SCANNING every bucket.
+    window.location.hash = `#/workspace/${ENTRY.id}`
+    localStorage.setItem(
+      `tm.sessionTabs.${ENTRY2.id}`,
+      JSON.stringify({
+        v: 1,
+        tabs: [{ sessionId: 'b-1', title: 'Old B' }],
+        activeSessionId: 'b-1',
+      })
+    )
+    render(<App />)
+    const hub = await connectHub()
+    await act(async () =>
+      hub.receive({
+        type: 'open_sessions',
+        sessions: [{ session_id: 'b-1', workspace_id: ENTRY2.id, name: 'Old B' }],
+      })
+    )
+    await waitFor(() => {
+      expect(
+        useSessionTabsStore.getState().byWorkspace[ENTRY2.id]?.tabs.find((t) => t.sessionId === 'b-1')
+      ).toBeTruthy()
+    })
+    await act(async () =>
+      hub.receive({ type: 'session_renamed', session_id: 'b-1', new_name: 'New B' })
+    )
+    await waitFor(() => {
+      const tab = useSessionTabsStore.getState().byWorkspace[ENTRY2.id].tabs.find((t) => t.sessionId === 'b-1')
+      expect(tab.title).toBe('New B')
+    })
+    // ...and no fabricated entry for the workspace that merely happens to be on screen.
+    expect(
+      (useSessionTabsStore.getState().byWorkspace[ENTRY.id]?.tabs || []).some((t) => t.sessionId === 'b-1')
+    ).toBe(false)
   })
 })

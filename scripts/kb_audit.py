@@ -410,6 +410,42 @@ def linked_worktree_of(repo_root: Path) -> Optional[Path]:
     return None
 
 
+def refuse_linked_worktree_write(path: Path, action: str) -> Optional[str]:
+    """The refusal owed to a baseline WRITE started from a LINKED worktree, else ``None``.
+
+    The baseline is ONE file shared by every checkout of this repository, and only the
+    PRIMARY checkout's copy is the one the runtime and CI read. A linked worktree's
+    copy disagrees with it the moment a lane records anything: a new-file adoption
+    from the lane's tree, a ``--ratchet-down``, a ``--ratchet-bless`` - each writes a
+    file whose ceilings the primary never measured, and nothing afterwards says which
+    of the two is real.
+
+    The shape is read off the FILESYSTEM (``linked_worktree_of``), never off git: a
+    linked worktree's ``.git`` is a FILE naming ``<main>/.git/worktrees/<name>``,
+    while the primary's is a DIRECTORY - and a worktree is exactly where a git binary
+    is most likely to be missing.
+
+    The anchor is the repository that OWNS the baseline file, which is the shape rule
+    ``_baseline_owner_kb_root`` already fixes (``<repo>/scripts/`` holds the file, so
+    the repository root is two levels up). The write TARGET decides where a write
+    lands: a ``--baseline`` naming the PRIMARY checkout's file from a lane is writing
+    the primary's baseline, and stays allowed.
+
+    No ``.git`` at all - an exported tree, a temp dir - answers ``None``: that is not
+    a worktree, so it behaves exactly as it did before this guard existed.
+    """
+    owner_repo_root = _baseline_owner_kb_root(path).parent.parent
+    main_worktree = linked_worktree_of(owner_repo_root)
+    if main_worktree is None:
+        return None
+    return (f"kb_audit: REFUSED - {owner_repo_root.as_posix()} is a LINKED WORKTREE, so "
+            f"{action} will not write {Path(path).as_posix()} from it: the baseline is one "
+            f"file shared by every checkout, and a lane's copy would hold ceilings the "
+            f"primary never measured (a new-file adoption, --ratchet-down, --ratchet-bless). "
+            f"NOTHING was written. Re-run the same command from the PRIMARY checkout, "
+            f"{main_worktree.as_posix()}.")
+
+
 def kb_root_notice(kb_root: Path, source: str, reason: str, repo_root: Path) -> Optional[str]:
     """The line owed to a reader whose linked-worktree root could not be anchored.
 
@@ -880,7 +916,15 @@ def write_baseline(path: Path, kb_root: Path, free_bytes: Optional[int] = None,
     ``--ratchet-down <path>``; every ceiling this run declined to lower is printed as
     HELD and moves the exit code off 0, so a narrow record is never silent about what
     it left alone.
+
+    REFUSES, writing nothing and exiting ``EXIT_INCOMPLETE``, when ``path`` belongs to
+    a LINKED worktree (``refuse_linked_worktree_write``): only the PRIMARY checkout
+    writes the baseline.
     """
+    refusal = refuse_linked_worktree_write(path, "--ratchet-record")
+    if refusal:
+        print(refusal, file=sys.stderr)
+        return EXIT_INCOMPLETE
     _ = free_bytes
     previous, _warnings = kb_size_ratchet.load_baseline(path)
     # The OTHER half: this checkout's ceilings for the documents git does not carry.
@@ -995,7 +1039,15 @@ def lower_baseline(path: Path, kb_root: Path, paths: Sequence[str]) -> int:
     The exit code is 0 only when every named ceiling actually came down: a refusal
     leaves that ceiling where it was, so the baseline is not what was asked for and
     a green exit would read as "the split was recorded" when it was not.
+
+    REFUSES, writing nothing and exiting ``EXIT_INCOMPLETE``, when ``path`` belongs to
+    a LINKED worktree (``refuse_linked_worktree_write``): only the PRIMARY checkout
+    writes the baseline.
     """
+    refusal = refuse_linked_worktree_write(path, "--ratchet-down")
+    if refusal:
+        print(refusal, file=sys.stderr)
+        return EXIT_INCOMPLETE
     previous, _warnings = kb_size_ratchet.load_baseline(path)
     outcome = kb_size_ratchet.ratchet_down(kb_root, previous, paths, path)
     for item in outcome["lowered"]:
@@ -1149,7 +1201,16 @@ def split_baseline(baseline_path: Path, kb_root: Path,
     nothing at all, and exits 0. An entry the local half already freezes keeps the
     TIGHTER of the two ceilings, because a split is bookkeeping and bookkeeping may
     tighten a guard but may never loosen one.
+
+    REFUSES, writing nothing and exiting ``EXIT_INCOMPLETE``, when ``baseline_path``
+    belongs to a LINKED worktree (``refuse_linked_worktree_write``): only the PRIMARY
+    checkout writes the baseline. The guard is the first statement, so neither half is
+    touched by a lane.
     """
+    refusal = refuse_linked_worktree_write(baseline_path, "--split-baseline")
+    if refusal:
+        print(refusal, file=sys.stderr)
+        return EXIT_INCOMPLETE
     # The tracked population is measured where the committed half is COMMITTED - the
     # tree that holds this baseline file - never at ``kb_root``, which only says where
     # the runtime reads KB content (see ``_baseline_owner_kb_root``).

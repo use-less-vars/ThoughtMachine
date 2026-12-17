@@ -191,7 +191,9 @@ ceiling, raise and refusal is printed, and a re-record that held or refused anyt
 exits non-zero rather than reporting a clean run. That asymmetry is the point -- a
 baseline that
 raises itself is not a ratchet -- so the honest move is to split the file, not to
-bless it.
+bless it. A baseline WRITE issued from a linked worktree is refused -- the baseline
+is one file shared by every checkout, so record, lower and split run from the primary
+checkout -- while reads (a plain audit, `--json`) are fine in a lane.
 
 ---
 

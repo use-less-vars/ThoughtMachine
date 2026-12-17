@@ -235,6 +235,10 @@ export default function App() {
 
   const tabRunningStates = useStore(s => s.tabRunningStates)
   const routeSessionConfig = useStore(s => (route?.view === 'session' && route.id ? s.sessionConfigs[route.id] : undefined))
+  // Live session name for the ROUTED session, from the shared sessions store
+  // (sessions_list owner). Subscribed so a rename re-renders the breadcrumb
+  // immediately, without waiting for a strip tab title to be repaired.
+  const routeSessionStoreName = useStore(s => (route?.view === 'session' && route.id ? (s.sessions.find(x => x.session_id === route.id)?.name ?? '') : ''))
   const workspaceList = useWorkspaceStore(s => s.workspaceList)
 
   // Human-readable session name from the shared store (sessions_list data).
@@ -252,10 +256,12 @@ export default function App() {
       : route?.view === 'session' && route.workspaceId
         ? (workspaceList.find(w => w.id === route.workspaceId)?.name ?? null)
         : null
-  // Session label: current-strip tab title first, else the shared sessions store.
+  // Session label: the LIVE shared-store name first (a rename is visible at
+  // once), else the current-strip tab title. A strip tab can carry a stale
+  // title (persisted from an earlier load), so it may only fill a hole.
   const layerNavSessionLabel =
     route?.view === 'session' && route.id
-      ? (tabs.find(t => t.sessionId === route.id)?.title || nameFromStore(route.id) || null)
+      ? (routeSessionStoreName || tabs.find(t => t.sessionId === route.id)?.title || null)
       : null
 
   // Central rename application. Session renames reach this component through
@@ -268,12 +274,19 @@ export default function App() {
     if (!sessionId || !newName) return
     useStore.getState().updateSessionName(sessionId, newName)
     const st = useSessionTabsStore.getState()
-    // Resolve the owning workspace: the learned mapping wins; otherwise look
-    // for any strip entry that already holds this session's tab; fall back to
-    // the last-known / current workspace.
+    // Resolve the OWNING workspace by evidence, never by a guess. A rename may
+    // only write the title into the bucket that actually holds this session's
+    // tab (setTabTitle no-ops for any other bucket, so a wrong guess silently
+    // lost the rename). Two owner proofs exist: a bucket whose tabs contain
+    // the session id (SCAN ALL BUCKETS - the strip is what renders the title),
+    // and the server-learned session -> workspace mapping. The "current" /
+    // last-known workspace refs are NOT owner evidence: they name the
+    // workspace the UI happens to be looking at, which can be a different one,
+    // so they are deliberately not consulted here.
     const byWs = st.byWorkspace || {}
-    const foundWs = Object.keys(byWs).find(ws => (byWs[ws]?.tabs || []).some(t => t.sessionId === sessionId))
-    const ws = sessionWorkspacesRef.current[sessionId] || foundWs || lastKnownWorkspaceRef.current || currentWsRef.current
+    const owning = Object.keys(byWs).filter(ws => (byWs[ws]?.tabs || []).some(t => t.sessionId === sessionId))
+    const learned = sessionWorkspacesRef.current[sessionId]
+    const ws = owning.includes(learned) ? learned : (owning[0] || learned || null)
     if (ws) st.setTabTitle(ws, sessionId, newName)
   }, [])
 

@@ -60,6 +60,23 @@ const RAW_PROFILE = {
   host_bash: 'banned',
 }
 
+// The store's permissionDefaults slice is hydrated from the backend single
+// owner (GET /api/permission-defaults) and starts {} (fail-closed).  ConfigPanel
+// gates every permission control on that slice being non-empty, so the store
+// must be hydrated before rendering or the selects stay disabled and edits are
+// ignored.  Same canonical 9-key fixture ConfigPanel.test.jsx seeds.
+const TEST_PERMISSION_DEFAULTS = {
+  git: 'read',
+  filesystem: 'read',
+  container: false,
+  network: 'banned',
+  mcp: 'banned',
+  host_bash: 'banned',
+  ci: 'banned',
+  credential: 'banned',
+  visual: 'banned',
+}
+
 // Error body the stub returns for refused permission PUTs (mirrors the real
 // backend envelope: { detail: { errors: [...] } } — joined with '; ' by
 // handleApply before it surfaces as 'Failed to save permissions: <msg>').
@@ -148,6 +165,7 @@ async function openPermissionsTabLoaded() {
 
 beforeEach(() => {
   useStore.getState().reset()
+  useStore.setState({ permissionDefaults: { ...TEST_PERMISSION_DEFAULTS } })
   stubBackend()
 })
 
