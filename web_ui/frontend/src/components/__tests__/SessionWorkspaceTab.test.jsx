@@ -175,4 +175,12 @@ describe('SessionWorkspaceTab — effective permission pills cover nine session 
     expect(within(section).getByText(/^CI: /)).toBeInTheDocument()
     expect(within(section).getByText(/^Visual: /)).toBeInTheDocument()
   })
+
+  it('labels the container section as workspace-scoped with the shared caption', async () => {
+    renderTab()
+
+    expect(await screen.findByText('Workspace containers')).toBeInTheDocument()
+    expect(screen.getByText('Shared by every session in this workspace.')).toBeInTheDocument()
+    expect(screen.queryByText('Containers')).toBeNull()
+  })
 })

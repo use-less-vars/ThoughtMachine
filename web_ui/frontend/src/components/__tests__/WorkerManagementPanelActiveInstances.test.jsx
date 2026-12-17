@@ -318,4 +318,15 @@ describe('WorkerManagementPanel — active instances', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
     expect(screen.queryByText('New Worker from Template')).not.toBeInTheDocument()
   })
+
+  it('tags each instance row with container-row and the state chip modifier for its runtime_status', async () => {
+    const live = { ...READY_WORKER, instance_id: 3, instance_label: 'coder#3', status: 'running', paused_manually: false }
+    renderPanel({ workers: [live] })
+
+    const row = (await screen.findAllByTestId('worker-instance-row'))[0]
+    expect(row).toHaveClass('container-row')
+    const chip = row.querySelector('.container-state-chip')
+    expect(chip).not.toBeNull()
+    expect(chip.className).toContain('container-state-chip--running')
+  })
 })

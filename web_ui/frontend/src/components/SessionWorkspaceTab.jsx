@@ -118,8 +118,16 @@ export default function SessionWorkspaceTab({ workspaceId, sessionId, onSelectWo
       </div>
 
       {/* Containers */}
+      {/* Workspace containers: the list is WORKSPACE-scoped (ContainerListPanel
+          takes workspaceId only, the manager is built with session_id=None and
+          the rows carry no session_id), so the label must not imply this
+          session owns them. A session-scoped view needs a server-side
+          session_id on the container rows (filed as a [PLAN] ticket). */}
       <div style={sectionStyle}>
-        <label style={labelStyle}><strong>Containers</strong></label>
+        <label style={labelStyle}><strong>Workspace containers</strong></label>
+        <small style={{ color: '#6c7086', fontSize: '0.75rem', display: 'block', marginBottom: '0.3rem' }}>
+          Shared by every session in this workspace.
+        </small>
         <ContainerListPanel workspaceId={workspaceId} />
       </div>
 

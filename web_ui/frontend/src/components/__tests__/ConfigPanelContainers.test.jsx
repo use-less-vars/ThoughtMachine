@@ -108,7 +108,7 @@ describe('ConfigPanel Live View tab — container list wiring', () => {
     // Live View is the DEFAULT tab — no click required.
     expect(screen.getByRole('button', { name: 'Live View' })).toBeInTheDocument()
     // The Containers section header is present on the default tab.
-    expect(screen.getByText('Containers')).toBeInTheDocument()
+    expect(screen.getByText('Workspace containers')).toBeInTheDocument()
 
     // All three groups exist and the pinned empty-state copy renders.
     expect(screen.getByTestId('container-group-ephemeral')).toBeInTheDocument()

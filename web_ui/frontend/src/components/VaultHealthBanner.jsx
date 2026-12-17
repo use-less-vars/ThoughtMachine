@@ -79,7 +79,7 @@ export default function VaultHealthBanner() {
             onClick={() => setExpanded((prev) => !prev)}
           >
             <span className="vault-health-summary">
-              {issues.length} issue{issues.length === 1 ? '' : 's'} found
+              {issues.length} drift warning{issues.length === 1 ? '' : 's'}
               {criticalCount > 0 ? ` — ${criticalCount} critical` : ''}
             </span>
             <span className="vault-health-chevron" aria-hidden="true">

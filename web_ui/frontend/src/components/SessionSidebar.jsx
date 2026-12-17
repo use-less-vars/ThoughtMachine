@@ -29,8 +29,6 @@ const WORKER_STATUS_LABELS = {
 
 const workerStatusLabel = (status) => WORKER_STATUS_LABELS[status] || status
 
-const isRunningStatus = (status) => /^(running|active|up|started)$/i.test(status || '')
-
 // container is the one boolean session resource; render its raw boolean as a
 // display label. Component-local on purpose — the store keeps booleans.
 // This renders the two INPUT columns (the ceiling cap and the session grant),
@@ -108,34 +106,33 @@ const isCapOnly = (name, ceiling, grant) => {
 
 /**
  * Slide-out session details panel (toggled from the SessionTab header).
- * Four read-only/action sections:
+ * Three read-only/action sections:
  *  1. Permissions  — workspace ceiling + session grant + effective (read-only)
  *  2. Active Tools — session tools checkboxes, applied via apply_config
  *  3. Workers      — runtime status per worker + Detach action
- *  4. Containers   — workspace containers (kind==='resource' excluded) + Start/Stop
+ *
+ * The workspace CONTAINER list is deliberately NOT a section here: it is
+ * workspace-scoped (ContainerListPanel takes workspaceId only, the manager is
+ * built with session_id=None, the rows carry no session_id), so the sidebar's
+ * bespoke third copy listed the same workspace rows with no session scope. It
+ * lives on the session's Workspace tab ("Workspace containers") and on
+ * /workspace/:id. Removing it also dropped this component's /containers poll.
  */
 export default function SessionSidebar({ workspaceId, config, tools, sendCommand, onClose }) {
   const currentWorkspace = useWorkspaceStore((s) => s.currentWorkspace)
-  const containerStatus = useWorkspaceStore((s) => s.containerStatus)
-  const busyContainers = useWorkspaceStore((s) => s.busyContainers)
   const wsLoading = useWorkspaceStore((s) => s.isLoading)
 
   const [toolsOverride, setToolsOverride] = useState(null)
   const [stopError, setStopError] = useState(null)
-  const [containerError, setContainerError] = useState(null)
   const [activeWorkers, setActiveWorkers] = useState([])
   const [workersError, setWorkersError] = useState(null)
 
-  // Refresh workspace data (permissions/workers/containers) while open.
+  // Refresh the workspace config (permissions) while open. This component no
+  // longer renders the container list, so it no longer polls /containers: the
+  // workspace-scoped list owns its own poller in ContainerListPanel.
   useEffect(() => {
     if (!workspaceId) return
-    const store = useWorkspaceStore.getState()
-    store.fetchWorkspaceConfig(workspaceId)
-    store.fetchContainers(workspaceId)
-    const interval = setInterval(() => {
-      useWorkspaceStore.getState().fetchContainers(workspaceId)
-    }, 5000)
-    return () => clearInterval(interval)
+    useWorkspaceStore.getState().fetchWorkspaceConfig(workspaceId)
   }, [workspaceId])
 
   // Fetch the LIVE active workers (running instances) for this workspace.
@@ -188,8 +185,6 @@ export default function SessionSidebar({ workspaceId, config, tools, sendCommand
   // client-side from the effective values (those are already ceiling-capped).
   const sessionGrants = wsMatch ? (currentWorkspace.sessionPermissionGrants || {}) : {}
   const workers = wsMatch ? activeWorkers : []
-  const containers = (wsMatch ? (currentWorkspace.containers || []) : [])
-    .filter((c) => c.kind !== 'resource')
 
   const effectiveTools = toolsOverride ?? (Array.isArray(tools) ? tools : [])
 
@@ -217,16 +212,6 @@ export default function SessionSidebar({ workspaceId, config, tools, sendCommand
       }
     } catch (err) {
       setStopError(err.message || String(err))
-    }
-  }
-
-  const runContainerAction = async (name, action) => {
-    if (!workspaceId) return
-    try {
-      setContainerError(null)
-      await useWorkspaceStore.getState().containerAction(workspaceId, name, action)
-    } catch (err) {
-      setContainerError(err.message || String(err))
     }
   }
 
@@ -348,39 +333,6 @@ export default function SessionSidebar({ workspaceId, config, tools, sendCommand
           )}
           {stopError && <p className="session-sidebar-error">{stopError}</p>}
           {workersError && <p className="session-sidebar-error">{workersError}</p>}
-        </section>
-
-        {/* ── 4. Containers (kind==='resource' excluded) ──────────────────────── */}
-        <section className="session-sidebar-section">
-          <h4>Containers</h4>
-          {containers.length === 0 ? (
-            <p className="session-sidebar-empty">No containers for this workspace.</p>
-          ) : (
-            <ul className="session-sidebar-containers">
-              {containers.map((c) => {
-                const status = (containerStatus && containerStatus[c.name]) || c.state || 'unknown'
-                const running = isRunningStatus(status)
-                const busy = !!(busyContainers && busyContainers[c.name])
-                return (
-                  <li key={c.name} className="session-sidebar-container">
-                    <span className={`session-sidebar-dot ${running ? 'session-sidebar-dot-green' : 'session-sidebar-dot-red'}`} />
-                    <div className="session-sidebar-container-info">
-                      <span className="session-sidebar-container-name">{c.name}</span>
-                      <span className="session-sidebar-container-status">{status}</span>
-                    </div>
-                    <button
-                      className="session-sidebar-ctl-btn"
-                      disabled={busy}
-                      onClick={() => runContainerAction(c.name, running ? 'stop' : 'start')}
-                    >
-                      {busy ? '…' : running ? 'Stop' : 'Start'}
-                    </button>
-                  </li>
-                )
-              })}
-            </ul>
-          )}
-          {containerError && <p className="session-sidebar-error">{containerError}</p>}
         </section>
       </div>
     </div>
