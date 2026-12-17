@@ -108,7 +108,12 @@ class DockerCodeRunner(ToolBase):
     - Use the 'script' field to provide multi-step scripts (multiple commands).
     - Script is written to a temporary file and executed with the specified interpreter.
     - The 'interpreter' field determines which interpreter to use (default: 'bash').
-    - If 'script' is provided, the 'command' field is ignored.
+    - A NON-BLANK 'script' takes precedence over 'command' (the 'command'
+      field is then ignored). A script that is missing, empty or only
+      whitespace is treated as ABSENT: 'command' is run instead. With
+      neither a non-blank 'command' nor a non-blank 'script' the tool
+      refuses at construction time (ValidationError) instead of running an
+      empty no-op.
 
     Container pooling:
     - Containers are pooled and reused across executions for performance.
@@ -136,7 +141,7 @@ class DockerCodeRunner(ToolBase):
     container_workspace_path: str = Field(default="/workspace")
 
     command: Optional[str] = Field(        default=None,
-        description="Shell command to execute inside the container (passed to /bin/sh -c). If script is provided, this field is ignored."
+        description="Shell command to execute inside the container (passed to /bin/sh -c). Ignored only when a non-blank script is provided; a missing/empty/whitespace script does not shadow this field."
     )
     timeout: int = Field(
         default=30,
@@ -176,7 +181,7 @@ class DockerCodeRunner(ToolBase):
     )
     script: Optional[str] = Field(
         default=None,
-        description="Multi-step script to execute. If provided, command field is ignored. Script is written to a temporary file and executed with the specified interpreter."
+        description="Multi-step script to execute. Only a NON-BLANK script takes precedence over command; an empty or whitespace-only script is treated as absent and command is run instead. The script is written to a temporary file and executed with the specified interpreter."
     )
     interpreter: str = Field(
         default="bash",
@@ -199,10 +204,31 @@ class DockerCodeRunner(ToolBase):
 
     @model_validator(mode='after')
     def validate_command_or_script(self):
-        # Ensure at least one of command or script is provided
-        if self.command is None and self.script is None:
-            raise ValueError('Either command or script must be provided')
+        # Ensure at least one of command or script is actually RUNNABLE.
+        #
+        # A script that is None, empty or whitespace-only is ABSENT (see
+        # ``_script_is_present``): an empty script used to SHADOW a perfectly
+        # good ``command`` and produce a silent no-op (exit 0, no output) that
+        # looked like a passing verification.  With neither field carrying a
+        # non-blank value there is nothing to run at all, so the model REFUSES
+        # here rather than accepting a no-op.
+        if not self._script_is_present() and not (
+            self.command is not None and self.command.strip()
+        ):
+            raise ValueError(
+                "Either 'command' or 'script' must be provided with a "
+                "non-blank value: both are missing or blank, so there is "
+                "nothing to run."
+            )
         return self
+
+    def _script_is_present(self) -> bool:
+        """True only when ``script`` holds something to execute.
+
+        ``None``, ``''`` and whitespace-only strings are ABSENT: they must
+        never shadow ``command`` nor satisfy the command-or-script check.
+        """
+        return bool(self.script is not None and self.script.strip())
 
     def _substitute_variables(self, command: str) -> str:
         """Substitute template variables in command string."""
@@ -353,10 +379,11 @@ chmod +x "{script_path}"
                 duration=duration
             ))
 
-        # Determine actual command to execute (script takes precedence)
+        # Determine actual command to execute (a NON-BLANK script takes
+        # precedence; a blank one is absent and must not shadow `command`)
         actual_command = None
         try:
-            if self.script is not None:
+            if self._script_is_present():
                 # Substitute variables in script content
                 script_content = self._substitute_variables(self.script)
                 # Convert script to executable command
