@@ -870,8 +870,11 @@ REAL_BASELINE = REPO_ROOT / "scripts" / "kb_size_baseline.json"
 #   cannot outlive the quarter that said it.
 #
 # The numbers below are the LARGER of the two copies: the KB is ~2/3 gitignored, so
-# the two disagree: development_guides.md 68,392 (main) vs 63,067 (here),
-# and operator_observations.md 156,114 (main, exactly its ceiling) vs 162,451 (here).
+# the two disagree: development_guides.md 68,392 (main) vs 63,067 (here).
+# operator_observations.md no longer carries that hazard: its 2026-12-17 split into
+# .thoughtmachine/knowledge/_archive/project/operator_observations_2026-12-17.md left the
+# live file at 67,824 B, under its 156,114 B ceiling, so that debt was paid and its entry
+# removed from the map below.
 # Here development_guides carries 5,325 bytes of slack before the guard fires: a real,
 # known defect, not a tolerance policy. It cannot be tightened from this file: which copy
 # is canonical is a property of the machine, not the repo, and nothing reconciles them,
@@ -885,12 +888,11 @@ DECLARED_KB_OVERAGE = {
     # so the split/archival policy is pending, and this declaration expires with the map
     # rather than becoming permanent.
     "personal/bugs_and_fixes.md": 97_891,
-    # The KB split has not reached these three. Each still carries the content the
+    # The KB split has not reached these two. Each still carries the content the
     # baseline recorded plus the sections added since, and none has been re-recorded
     # because re-recording is a deliberate act, not a way to go green.
     "project/PRIORITIES.md": 144_173,
     "project/development_guides.md": 70_390,
-    "project/operator_observations.md": 162_451,
 }
 
 # Append-only journals are the raw record the KB is distilled from: they only ever
