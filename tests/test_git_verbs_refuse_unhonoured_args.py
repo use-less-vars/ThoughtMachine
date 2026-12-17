@@ -191,7 +191,7 @@ def test_matrix_is_not_vacuous():
     assert verbs == set(_GIT_OPERATION_FIELDS), (
         f"verbs missing from the matrix: {sorted(set(_GIT_OPERATION_FIELDS) - verbs)}"
     )
-    assert len(_OFFENDING_PAIRS) == 579, (
+    assert len(_OFFENDING_PAIRS) == 611, (
         f"matrix size changed: {len(_OFFENDING_PAIRS)} pairs"
     )
 
