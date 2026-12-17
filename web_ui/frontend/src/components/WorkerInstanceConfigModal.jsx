@@ -289,7 +289,20 @@ export function WorkerInstanceConfigModal({
     ;(async () => {
       try {
         const effectiveRes = await fetch(effectiveUrl)
-        if (!effectiveRes.ok) throw new Error(`HTTP ${effectiveRes.status}`)
+        if (!effectiveRes.ok) {
+          // The backend's not-found carries the truth (what was looked for and
+          // where); show that instead of a bare status code.  A body without a
+          // detail message still falls back to the HTTP status.
+          let detailMessage = null
+          try {
+            const errBody = await effectiveRes.json()
+            detailMessage =
+              (errBody && errBody.detail && errBody.detail.message) || null
+          } catch (jsonErr) {
+            detailMessage = null
+          }
+          throw new Error(detailMessage || `HTTP ${effectiveRes.status}`)
+        }
         const payload = await effectiveRes.json()
         if (cancelled) return
         setEffective(payload)
@@ -365,6 +378,7 @@ export function WorkerInstanceConfigModal({
       setPostError(null)
       const query = new URLSearchParams()
       if (instanceId !== undefined && instanceId !== null) query.set('instance_id', String(instanceId))
+      if (sessionId) query.set('session_id', sessionId)
       query.set('persist', persist ? 'true' : 'false')
       const url =
         `/api/workspace/${encodeURIComponent(workspaceId)}/workers/` +
@@ -391,7 +405,7 @@ export function WorkerInstanceConfigModal({
         setPosting(false)
       }
     },
-    [patch, workspaceId, workerName, instanceId, onApplied]
+    [patch, workspaceId, workerName, instanceId, sessionId, onApplied]
   )
 
   const diverged = Array.isArray(effective && effective.diverged_fields) ? effective.diverged_fields : []

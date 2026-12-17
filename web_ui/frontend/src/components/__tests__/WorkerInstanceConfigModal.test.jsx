@@ -290,7 +290,7 @@ describe('WorkerInstanceConfigModal', () => {
 
     await waitFor(() => expect(posts()).toHaveLength(1))
     const { url, options } = posts()[0]
-    expect(url).toBe('/api/workspace/ws1/workers/researcher/config?instance_id=2&persist=false')
+    expect(url).toBe('/api/workspace/ws1/workers/researcher/config?instance_id=2&session_id=sess-1&persist=false')
     const body = JSON.parse(options.body)
     expect(body.persist).toBe(false)
     expect(body.config).toEqual({ temperature: 0.7 })
@@ -317,7 +317,7 @@ describe('WorkerInstanceConfigModal', () => {
     fireEvent.click(screen.getByTestId('wcm-template-confirm-yes'))
     await waitFor(() => expect(posts()).toHaveLength(1))
     const { url, options } = posts()[0]
-    expect(url).toBe('/api/workspace/ws1/workers/researcher/config?instance_id=2&persist=true')
+    expect(url).toBe('/api/workspace/ws1/workers/researcher/config?instance_id=2&session_id=sess-1&persist=true')
     const body = JSON.parse(options.body)
     expect(body.persist).toBe(true)
     expect(body.config).toEqual({ max_turns: 10 })
@@ -437,6 +437,31 @@ describe('WorkerInstanceConfigModal', () => {
     expect(errorRow).toHaveTextContent('HTTP 500')
     expect(screen.getByTestId('wcm-retry')).toBeInTheDocument()
     expect(screen.queryByTestId('wcm-apply')).toBeNull()
+  })
+
+  it('shows the backend not-found message instead of a bare HTTP status', async () => {
+    global.fetch = vi.fn(() =>
+      jsonResponse(
+        {
+          detail: {
+            status: 'not_found',
+            name: 'researcher',
+            instance_id: 2,
+            session_id: 'sess-ghost',
+            looked_in: ['/w/workers/sess-ghost/researcher#2'],
+            message:
+              "No worker directory for worker 'researcher' instance 2 of session 'sess-ghost' in workspace 'ws1'",
+          },
+        },
+        false,
+        404,
+      ),
+    )
+    renderModal()
+
+    const errorRow = await screen.findByTestId('wcm-load-error')
+    expect(errorRow).toHaveTextContent("No worker directory for worker 'researcher'")
+    expect(errorRow).not.toHaveTextContent('HTTP 404')
   })
 
   it('closes on overlay click and on Escape', async () => {
