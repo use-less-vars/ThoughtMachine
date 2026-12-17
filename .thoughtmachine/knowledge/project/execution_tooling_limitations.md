@@ -7,7 +7,7 @@ verified_against: [scripts/kb_size_baseline.json, tools/docker_code_runner.py, t
 expires_when: when resources/default_dockerfile.txt sets TMPDIR (item 1) and the code-runner timeout path drains its output (item 2) and worktrees are registered with host-relative paths so both namespaces resolve them (item 8)
 ---
 
-[MEASURED] This ledger records fifteen limits of the execution tooling that each cost
+[MEASURED] This ledger records seventeen limits of the execution tooling that each cost
 real work, one line of what was measured and one of the fix. All line numbers in
 this file are as of bd1b6e6a.
 
@@ -270,3 +270,52 @@ traced.
 `command=` with an empty `script`, or a `workdir=` it does not map) instead of
 running a no-op. Until then the caller must pass `working_dir=` plus a non-empty
 script and check the returned stdout is non-empty.
+
+## 16. No read operation reports a .gitignore verdict for a path
+
+[MEASURED] `git_read` has no operation that answers "is this path ignored by
+`.gitignore`?": the read surface is 19 operations (`tools/git_info_tool.py:615-626`
+- status, diff, diff_cached, log, branch, branch_list, show, remote, blame,
+config, rev_parse, show_ref, for_each_ref, ls_tree, cat_file, merge_base,
+stash_list, reflog, show_file) and none of them exposes git's `check-ignore`
+verdict; a grep of `tools/` for `check-ignore` / `check_ignore` returns 0 code
+hits (prose in `docs/` only).
+
+[INFERRED] Because the verdict cannot be READ, the only way to learn it is to
+attempt the write: `git add` over a path list holding ignored entries stages the
+rest and still reports success for the command, so a lane can be silently
+under-staged with nothing afterwards naming the dropped files. Not measured for
+this entry - no `git add` over an ignored path was run here.
+
+[PLAN] Requested: a read-only `git_read operation="check_ignore"` (taking
+`path=`) that asks git for the ignore verdict and writes nothing. Main Agent is
+implementing that operation now, under another workspace's request. This entry
+records the GAP: the op does not exist on this checkout, and nothing may cite
+`check_ignore` as available until the implementing change lands.
+
+## 17. The KB domain lookup normalises on one side only (KB tool)
+
+[MEASURED] Every `KnowledgeBaseTool` mode lowercases its `domain` argument
+(`domain_name = self.domain.lower().replace(" ", "_")`, at
+`tools/knowledge_base.py:1148` create, `:1339` read, `:1452` summary,
+`:1589` append, `:1751` archive, `:1870` update) while `kb_schema.discover`
+(`tools/kb_schema.py:355`) keys keep the REAL on-disk name (the key is
+`relative.as_posix()[:-3]`, `:380`) and `kb_schema.resolve`
+(`tools/kb_schema.py:387`) is case-sensitive (`if key in kb`, `:400`) - so
+every KB file whose basename carried capitals (e.g. `project/LOG.md`) was
+unreachable under ANY spelling of itself.
+
+[MEASURED] Fix exists on branch `a1/kb-domain-case-insensitive` at commit
+`da474e30` (2 files, +164/-2; unmerged at dev 8ced9502 when this entry was
+written): a module-level `_kb_match_domain_key_ci(kb, name)` (line 393 in
+that commit's diff, inserted immediately above
+`class KnowledgeBaseTool`) is retried only when the exact resolve returns
+None, returns the REAL key, and returns None when two keys differ only in
+case (never guesses); the workspace branch of `_resolve_domain_path` then
+returns the real relative path.
+
+[PLAN] A shared normaliser - e.g. `kb_schema.domain_key(name) -> str` used
+by BOTH the discovery side and every call site, plus the global-scope
+branch (`tools/knowledge_base.py:768-816`, still case-sensitive) - would
+remove the whole class rather than this instance. Filed as a plan only; no
+code in this change. KB v0.1 remains held.
