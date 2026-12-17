@@ -29,6 +29,12 @@ _DETACHED_HEAD_ERROR = (
     "(not on a branch); check out a branch before committing"
 )
 
+# Branches ``branch_delete`` refuses outright, whatever the force flag says:
+# the shared integration/primary branches are not a lane's to remove. Narrower
+# than ``_PROTECTED_BRANCHES`` on purpose (no ``master``), because deletion is a
+# different risk from committing on a shared branch.
+_BRANCH_DELETE_PROTECTED: tuple = ("dev", "main")
+
 # Refusal when a commit would have to run WITHOUT any resolvable identity. The
 # tool never invents a fallback and never falls back to an operator/agent
 # identity: a commit attributed to the wrong author is worse than a refused
@@ -125,8 +131,8 @@ def _ambient_git_identity(environ=None) -> Optional[dict]:
 class GitWriteTool(GitReadTool):
     """
     Git write operations tool (commit, init, clone, push, branch_create,
-    checkout, stage, unstage, worktree_add, worktree_remove, stash_push,
-    stash_pop, stash_drop, restore_path).
+    branch_delete, checkout, stage, unstage, worktree_add, worktree_remove,
+    stash_push, stash_pop, stash_drop, restore_path).
     Every write is gated (fail closed) on the effective session git
     permission (the effective ``git`` grain, session x workspace, injected by
     the ToolExecutor) being write-capable (``write``, ``full`` or
@@ -145,7 +151,8 @@ class GitWriteTool(GitReadTool):
         file_path: single path or list of paths, used by stage, unstage,
             restore_path and commit (selective commit; always required, never
             ``-A``).
-        branch: branch name for branch_create, checkout and push.
+        branch: branch name for branch_create, branch_delete, checkout and
+            push.
         message: commit message (required for commit).
         clone_url / clone_target: remote URL and target directory for clone.
         expected_branch: OPTIONAL commit guard -- the branch the caller
@@ -227,22 +234,25 @@ class GitWriteTool(GitReadTool):
     # remote is fixed, refspecs and force are refused, and a protected branch
     # is never pushed.
     operation: Literal[
-        "commit", "init", "clone", "push", "branch_create", "checkout",
-        "stage", "unstage", "worktree_add", "worktree_remove", "stash_push",
-        "stash_pop", "stash_drop", "restore_path",
+        "commit", "init", "clone", "push", "branch_create", "branch_delete",
+        "checkout", "stage", "unstage", "worktree_add", "worktree_remove",
+        "stash_push", "stash_pop", "stash_drop", "restore_path",
     ] = Field(
         description="Git write operation to perform: commit, init, clone, "
-        "push, branch_create, checkout, stage, unstage, worktree_add, "
-        "worktree_remove, stash_push, stash_pop, stash_drop, restore_path"
+        "push, branch_create, branch_delete, checkout, stage, unstage, "
+        "worktree_add, worktree_remove, stash_push, stash_pop, stash_drop, "
+        "restore_path"
     )
 
     force: bool = Field(
         default=False,
-        description="Force a destructive worktree operation. worktree_remove "
-        "refuses a locked worktree or one with local changes unless this is "
-        "true (maps to git worktree remove --force). Inert for every other "
-        "operation: push refuses force=True outright, because a force-push "
-        "rewrites shared history that other checkouts may already have."
+        description="Force a destructive operation. worktree_remove refuses a "
+        "locked worktree or one with local changes unless this is true (maps "
+        "to git worktree remove --force). branch_delete refuses a branch that "
+        "is not merged into dev unless this is true (maps to git branch -D "
+        "instead of the safe -d). Inert for every other operation: push "
+        "refuses force=True outright, because a force-push rewrites shared "
+        "history that other checkouts may already have."
     )
 
     paths: Optional[List[str]] = Field(
@@ -563,6 +573,8 @@ class GitWriteTool(GitReadTool):
                 return self._git_commit(repo_root)
             elif self.operation == "branch_create":
                 return self._git_branch_create(repo_root)
+            elif self.operation == "branch_delete":
+                return self._git_branch_delete(repo_root)
             elif self.operation == "checkout":
                 return self._git_checkout(repo_root)
             elif self.operation == "stage":
@@ -988,6 +1000,87 @@ class GitWriteTool(GitReadTool):
             f"Created branch '{name}' at {sha} (base: {base_expr}); "
             "working tree HEAD not moved \u2014 no checkout/switch was run, so "
             "the working tree and HEAD are untouched. Use checkout to switch."
+        ))
+
+    def _git_branch_delete(self, repo_root: Path) -> str:
+        """Delete a branch (git branch -d <name>, or -D when forced).
+
+        Every refusal happens BEFORE any deleting argv runs:
+
+        * the git write gate, then a required, validated ``branch`` name;
+        * a protected name (``_BRANCH_DELETE_PROTECTED``: dev, main) is never
+          deleted;
+        * the branch checked out in THIS workspace is never deleted -- git
+          itself refuses ``branch -d <current>``, and the refusal is worded
+          here rather than surfaced as a git error;
+        * the branch must exist (resolved to a commit SHA first), so a typo is
+          an explicit "does not exist" instead of a raw git complaint;
+        * without ``force`` the branch must be MERGED into ``dev``
+          (``merge-base --is-ancestor <sha> dev``). An exit 1 means "not
+          merged": the branch is left in place and the caller is told to retry
+          with force=true. Any other non-zero exit means the merge state could
+          NOT be verified, which is also a refusal (fail closed) -- it is never
+          read as "merged".
+
+        With ``force`` the guard is skipped and git runs ``branch -D``.
+        """
+        # git permission gate (fail closed): direct callers must also
+        # pass the session git permission check.
+        if not self._git_write_allowed():
+            return self._flag_gate_error()
+        if not self.branch:
+            return "Error: branch is required for branch_delete operation"
+        try:
+            name = self._validate_branch_name(self.branch)
+        except ValueError as e:
+            return self._truncate_output(f"Error: {e}")
+        if name in _BRANCH_DELETE_PROTECTED:
+            return self._truncate_output(
+                f"Error: refusing to delete protected branch '{name}' "
+                f"(protected: {', '.join(_BRANCH_DELETE_PROTECTED)})"
+            )
+        # Never delete the branch this workspace has checked out: git refuses
+        # it too, but only after a subprocess, and its wording names no remedy.
+        head_exit, head_out, _head_err = self._run_git_raw(
+            repo_root, ["rev-parse", "--abbrev-ref", "HEAD"], timeout=30
+        )
+        if head_exit == 0 and (head_out or "").strip() == name:
+            return self._truncate_output(
+                f"Error: refusing to delete branch '{name}': it is the branch "
+                "currently checked out in this workspace; check out another "
+                "branch first"
+            )
+        sha, why = self._resolve_ref_sha(repo_root, f"refs/heads/{name}")
+        if not sha:
+            return self._truncate_output(
+                f"Error: branch '{name}' does not exist ({why}); nothing was "
+                "deleted"
+            )
+        if not self.force:
+            merge_exit, _merge_out, merge_err = self._run_git_raw(
+                repo_root,
+                ["merge-base", "--is-ancestor", sha, "dev"],
+                timeout=30,
+            )
+            if merge_exit == 1:
+                return self._truncate_output(
+                    f"Error: refusing to delete branch '{name}' ({sha}): it is "
+                    "not merged into dev; retry with force=true (git branch "
+                    "-D) if the commits are expendable"
+                )
+            if merge_exit != 0:
+                return self._truncate_output(
+                    f"Git command failed (exit code {merge_exit}):\n{merge_err}\n"
+                    f"Error: could not verify that branch '{name}' is merged "
+                    "into dev; nothing was deleted (retry with force=true to "
+                    "skip the merge check)"
+                )
+        args = ["branch", "-D" if self.force else "-d", name]
+        output = self._run_git(repo_root, args)
+        if self._is_git_error_output(output):
+            return self._with_mode(self._truncate_output(output))
+        return self._with_mode(self._truncate_output(
+            f"Deleted branch '{name}' ({sha})"
         ))
 
     def _git_checkout(self, repo_root: Path) -> str:
