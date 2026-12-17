@@ -68,6 +68,11 @@ class WorkerJobRegistry:
     def __init__(self, event_bus=None):
         self._event_bus = event_bus if event_bus is not None else global_event_bus
         self._lock = threading.RLock()
+        # One condition variable on the SAME lock as the store: a join waiter
+        # blocks here instead of sleep-polling, and every mutation wakes it.
+        self._cond = threading.Condition(self._lock)
+        # Threads currently blocked in wait_for_change (introspection only).
+        self._waiters = 0
         self._jobs: dict = {}
         self._subscribed = False
         # Completions recorded by complete()/terminalize() that no reader has
@@ -161,6 +166,7 @@ class WorkerJobRegistry:
                 ):
                     if not existing.get(key) and value:
                         existing[key] = value
+                self._cond.notify_all()
                 return copy.deepcopy(existing)
             self._evict_if_needed_locked()
             now = _now_iso()
@@ -177,6 +183,7 @@ class WorkerJobRegistry:
                 "result": None,
             }
             self._jobs[job_id] = record
+            self._cond.notify_all()
             return copy.deepcopy(record)
 
     def update(self, job_id: str, **fields) -> Optional[dict]:
@@ -189,6 +196,7 @@ class WorkerJobRegistry:
                 if key in ("worker_name", "session_id", "instance_id", "status", "completed_at", "preview"):
                     job[key] = value
             job["updated_at"] = _now_iso()
+            self._cond.notify_all()
             return copy.deepcopy(job)
 
     def _apply_terminal_event(self, job_id: str, status: str, *, preview=None,
@@ -458,6 +466,32 @@ class WorkerJobRegistry:
         with self._lock:
             return self._completions_dropped
 
+    # -- change notification -------------------------------------------
+
+    def wait_for_change(self, timeout: float) -> bool:
+        """Block until the registry mutates, or until ``timeout`` elapses.
+
+        This registry is the ONE notifier for its store.  A waiter blocks here
+        and re-reads its own predicate after every wake -- a spurious wake and a
+        timeout are indistinguishable on purpose, so the loop must always go
+        back and look.  Callers must never ``time.sleep``-poll the store again:
+        a poll slice is a latency floor on every terminal transition, and this
+        condition variable is the fix for it.
+
+        Returns True when notified, False on timeout.
+        """
+        with self._cond:
+            self._waiters += 1
+            try:
+                return self._cond.wait(timeout)
+            finally:
+                self._waiters -= 1
+
+    def waiting(self) -> int:
+        """Number of threads currently blocked in ``wait_for_change``."""
+        with self._lock:
+            return self._waiters
+
     # -- internals -----------------------------------------------------
 
     def _adopt_identity_locked(self, job: dict, worker_name, session_id,
@@ -505,6 +539,10 @@ class WorkerJobRegistry:
         if at_capacity:
             self._completions_dropped += 1
         self._completions_unread += 1
+        # This is the ONE place a terminal transition is recorded, so it is the
+        # one place a completion waiter has to be woken -- complete(),
+        # terminalize() and the event-fed terminal path all land here.
+        self._cond.notify_all()
         return self._completion_seq
 
     def _evict_if_needed_locked(self) -> None:

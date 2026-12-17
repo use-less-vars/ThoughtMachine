@@ -254,6 +254,7 @@ from tools.workspace.worker_container import (
 )
 from tools.workspace.worker_timeout import (
     JOIN_DEFAULT_WAIT_SECONDS,
+    JOIN_POLL_SLICE_SECONDS,
     _worker_timeout_detected,
     _worker_query_wait_timeout,
     budget_for_thread,
@@ -11460,9 +11461,14 @@ class Worker(ToolBase):
 
         Shared handler for both the ``join`` and ``wait_for_job`` actions.
         ``worker_query`` carries the job_id (same convention as ``job_status``).
-        Polls the job registry in 0.25s slices for a total of the RESOLVED
+        WAITS on the job registry's own change notification
+        (``WorkerJobRegistry.wait_for_change``) for a total of the RESOLVED
         budget -- the per-call request if given, else the budget pinned on the
-        thread at spawn (default 60, bounded only by DECLARED_CEILING). There
+        thread at spawn (default 60, bounded only by DECLARED_CEILING). The
+        wait is taken one ``JOIN_POLL_SLICE_SECONDS`` slice at a time, and that
+        slice only bounds how often the NON-registry wake conditions (turn
+        cancel, pause, thread death, deadline) are re-checked -- it is NOT a
+        poll of the store. There
         is no 300 s cap. Returns early on: job terminal state
         (completed / timeout / error / a ``paused`` record that already HOLDS the
         worker's concluded report -- carried back as ``status='paused'``, a
@@ -11641,7 +11647,10 @@ class Worker(ToolBase):
                         f"the registry (last known status: {last_status})."
                     ),
                 }
-            time.sleep(0.25)
+            # Not a sleep-poll: the registry notifies every mutation, so a
+            # terminal transition wakes this loop immediately. The slice only
+            # bounds the re-check of the non-registry wake conditions above.
+            registry.wait_for_change(timeout=JOIN_POLL_SLICE_SECONDS)
 
     def _join_cancel_check(self) -> tuple:
         """``(cancelled, reason)`` for the join poll loop.
