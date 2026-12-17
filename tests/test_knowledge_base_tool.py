@@ -404,8 +404,18 @@ def test_uppercase_domain_append_writes_the_real_file(tmp_path):
 
     assert "appended through the real casing" in path.read_text(encoding="utf-8")
     assert UPPER_BODY in path.read_text(encoding="utf-8")
-    # No shadow lowercase twin was created beside the real file.
-    assert not (_kb_root(tmp_path) / "project" / "log.md").exists()
+    # No shadow lowercase twin was created beside the real file. An ``exists()``
+    # probe on the lowercase spelling cannot prove that: on a case-insensitive
+    # filesystem (macOS APFS) ``project/log.md`` IS ``project/LOG.md``, so it
+    # answers True either way. Compare the directory entries by NAME instead -
+    # the one real-cased name and nothing else. (This assertion is therefore
+    # only discriminating on a case-sensitive filesystem: on a case-insensitive
+    # one two names differing solely in case cannot coexist at all.)
+    # (The ``project/`` directory also holds the skeleton files a write
+    # initialises, so the entries are filtered to the log candidate names.)
+    project_dir = _kb_root(tmp_path) / "project"
+    log_entries = [p.name for p in project_dir.iterdir() if p.name.lower() == "log.md"]
+    assert log_entries == ["LOG.md"]
     assert "Unknown domain" not in result
 
 
