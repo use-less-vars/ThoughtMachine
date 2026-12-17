@@ -21,6 +21,7 @@
 
 import React, { useEffect, useMemo, useRef, useState, useCallback } from 'react'
 import useStore from '../store/useStore'
+import useSessionTabsStore from '../sessionTabsStore'
 import ChatPanel from './ChatPanel'
 import QueryBar from './QueryBar'
 import StatusBar from './StatusBar'
@@ -209,6 +210,22 @@ function SessionTab({ sessionId, tabId, hubReady, staggerMs = 0, loadOnConnect =
   const sessionName = useStore((s) =>
     storeKey ? (s.sessions.find((x) => x.session_id === storeKey)?.name || '') : ''
   )
+  // Live strip title for this session: the tab strip is what renders a
+  // session's title, so it fills the hole when the store name is empty (a tab
+  // opened before sessions_list landed). Scan EVERY workspace bucket — the tab
+  // may live in a bucket other than the workspace on screen.
+  const stripTitle = useSessionTabsStore((s) => {
+    if (!storeKey) return ''
+    const byWs = s.byWorkspace || {}
+    for (const ws of Object.keys(byWs)) {
+      const tab = (byWs[ws]?.tabs || []).find((t) => t.sessionId === storeKey)
+      if (tab && tab.title) return tab.title
+    }
+    return ''
+  })
+  // Truthful header label: store name, else live strip title, else the first
+  // 8 chars of the session id ('Untitled' named nothing).
+  const headerName = sessionName || stripTitle || (storeKey ? String(storeKey).slice(0, 8) : '')
   const sessionConfig = useStore((s) => s.sessionConfigs[storeKey])
   const sessionMessages = useStore((s) => s.sessionMessages[storeKey], messagesEqual)
   const sessionState = useStore((s) => s.sessionStates[storeKey])
@@ -1514,7 +1531,7 @@ function SessionTab({ sessionId, tabId, hubReady, staggerMs = 0, loadOnConnect =
             />
           ) : (
             <>
-              <span className="session-header-name">{sessionName || 'Untitled'}</span>
+              <span className="session-header-name">{headerName}</span>
               <button
                 className="session-header-rename-btn"
                 onClick={() => {

@@ -497,3 +497,72 @@ describe('App layer-nav session crumb -- the live store name, never a stale or e
     ).toBe(false)
   })
 })
+
+describe('SessionTab header -- truthful title (store name > live strip title > 8-char session id)', () => {
+  // (b) The store knows NO name for this session, but the live strip tab
+  // carries one: the header must show the strip title rather than a hole (the
+  // old code said 'Untitled', which named nothing).
+  it('shows the live strip tab title when the store session name is empty', async () => {
+    localStorage.setItem(
+      `tm.sessionTabs.${ENTRY.id}`,
+      JSON.stringify({
+        v: 1,
+        tabs: [{ sessionId: 'sess-1', title: 'Live Strip Title' }],
+        activeSessionId: 'sess-1',
+      })
+    )
+    render(<App />)
+    const hub = await connectHub()
+    await seedStrip(hub, [{ session_id: 'sess-1', workspace_id: ENTRY.id, name: '' }])
+    await waitFor(() => {
+      expect(MockWebSocket.instances.length).toBe(2)
+    })
+    const wsA = lastWs()
+    await act(async () => wsA.open())
+    await act(async () =>
+      wsA.receive({ type: 'session_loaded', session_id: 'sess-1', workspace_id: ENTRY.id })
+    )
+
+    // Discriminating preconditions: the live store has no name for the session
+    // and the strip tab holds the title, so only branch (b) can produce it.
+    expect(useStore.getState().sessions.find((s) => s.session_id === 'sess-1')?.name || '').toBe('')
+    await waitFor(() => {
+      expect(headerName()).toBe('Live Strip Title')
+    })
+    // Strip and header agree.
+    expect(allTabLabels()).toEqual(['Live Strip Title'])
+  })
+
+  // (c) Neither the store name nor the strip title exists: the header names the
+  // session by the first 8 chars of its id -- never 'Untitled'.
+  it('falls back to the first 8 chars of the session id when the name and the strip title are both empty', async () => {
+    const LONG_ID = 'abcdef12-3456-7890-abcd-ef1234567890'
+    // A session deep link is validated against the workspace's session list, so
+    // that listing must contain the long id this test deep-links to.
+    stubBackend(ENTRY, {
+      [`/api/session/list?workspace_id=${ENTRY.id}`]: jsonOk([{ session_id: LONG_ID }]),
+    })
+    window.location.hash = `#/workspace/${ENTRY.id}/session/${LONG_ID}`
+    render(<App />)
+    const hub = await connectHub()
+    await seedStrip(hub, [{ session_id: LONG_ID, workspace_id: ENTRY.id, name: '' }])
+    await waitFor(() => {
+      expect(MockWebSocket.instances.length).toBe(2)
+    })
+    const wsA = lastWs()
+    await act(async () => wsA.open())
+    await act(async () =>
+      wsA.receive({ type: 'session_loaded', session_id: LONG_ID, workspace_id: ENTRY.id })
+    )
+
+    // Discriminating preconditions: no store name AND no strip title, so only
+    // branch (c) is left.
+    expect(useStore.getState().sessions.find((s) => s.session_id === LONG_ID)?.name || '').toBe('')
+    expect(
+      useSessionTabsStore.getState().byWorkspace[ENTRY.id].tabs.find((t) => t.sessionId === LONG_ID).title
+    ).toBe('')
+    await waitFor(() => {
+      expect(headerName()).toBe('abcdef12')
+    })
+  })
+})

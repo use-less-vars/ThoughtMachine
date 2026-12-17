@@ -258,11 +258,28 @@ export default function App() {
         : null
   // Session label: the LIVE shared-store name first (a rename is visible at
   // once), else the current-strip tab title. A strip tab can carry a stale
-  // title (persisted from an earlier load), so it may only fill a hole.
+  // title (persisted from an earlier load), so it may only fill a hole. If
+  // both are empty, the first 8 chars of the session id name the session —
+  // never a hole that LayerNav would fill with the generic 'Session'.
   const layerNavSessionLabel =
     route?.view === 'session' && route.id
-      ? (routeSessionStoreName || tabs.find(t => t.sessionId === route.id)?.title || null)
+      ? (routeSessionStoreName || tabs.find(t => t.sessionId === route.id)?.title || String(route.id).slice(0, 8))
       : null
+
+  // Resolve a session's owning workspace from EVIDENCE only: a tab-strip
+  // bucket that actually holds a tab for this session id (the strip is what
+  // renders the session), tie-broken by the server-learned mapping. The
+  // 'current' / last-known workspace refs are NOT owner evidence — they name
+  // the workspace the UI happens to be looking at, which can be a different
+  // one.
+  const resolveSessionOwnerWs = useCallback((sessionId) => {
+    if (!sessionId) return null
+    const byWs = useSessionTabsStore.getState().byWorkspace || {}
+    const owning = Object.keys(byWs).filter(ws => (byWs[ws]?.tabs || []).some(t => t.sessionId === sessionId))
+    const learned = sessionWorkspacesRef.current[sessionId]
+    if (learned && owning.includes(learned)) return learned
+    return owning[0] || null
+  }, [])
 
   // Central rename application. Session renames reach this component through
   // two paths — the inline rename UI and WS session_renamed events (the tab
@@ -282,13 +299,13 @@ export default function App() {
     // and the server-learned session -> workspace mapping. The "current" /
     // last-known workspace refs are NOT owner evidence: they name the
     // workspace the UI happens to be looking at, which can be a different one,
-    // so they are deliberately not consulted here.
-    const byWs = st.byWorkspace || {}
-    const owning = Object.keys(byWs).filter(ws => (byWs[ws]?.tabs || []).some(t => t.sessionId === sessionId))
-    const learned = sessionWorkspacesRef.current[sessionId]
-    const ws = owning.includes(learned) ? learned : (owning[0] || learned || null)
+    // so they are deliberately not consulted here. A rename may legitimately
+    // arrive BEFORE the tab exists, so the server-learned mapping is still
+    // accepted as a last resort here (unlike state_changed / loadTab, which
+    // need a bucket that actually renders the session).
+    const ws = resolveSessionOwnerWs(sessionId) || sessionWorkspacesRef.current[sessionId] || null
     if (ws) st.setTabTitle(ws, sessionId, newName)
-  }, [])
+  }, [resolveSessionOwnerWs])
 
   // ── Hub WebSocket (sessions list only) with auto-reconnect ────────────
   const reconnectTimeoutRef = useRef(null)
@@ -582,10 +599,13 @@ export default function App() {
         const rawState = typeof msg.state === 'string' ? msg.state.trim() : ''
         if (!rawState) break
         const state = rawState.toUpperCase()
-        const ws = sessionWorkspacesRef.current[sid] || currentWsRef.current || lastKnownWorkspaceRef.current
+        // Evidence-only owner: a strip bucket that actually holds a tab for
+        // this session. No bucket holds one -> there is nothing to paint.
+        const ws = resolveSessionOwnerWs(sid)
+        if (!ws) break
         // Never paint a status for a session that belongs to another workspace
         // (only tabs of the current strip should reflect live state).
-        if (currentWs && ws && ws !== currentWs) break
+        if (currentWs && ws !== currentWs) break
         const st = useStore.getState()
         st.receiveStateChanged(sid, state)
         st.setTabRunningState(sid, state)
@@ -645,12 +665,14 @@ export default function App() {
 
   // ── Tab management (per-workspace strip) ──────────────────────────────
   // Open a tab for a session that exists server-side. With a workspaceIdHint
-  // (session_loaded) the workspace is known; otherwise fall back to learned
-  // mappings / last known workspace. Only a preferred session becomes active.
+  // (session_loaded) the workspace is known; otherwise the owner must come
+  // from EVIDENCE (resolveSessionOwnerWs) — never from the current/last-known
+  // workspace refs, which name what the UI happens to be looking at. Only a
+  // preferred session becomes active.
   const loadTab = useCallback((sessionId, preferredSessionId, workspaceIdHint) => {
     if (!sessionId) return
     const st = useSessionTabsStore.getState()
-    const ws = workspaceIdHint || sessionWorkspacesRef.current[sessionId] || lastKnownWorkspaceRef.current || currentWsRef.current
+    const ws = workspaceIdHint || resolveSessionOwnerWs(sessionId)
     if (!ws) return
     if (workspaceIdHint) {
       sessionWorkspacesRef.current[sessionId] = workspaceIdHint
@@ -670,7 +692,7 @@ export default function App() {
       st.setActiveTab(ws, sessionId)
       navigate(`/workspace/${ws}/session/${encodeURIComponent(sessionId)}`)
     }
-  }, [navigate])
+  }, [navigate, resolveSessionOwnerWs])
 
   // Drop a session id from the mounted deck (tab closed / adopted /
   // deleted). The pane unmounts; if the tab is later reopened it mounts
