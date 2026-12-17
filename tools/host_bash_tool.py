@@ -38,6 +38,7 @@ Audit mapping (``outcome``, ``reason``):
 * approval timed out          -> (``"deny"``, ``"host_bash: security approval timed out"``)
 * command executed            -> (``"allow"``, ``""``)
 * paused mid-wait             -> (``"paused"``, ``"paused"``)
+* stopped by request          -> (``"stopped"``, ``"stopped by request"``)
 * subprocess timeout          -> (``"timeout"``, ``"subprocess timeout after <n>s"``)
 * unexpected execution error  -> (``"allow"``, ``"execution error: <exc>"``)
 """
@@ -55,7 +56,7 @@ from pydantic import Field
 from thoughtmachine.host_port import host_run
 
 from .base import ToolBase
-from .cancellation import active_pause_event
+from .cancellation import active_pause_event, active_stop_event
 
 # Localized defaults.  The shared ``agent.config.defaults`` module is not
 # present in every deployment, so the values live here (exported under the
@@ -68,6 +69,10 @@ HOST_BASH_APPROVAL_TIMEOUT = 120.0
 PAUSED_MESSAGE = (
     "the command was paused; it continues on the host and its output is discarded"
 )
+
+#: Message returned when the port killed the command on a stop request.  Unlike
+#: a pause, the process group WAS terminated.
+STOPPED_MESSAGE = "the command was stopped; its process group was terminated"
 
 
 class HostBashTool(ToolBase):
@@ -349,7 +354,32 @@ class HostBashTool(ToolBase):
                 # The PORT owns the slice loop; this tool only hands it over.
                 # ``None`` when unbound -> the wait stays uninterruptible.
                 pause_event=active_pause_event(),
+                # The STOP event (a request to KILL), bound to this thread by
+                # the controller.  A pause abandons the wait; a stop kills the
+                # process group, so they are two different events.
+                stop_event=active_stop_event(),
             )
+            # getattr: the stop receipt is newer than the port's documented
+            # field set, so a stand-in result without it still reads as
+            # "not stopped" (no behaviour change on the other paths).
+            # The STOPPED branch is checked BEFORE the paused one: a stopped
+            # run was killed, a paused run was not, and the two must never be
+            # reported as each other.
+            if getattr(result, "stopped", False):
+                self._audit_log("stopped", "stopped by request", cmd)
+                return json.dumps(
+                    {
+                        "success": False,
+                        "command": cmd,
+                        "stdout": "",
+                        "stderr": "",
+                        "exit_code": result.exit_code,
+                        "permission_level": grain,
+                        "outcome": "stopped",
+                        "message": STOPPED_MESSAGE,
+                    },
+                    default=str,
+                )
             # getattr: the pause receipt is newer than the port's documented
             # field set, so a stand-in result without it still reads as
             # "not paused" (no behaviour change on the timeout/executed path).
