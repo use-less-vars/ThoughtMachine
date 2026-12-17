@@ -883,11 +883,6 @@ REAL_BASELINE = REPO_ROOT / "scripts" / "kb_size_baseline.json"
 # receipt until then. development_guides.md is absent from a fresh clone (no .gitignore
 # negation), so that entry is inert in CI, bounded only by the expiry.
 DECLARED_KB_OVERAGE = {
-    # personal/bugs_and_fixes.md is the KB entry-schema pilot - distilled and
-    # evidence-tagged - but distillation cannot reach the ceiling for a telegraphic log,
-    # so the split/archival policy is pending, and this declaration expires with the map
-    # rather than becoming permanent.
-    "personal/bugs_and_fixes.md": 97_891,
     # The KB split has not reached these two. Each still carries the content the
     # baseline recorded plus the sections added since, and none has been re-recorded
     # because re-recording is a deliberate act, not a way to go green.

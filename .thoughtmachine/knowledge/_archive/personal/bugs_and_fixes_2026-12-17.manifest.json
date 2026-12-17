@@ -1,0 +1,360 @@
+{
+  "tool": "kb_split_md",
+  "version": "1.0.0",
+  "created_at": "2026-12-17T04:15:22+00:00",
+  "splitter": "tools.knowledge_base._kb_split_blocks",
+  "target_bytes": 65336,
+  "kb_root": "/workspace/.worktrees/kb-split-bugs/.thoughtmachine/knowledge",
+  "target": "personal/bugs_and_fixes.md",
+  "archive": "_archive/personal/bugs_and_fixes_2026-12-17.md",
+  "backup": ".thoughtmachine/working_docs/bugs_and_fixes.md.bak-2026-12-17",
+  "original_bytes": 97891,
+  "original_sha256": "f034f14ac3ca6fc9263d33c64da2250267e677758844975e074fd4140d9c8cd8",
+  "preamble_length": 0,
+  "preamble_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+  "block_count": 41,
+  "split_index": 16,
+  "kept_bytes": 64062,
+  "kept_blocks": 25,
+  "moved_bytes": 33829,
+  "moved_blocks": 16,
+  "boundary_heading": "2026-12-05 · TOOLING DEFECT (agent↔worker): a worker's answer is DROPPED when its Respond payload fails schema validation",
+  "blocks": [
+    {
+      "index": 0,
+      "offset": 0,
+      "length": 1653,
+      "sha256": "6d340d7ff55402179c7669896996b7485ca4767636d51ff7fee863a7fc4a0add",
+      "heading": "Gen 68 session-2 (2026-11-28) — MACHINERY: the pytest reporter can be killed by a test, and the count becomes unmeasurable",
+      "destination": "archive"
+    },
+    {
+      "index": 1,
+      "offset": 1653,
+      "length": 1772,
+      "sha256": "f03d106710bc934f2917bb07302fc2ef28647cb4df052620ef434ad20a3f93af",
+      "heading": "2026-11-29 — ### 2026-11-29 · every Windows CI job was red from one phant...",
+      "destination": "archive"
+    },
+    {
+      "index": 2,
+      "offset": 3425,
+      "length": 2825,
+      "sha256": "92b0ce7ab426fa3c23891743362c25e4e83559c189c474c01b7cd88da965644a",
+      "heading": "2026-11-30 — ### 2026-11-30 · #517 pause-wind-down RED after dev merge = ...",
+      "destination": "archive"
+    },
+    {
+      "index": 3,
+      "offset": 6250,
+      "length": 1136,
+      "sha256": "6962dbfa1aba565f0a1ed15b5ea59478e486dcdc9fcf99b05b230e5c338cdde2",
+      "heading": "2026-11-30 — ### 2026-11-30 (later) · #517 wind-down collision — **VERIFI...",
+      "destination": "archive"
+    },
+    {
+      "index": 4,
+      "offset": 7386,
+      "length": 1474,
+      "sha256": "3c0b0664186384bf387a44f86b448d321d9c7759db0a5ba77fa4478729bb7400",
+      "heading": "2026-11-30 · Agent-plane tool defects observed in Gen 69/70 (git_read family)",
+      "destination": "archive"
+    },
+    {
+      "index": 5,
+      "offset": 8860,
+      "length": 2597,
+      "sha256": "0c43a083f4ec641fc4625499d9cb821a89c25478b701bfa190fb94832bf392cb",
+      "heading": "2026-12-02 — FINDING (Gen 73, dispatch 024/025, measured — not yet in DES...",
+      "destination": "archive"
+    },
+    {
+      "index": 6,
+      "offset": 11457,
+      "length": 2088,
+      "sha256": "1f1e11ff387b1906c10ed6987674b62f673be1af2aab00aa1e4c779aac375bef",
+      "heading": "TOOLING DEFECT (unfixed, reported 2026-11-21, Gen 73): StaleWorkerFence after a killed worker",
+      "destination": "archive"
+    },
+    {
+      "index": 7,
+      "offset": 13545,
+      "length": 883,
+      "sha256": "04c04da7b425ec7ddc026f7db7924a5bf30ac7ae00006bb3f6da92724c0045e4",
+      "heading": "RECOVERY for StaleWorkerFence (same session, measured)",
+      "destination": "archive"
+    },
+    {
+      "index": 8,
+      "offset": 14428,
+      "length": 1474,
+      "sha256": "886b6cf4bdde7a9326be4d53cbe96a23d4bb2c8f9530ce9476f83da683e5f05e",
+      "heading": "FIXED 2026-12-02 (`0361fe6f`, branch `fix/worktree-isolation`): worktree_add silently ignored `branch`",
+      "destination": "archive"
+    },
+    {
+      "index": 9,
+      "offset": 15902,
+      "length": 1056,
+      "sha256": "499c362f4a50803d2bf72535c83044e109cf653355fb90f2dbbba6a39470094f",
+      "heading": "SESSION LESSON: two agents, one worktree, one HEAD",
+      "destination": "archive"
+    },
+    {
+      "index": 10,
+      "offset": 16958,
+      "length": 2275,
+      "sha256": "eccf38ed3e8411d79c93c425782f9166aaf39981b7b0bb190bc170073c60d705",
+      "heading": "2026-12-02 — A worker's \"edits applied\" is a rumour until `git status` in the DESTINATION tree shows them (2nd occurrence, cost ~6 min + a revert)",
+      "destination": "archive"
+    },
+    {
+      "index": 11,
+      "offset": 19233,
+      "length": 1917,
+      "sha256": "e57ffbd37d3f575bd6659d8d47cc622dd52b0361fa7e57e14184bde0cbadef66",
+      "heading": "2026-12-02 — CORRECTION: `git_read diff` DOES honour commit ranges. My earlier entry was measuring a stale build.",
+      "destination": "archive"
+    },
+    {
+      "index": 12,
+      "offset": 21150,
+      "length": 1143,
+      "sha256": "ef52a4a0b2cd973e223baf6f89115ba874417e6ce4cd17f42b4c0a66fde56efc",
+      "heading": "2026-12-02 — Addendum to the 2026-11-25 earlyoom post-mortem: we now know what ate the memory",
+      "destination": "archive"
+    },
+    {
+      "index": 13,
+      "offset": 22293,
+      "length": 2997,
+      "sha256": "6ae5ebb89e4da6bfcb79fdd3b014cf8fa9890d44a26b347b00b98b345ed351ae",
+      "heading": "2026-12-03 — pause/stop/timeout family: measured facts before any fix",
+      "destination": "archive"
+    },
+    {
+      "index": 14,
+      "offset": 25290,
+      "length": 5653,
+      "sha256": "e5363ab8df5eabc16753962fcc0d0f032db81c0689c9cfa63dc55ac3ca6087bc",
+      "heading": "2026-12-03 — gen74 worker BODY lifecycle: three PRs, and what is still NOT verified",
+      "destination": "archive"
+    },
+    {
+      "index": 15,
+      "offset": 30943,
+      "length": 2886,
+      "sha256": "e78fe5806b00e824d1f4262c6fd5b52f3cda2c99887698b4377d16b62b3c7361",
+      "heading": "The \"secret 120 s timeout cap\" is a stale snapshot, not a cap (measured 2026-12-04)",
+      "destination": "archive"
+    },
+    {
+      "index": 16,
+      "offset": 33829,
+      "length": 1608,
+      "sha256": "c94326bdf0cef45f83bf1b9afb15d0fd7748fb538d3938d558e6a4a3b47a17ad",
+      "heading": "2026-12-05 · TOOLING DEFECT (agent↔worker): a worker's answer is DROPPED when its Respond payload fails schema validation",
+      "destination": "live"
+    },
+    {
+      "index": 17,
+      "offset": 35437,
+      "length": 1111,
+      "sha256": "91fe14e2805cf285df04b997690fcdbd9c68af7be543377ecf86a22a0591930b",
+      "heading": "2026-12-06 · `git_read log` advertises a `format` argument it refuses",
+      "destination": "live"
+    },
+    {
+      "index": 18,
+      "offset": 36548,
+      "length": 3533,
+      "sha256": "d77ef4621297354cfb30234656071333b51d9e39c58e1ed87ca59dedd50d16bc",
+      "heading": "2026-12-06 — ### 2026-12-06 — `test_check_system_worker_bodies.py` matrix...",
+      "destination": "live"
+    },
+    {
+      "index": 19,
+      "offset": 40081,
+      "length": 2295,
+      "sha256": "df30cbedd2a42468da6f3a4e42b53cf2ca7b4a1baa2ca53c5e151edcd346d121",
+      "heading": "2026-12-07 — DEFECT D1 (gen80 protocol run, Step 2, found live): a pause ...",
+      "destination": "live"
+    },
+    {
+      "index": 20,
+      "offset": 42376,
+      "length": 2264,
+      "sha256": "e542b0149086f4732da88aa1c8b5627ec9ac39acd67476a3faf02a229469dfdd",
+      "heading": "D14 — pause notice sent to a WORKER is invisible to the operator (Gen 80, 2026-12-07)",
+      "destination": "live"
+    },
+    {
+      "index": 21,
+      "offset": 44640,
+      "length": 1518,
+      "sha256": "13b00f95c775055402fd95e1a68d6c9e9502cae9ed1b73f411f805f7f54f0aaa",
+      "heading": "D14b — the worker panel's data -> response copy is a single unguarded line (found while fixing D14, Gen 80)",
+      "destination": "live"
+    },
+    {
+      "index": 22,
+      "offset": 46158,
+      "length": 4665,
+      "sha256": "f0856a4a56ef5e2fc1baa5ab02bfcf2a741b63df0463944edcb3ebdb87d918da",
+      "heading": "Gen 81 — timeout matrix first live receipts (2026-12-07/08), three findings",
+      "destination": "live"
+    },
+    {
+      "index": 23,
+      "offset": 50823,
+      "length": 2754,
+      "sha256": "d3601d0a9b824d9baa239b4c3f9f969528e7a61d8dd45030fcda15f0ea80f488",
+      "heading": "D17 — Pause is unreachable for an async/detached worker (operator-reported, Gen 82, 2026-12-08)",
+      "destination": "live"
+    },
+    {
+      "index": 24,
+      "offset": 53577,
+      "length": 2795,
+      "sha256": "80d691a8f075a4abb97b219e2d56a5e48dfaf2327269d91fdb6e7f2ac416ac54",
+      "heading": "D18 — one worker, four instruments, four different states, measured at a single instant (Gen 82, 2026-12-08)",
+      "destination": "live"
+    },
+    {
+      "index": 25,
+      "offset": 56372,
+      "length": 1756,
+      "sha256": "8cf8e5ad361e863de627c3c5d57423d942d05b39046f6c03b0cda6ab1eb42e23",
+      "heading": "D18b — `running_workers.last_heartbeat: null` while the heartbeat event fired seconds earlier (Gen 82, 2026-12-07T23:50Z)",
+      "destination": "live"
+    },
+    {
+      "index": 26,
+      "offset": 58128,
+      "length": 3698,
+      "sha256": "e3aecfbc6d764cf0b9ad6ec63a86a9e06476caf7056546f01f208a446f54d29e",
+      "heading": "2026-12-08 — F4 AGAIN, THIRD VERB — Pause is unscoped (live repro 2026-12...",
+      "destination": "live"
+    },
+    {
+      "index": 27,
+      "offset": 61826,
+      "length": 2317,
+      "sha256": "ce556df1fe5fec04ae32ff12d39c760210d5dbda62efc3ef65a1220bcecbd2d8",
+      "heading": "2026-12-10 — Gen83 — TWO path/diagnostic defects cost the operator two fa...",
+      "destination": "live"
+    },
+    {
+      "index": 28,
+      "offset": 64143,
+      "length": 2944,
+      "sha256": "0f6244473e405eea73242935567ee61af1b5818df08945e33cef1368a845561b",
+      "heading": "2026-12-10 — FOUND (not yet fixed): token monitor never fires on long cac...",
+      "destination": "live"
+    },
+    {
+      "index": 29,
+      "offset": 67087,
+      "length": 1189,
+      "sha256": "f34b13b984d5fa1a610ea158252a14387405f36a235d4328f00ad7352fa4ef78",
+      "heading": "2026-12-11 — A null grep measured the search environment, not the product: the KB tool is at tools/knowledge_base.py:320 and tracked.",
+      "destination": "live"
+    },
+    {
+      "index": 30,
+      "offset": 68276,
+      "length": 2525,
+      "sha256": "91aa068eb609bac50f6c815395fcb7a9abe47f869ec9c4cf22066c24ea9d726b",
+      "heading": "2026-12-11 — 2026-12-11 · DEFECT (fixed, branch fix/host-bash-footprint-r...",
+      "destination": "live"
+    },
+    {
+      "index": 31,
+      "offset": 70801,
+      "length": 1899,
+      "sha256": "be823c16ed251cc368453776134b11275f61ffc9b62b58b637f920f85815d734",
+      "heading": "2026-12-12 — 2026-12-11 · CORRECTION to the entry above (worker footprint...",
+      "destination": "live"
+    },
+    {
+      "index": 32,
+      "offset": 72700,
+      "length": 477,
+      "sha256": "45136a2f060512e606551aa42eef2a7eed5177aea62ff3f2f963e1144413ec55",
+      "heading": "2026-12-12 — Three measured probe results: no Signal Hub exists; pause symptom is a same-colour affordance plus three real state bugs; two genuine container-status lies today and an ungated DELETE removal path; extra='forbid' safe but needs the schema artifact; macOS needs a policy edit.",
+      "destination": "live"
+    },
+    {
+      "index": 33,
+      "offset": 73177,
+      "length": 1410,
+      "sha256": "eea929b1e5da4e65980b612bcec89efcd963cdf516e3d0456bf5d8dc9c3bc53c",
+      "heading": "1. \"Signal Hub cursor is live\" — FALSE. No such mechanism exists in this repo.",
+      "destination": "live"
+    },
+    {
+      "index": 34,
+      "offset": 74587,
+      "length": 2976,
+      "sha256": "c4a5d6a250bc9975526d275f3410feabd387e69bfeccab3bfae2b555c5209f6c",
+      "heading": "2. Why the status bar \"stayed yellow\" after a pause — three causes, none of them drift",
+      "destination": "live"
+    },
+    {
+      "index": 35,
+      "offset": 77563,
+      "length": 2496,
+      "sha256": "29805c14e80f66982bd205e60562330df609f3e7e611835a9e381648d25344dc",
+      "heading": "3. Container removal — branch not on this checkout, but TWO REAL LIES exist today",
+      "destination": "live"
+    },
+    {
+      "index": 36,
+      "offset": 80059,
+      "length": 1714,
+      "sha256": "a4d1a147f968e0a7b7931283cce90a46c78d926e0c9d46b0f469ad9cd2667273",
+      "heading": "4. `extra='forbid'` on WorkerDefinition — VERDICT (b) SAFE, with an artifact cost",
+      "destination": "live"
+    },
+    {
+      "index": 37,
+      "offset": 81773,
+      "length": 517,
+      "sha256": "d46e5c4e1ebff75ece573c1aeb06de3092af2eb8262c1547184379c3006a5341",
+      "heading": "5. macOS spawn — re-stated, unchanged",
+      "destination": "live"
+    },
+    {
+      "index": 38,
+      "offset": 82290,
+      "length": 3217,
+      "sha256": "e5644b1fe83f9143ed077e84c4a2b026aa8dd699b383e3c6b05983ee2b516c10",
+      "heading": "2026-12-12 — Editing a file listed in HANDOFF's manifest reds EIGHT required checks",
+      "destination": "live"
+    },
+    {
+      "index": 39,
+      "offset": 85507,
+      "length": 7229,
+      "sha256": "03bbe35e906b3617a42b08c720de2bbcb68c689e88a1e57f1b8f45d916cd141e",
+      "heading": "2026-12-13 — SECURITY MEASUREMENTS, Gen 71 (2026-12-12) — vault reachabil...",
+      "destination": "live"
+    },
+    {
+      "index": 40,
+      "offset": 92736,
+      "length": 5155,
+      "sha256": "b7617f1b2721da661a1e4b45482ff40ad1f2e7caab47fe7f56a5ea7f7b7c77e4",
+      "heading": "2026-12-13 — MCP HOST-EXECUTION DOOR, measured Gen 71 (2026-12-12), dev `...",
+      "destination": "live"
+    }
+  ],
+  "pointer": {
+    "line": "Relocated: 16 older blocks (33829 B) -> `_archive/personal/bugs_and_fixes_2026-12-17.md` [kb-relocated: archive=_archive/personal/bugs_and_fixes_2026-12-17.md; blocks=16; bytes=33829; split=2026-11-28; sha256=4428cb48182e67ca8579abc116ed9f97ceba9972c9cd712a5b8712f873bdc7cd]",
+    "offset": 0,
+    "sha256": "686a1db099a452c716373bd0cd5e54954dfa3fe5325bb88173ff1766ea540478",
+    "archive": "_archive/personal/bugs_and_fixes_2026-12-17.md",
+    "blocks": 16,
+    "bytes": 33829
+  }
+}
