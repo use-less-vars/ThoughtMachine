@@ -31,7 +31,8 @@ on:
   pull_request:
 
 concurrency:
-  group: cross-platform-smoke-${{ github.ref }}
+  # Keyed on the commit SHA too: a rerun of an OLD run has an old SHA, so it lands in its own group and cannot cancel a newer run (cancel-in-progress then only collapses duplicate runs of the SAME commit).
+  group: cross-platform-smoke-${{ github.ref }}-${{ github.sha }}
   cancel-in-progress: true
 
 jobs:
