@@ -450,7 +450,11 @@ function ContainerRow({ entry, memValue, onMemChange, onAction, busy }) {
           <button
             key={action}
             type="button"
-            className="container-action"
+            className={
+              action === 'remove'
+                ? 'container-action container-action--danger'
+                : 'container-action'
+            }
             data-testid={`container-action-${id}-${action}`}
             disabled={Boolean(busy)}
             onClick={() => onAction(entry, action)}

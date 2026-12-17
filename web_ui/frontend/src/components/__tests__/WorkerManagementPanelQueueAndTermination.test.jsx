@@ -104,10 +104,12 @@ describe('WorkerManagementPanel — status vocabulary', () => {
     const killed = screen.getByText('Killed')
 
     // Two different states must never collapse into one indistinguishable row:
-    // detached is mauve (parked but ALIVE), killed is red (terminal).
+    // detached is mauve (parked but ALIVE), killed is red (terminal). The hue
+    // itself now lives in styles.css, so the chip's state modifier is what a
+    // test can assert here (jsdom does not resolve the stylesheet).
     expect(detached).not.toBe(killed)
-    expect(detached).toHaveStyle({ color: '#cba6f7' })
-    expect(killed).toHaveStyle({ color: '#f38ba8' })
+    expect(detached).toHaveClass('container-state-chip--detached')
+    expect(killed).toHaveClass('container-state-chip--killed')
   })
 
   it('renders an unrecognized status visibly degraded instead of silently', async () => {
@@ -115,8 +117,9 @@ describe('WorkerManagementPanel — status vocabulary', () => {
 
     const label = await screen.findByText('zombie (unrecognized)')
     expect(label).toBeInTheDocument()
-    // Amber: a status this panel cannot explain must not look healthy/normal.
-    expect(label).toHaveStyle({ color: '#f9e2af' })
+    // Amber (the --unknown modifier in styles.css): a status this panel cannot
+    // explain must not look healthy/normal.
+    expect(label).toHaveClass('container-state-chip--unknown')
   })
 })
 

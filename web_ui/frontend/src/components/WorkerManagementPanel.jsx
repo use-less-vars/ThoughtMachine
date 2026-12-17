@@ -102,15 +102,29 @@ const STATUS_DOT_COLORS = {
 };
 
 // State vocabulary for the shared container-state-chip (ContainerListPanel.jsx
-// :350). Only the five states the design ruling names get a modifier class;
-// every other backend token (busy, completed, error, failed, orphaned,
-// detaching, killed, stopped) keeps the base chip and its STATUS_TEXT_COLORS
-// hue. No CSS --<state> palette exists yet (slice 2).
-const STATE_CHIP_STATES = ['ready', 'running', 'pausing', 'paused', 'detached'];
+// :350). EVERY token this panel can render has a --<state> modifier in
+// styles.css, and that rule is the only place its hue lives: the JSX carries no
+// colour. A status outside this list falls back to --unknown (amber), so a
+// token this panel cannot explain never looks like a healthy state.
+const STATE_CHIP_STATES = [
+  'ready',
+  'completed',
+  'stopped',
+  'running',
+  'busy',
+  'error',
+  'failed',
+  'killed',
+  'orphaned',
+  'pausing',
+  'paused',
+  'detaching',
+  'detached',
+];
 const stateChipClass = (status) =>
   STATE_CHIP_STATES.includes(status)
     ? `container-state-chip container-state-chip--${status}`
-    : 'container-state-chip';
+    : 'container-state-chip container-state-chip--unknown';
 
 // Display labels for the statuses above. Anything NOT in this map is degraded
 // VISIBLY in the row by statusLabel() — a status this panel does not know must
@@ -131,33 +145,9 @@ const STATUS_LABELS = {
   stopped: 'stopped',
 };
 
-const STATUS_TEXT_COLORS = {
-  ready: '#a6adc8',
-  running: '#89b4fa',
-  busy: '#89b4fa',
-  completed: '#a6adc8',
-  error: '#f38ba8',
-  failed: '#f38ba8',
-  orphaned: '#f9e2af',
-  pausing: '#f9e2af',
-  paused: '#f9e2af',
-  detaching: '#f9e2af',
-  detached: '#cba6f7',
-  killed: '#f38ba8',
-  stopped: '#a6adc8',
-};
-
-// Unrecognized status → amber, so a status this panel cannot explain never
-// looks like a normal (grey) or healthy (blue/green) state.
-const UNKNOWN_STATUS_COLOR = '#f9e2af';
-
 function statusLabel(status) {
   if (STATUS_LABELS[status]) return STATUS_LABELS[status];
   return status ? `${status} (unrecognized)` : 'unknown status';
-}
-
-function statusTextColor(status) {
-  return STATUS_TEXT_COLORS[status] || UNKNOWN_STATUS_COLOR;
 }
 
 // ── Helper: relative time ──────────────────────────────────────────────────
@@ -1622,44 +1612,20 @@ export default function WorkerManagementPanel({
               (selectedWorker.instance_id == null || selectedWorker.instance_id === w.instance_id);
 
             return (
-              // Shared container vocabulary (ContainerListPanel.jsx:341). The
-              // inline style stays for the geometry .container-row would
-              // otherwise change: it is a flex COLUMN card (padding + radius +
-              // surface background + 1px border) while an instance row is a
-              // compact HORIZONTAL line with a 2px left rule. flexDirection,
-              // borderTop and borderRight are pinned inline so adding the class
-              // moves no pixel. Slice 2 moves the row geometry into a modifier.
+              // Shared container vocabulary (ContainerListPanel.jsx:341): this
+              // row is a .container-row plus the .container-row--worker
+              // modifier, which carries the geometry an instance row needs
+              // (compact HORIZONTAL line, 2px left rule, indented one step
+              // under its definition row). Hover and selection are CSS states
+              // on that modifier, not imperative handlers.
               <div
                 key={w.name ? instKey : i}
-                className="container-row"
+                className={isSelected
+                  ? 'container-row container-row--worker container-row--worker--selected'
+                  : 'container-row container-row--worker'}
                 data-testid="worker-instance-row"
                 data-worker-name={w.name}
                 data-instance-id={w.instance_id}
-                style={{
-                  flexDirection: 'row',
-                  borderTop: 'none',
-                  borderRight: 'none',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '0.4rem',
-                  // Instance rows sit UNDER their definition row: indented one
-                  // step and rule-marked, so the nesting is visible below.
-                  padding: '0.45rem 0.5rem 0.45rem 1.1rem',
-                  borderLeft: '2px solid #45475a',
-                  fontSize: '0.85rem',
-                  color: '#cdd6f4',
-                  borderBottom: i < group.instances.length - 1 ? '1px solid #45475a' : 'none',
-                  cursor: 'pointer',
-                  borderRadius: '0',
-                  transition: 'background 0.15s',
-                  background: isSelected ? '#45475a' : 'transparent',
-                }}
-                onMouseEnter={(e) => {
-                  e.currentTarget.style.background = '#585b70';
-                }}
-                onMouseLeave={(e) => {
-                  e.currentTarget.style.background = isSelected ? '#45475a' : 'transparent';
-                }}
                 onClick={() => {
                   dismissedWorkersRef.current.delete(instKey);
                   onSelectWorker?.(w.name, workspaceId, w.instance_id, w.instance_label);
@@ -1768,21 +1734,11 @@ export default function WorkerManagementPanel({
                           statusLabel() degrades an unknown status visibly rather
                           than printing it as if it were a known healthy state. */}
                       {/* Shared container vocabulary (ContainerListPanel.jsx:350).
-                          The class is a token in this slice: .container-state-chip
-                          is a padded pill with ONE neutral colour and no --<state>
-                          modifiers, so background/padding/radius are pinned inline
-                          (the ruling for slice 1 is "no layout change") and the
-                          per-state hue stays inline from STATUS_TEXT_COLORS (the
-                          map the design cites). Slice 2 adds the --<state> palette
-                          in CSS and drops these overrides. */}
+                          The state hue is NOT here: the --<state> palette lives in
+                          styles.css, so the JSX carries no colour and no inline
+                          overrides. stateChipClass() picks the modifier. */}
                       <span
                         className={stateChipClass(w.runtime_status)}
-                        style={{
-                          color: statusTextColor(w.runtime_status),
-                          background: 'transparent',
-                          padding: 0,
-                          borderRadius: 0,
-                        }}
                       >
                         {statusLabel(w.runtime_status)}
                       </span>
