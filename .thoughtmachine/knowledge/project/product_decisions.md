@@ -1,0 +1,55 @@
+---
+tier: 2
+title: Product decisions (running list)
+owner: housekeeping
+last_verified: 2026-12-17
+verified_against: [agent/config/models.py, agent/config/presets.py, session/tool_presets.py, resources/engineer_system_prompt.txt, tools/kb_schema.py]
+expires_when: never
+---
+
+# Product decisions
+
+A running list of product decisions: one section per decision, each paragraph
+tagged with its evidence class and dated when the entry was written. Entries are
+appended, not rewritten; a decision the operator reverses gets a new dated entry
+below the old one, never an edit to it.
+
+## Decision: Engineer mode and the tool set (2026-12-17)
+
+[MEASURED] Engineer mode is currently a session mode that OWNS tool selection:
+`agent/config/models.py:553-558` ("Enforce mode-specific tool presets")
+overwrites `enabled_tools` with `AGENT_TOOLS` for mode "agent" and with
+`ENGINEER_TOOLS` for mode "engineer", leaving it untouched only for "custom".
+The sets live in `session/tool_presets.py` and are re-exported by
+`agent/config/presets.py`. The same after-validator replaces the system prompt
+with `resources/engineer_system_prompt.txt` for "engineer" and
+`resources/default_system_prompt.txt` for "agent" (`agent/config/models.py`). So
+in Engineer mode the user does not pick the tools, and the mode is shown in the
+UI as a distinct mode rather than as a choice of tools.
+
+[INFERRED] The operator reports that the mode also surfaces in the UI as a
+badge. No badge citation was located in `agent/`: the only grep match for "badge"
+there is the config-tier badge at `agent/core/agent.py:142`, which is about the
+hot-swap/respawn verdict and not about the mode. The frontend was not searched in
+this pass, so the badge is reported here as the operator's description and not as
+a measured artefact.
+
+[MEASURED] That coupling was the earlier design idea: a set of tools and a
+system prompt belong together, so one mode selects both, and Engineer mode got
+its own tool preset alongside its own prompt. The operator now DOUBTS this
+idea - the pairing is what is being questioned, not the mode's existence.
+
+[PLAN] The direction the operator is considering: ONE general system-prompt
+family rather than a per-mode prompt, with Engineer mode differing by RANGE
+rather than by TOOLS - Engineer mode means longer-range work, the operator not
+doing the legwork, so the mode buys autonomy, not a different tool set. Tool
+choice then belongs to the user, toggled freely in either mode, and a mode may
+not silently overwrite it. Under this direction `ENGINEER_TOOLS` stops being a
+mode boundary and the mode-specific prompt resource stops being the mode's main
+expression.
+
+[UNVERIFIED] Nothing in this direction is implemented: no code is written, no
+ticket exists, and the current behaviour above is what the code still does.
+Whether the UI badge and the tool lock are removed together, and by whom, is
+undecided. Read this entry as the operator's stated doubt plus a direction, not
+as a specification.
