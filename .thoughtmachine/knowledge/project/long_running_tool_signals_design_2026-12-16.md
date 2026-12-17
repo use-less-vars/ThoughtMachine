@@ -4,10 +4,10 @@ title: Long-running tool signals - pause, stop and completion notification
 owner: infra
 last_verified: 2026-12-16
 verified_against: [tools/cancellation.py, tools/sleep_tool.py, tools/host_bash_tool.py, thoughtmachine/host_port.py, infra/container_manager.py, tools/container_control.py, tools/docker_code_runner.py, tools/visual_tool.py, tools/workspace/worker_thread.py, tools/workspace/job_registry.py, tools/workspace/worker_runtime_process.py]
-expires_when: when host_run_async is implemented, or when every long tool declares a signal class
+expires_when: never
 ---
 
-[MEASURED] Every line number below was read on branch docs/long-running-tool-signals (off dev 6ca10860). This page carries NO contract id: no entry in `docs/CONTRACTS.md` names pause/stop delivery for long-running tools.
+[MEASURED] Every line number below was read on branch docs/long-running-tool-signals (off dev 6ca10860). This page carries NO contract id: no entry in `docs/CONTRACTS.md` names pause/stop delivery for long-running tools. Expires when `host_run_async` lands or each long tool declares its class.
 
 ## 1. The problem: Pause only lands where the tool polls for it
 

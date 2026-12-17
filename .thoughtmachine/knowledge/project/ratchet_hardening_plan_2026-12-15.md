@@ -4,7 +4,7 @@ title: Ratchet hardening - journal class exemption and baseline duplicate keys
 owner: housekeeping
 last_verified: 2026-12-15
 verified_against: [tests/test_kb_size_ratchet.py, tools/kb_size_ratchet.py]
-expires_when: when the friction-ledger rotation follow-up lands
+expires_when: never
 ---
 
 # Ratchet hardening - 2026-12-15
@@ -49,4 +49,4 @@ exemption removed. Open questions, no design: where the rotation boundary sits,
 whether the tail moves under archive/ or to a dated sibling, and who triggers it
 - an agent-visible threshold in report_friction, or a housekeeping pass. Until
 this lands friction.jsonl has no size bound at all; that cost was accepted
-knowingly.
+knowingly. Expires when the rotation follow-up lands.
