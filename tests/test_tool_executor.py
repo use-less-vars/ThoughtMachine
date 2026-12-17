@@ -1368,3 +1368,169 @@ class TestAFinalAnswerEndsTheBatch:
             collected, ['tc-respond-1', 'tc-respond-2'],
         )
 
+
+
+# ---------------------------------------------------------------------------
+# C22: A DISPATCH GATE WITH NO STATE REFUSES -- IT NEVER CRASHES AND NEVER PASSES
+#
+# ``ToolExecutor.state`` is None in two real windows: between construction
+# (agent.py builds the executor with ``state=None`` at :693 / :1079) and the
+# first re-bind (``self.tool_executor.state = self.state`` at :756 / :1085), and
+# forever after ``close()``.  The dispatch gate called
+# ``self.state.is_tool_allowed(tool_name)`` unconditionally, so a batch arriving
+# in either window raised AttributeError instead of refusing -- a crash, not a
+# gate.  The fix makes "cannot decide" a REFUSAL: the call is denied, the prose
+# names the layer that could not decide, no tool body runs, and the batch still
+# answers every tool_call id.
+# ---------------------------------------------------------------------------
+class _BodySpyTool(ToolBase):
+    """Tool whose body records that it ran -- C22 must never reach it."""
+
+    tool: str = "_BodySpyTool"
+    required_categories: ClassVar[List[str]] = []
+    body_ran: ClassVar[List[str]] = []
+
+    def execute(self) -> str:
+        type(self).body_ran.append('ran')
+        return "BODY RAN"
+
+
+class TestNullStateRefusesEveryCall:
+    """C22: ``state is None`` -> refusal (fail-closed), never AttributeError."""
+
+    @staticmethod
+    def _calls():
+        return [{
+            'id': 'tc-spy',
+            'function': {'name': '_BodySpyTool', 'arguments': '{}'},
+        }]
+
+    @staticmethod
+    def _executor(state, signal=None) -> ToolExecutor:
+        config = FakeConfig(None)
+        config.stop_check = lambda: signal
+        return ToolExecutor(
+            tool_classes=[_BodySpyTool],
+            config=config,
+            state=state,
+            logger=None,
+            security_available=False,
+            agent=None,
+        )
+
+    def test_a_null_state_refuses_instead_of_raising(self, caplog):
+        """Constructed with state=None: refused, named, and the body never ran."""
+        _BodySpyTool.body_ran.clear()
+        executor = self._executor(None)
+        collected = []
+        executed, final_detected, respond_result, *_ = (
+            executor.execute_tool_calls(
+                self._calls(), add_to_conversation_func=collected.append,
+            )
+        )
+        assert len(executed) == 1, executed
+        entry = executed[0]
+        # The refusal is structurally a failure, not a success with odd prose.
+        assert entry['success'] is False, entry
+        content = entry['result']
+        lines = content.split('\n')
+        assert len(lines) == 3, content
+        assert lines[0] == (
+            "Tool '_BodySpyTool' not allowed. Reason: dispatch gate has no "
+            "AgentState bound (ToolExecutor.state is None)."
+        ), content
+        # Nothing could be established as allowed, so the list is empty -- not
+        # a wider advertisement.
+        assert lines[1] == 'Allowed: none.', content
+        assert lines[2] == 'Finish your turn with Respond.', content
+        # One tool result per call id: the batch is answered, never dropped.
+        assert [m['content'] for m in collected] == [content], collected
+        assert [m['tool_call_id'] for m in collected] == ['tc-spy'], collected
+        # THE POINT: the tool body never ran.
+        assert _BodySpyTool.body_ran == [], _BodySpyTool.body_ran
+        assert final_detected is False, final_detected
+        assert respond_result is None, respond_result
+
+    def test_the_null_state_refusal_is_recorded_like_any_other_refusal(self, caplog):
+        """Same structured refusal record as a state-level denial (D5b)."""
+        _BodySpyTool.body_ran.clear()
+        executor = self._executor(None)
+        with caplog.at_level(logging.WARNING, logger=TOOL_REFUSAL_LOGGER_NAME):
+            executor.execute_tool_calls(
+                self._calls(), add_to_conversation_func=lambda m: None,
+            )
+        records = _refusal_records(caplog)
+        assert len(records) == 1, [r.getMessage() for r in records]
+        record = json.loads(records[0].getMessage())
+        assert record['tool'] == '_BodySpyTool', record
+        # The reason names the missing layer, not a restriction the (absent)
+        # state never claimed.
+        assert 'no AgentState bound' in record['reason'], record
+        assert record['allowed_set'] == [], record
+        assert record['turn_id'] is None, record
+
+    def test_close_nulls_the_state_and_the_next_batch_refuses(self):
+        """The other real window: ``close()`` nulls state, then a batch arrives."""
+        _BodySpyTool.body_ran.clear()
+        executor = self._executor(_unrestricted_state())
+        executor.close()
+        assert executor.state is None, executor.state
+        collected = []
+        executed, *_ = executor.execute_tool_calls(
+            self._calls(), add_to_conversation_func=collected.append,
+        )
+        assert len(executed) == 1, executed
+        assert executed[0]['success'] is False, executed
+        assert 'dispatch gate has no AgentState bound' in executed[0]['result'], (
+            executed[0]['result']
+        )
+        # Not 'Unknown tool': the gate refuses BEFORE the class lookup, so the
+        # closed executor cannot be mistaken for a missing tool.
+        assert 'Unknown tool' not in executed[0]['result'], executed[0]['result']
+        assert _BodySpyTool.body_ran == [], _BodySpyTool.body_ran
+
+    def test_a_paused_signal_with_no_state_refuses_instead_of_raising(self, monkeypatch):
+        """The pause exemption may not be established either: skip, never raise.
+
+        The pause rule is WIDENED here (monkeypatched, restored) so the exemption
+        would otherwise be reachable for this tool: with a state bound the first
+        call would run.  With state None the exemption's ``self.state is not
+        None`` conjunct is unsatisfied, so the batch is padded with the paused
+        envelope and the body never runs.
+        """
+        _BodySpyTool.body_ran.clear()
+        monkeypatch.setitem(
+            RESTRICTION_RULES, 'pause',
+            RestrictionRule(('_BodySpyTool',), severity=30),
+        )
+        executor = self._executor(None, signal='PAUSED')
+        collected = []
+        executed, final_detected, respond_result, *_ = (
+            executor.execute_tool_calls(
+                self._calls(), add_to_conversation_func=collected.append,
+            )
+        )
+        expected = json.dumps({
+            "status": "interrupted",
+            "interrupted": True,
+            "reason": "paused",
+            "skipped": True,
+            "message": "Not run: the session was paused before this tool could run.",
+        })
+        assert [e['result'] for e in executed] == [expected], executed
+        assert [m['content'] for m in collected] == [expected], collected
+        assert _BodySpyTool.body_ran == [], _BodySpyTool.body_ran
+        assert final_detected is False, final_detected
+        assert respond_result is None, respond_result
+
+    def test_a_bound_state_that_allows_the_tool_still_runs_it(self):
+        """CONTROL: the None state is the ONLY reason this tool is refused."""
+        _BodySpyTool.body_ran.clear()
+        executor = self._executor(_unrestricted_state())
+        collected = []
+        executed, *_ = executor.execute_tool_calls(
+            self._calls(), add_to_conversation_func=collected.append,
+        )
+        assert len(executed) == 1, executed
+        assert executed[0]['result'] == 'BODY RAN', executed
+        assert _BodySpyTool.body_ran == ['ran'], _BodySpyTool.body_ran

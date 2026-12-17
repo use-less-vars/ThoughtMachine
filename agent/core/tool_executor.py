@@ -52,6 +52,17 @@ _REFUSAL_ADVICE = {
 #: safe instruction is the one that always applies to a restricted turn.
 _REFUSAL_ADVICE_DEFAULT = 'Finish your turn with Respond.'
 
+#: C22: the reason stamped on a refusal the dispatch gate could not adjudicate at
+#: all.  ``ToolExecutor.state`` is None in two real windows: between construction
+#: and the first re-bind (``agent.py`` constructs the executor with
+#: ``state=None`` and then assigns ``self.tool_executor.state = self.state``), and
+#: forever after ``close()``.  In both, ``is_tool_allowed()`` cannot be consulted,
+#: so the gate FAILS CLOSED: the call is refused, the refusal names the layer
+#: that could not decide, and no tool body runs.
+_NO_STATE_REFUSAL_REASON = (
+    'dispatch gate has no AgentState bound (ToolExecutor.state is None)'
+)
+
 # Try to import event system for security prompts
 try:
     from agent.events import create_event, global_event_bus, EventType
@@ -424,9 +435,14 @@ class ToolExecutor:
             # pause-rule membership is load-bearing: with restrictions_active
             # False, is_tool_allowed on its own says yes to EVERYTHING and a
             # pause would stop nothing.
+            # C22: the exemption is an INTERSECTION, so a missing state cannot
+            # satisfy it -- ``self.state is not None`` is checked BEFORE the
+            # is_tool_allowed() call it would otherwise raise on, and a None state
+            # yields pause_exempt False (fail closed: the batch stays skipped).
             pause_exempt = (
                 stop_signal == 'PAUSED'
                 and not pause_exempt_used
+                and self.state is not None
                 and tool_name in allowed_tools_for_rule(restriction_rule('pause'))
                 and self.state.is_tool_allowed(tool_name)
             )
@@ -475,8 +491,14 @@ class ToolExecutor:
                 getattr(self.state, 'restrictions_active', None),
                 getattr(self.state, 'restriction_reason', None), session_id,
             )
-            if not self.state.is_tool_allowed(tool_name):
-                tool_result = self._create_tool_rejection_message(tool_name)
+            # C22: a gate with no state cannot decide, and "cannot decide" is a
+            # REFUSAL, never a pass.  The None check short-circuits first, so
+            # is_tool_allowed() is never reached on a None state.
+            if self.state is None or not self.state.is_tool_allowed(tool_name):
+                if self.state is None:
+                    tool_result = self._create_no_state_refusal_message(tool_name)
+                else:
+                    tool_result = self._create_tool_rejection_message(tool_name)
                 add_tool_result({'role': 'tool', 'tool_call_id': tool_call['id'], 'content': tool_result})
                 tool_tokens = self.agent.token_counter.estimate_tokens(tool_result) if self.agent is not None else self._estimate_tokens_fallback(tool_result)
                 update_token_func(tool_tokens)
@@ -1285,6 +1307,25 @@ class ToolExecutor:
         )
         advice = _REFUSAL_ADVICE.get(restriction_reason, _REFUSAL_ADVICE_DEFAULT)
         return '\n'.join((headline, allowed_line, advice))
+
+    def _create_no_state_refusal_message(self, tool_name: str) -> str:
+        """Create the refusal for a call the dispatch gate could not adjudicate.
+
+        C22: ``self.state`` is None, so ``is_tool_allowed()`` cannot be
+        consulted at all and the gate fails CLOSED.  Same three-line shape as
+        ``_create_tool_rejection_message`` -- what was refused and why, the
+        allow-list the gate enforces, and what to do next -- except the reason
+        names the layer that could not decide instead of a restriction the
+        state would have had to supply, and the allow-list is ``none`` because
+        nothing could be established as allowed.
+        """
+        self._record_tool_refusal(tool_name, _NO_STATE_REFUSAL_REASON, [])
+        headline = (
+            f"Tool '{tool_name}' not allowed. "
+            f"Reason: {_NO_STATE_REFUSAL_REASON}."
+        )
+        allowed_line = 'Allowed: none.'
+        return '\n'.join((headline, allowed_line, _REFUSAL_ADVICE_DEFAULT))
 
     def _record_tool_refusal(
         self, tool_name: str, reason: Optional[str], allowed_tools: List[str]
