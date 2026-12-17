@@ -1095,3 +1095,4 @@ before the merge; re-count from the tree at dispatch. Class:
 **What NOT to build.** No `docs/red-team/` tree, no plan document, no scorecard. This ticket is the plan; probes become tests, findings become tickets. A standing red-team document is the next unowned page that rots.
 
 **First probe to run:** the manifest appendix §13 F1 — build a symlink inside the workspace to `/etc/passwd` and to a vault file and confirm both are refused. That single probe either validates the first manifest entry or falsifies it, and it costs one test.
+- [Agent lane notes](../personal/agent_lane_notes.md) - measured agent-lane findings that did not fit in lessons_learned.md (at its byte ceiling).
