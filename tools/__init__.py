@@ -264,6 +264,12 @@ except ImportError as e:
     _record_import_failure("HostBashTool", e)
 
 try:
+    from .host_solver_tool import HostSolverTool
+    TOOL_CLASSES.append(HostSolverTool)
+except ImportError as e:
+    _record_import_failure("HostSolverTool", e)
+
+try:
     from .knowledge_base import KnowledgeBaseTool
     TOOL_CLASSES.append(KnowledgeBaseTool)
 except ImportError as e:

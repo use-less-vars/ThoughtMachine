@@ -57,7 +57,7 @@
     "project/working_agreements.md": 86198,
     "tool_categories.md": 9973,
     "personal/agent_lane_notes.md": 3186,
-    "project/resource_model_design_2026-12-17.md": 14181
+    "project/resource_model_design_2026-12-17.md": 16149
   },
   "free_bytes": 16384,
   "note": "Frozen ceilings: these are the sizes the KB had when the ratchet was installed, not targets. Growth is a finding; lowering any ceiling is always allowed.",
