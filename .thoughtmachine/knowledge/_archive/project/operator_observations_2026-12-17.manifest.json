@@ -1,0 +1,1032 @@
+{
+  "tool": "kb_split_md",
+  "version": "1.0.0",
+  "created_at": "2026-12-17T00:06:53+00:00",
+  "splitter": "tools.knowledge_base._kb_split_blocks",
+  "target_bytes": 67824,
+  "kb_root": "/workspace/.worktrees/kb-split/.thoughtmachine/knowledge",
+  "target": "project/operator_observations.md",
+  "archive": "_archive/project/operator_observations_2026-12-17.md",
+  "backup": ".thoughtmachine/working_docs/operator_observations.md.bak-2026-12-17",
+  "original_bytes": 162451,
+  "original_sha256": "dc7ec661cf484bd89187f861de684ef02ab34cd6ac60d5f2dd80d7de29aa5d30",
+  "preamble_length": 2502,
+  "preamble_sha256": "39cbd658ab48f7c8e8d0a5155ccc37882874746165dac7f226268d5b9ba2db16",
+  "block_count": 125,
+  "split_index": 82,
+  "kept_bytes": 65035,
+  "kept_blocks": 43,
+  "moved_bytes": 94914,
+  "moved_blocks": 82,
+  "boundary_heading": "hygiene/stale-working-doc-719e62e85d56 — Gen 43, 2026-10-14",
+  "blocks": [
+    {
+      "index": 0,
+      "offset": 2502,
+      "length": 1743,
+      "sha256": "5f7620f37b87f9c7c66ae5f1af77ff6fcb4b0e838cfd83ac61b026593069b444",
+      "heading": "2026-10-17 — Gen 45 seat, operator intent (token-restriction surface)",
+      "destination": "archive"
+    },
+    {
+      "index": 1,
+      "offset": 4245,
+      "length": 3440,
+      "sha256": "05e595c98775746f8fde89ceb57f8f76906cbb2fc0bd4e0651be039a7024c50b",
+      "heading": "2026-10-08 — Gen 36 seat, operator additions (UX, vault, pipeline, GC, host_bash logging)",
+      "destination": "archive"
+    },
+    {
+      "index": 2,
+      "offset": 7685,
+      "length": 1673,
+      "sha256": "8284d9e125dac79d69c907257273411fd11db153091118b277f800d792519e8a",
+      "heading": "2026-10-08 — Main Gen 36: R2 scope ruling (container ceiling)",
+      "destination": "archive"
+    },
+    {
+      "index": 3,
+      "offset": 9358,
+      "length": 2006,
+      "sha256": "71d2596fa4bd9917b6823a265f6a1c55e6ae379718948ffbc2d71daadd0e7c05",
+      "heading": "2026-10-08 — Gen 36 seat, operator side notes (out-of-context, other TM user + UX)",
+      "destination": "archive"
+    },
+    {
+      "index": 4,
+      "offset": 11364,
+      "length": 3451,
+      "sha256": "8ec4066b48cc9faff2578fd169b59b140a42bfa39682ec2f16af0329c1f1f56a",
+      "heading": "2026-10-04 — Gen 35 seat entry, operator Q&A",
+      "destination": "archive"
+    },
+    {
+      "index": 5,
+      "offset": 14815,
+      "length": 328,
+      "sha256": "18a30d85bd0a9223be62723b7425b73a4ecd40cd92534aa08481e1f101213bd2",
+      "heading": "Persist-verbatim recheck — escalation threshold (2026-10-03, Main Gen 34)",
+      "destination": "archive"
+    },
+    {
+      "index": 6,
+      "offset": 15143,
+      "length": 570,
+      "sha256": "38eb024a6512f9fe598e704f9e87aee8c24c590eb7f476d0aee947dd5ed66663",
+      "heading": "Edge 4 complete (2026-10-03, Main Gen 34)",
+      "destination": "archive"
+    },
+    {
+      "index": 7,
+      "offset": 15713,
+      "length": 601,
+      "sha256": "7c35939b98036a7b129e5763e50154d3941f9d5dd9eccd5f64f480c8afd8da7d",
+      "heading": "Edge 4 residual — no lifecycle sweep (2026-10-03, Infra Gen 31)",
+      "destination": "archive"
+    },
+    {
+      "index": 8,
+      "offset": 16314,
+      "length": 1102,
+      "sha256": "95924c28d38f3c8741ba62fef4e7cc4221889ad5fb3bc8e486b2bd810531b33a",
+      "heading": "bug/knowledgebase-tool-update-duplicates-section (2026-10-03, Main Gen 34)",
+      "destination": "archive"
+    },
+    {
+      "index": 9,
+      "offset": 17416,
+      "length": 434,
+      "sha256": "a6364116557811333e5b38225ada5ba73bcf0e697e2b61d1ff06645b5f09fd8a",
+      "heading": "Verbatim-loss recheck (2026-10-03, Main Gen 34)",
+      "destination": "archive"
+    },
+    {
+      "index": 10,
+      "offset": 17850,
+      "length": 870,
+      "sha256": "18428f3f8aff48dfff93325f388a6247ba2004f634aec621df7c9c7dbadc0ef6",
+      "heading": "Edge 4 read finding — latent divergence (2026-10-03, Main Gen 34)",
+      "destination": "archive"
+    },
+    {
+      "index": 11,
+      "offset": 18720,
+      "length": 1674,
+      "sha256": "aae836fdee9c89d4fdc83ea9ba316bdea5883bd16859e1f05e206c8d1b82d702",
+      "heading": "CI — web_ui/backend/tests sits outside testpaths (2026-10-03, Infra Gen 31; Main Gen 34 ruling)",
+      "destination": "archive"
+    },
+    {
+      "index": 12,
+      "offset": 20394,
+      "length": 377,
+      "sha256": "4110dc9c10639f5dd812695eb9f5e3e853bfdcd5c3f800365435644b103ac020",
+      "heading": "Installer distro assumption — addendum (2026-10-03, Main Gen 34)",
+      "destination": "archive"
+    },
+    {
+      "index": 13,
+      "offset": 20771,
+      "length": 360,
+      "sha256": "81ad2622d468204a9bb06f7830897dd54fd70ea832301d63f2ed1f0a099e2bb8",
+      "heading": "Brief-template rule — no line numbers (2026-10-03, Main Gen 34)",
+      "destination": "archive"
+    },
+    {
+      "index": 14,
+      "offset": 21131,
+      "length": 779,
+      "sha256": "09b77d1065ca4d7412bb946f2fca87e54f560b443f5832ee7426c17e7110b570",
+      "heading": "Installer distro assumption (2026-10-03, operator + Main)",
+      "destination": "archive"
+    },
+    {
+      "index": 15,
+      "offset": 21910,
+      "length": 560,
+      "sha256": "bb02737261c2e56ed61c8db65532ec84cec4d7df83bbf6dc0d9adc319c6a07eb",
+      "heading": "Design pass 2 evidence — duplicate normalizer (2026-10-03, Main Gen 34)",
+      "destination": "archive"
+    },
+    {
+      "index": 16,
+      "offset": 22470,
+      "length": 838,
+      "sha256": "7b98e4111ec9f5c47017618bbc130c6abc6b6f25f084c4dc735d2a5b6906550d",
+      "heading": "Merge-gate KB correction — mergeStateStatus (2026-10-03, Main Gen 34)",
+      "destination": "archive"
+    },
+    {
+      "index": 17,
+      "offset": 23308,
+      "length": 836,
+      "sha256": "16d28ba123e40bfdc96e8ad90a81982e9e3536ac22f3c8ae87afa5958f228727",
+      "heading": "Banner-hygiene + worker-tool-call-started (2026-10-02, Infra Gen 31)",
+      "destination": "archive"
+    },
+    {
+      "index": 18,
+      "offset": 24144,
+      "length": 1085,
+      "sha256": "8b0bc851ce191735db884c769a8f797cd64f3a00095491befb4220e426bcd928",
+      "heading": "Network grain ticket + design pass 2 evidence (2026-10-02, Main Gen 34)",
+      "destination": "archive"
+    },
+    {
+      "index": 19,
+      "offset": 25229,
+      "length": 548,
+      "sha256": "8413f26301f64e24e897b441abcd13693dc24628ea501b0262005c2133c1e09e",
+      "heading": "Ticket rename — bug/main-panel-swallows-assistant-only-without-thinking-block (2026-10-02)",
+      "destination": "archive"
+    },
+    {
+      "index": 20,
+      "offset": 25777,
+      "length": 716,
+      "sha256": "5e1e1453ca23c16d27800cdc83918ff2c37eb24a067ca462f298a81f737a6630",
+      "heading": "Display color conventions (2026-10-02, operator)",
+      "destination": "archive"
+    },
+    {
+      "index": 21,
+      "offset": 26493,
+      "length": 519,
+      "sha256": "65aa24301a9c88639d35ac323ac96fddf51359a02b91bd3ecfcb21de32d657ae",
+      "heading": "Context/summary mechanism — sysprompt upgrade (2026-10-02, operator)",
+      "destination": "archive"
+    },
+    {
+      "index": 22,
+      "offset": 27012,
+      "length": 1636,
+      "sha256": "44881bdd0c714fd6342b33ddf03e464b1723e9a966d826fc1d586532114b7358",
+      "heading": "DockerCodeRunner pool fix — landed (2026-10-02, Main Gen 34)",
+      "destination": "archive"
+    },
+    {
+      "index": 23,
+      "offset": 28648,
+      "length": 650,
+      "sha256": "e0815f39778779f551725c25199f155f960024de972e210f8450fbd9f9abfa36",
+      "heading": "Tickets filed (2026-10-02, Main Gen 34)",
+      "destination": "archive"
+    },
+    {
+      "index": 24,
+      "offset": 29298,
+      "length": 2003,
+      "sha256": "1e4a73f75809c2128144ca97318c1a68f362183202ddca2e750ca910cd2c10be",
+      "heading": "Container/session permission model — final (2026-10-01, Main Gen 34)",
+      "destination": "archive"
+    },
+    {
+      "index": 25,
+      "offset": 31301,
+      "length": 701,
+      "sha256": "df33f9bdc70853f287651dbf8e8705015ec89d0cb66514da29df008137cc84a3",
+      "heading": "Container flow (2026-10-01, operator)",
+      "destination": "archive"
+    },
+    {
+      "index": 26,
+      "offset": 32002,
+      "length": 449,
+      "sha256": "165b34717919f9d7b098cd66d96eac21715f56a5596637379401e73492c1cb18",
+      "heading": "Bugs (2026-10-01, operator)",
+      "destination": "archive"
+    },
+    {
+      "index": 27,
+      "offset": 32451,
+      "length": 1095,
+      "sha256": "12d0d41347766b0cbcdfaf03f2da8ea5ceec7ce8063a60d477a56bdc36bd04b2",
+      "heading": "Phase 3 / future vision (2026-10-01, operator)",
+      "destination": "archive"
+    },
+    {
+      "index": 28,
+      "offset": 33546,
+      "length": 618,
+      "sha256": "b7d650725dada5e543a897b31093af6a66cc04167f42b637ebc78b5d7364a172",
+      "heading": "Session construction and modes (2026-10-01, operator)",
+      "destination": "archive"
+    },
+    {
+      "index": 29,
+      "offset": 34164,
+      "length": 580,
+      "sha256": "15b3fe9ec393339aad17a8c45eeda079d244c7b9cfc6bd5af0d46efaab8283a9",
+      "heading": "Live View tab (2026-10-01, operator + Main)",
+      "destination": "archive"
+    },
+    {
+      "index": 30,
+      "offset": 34744,
+      "length": 430,
+      "sha256": "7842b536dd020f18613ee6d8251c24b699ef61ec83f8ee52e2ed9196d7b7099e",
+      "heading": "Q-1 / Q-2 rulings (2026-10-01, Main Gen 34)",
+      "destination": "archive"
+    },
+    {
+      "index": 31,
+      "offset": 35174,
+      "length": 1182,
+      "sha256": "3fb4a3e484ed23aa7bf9b28c43916280d2d3341b045a0944838afef377e529d5",
+      "heading": "Layers and structure",
+      "destination": "archive"
+    },
+    {
+      "index": 32,
+      "offset": 36356,
+      "length": 681,
+      "sha256": "7e9f0cc23e117034d6d5efbcd9d2e1bf3fcdc46c33965e854feb5ff3283746eb",
+      "heading": "Modes",
+      "destination": "archive"
+    },
+    {
+      "index": 33,
+      "offset": 37037,
+      "length": 459,
+      "sha256": "fd22dc2a92bf5761b30ba8bc981a5b640394d4e89f5c175aead03f88e8437bb9",
+      "heading": "Save as default",
+      "destination": "archive"
+    },
+    {
+      "index": 34,
+      "offset": 37496,
+      "length": 438,
+      "sha256": "b8e24428cc1958af3b688641d04bb6dffbbe0fc6e7f699a2d89a873584aab7a7",
+      "heading": "Session/agent config",
+      "destination": "archive"
+    },
+    {
+      "index": 35,
+      "offset": 37934,
+      "length": 161,
+      "sha256": "bfaf0b63660d3d21590b582489a5f4d4f07a747fea83a903563b43457901fd86",
+      "heading": "Workspace features missing",
+      "destination": "archive"
+    },
+    {
+      "index": 36,
+      "offset": 38095,
+      "length": 542,
+      "sha256": "4113dea0d0a32723d533d8aa8e6b38720e69b717edc7d0deaff941100222d4ef",
+      "heading": "Bugs / suspected",
+      "destination": "archive"
+    },
+    {
+      "index": 37,
+      "offset": 38637,
+      "length": 507,
+      "sha256": "d4166e250a9e19edaa7fdc1ff927f51b097e56fccc6f861a81115493564acce8",
+      "heading": "Preferences / communication",
+      "destination": "archive"
+    },
+    {
+      "index": 38,
+      "offset": 39144,
+      "length": 253,
+      "sha256": "e30353927da74b454fca86ef735f748eb8853f72c81c13b92799246139a5f011",
+      "heading": "Process",
+      "destination": "archive"
+    },
+    {
+      "index": 39,
+      "offset": 39397,
+      "length": 710,
+      "sha256": "3e6f9c175ad480260a4afc258becc983cedd5fd082fb8d3211c0bad2857fdc25",
+      "heading": "Banner UX (2026-10-01)",
+      "destination": "archive"
+    },
+    {
+      "index": 40,
+      "offset": 40107,
+      "length": 498,
+      "sha256": "3ddaf631fe1d0068f4f4a8671f6bacbcf62829dab7301846c63ba81716771c87",
+      "heading": "Method — ticket-name drift (2026-10-01)",
+      "destination": "archive"
+    },
+    {
+      "index": 41,
+      "offset": 40605,
+      "length": 554,
+      "sha256": "38c612e3657e849c6be391c94f141f3210e6aa8e510844714923e48aef907f11",
+      "heading": "HAR resolution — two fetch paths (2026-10-01)",
+      "destination": "archive"
+    },
+    {
+      "index": 42,
+      "offset": 41159,
+      "length": 1894,
+      "sha256": "c5ec780f31eddd4b0afb497025b609236bf9ae2386fbcfe652e8561f462e35b7",
+      "heading": "Two retracted premises, verified (2026-10-01, branch ui/session-panel-live-view → 73b6521)",
+      "destination": "archive"
+    },
+    {
+      "index": 43,
+      "offset": 43053,
+      "length": 505,
+      "sha256": "c4ba66764d4c54f85b81d704e75737718d199a7f5d491139d73c4b1af303c2ee",
+      "heading": "Session panel label/tab rename (2026-10-01, ui/session-panel-live-view @ 73b6521)",
+      "destination": "archive"
+    },
+    {
+      "index": 44,
+      "offset": 43558,
+      "length": 1529,
+      "sha256": "e6b92437871a437b5588193279b21d9552407d5a30fbb4403a25ff72aa53fa8e",
+      "heading": "Session panel / workspace page vision (2026-10-01, operator)",
+      "destination": "archive"
+    },
+    {
+      "index": 45,
+      "offset": 45087,
+      "length": 434,
+      "sha256": "958698cd791a420117685aecceadc5e4ad9c7d790468c3913a3f33f70cf668f4",
+      "heading": "F5 permission revert (2026-10-07, Edge 1 strand close)",
+      "destination": "archive"
+    },
+    {
+      "index": 46,
+      "offset": 45521,
+      "length": 539,
+      "sha256": "943d474cd37852b86f867a2d6c4072e8758c971ee09ec1c58f6ad50ba351c2af",
+      "heading": "design/b3-fold-strongest-vs-smallest (2026-10-08, Main Gen 35 close-out)",
+      "destination": "archive"
+    },
+    {
+      "index": 47,
+      "offset": 46060,
+      "length": 1306,
+      "sha256": "0225d930936b98e50b96788f81f69e398c134cb1d1bf5003fb944576a0e9c9cf",
+      "heading": "bug/docker-build-egress-not-gated",
+      "destination": "archive"
+    },
+    {
+      "index": 48,
+      "offset": 47366,
+      "length": 2648,
+      "sha256": "81b4b6bb9f204f10ddf0a1ba02e0825b3b2e7ecb473669dfe92914fd80aa63b4",
+      "heading": "bug/container-ceiling-three-sites",
+      "destination": "archive"
+    },
+    {
+      "index": 49,
+      "offset": 50014,
+      "length": 607,
+      "sha256": "96ce7ac361803148c8b9f0022aec5f3071d5f2b8add0ed472761ad318fa04d0b",
+      "heading": "bug/container-build-false-success",
+      "destination": "archive"
+    },
+    {
+      "index": 50,
+      "offset": 50621,
+      "length": 629,
+      "sha256": "25f7844f83b018b3deda540fa0c35139ab67adf0a93baa19d986baaa35348d41",
+      "heading": "bug/container-remove-tool-missing-from-schema",
+      "destination": "archive"
+    },
+    {
+      "index": 51,
+      "offset": 51250,
+      "length": 291,
+      "sha256": "c5707de3df0bc8770dda82303709cf65b4a1f014d9c56d577086b6d7ac7d6aee",
+      "heading": "bug/file-editor-line-numbers-list",
+      "destination": "archive"
+    },
+    {
+      "index": 52,
+      "offset": 51541,
+      "length": 555,
+      "sha256": "45d390093dc2ba6eb7d7348f084b0a0551df2d1f85d701618d6eb817621c7c71",
+      "heading": "design/exec-blocked-by-fs-read",
+      "destination": "archive"
+    },
+    {
+      "index": 53,
+      "offset": 52096,
+      "length": 386,
+      "sha256": "43ec9e602eb0a71cd4f82889e8d0b62c3682608fe60d61e8b02aa70fb618d3d8",
+      "heading": "hygiene/respond-requires-fs-write",
+      "destination": "archive"
+    },
+    {
+      "index": 54,
+      "offset": 52482,
+      "length": 593,
+      "sha256": "61df68fd6584a9934db19caff577e7fd842da6c60b75dd33a29e86df3a5796ba",
+      "heading": "hygiene/cross-session-container-reach",
+      "destination": "archive"
+    },
+    {
+      "index": 55,
+      "offset": 53075,
+      "length": 505,
+      "sha256": "c5c0b10ce7136494b5f238062ef6b322ac7239b4da220b5ea16394a0028e8f21",
+      "heading": "design/inv5-readonly-audit-gap",
+      "destination": "archive"
+    },
+    {
+      "index": 56,
+      "offset": 53580,
+      "length": 753,
+      "sha256": "554e74cd839ef70926a92b07e74e8174b78302733cb827a0ade6e7f6fd909a29",
+      "heading": "bug/agent-response-lost-in-transit",
+      "destination": "archive"
+    },
+    {
+      "index": 57,
+      "offset": 54333,
+      "length": 2193,
+      "sha256": "5cca20660adc4410e14cc45d64ca42391bbabe5b529e8c32c0fb66600fa51ad2",
+      "heading": "2026-10-12 — **RECURRENCE 2026-10-12 (Gen 38, Main) — escalation, filed a...",
+      "destination": "archive"
+    },
+    {
+      "index": 58,
+      "offset": 56526,
+      "length": 2098,
+      "sha256": "e96cb5c4f45f32d7bfe7f98ddb3b91966b5dc6a9f4a7c7f6264a33b8117af50d",
+      "heading": "bug/periodic-sweep-liveness-gap",
+      "destination": "archive"
+    },
+    {
+      "index": 59,
+      "offset": 58624,
+      "length": 634,
+      "sha256": "0e24a9fb2b45f2a683e033966dd13b3521eac78d8b235c9eea7fb6b2381927d7",
+      "heading": "[principle] 2026-10-12 — Reduce host dependency",
+      "destination": "archive"
+    },
+    {
+      "index": 60,
+      "offset": 59258,
+      "length": 594,
+      "sha256": "980785cc81b27df7b4cff50ab8a3c6b75eddc82ed1418f8afea89ab4c4c0e4f9",
+      "heading": "design/build-image-dockerfile-fallback-asymmetry",
+      "destination": "archive"
+    },
+    {
+      "index": 61,
+      "offset": 59852,
+      "length": 4132,
+      "sha256": "c056da0cd54cfa20d0acd823f4116fd9f51fd1fe73cb9443213e5c0839284552",
+      "heading": "[findings] 2026-10-12, Infra Gen 39 — container-infra audit",
+      "destination": "archive"
+    },
+    {
+      "index": 62,
+      "offset": 63984,
+      "length": 1395,
+      "sha256": "58ee887cb172ac445ad8acd7f5c022ee53be357551ef1b8abddc807d305e9018",
+      "heading": "[findings] 2026-10-12, Infra Gen 39 — post-egress-fix",
+      "destination": "archive"
+    },
+    {
+      "index": 63,
+      "offset": 65379,
+      "length": 1395,
+      "sha256": "58ee887cb172ac445ad8acd7f5c022ee53be357551ef1b8abddc807d305e9018",
+      "heading": "[findings] 2026-10-12, Infra Gen 39 — post-egress-fix",
+      "destination": "archive"
+    },
+    {
+      "index": 64,
+      "offset": 66774,
+      "length": 3876,
+      "sha256": "82ae70db95be53d26f6c061afac936a5fb539ad624bb33fed37d35753825a3e5",
+      "heading": "[findings] 2026-10-12, Infra Gen 39 — envelope gate read",
+      "destination": "archive"
+    },
+    {
+      "index": 65,
+      "offset": 70650,
+      "length": 504,
+      "sha256": "01ffed058e373d6d7880b6bcf8399c9faa400e3c3ba8ce2cf5d33d4fdf0e5d6b",
+      "heading": "CI — Platform Matrix/web-ui-backend-suite (advisory) (2026-10-12)",
+      "destination": "archive"
+    },
+    {
+      "index": 66,
+      "offset": 71154,
+      "length": 1283,
+      "sha256": "5645e6adbdac968a0efd36e32afbcd8c3af85d406d15aa0f2a639b8bd83ae08a",
+      "heading": "Wave 1b read-first - informational findings (2026-10-12)",
+      "destination": "archive"
+    },
+    {
+      "index": 67,
+      "offset": 72437,
+      "length": 1011,
+      "sha256": "5617a631d7cfbe5b92a9cad19fae1411f0564269fb9c919886383d5d0867b775",
+      "heading": "Operator resource edit - informational defect (2026-10-12)",
+      "destination": "archive"
+    },
+    {
+      "index": 68,
+      "offset": 73448,
+      "length": 1062,
+      "sha256": "6c2f750cb31a508c4f5e4a26ab5bbff76a18e8fd84e9c31592a1c78fb65e89aa",
+      "heading": "CORE BUG — SummarizeTool + Respond batched drops the summary (2026-10-13)",
+      "destination": "archive"
+    },
+    {
+      "index": 69,
+      "offset": 74510,
+      "length": 801,
+      "sha256": "823a089abcf03a92775658bd82d0b3de3e2ef0b7e0f6d1bc3c306c9c4779423f",
+      "heading": "FINDING — system prompt ownership, timing, and silent locks (2026-10-13)",
+      "destination": "archive"
+    },
+    {
+      "index": 70,
+      "offset": 75311,
+      "length": 1568,
+      "sha256": "2e9b8124dfe6bbd2127c429c3ff4cb3a1642b10a7e026b6d07ef1c0a8997ff4e",
+      "heading": "[bug from use — Windows blocker] git_write mangles paths (2026-10-13)",
+      "destination": "archive"
+    },
+    {
+      "index": 71,
+      "offset": 76879,
+      "length": 704,
+      "sha256": "17d9f826f00328583ac83e805b43383a28d6c41c42cf4d776dfe1d4b19d37163",
+      "heading": "bug/network-grant-else-none-fail-open (2026-10-13)",
+      "destination": "archive"
+    },
+    {
+      "index": 72,
+      "offset": 77583,
+      "length": 719,
+      "sha256": "ab4f109d24f2e35724450f67066f4f3c9e533460af611b31f7b40c3f2b5d3daa",
+      "heading": "Residual — trust gate compares 2 of N envelope dimensions (2026-10-13)",
+      "destination": "archive"
+    },
+    {
+      "index": 73,
+      "offset": 78302,
+      "length": 1682,
+      "sha256": "a7a60e428c86d494d1778ad5624938069180b3a30d11596373c9627e48680b74",
+      "heading": "ci/fresh-install-smoke-per-os (2026-10-14, Infra Gen 41)",
+      "destination": "archive"
+    },
+    {
+      "index": 74,
+      "offset": 79984,
+      "length": 1415,
+      "sha256": "664850094af6c586e2e6c4ff7ff8c0f3b8808477cc8603c426375e6bc7bf9ca5",
+      "heading": "bug/resource-reap-no-user-axis (2026-10-14, Infra Gen 41)",
+      "destination": "archive"
+    },
+    {
+      "index": 75,
+      "offset": 81399,
+      "length": 9432,
+      "sha256": "907f24b4ffadec6f199eef2dd8e7f13f2bc5e0bec34c0cffb0f2151da7efb653",
+      "heading": "2026-10-14 — Gen 41 seat, operator items + strand filings",
+      "destination": "archive"
+    },
+    {
+      "index": 76,
+      "offset": 90831,
+      "length": 1304,
+      "sha256": "dc5583820ed1f549785a94078ab0e073ec240f4444bbea0c9c79c5ded6b4b28e",
+      "heading": "2026-10-14 — [pattern] Anti-pattern family: the report names the wrong mechanism (Gen 41, recorded Gen 42)",
+      "destination": "archive"
+    },
+    {
+      "index": 77,
+      "offset": 92135,
+      "length": 999,
+      "sha256": "a1e02b56b2176d12f9dd74f68b4145ae634545f17404b39cc5e3b42309120385",
+      "heading": "2026-10-14 — [candidate] Core sprint: pruning-cycle penultimate turn (Gen 42, queued)",
+      "destination": "archive"
+    },
+    {
+      "index": 78,
+      "offset": 93134,
+      "length": 1510,
+      "sha256": "bd1ee5836e7bed36c4d0c99902ece0a634832a00200bdfddb47c3d70721bcd7c",
+      "heading": "2026-10-14 — [correction] f2e8bbb8 IS on dev — read beat the audit (Gen 42)",
+      "destination": "archive"
+    },
+    {
+      "index": 79,
+      "offset": 94644,
+      "length": 1722,
+      "sha256": "8b2bd08113c686ff87fb9a44697f522b80c1c4acd694970be1bf539091de3f1c",
+      "heading": "2026-10-14 — [intent] Six items named by the operator, no home yet (Gen 42)",
+      "destination": "archive"
+    },
+    {
+      "index": 80,
+      "offset": 96366,
+      "length": 684,
+      "sha256": "0d61369955da135f53d8654dffea8d21da64fc82447e4c60cce3c3cb46799ff4",
+      "heading": "2026-10-14 — [correction] worker_notes: git binary vs git tool (Gen 42)",
+      "destination": "archive"
+    },
+    {
+      "index": 81,
+      "offset": 97050,
+      "length": 366,
+      "sha256": "ae59abc409f1482ae097124faa4470c3979654d67f86b4f9e767995ae2698896",
+      "heading": "2026-10-14 — [correction] status.md path in the f2e8bbb8 correction (Gen 42)",
+      "destination": "archive"
+    },
+    {
+      "index": 82,
+      "offset": 97416,
+      "length": 527,
+      "sha256": "09575e5f0f58a1cd481e79c6b6c8600156b1b1d4cb9ffa45a78dde37906b38c9",
+      "heading": "hygiene/stale-working-doc-719e62e85d56 — Gen 43, 2026-10-14",
+      "destination": "live"
+    },
+    {
+      "index": 83,
+      "offset": 97943,
+      "length": 280,
+      "sha256": "a503fbe5f5e120198ae14e4b84f707213a6c691637e4390022530d4602053338",
+      "heading": "hygiene/reports-dir-not-tracked — Gen 43, 2026-10-14",
+      "destination": "live"
+    },
+    {
+      "index": 84,
+      "offset": 98223,
+      "length": 484,
+      "sha256": "4772cd6d6f70098e1e659abdb070f6013c9507799c71dc1506041f4a4ebcb757",
+      "heading": "hygiene/kb-tracking-understated — Gen 43, 2026-10-14",
+      "destination": "live"
+    },
+    {
+      "index": 85,
+      "offset": 98707,
+      "length": 490,
+      "sha256": "667dc450ed5bb9af3b2cd19c8bffef4dc40af8e1a12849e9b95702e16ea8c7f4",
+      "heading": "bug/container-turn-start-reap-kills-running — Gen 43, 2026-10-14",
+      "destination": "live"
+    },
+    {
+      "index": 86,
+      "offset": 99197,
+      "length": 375,
+      "sha256": "fde833802299e8cd8cfe41152c401aed314c2e2ecbeb6a76b5015f7386a115ab",
+      "heading": "bug/live-view-container-stale-no-push — Gen 43, 2026-10-14",
+      "destination": "live"
+    },
+    {
+      "index": 87,
+      "offset": 99572,
+      "length": 1522,
+      "sha256": "0bdb2c72f4126da10fe1d8df5ed5349fe3cbfb100203f500d7f3aaf651d8aac2",
+      "heading": "Friend-reported bugs — the concrete list — Gen 43, 2026-10-14",
+      "destination": "live"
+    },
+    {
+      "index": 88,
+      "offset": 101094,
+      "length": 707,
+      "sha256": "4afce3f5245d667e1ee4cfddb72d331086d2cbcd2a70defb95e5289ef64a0eef",
+      "heading": "Friend-reported bugs — item 3 CLOSED — Gen 43, 2026-10-14",
+      "destination": "live"
+    },
+    {
+      "index": 89,
+      "offset": 101801,
+      "length": 1616,
+      "sha256": "4dd9e38f3c4b624ca2dc6a99c7ec58052b00cd88db11c293777df90ba0e4d62e",
+      "heading": "Container taxonomy as stated by the operator — Gen 43, 2026-10-14",
+      "destination": "live"
+    },
+    {
+      "index": 90,
+      "offset": 103417,
+      "length": 754,
+      "sha256": "8fa89259b2742a66f868f61efe502672a2b6d21604f940b72e39e87655a2fa1d",
+      "heading": "Anti-pattern family — new member — Gen 43, 2026-10-14",
+      "destination": "live"
+    },
+    {
+      "index": 91,
+      "offset": 104171,
+      "length": 484,
+      "sha256": "93c1756b36fd6528d6fd03b37009de5c6c67f3ca93d973597f6a03cd319d2246",
+      "heading": "hygiene/root-level-python-modules — Gen 43, 2026-10-14",
+      "destination": "live"
+    },
+    {
+      "index": 92,
+      "offset": 104655,
+      "length": 2155,
+      "sha256": "e26e7691fe41c8bf62f363b0d3ffaeb8086fb8e14797c87f064f8b926ede60ee",
+      "heading": "Pattern — one funnel per fact-class — Gen 43, 2026-10-14",
+      "destination": "live"
+    },
+    {
+      "index": 93,
+      "offset": 106810,
+      "length": 979,
+      "sha256": "77a9d07051bacf230d13094b1577d6bd5aee74c1c0605bac1189f0be6be9f1bf",
+      "heading": "Read-beats-ruling — two refutations this generation — Gen 43, 2026-10-14",
+      "destination": "live"
+    },
+    {
+      "index": 94,
+      "offset": 107789,
+      "length": 705,
+      "sha256": "73ce31e9b1f7ed71d58cf326c351d770a4b444931fdfb7393ad0ec4d6dc7a7c0",
+      "heading": "hygiene/query-loss-mitigation-adopt-spec-on-disk — Gen 43, 2026-10-15",
+      "destination": "live"
+    },
+    {
+      "index": 95,
+      "offset": 108494,
+      "length": 368,
+      "sha256": "5ff61a329b6c6b5e14495821bf57582a05d29e3133bf3f501ad2eedcbab300cc",
+      "heading": "hygiene/scratch-exp2-untracked — Gen 43, 2026-10-15",
+      "destination": "live"
+    },
+    {
+      "index": 96,
+      "offset": 108862,
+      "length": 387,
+      "sha256": "f0fc25497f4015bdd2df582e4a58e8672f79d0cf8148ee8bdae0c8e96c39e253",
+      "heading": "hygiene/adversarial-envelope-missing-own-hash — Gen 43, 2026-10-15",
+      "destination": "live"
+    },
+    {
+      "index": 97,
+      "offset": 109249,
+      "length": 874,
+      "sha256": "43635eb0cbf5242f0a452a1683d5c7fffa3b92cbf7b39ba21f1ded7639fad919",
+      "heading": "Read-refines-ruling — distinction recorded — Gen 43, 2026-10-15",
+      "destination": "live"
+    },
+    {
+      "index": 98,
+      "offset": 110123,
+      "length": 768,
+      "sha256": "3544a28948838ebe463ed29654acd56d7ca0726d2b06856aa582229b84249e24",
+      "heading": "hygiene/development-guides-dirty-change — Gen 43, 2026-10-15",
+      "destination": "live"
+    },
+    {
+      "index": 99,
+      "offset": 110891,
+      "length": 870,
+      "sha256": "c24cb1a63195e3d47430ab725b89aadb8f2a473926f5893dea2e9ca010ce6b2e",
+      "heading": "feat/checkSystem-runtime-version — Gen 43, 2026-10-15",
+      "destination": "live"
+    },
+    {
+      "index": 100,
+      "offset": 111761,
+      "length": 951,
+      "sha256": "25623f7db1a402fc5ef5ec2b7f3e8c93fd20639b9663ed3967dd58c541829d03",
+      "heading": "Anti-pattern family — member 4: `self-estimated-as-measured` (Gen 44, 2026-10-16)",
+      "destination": "live"
+    },
+    {
+      "index": 101,
+      "offset": 112712,
+      "length": 655,
+      "sha256": "38775722c229e9be533d10771fdad81d66383952c060c5aed357912671b329d1",
+      "heading": "Anti-pattern family — 7th member: `claimed-mechanism-not-used` (Gen 45, 2026-10-16)",
+      "destination": "live"
+    },
+    {
+      "index": 102,
+      "offset": 113367,
+      "length": 687,
+      "sha256": "e63d0d0aaab67de35ee610987f47be551b709b1695d1742f56427d47d2e17071",
+      "heading": "Anti-pattern family — 2nd instance of `brief-internally-contradictory` (Gen 45, 2026-10-16)",
+      "destination": "live"
+    },
+    {
+      "index": 103,
+      "offset": 114054,
+      "length": 898,
+      "sha256": "a397ebf58a23e53f13bd0e0ded01ef490853dd5788e5575520550c8c7fa672c3",
+      "heading": "Anti-pattern family — 8th member: `described-as-ruled` (Gen 45, 2026-10-17)",
+      "destination": "live"
+    },
+    {
+      "index": 104,
+      "offset": 114952,
+      "length": 2041,
+      "sha256": "437c0f8399f32826a929a9efa2ec89290a067007d6b6287deb8d39af0e5ac2c5",
+      "heading": "bug/panel-remove-no-feedback (Gen 45, 2026-10-17)",
+      "destination": "live"
+    },
+    {
+      "index": 105,
+      "offset": 116993,
+      "length": 1125,
+      "sha256": "8bf4aa02d57468a17f5f39a528fa0b09fef2238e6eeb5088264944444e47f8eb",
+      "heading": "Anti-pattern family — 3rd instance of `brief-internally-contradictory` (Gen 45, 2026-10-17)",
+      "destination": "live"
+    },
+    {
+      "index": 106,
+      "offset": 118118,
+      "length": 1435,
+      "sha256": "aa2936ec69632a43702e75fee0085fd07884d9d22b8e4d6d550ea9a2a621edd1",
+      "heading": "Family class-shape note — `declared-but-not-enforced` (Gen 45, 2026-10-17)",
+      "destination": "live"
+    },
+    {
+      "index": 107,
+      "offset": 119553,
+      "length": 1510,
+      "sha256": "2dbf3b81e18d26a16717426d88b6e5caae9abb39f49605e4e996ed19f1de33e2",
+      "heading": "Family class-shape note — `destructive-before-validate` (Gen 45, 2026-10-17)",
+      "destination": "live"
+    },
+    {
+      "index": 108,
+      "offset": 121063,
+      "length": 926,
+      "sha256": "76c38993caa921927a5425316bd8dadbfa2a965271609f8b859c5f7faed735ad",
+      "heading": "Audit reading rule — trust positives, verify negatives (Gen 45, 2026-10-17)",
+      "destination": "live"
+    },
+    {
+      "index": 109,
+      "offset": 121989,
+      "length": 1603,
+      "sha256": "a334d92e4462217742e99619af45c619b01a6530d0ebe0714cd09abc5e925cf3",
+      "heading": "Ticket-wrong-file pattern — two instances in one wave (Gen 45, 2026-10-17)",
+      "destination": "live"
+    },
+    {
+      "index": 110,
+      "offset": 123592,
+      "length": 1603,
+      "sha256": "a334d92e4462217742e99619af45c619b01a6530d0ebe0714cd09abc5e925cf3",
+      "heading": "Ticket-wrong-file pattern — two instances in one wave (Gen 45, 2026-10-17)",
+      "destination": "live"
+    },
+    {
+      "index": 111,
+      "offset": 125195,
+      "length": 1288,
+      "sha256": "541f2b6ca37e56fa1d8b065c61f9d8edf67975ae078ff75ba0b299108bebe4cd",
+      "heading": "Sibling pattern — `ticket-names-wrong-site` (Gen 45, 2026-10-17)",
+      "destination": "live"
+    },
+    {
+      "index": 112,
+      "offset": 126483,
+      "length": 6204,
+      "sha256": "609d7fe44dbe9ffa31b4b6b628477b055d8f6daf7c50f8e298bea01470cf188c",
+      "heading": "2026-10-18 — Gen 38 seat: anti-pattern family, all members and class notes",
+      "destination": "live"
+    },
+    {
+      "index": 113,
+      "offset": 132687,
+      "length": 1406,
+      "sha256": "2e9296bb0ff1d2a2cd4037f4f35265bcf66e58b3ce2b7b4cca8fe51446f6ed68",
+      "heading": "Class-shape correction — `destroys-before-validate` is wider (Gen 45, 2026-10-18)",
+      "destination": "live"
+    },
+    {
+      "index": 114,
+      "offset": 134093,
+      "length": 1748,
+      "sha256": "c74df1a5460046be0c178c6578269194706d63f2410bf002295723140a1ea5e9",
+      "heading": "Field verification — the three questions the sprint answered (Gen 45, 2026-10-18)",
+      "destination": "live"
+    },
+    {
+      "index": 115,
+      "offset": 135841,
+      "length": 639,
+      "sha256": "5c99d43504e08fdf360ba0f38174047b93af439f1eb00b3f05433dcaaccb40a6",
+      "heading": "Audit reading rule — confirmed (Gen 45, 2026-10-18)",
+      "destination": "live"
+    },
+    {
+      "index": 116,
+      "offset": 136480,
+      "length": 892,
+      "sha256": "5e8340b92fe58990a52f439781a81d73c7531790d96221e1328862f51ad567ad",
+      "heading": "2026-10-19 (Gen 46) — #134 verification: PASS",
+      "destination": "live"
+    },
+    {
+      "index": 117,
+      "offset": 137372,
+      "length": 1870,
+      "sha256": "5b2de2b8fa963b38217512eba232797e991e92d4ec9c2f09977feb53b2e280e2",
+      "heading": "2026-10-20 (Gen 46) — fourth gate removed: worker spawn snapshot",
+      "destination": "live"
+    },
+    {
+      "index": 118,
+      "offset": 139242,
+      "length": 5904,
+      "sha256": "7fb1303ff86458fcc56de8ceacb39a257e037b78f1fc51254f538b1c68939ad3",
+      "heading": "2026-10-21 — Gen 47: verification written by the author; and the three layers",
+      "destination": "live"
+    },
+    {
+      "index": 119,
+      "offset": 145146,
+      "length": 1498,
+      "sha256": "9ae61bf60bd428206335ed3c2e27bde8a6f1ad8f60702aa8677309883a1d1b9e",
+      "heading": "2026-10-23 — The narrative can claim enforcement the code doesn't have (Gen 48, fourth surface)",
+      "destination": "live"
+    },
+    {
+      "index": 120,
+      "offset": 146644,
+      "length": 1885,
+      "sha256": "d5eca898302f29909b7eac2e4d8d088ee8f9d49e824295608d4091fba64d5d97",
+      "heading": "2026-10-23 — The vacuous guard: a verification that does not verify (Gen 48)",
+      "destination": "live"
+    },
+    {
+      "index": 121,
+      "offset": 148529,
+      "length": 3693,
+      "sha256": "7b1bcf81fe15cbe31412ce19bf9d8f4454dca1d4e1959e61758a7678eeaaf0b1",
+      "heading": "Class-shape notes (as of Gen 49, 2026-10-25) — six added by housekeeping",
+      "destination": "live"
+    },
+    {
+      "index": 122,
+      "offset": 152222,
+      "length": 3896,
+      "sha256": "63ff8f0d3404828ee417f491d121c786ca9dd9df74261b8e98ed3f086852060c",
+      "heading": "2026-10-25 — Gen 50 seat: the front chokepoint closes (design phase)",
+      "destination": "live"
+    },
+    {
+      "index": 123,
+      "offset": 156118,
+      "length": 2723,
+      "sha256": "e558546cd40d043f8ee22e8fb3f00c0477e53dc053f0aa58491a9a386e28b940",
+      "heading": "2026-12-12 — Gen 70 seat: a receipt kind with no producer",
+      "destination": "live"
+    },
+    {
+      "index": 124,
+      "offset": 158841,
+      "length": 3610,
+      "sha256": "471649870d68a4170c1c1f7532a86c84c6c28a620c3a808c652843fdc32fda41",
+      "heading": "2026-12-12 — Gen 70 seat: friendly fire, filed but not scheduled",
+      "destination": "live"
+    }
+  ],
+  "pointer": {
+    "line": "Relocated: 82 older blocks (94914 B) -> `_archive/project/operator_observations_2026-12-17.md` [kb-relocated: archive=_archive/project/operator_observations_2026-12-17.md; blocks=82; bytes=94914; split=2026-10-17; sha256=dacc858ea0db572c76206259bb56ac130c75da1b4207ff3f214c88864e0cc92f]",
+    "offset": 2502,
+    "sha256": "740e6a8d4eee07e902bcab4dc35c0ca66883a791b0f466a1d575eb31164489b6",
+    "archive": "_archive/project/operator_observations_2026-12-17.md",
+    "blocks": 82,
+    "bytes": 94914
+  }
+}
