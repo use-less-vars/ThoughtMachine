@@ -3668,6 +3668,17 @@ class WebAgentBridge:
             except Exception:
                 log('WARNING', 'server.bridge', 'Error releasing MCP session children during session close')
 
+        # O3 lifetime, solver jobs: a host solver attached to this session is
+        # killed and its job record terminalised here -- a solver holds no
+        # grant of its own, the attachment does, and the attachment dies with
+        # the session.  Scoped to this session only, like the MCP release.
+        if sid:
+            try:
+                from tools.host_solver_tool import release_session as release_solver_session
+                release_solver_session(getattr(self, "_workspace_id", None), sid)
+            except Exception:
+                log('WARNING', 'server.bridge', 'Error releasing host solver jobs during session close')
+
         # Clear persisted worker contexts
         self._persisted_workers.clear()
 

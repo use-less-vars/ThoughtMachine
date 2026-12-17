@@ -1,0 +1,584 @@
+# tools/host_solver_tool.py
+"""Host solver adapter: run ONE declared external solver on the host, addressed
+by ``job_id`` (design: ``resource_model_design_2026-12-17.md`` section 4).
+
+A **solver** is the smallest resource the machine can host: an executable on
+the host machine, declared once as a frozen :class:`SolverDefinition`, started
+through the ONE sanctioned host door -- ``host_run_async`` in
+``thoughtmachine/host_port.py`` -- and afterwards addressed by a ``job_id`` in
+``WorkerJobRegistry`` until it completes.
+
+What this module deliberately is NOT:
+
+* it has NO subprocess of its own: the argv is built here, the spawn is the
+  port's (``host_run_async``), so the port's fixed-order preflight, its
+  ``allow_host_resources`` kill switch and its PRE/POST
+  ``host_port_audit.jsonl`` trail apply unchanged;
+* it has NO shell: ``shell=False`` and every argument is a declared,
+  pattern-checked value, so nothing the caller sends can become a shell word;
+* it has NO pause: the async path of the port carries no ``pause_event`` (only
+  the synchronous ``host_run`` does), so a pause request cannot abandon this
+  wait -- the run keeps going and only a Stop/timeout/session close kills it.
+  The waiter's wake is the registry's condition variable, never a
+  ``time.sleep`` poll of the store.
+
+Gating: a bare host child spends the ``host_bash`` grain, and BOTH layers are
+checked here in the same order ``host_bash`` uses -- the workspace operator
+policy ``allow_host_resources`` first (fail-closed), then the effective
+``host_bash`` grant.  The grant must be the outright ``allow`` tier: ``ask``
+is refused BY NAME by the port, which has no prompt machinery
+(``thoughtmachine/host_port.py:34-43``), so there is nothing for this tool to
+prompt about.
+
+Session lifetime (the O3 rule): a solver holds no grant of its own -- the
+attachment does, and :func:`release_session` kills every job attached to a
+session that is over, so no host child outlives the authority that spawned it.
+"""
+
+import json
+import logging
+import re
+import sys
+import threading
+import time
+import uuid
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, ClassVar, Dict, List, Literal, Mapping, Optional, Tuple
+
+from pydantic import Field
+
+from thoughtmachine.host_port import host_run_async
+
+from .base import ToolBase
+
+logger = logging.getLogger(__name__)
+
+#: The ONE placement this adapter can run.  A solver is a bare host child; the
+#: containerized and host-sandboxed placements have no adapter in this module
+#: and a definition declaring one is REFUSED rather than silently downgraded.
+SOLVER_PLACEMENT = "host-trusted"
+
+#: The permission grain a solver run spends.  ``host_bash`` is the only grain
+#: the host port authorizes for a bare host child
+#: (``thoughtmachine/host_port.py:107-129``), and it is the top tier: the port
+#: refuses ``ask`` by name, so the grant must be ``allow``.
+SOLVER_GRAIN = "host_bash"
+
+#: Default deadline for one solver run, in seconds (the port's ``wait()``
+#: deadline: an expired run is killed and reports ``TIMED_OUT``).
+SOLVER_TIMEOUT = 300
+
+#: Worker attribution recorded on every solver job record, so ``jobs()`` can
+#: enumerate solver jobs without knowing a definition.
+SOLVER_WORKER_NAME = "host_solver"
+
+#: Slice length of the waiter's ``wait_for_change`` loop.  The registry's
+#: condition variable is the wake; the slice only bounds a wake whose predicate
+#: does not yet accept.  The waiter never ``time.sleep``-polls the store.
+SOLVER_WAIT_SLICE_SECONDS = 0.5
+
+
+class SolverArgumentError(ValueError):
+    """A solver call's arguments do not satisfy its declared schema."""
+
+
+@dataclass(frozen=True)
+class SolverArgument:
+    """One declared argument of a solver.
+
+    ``flag`` is the argv word emitted before the value (``None`` = positional).
+    ``pattern`` is a regular expression the value must FULLY match; the empty
+    string means "any non-empty value".  ``required`` arguments must be
+    supplied on every call.
+    """
+
+    name: str
+    flag: Optional[str] = None
+    pattern: str = ""
+    required: bool = False
+
+
+@dataclass(frozen=True)
+class SolverDefinition:
+    """A frozen, declared solver: the whole of what the machine may spawn.
+
+    Nothing here is per-call except :meth:`build_argv`'s arguments: the
+    executable, the placement and the grain are fixed at definition time, so a
+    call can choose VALUES but never the program, the door or the authority.
+    """
+
+    kind: str
+    name: str
+    executable: Tuple[str, ...]
+    argument_schema: Tuple[SolverArgument, ...] = ()
+    placement: str = SOLVER_PLACEMENT
+    grain: str = SOLVER_GRAIN
+    timeout: int = SOLVER_TIMEOUT
+
+    def build_argv(self, arguments: Optional[Mapping[str, Any]] = None) -> List[str]:
+        """Return the exact argv for one call, or raise :class:`SolverArgumentError`.
+
+        Undeclared arguments are REFUSED (no free-form pass-through), required
+        ones must be present, and every supplied value must match its declared
+        pattern.  The executable is always the first element; nothing here is
+        ever handed to a shell.
+        """
+        argv: List[str] = list(self.executable)
+        if not argv:
+            raise SolverArgumentError("solver definition declares no executable")
+
+        declared = {arg.name: arg for arg in self.argument_schema}
+        supplied = dict(arguments or {})
+        for key in supplied:
+            if key not in declared:
+                raise SolverArgumentError(
+                    f"solver argument '{key}' is not declared by {self.kind}/{self.name}"
+                )
+
+        for arg in self.argument_schema:
+            if arg.name not in supplied:
+                if arg.required:
+                    raise SolverArgumentError(
+                        f"solver {self.kind}/{self.name} requires argument '{arg.name}'"
+                    )
+                continue
+            text = _argument_text(arg.name, supplied[arg.name])
+            if arg.pattern and re.fullmatch(arg.pattern, text) is None:
+                raise SolverArgumentError(
+                    f"solver argument '{arg.name}' does not match its declared "
+                    f"pattern {arg.pattern!r}"
+                )
+            if arg.flag:
+                argv.append(arg.flag)
+            argv.append(text)
+        return argv
+
+
+def _argument_text(arg_name: str, value: Any) -> str:
+    """Coerce one argument value to an argv word, refusing everything else."""
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+        raise SolverArgumentError(
+            f"solver argument '{arg_name}' must be a string or a number, got "
+            f"{type(value).__name__}"
+        )
+    text = value if isinstance(value, str) else str(value)
+    if "\x00" in text:
+        raise SolverArgumentError(f"solver argument '{arg_name}' contains a NUL byte")
+    if text == "":
+        raise SolverArgumentError(f"solver argument '{arg_name}' is empty")
+    return text
+
+
+#: The default solver: the interpreter this process already runs under, pinned
+#: so a definition names an ABSOLUTE executable rather than a PATH lookup.
+SOLVER_DEFINITION = SolverDefinition(
+    kind="solver",
+    name="python",
+    executable=(sys.executable or "python3",),
+    argument_schema=(
+        SolverArgument(name="script", flag="-c", pattern=r"[\s\S]{1,4096}", required=True),
+    ),
+    timeout=SOLVER_TIMEOUT,
+)
+
+#: The declared definitions, keyed by ``(kind, name)``.  A call names one of
+#: these; there is no way to run an undeclared executable.
+SOLVER_DEFINITIONS: Dict[Tuple[str, str], SolverDefinition] = {
+    (SOLVER_DEFINITION.kind, SOLVER_DEFINITION.name): SOLVER_DEFINITION,
+}
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  Live solver jobs
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+@dataclass
+class _SolverJob:
+    """One live run: the port handle plus the identity that owns it."""
+
+    job_id: str
+    kind: str
+    name: str
+    workspace_id: str
+    session_id: str
+    handle: Any
+    thread: Optional[threading.Thread] = None
+
+
+#: job_id -> _SolverJob for runs that have not finished yet.  An entry leaves
+#: this map when the watcher sees ``handle.wait()`` return, or when
+#: :func:`release_session` kills it -- whichever happens first.
+_SOLVER_JOBS: Dict[str, _SolverJob] = {}
+_SOLVER_JOBS_LOCK = threading.Lock()
+
+
+def solver_job_registry():
+    """Return the ONE job registry solver jobs are registered with (test seam)."""
+    from tools.workspace.job_registry import _get_worker_job_registry
+
+    return _get_worker_job_registry()
+
+
+def _solver_envelope(definition: SolverDefinition, job_id: str, **fields: Any) -> Dict[str, Any]:
+    """Build the envelope a solver job carries (both live and terminal)."""
+    envelope: Dict[str, Any] = {
+        "job_id": job_id,
+        "kind": definition.kind,
+        "name": definition.name,
+        "placement": definition.placement,
+        "grain": definition.grain,
+    }
+    envelope.update(fields)
+    return envelope
+
+
+def _watch_solver_job(
+    job_id: str,
+    handle: Any,
+    registry: Any,
+    definition: SolverDefinition,
+    workspace_id: str,
+    session_id: str,
+) -> None:
+    """Wait for the live run, then publish the terminal envelope.
+
+    One watcher thread per job: ``handle.wait()`` blocks on the child and
+    enforces the definition's deadline (killing the process group on expiry),
+    and ``registry.complete()`` is what wakes ``wait_for_solver_job``.  The
+    map entry is dropped BEFORE completion is published, so a release that
+    races this moment finds the record already finished rather than killing a
+    handle whose result is cached.
+    """
+    try:
+        result = handle.wait()
+    except Exception as exc:  # pragma: no cover - defensive
+        envelope = _solver_envelope(
+            definition,
+            job_id,
+            success=False,
+            outcome="error",
+            error=f"host_solver: watcher error: {exc}",
+        )
+    else:
+        envelope = _solver_envelope(
+            definition,
+            job_id,
+            success=bool(result.ok),
+            outcome="completed" if result.ok else ("timeout" if result.timed_out else "error"),
+            exit_code=result.exit_code,
+            timed_out=bool(result.timed_out),
+            duration_ms=result.duration_ms,
+            stdout=result.stdout or "",
+            stderr=result.stderr or "",
+        )
+    with _SOLVER_JOBS_LOCK:
+        _SOLVER_JOBS.pop(job_id, None)
+    try:
+        registry.complete(
+            job_id,
+            envelope,
+            worker_name=SOLVER_WORKER_NAME,
+            session_id=session_id,
+            instance_id=None,
+        )
+    except Exception as exc:  # pragma: no cover - defensive
+        logger.warning("host_solver: could not publish completion for job %s: %s", job_id, exc)
+
+
+def wait_for_solver_job(
+    job_id: str,
+    registry: Any = None,
+    session_id: Optional[str] = None,
+    timeout: Optional[float] = None,
+    slice_seconds: float = SOLVER_WAIT_SLICE_SECONDS,
+) -> Optional[Dict[str, Any]]:
+    """Block until *job_id* reaches a terminal status; return its record.
+
+    Wakes on the registry's ``wait_for_change`` condition variable and
+    RE-READS the record after every wake: a spurious wake and a timeout slice
+    are indistinguishable on purpose, so the predicate decides, never the
+    wake.  There is no ``time.sleep`` here.
+
+    Returns the terminal record, or (on ``timeout``) the last record seen
+    (``None`` when the job is unknown) -- the caller checks ``status``.
+    """
+    reg = registry if registry is not None else solver_job_registry()
+    from tools.workspace.job_registry import TERMINAL_STATUSES
+
+    deadline = None if timeout is None else time.monotonic() + float(timeout)
+    while True:
+        record = reg.job(job_id, session_id=session_id)
+        if record is not None and record.get("status") in TERMINAL_STATUSES:
+            return record
+        wait = float(slice_seconds)
+        if deadline is not None:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return record
+            wait = min(wait, remaining)
+        reg.wait_for_change(wait)
+
+
+def release_session(workspace_id: Optional[str], session_id: Optional[str]) -> int:
+    """Kill every live solver job attached to ONE ``(workspace_id, session_id)``.
+
+    End-of-session teardown, the O3 lifetime rule: a solver holds no grant of
+    its own, the attachment does, so when the session is over neither the host
+    child nor the live-handle record may survive.  Each job is killed through
+    the port handle (which kills its whole process group and writes the POST
+    audit row) and its registry record is terminalised as ``stopped``.
+
+    Returns the number of jobs released.  Never raises on an unknown identity.
+    """
+    if not session_id:
+        return 0
+    ws = workspace_id or ""
+    with _SOLVER_JOBS_LOCK:
+        targets = [
+            entry
+            for entry in _SOLVER_JOBS.values()
+            if entry.session_id == session_id and (not ws or entry.workspace_id == ws)
+        ]
+        for entry in targets:
+            _SOLVER_JOBS.pop(entry.job_id, None)
+    if not targets:
+        return 0
+
+    registry = solver_job_registry()
+    for entry in targets:
+        try:
+            entry.handle.kill()
+        except Exception as exc:  # pragma: no cover - defensive
+            logger.warning("host_solver: kill failed for job %s: %s", entry.job_id, exc)
+        try:
+            registry.terminalize(
+                entry.job_id,
+                status="stopped",
+                envelope={
+                    "success": False,
+                    "job_id": entry.job_id,
+                    "kind": entry.kind,
+                    "name": entry.name,
+                    "outcome": "stopped",
+                    "message": "the solver was killed when its session was released",
+                },
+                worker_name=SOLVER_WORKER_NAME,
+                session_id=entry.session_id,
+                instance_id=None,
+            )
+        except Exception as exc:  # pragma: no cover - defensive
+            logger.warning("host_solver: could not terminalise job %s: %s", entry.job_id, exc)
+    return len(targets)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+#  The tool
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+class HostSolverTool(ToolBase):
+    """Start one declared host solver and answer with its ``job_id``."""
+
+    # Stable tool identifier: matches the internal ``tool`` Literal and is used
+    # in LLM schemas, preset lists and the /api/tools endpoint.
+    name: ClassVar[str] = "host_solver"
+
+    tool: Literal["host_solver"] = "host_solver"
+    kind: str = Field(
+        default=SOLVER_DEFINITION.kind,
+        description="Resource kind of the solver to run (must match a declared definition).",
+    )
+    solver_name: str = Field(
+        default=SOLVER_DEFINITION.name,
+        description="Resource name of the solver within its kind (must match a declared definition).",
+    )
+    arguments: Dict[str, Any] = Field(
+        default_factory=dict,
+        description="Argument values for the solver's declared argument schema.",
+    )
+
+    # Outer-gate categories: a solver run spends the ``host_bash`` grain, so it
+    # requires the grain's TOP tier -- ``allow``.  The value part is mandatory
+    # (``check_required_categories`` skips any entry lacking ``":"``).
+    required_categories: ClassVar[List[str]] = ["host_bash:allow"]
+
+    # -- helpers -----------------------------------------------------------
+
+    def _audit_dir(self) -> Optional[Path]:
+        """Return the directory the host port's own audit trail is written to.
+
+        ``None`` means "unresolvable": the port then falls back to its own
+        default.  Never raises.
+        """
+        try:
+            log_dir = (self.agent_config or {}).get("log_dir")
+            if log_dir:
+                return Path(log_dir).expanduser()
+            from agent._log_root import get_log_root
+
+            root = get_log_root()
+            return Path(root).expanduser() if root is not None else None
+        except (OSError, TypeError, ValueError, ImportError):
+            return None
+
+    def _workspace_id(self) -> str:
+        """Best-effort workspace id for the policy gate and audit ('' when unknown).
+
+        Resolution order: injected ``agent_config['workspace_id']``, then the
+        session registry for ``session_id``, then ``''``.
+        """
+        ws_id = (self.agent_config or {}).get("workspace_id")
+        if ws_id:
+            return str(ws_id)
+        if self.session_id:
+            try:
+                from session.session_registry import SessionRegistry
+
+                session_info = SessionRegistry.get_default().get(self.session_id)
+                if session_info and session_info.get("workspace_id"):
+                    return str(session_info["workspace_id"])
+            except Exception:
+                pass
+        return ""
+
+    def _definition(self) -> Optional[SolverDefinition]:
+        """Resolve the declared definition this call names (``None`` if unknown)."""
+        return SOLVER_DEFINITIONS.get((self.kind, self.solver_name))
+
+    # -- execute -----------------------------------------------------------
+
+    def execute(self) -> str:
+        def refused(message: str, grain: Optional[str], outcome: str = "denied") -> str:
+            return json.dumps(
+                {
+                    "success": False,
+                    "error": message,
+                    "kind": self.kind,
+                    "name": self.solver_name,
+                    "placement": SOLVER_PLACEMENT,
+                    "permission_level": grain,
+                    "outcome": outcome,
+                },
+                default=str,
+            )
+
+        definition = self._definition()
+        if definition is None:
+            return refused(
+                f"host_solver: unknown solver '{self.kind}/{self.solver_name}'",
+                None,
+                outcome="error",
+            )
+        if definition.placement != SOLVER_PLACEMENT:
+            return refused(
+                f"host_solver: solver '{definition.kind}/{definition.name}' declares placement "
+                f"'{definition.placement}'; this adapter runs only '{SOLVER_PLACEMENT}'",
+                None,
+                outcome="error",
+            )
+        if definition.grain != SOLVER_GRAIN:
+            return refused(
+                f"host_solver: solver '{definition.kind}/{definition.name}' declares grain "
+                f"'{definition.grain}'; this adapter spends only '{SOLVER_GRAIN}'",
+                None,
+                outcome="error",
+            )
+
+        # Both gate layers, in host_bash's order: the workspace operator
+        # policy first (fail-closed), then the effective host_bash grant --
+        # read ONLY from the executor-injected ``effective_permissions`` (the
+        # per-call disk-authoritative merge), never from the session-start
+        # mirror in ``session_permissions``.  Absent resolves to "banned".
+        grain = (self.effective_permissions or {}).get(SOLVER_GRAIN)
+        if grain is None:
+            grain = "banned"
+        ws_id = self._workspace_id()
+        if ws_id:
+            try:
+                from tools.host_resource_policy import workspace_allows_host_resources
+
+                ws_ok = workspace_allows_host_resources(ws_id)
+            except Exception:
+                ws_ok = False
+            if not ws_ok:
+                return refused(
+                    "Host execution is disabled for this workspace (allow_host_resources=false)",
+                    grain,
+                )
+        if grain != "allow":
+            return refused(
+                f"host_solver permission level '{grain}' not allowed (requires allow)",
+                grain,
+            )
+
+        try:
+            argv = definition.build_argv(self.arguments)
+        except SolverArgumentError as exc:
+            return refused(f"host_solver: {exc}", grain, outcome="error")
+
+        session_id = self.session_id or ""
+        job_id = str(uuid.uuid4())
+        try:
+            # The ONE host door.  No pause_event / stop_event exist on the
+            # async path, and none is invented here: the port's own PRE/POST
+            # audit trail, kill switch and cwd/argv checks are the whole of the
+            # host-side policy for this run.
+            handle = host_run_async(
+                argv,
+                workspace_id=ws_id,
+                session_id=session_id,
+                grain=definition.grain,
+                shell=False,
+                timeout=definition.timeout,
+                effective_permissions=self.effective_permissions,
+                audit_dir=self._audit_dir(),
+            )
+        except PermissionError as exc:
+            return refused(f"host_solver: host port refused execution: {exc}", grain)
+        except Exception as exc:
+            return refused(f"host_solver: execution error: {exc}", grain, outcome="error")
+
+        registry = solver_job_registry()
+        registry.register(job_id, SOLVER_WORKER_NAME, session_id=session_id)
+        entry = _SolverJob(
+            job_id=job_id,
+            kind=definition.kind,
+            name=definition.name,
+            workspace_id=ws_id,
+            session_id=session_id,
+            handle=handle,
+        )
+        watcher = threading.Thread(
+            target=_watch_solver_job,
+            args=(job_id, handle, registry, definition, ws_id, session_id),
+            name=f"host-solver-{job_id[:8]}",
+            daemon=True,
+        )
+        entry.thread = watcher
+        with _SOLVER_JOBS_LOCK:
+            _SOLVER_JOBS[job_id] = entry
+        watcher.start()
+
+        return json.dumps(
+            {
+                "success": True,
+                "job_id": job_id,
+                "kind": definition.kind,
+                "name": definition.name,
+                "placement": definition.placement,
+                "grain": definition.grain,
+                "argv": argv,
+                "timeout": definition.timeout,
+                "permission_level": grain,
+                "outcome": "started",
+                # The handle verbs this run is driven by.  The caller does not
+                # hold the handle: it addresses the run by ``job_id`` (the
+                # watcher polls/waits on its behalf) and a session close kills
+                # it through ``release_session``.
+                "handle_verbs": ["poll", "wait", "kill"],
+                "message": "the solver is running on the host; address it by job_id",
+            },
+            default=str,
+        )
