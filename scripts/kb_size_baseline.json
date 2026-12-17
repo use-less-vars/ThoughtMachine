@@ -53,7 +53,8 @@
     "project/v3_roadmap.md": 21657,
     "project/vision_ledger.md": 9226,
     "project/working_agreements.md": 86198,
-    "tool_categories.md": 9973
+    "tool_categories.md": 9973,
+    "personal/agent_lane_notes.md": 3186
   },
   "free_bytes": 16384,
   "note": "Frozen ceilings: these are the sizes the KB had when the ratchet was installed, not targets. Growth is a finding; lowering any ceiling is always allowed.",
