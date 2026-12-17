@@ -13,6 +13,8 @@ Covers ``bug/knowledgebase-tool-update-duplicates-section``:
 from datetime import datetime, timedelta
 from pathlib import Path
 
+import pytest
+
 import tools.knowledge_base as kb_module
 from tools.knowledge_base import KnowledgeBaseTool
 
@@ -336,3 +338,112 @@ def test_archive_global_scope_is_refused(tmp_path, monkeypatch):
     assert notes.read_bytes() == before, "a refused archive must not touch the file"
     assert not (root / "_archive").exists()
 
+
+# ---------------------------------------------------------------------------
+# 5. Domain lookup is case-insensitive (bug: knowledgebase-domain-case).
+#
+# Every mode lowercases ``self.domain`` before resolving it, but the keys
+# ``kb_schema.discover`` produces keep the real on-disk name, so a domain file
+# whose name carries capitals could not be addressed by ANY spelling of
+# itself. The lookup now falls back to a case-insensitive match on the real
+# discovered keys and answers with the REAL relative path.
+# ---------------------------------------------------------------------------
+
+UPPER_REL = "project/LOG.md"
+UPPER_BODY = "LOG-UPPER body marker"
+
+
+def _write_upper_domain(tmp_path: Path) -> Path:
+    return _write_domain(
+        tmp_path,
+        content=f"# Log\n\n## Entry\n\n{UPPER_BODY}\n",
+        rel_path=UPPER_REL,
+    )
+
+
+@pytest.mark.parametrize(
+    "requested",
+    [
+        "project/LOG.md",  # the real spelling
+        "project/LOG",  # real spelling without the extension
+        "project/log.md",  # what `self.domain.lower()` makes of it
+        "Project/Log",  # mixed case, no extension
+        "project/log",  # fully lowercased, no extension
+    ],
+)
+def test_uppercase_domain_file_is_readable_under_any_casing(tmp_path, requested):
+    _write_upper_domain(tmp_path)
+
+    result = _run(tmp_path, mode="read", domain=requested)
+
+    assert UPPER_BODY in result, f"domain={requested!r} did not resolve: {result[:400]}"
+    assert "Unknown domain" not in result
+
+
+def test_lowercase_registry_domains_still_resolve(tmp_path):
+    _write_domain(
+        tmp_path,
+        content="# Roadmap\n\nroadmap body marker\n",
+        rel_path="project/roadmap.md",
+    )
+
+    assert "roadmap body marker" in _run(tmp_path, mode="read", domain="roadmap")
+    # The registry entry is matched on the lowercased name, exactly as before.
+    assert "roadmap body marker" in _run(tmp_path, mode="read", domain="ROADMAP")
+
+
+def test_uppercase_domain_append_writes_the_real_file(tmp_path):
+    path = _write_upper_domain(tmp_path)
+
+    result = _run(
+        tmp_path,
+        mode="append",
+        domain="project/LOG.md",
+        entry="[MEASURED] appended through the real casing",
+    )
+
+    assert "appended through the real casing" in path.read_text(encoding="utf-8")
+    assert UPPER_BODY in path.read_text(encoding="utf-8")
+    # No shadow lowercase twin was created beside the real file.
+    assert not (_kb_root(tmp_path) / "project" / "log.md").exists()
+    assert "Unknown domain" not in result
+
+
+def test_case_insensitive_match_never_guesses_between_two_candidates(tmp_path):
+    _write_upper_domain(tmp_path)
+    _write_domain(
+        tmp_path,
+        content="# Log\n\nPERSONAL-LOG body marker\n",
+        rel_path="personal/LOG.md",
+    )
+
+    # "log" is a case-insensitive suffix match for BOTH keys, so it must be
+    # refused rather than silently picking one of them.
+    result = _run(tmp_path, mode="read", domain="log")
+
+    assert "Unknown domain" in result
+    assert UPPER_BODY not in result
+    assert "PERSONAL-LOG body marker" not in result
+    # The full path is still unambiguous.
+    assert UPPER_BODY in _run(tmp_path, mode="read", domain="project/log")
+
+
+@pytest.mark.parametrize("bad_domain", ["../README.md", "/etc/passwd", "~/secrets"])
+def test_domain_traversal_is_still_refused(tmp_path, bad_domain):
+    _write_upper_domain(tmp_path)
+    outside = tmp_path / "README.md"
+    outside.write_text("# OUTSIDE-SECRET\n\nnever reachable\n", encoding="utf-8")
+
+    result = _run(tmp_path, mode="read", domain=bad_domain)
+
+    assert "escapes knowledge base" in result
+    assert "OUTSIDE-SECRET" not in result
+
+
+def test_unknown_domain_error_echoes_the_callers_spelling(tmp_path):
+    _write_upper_domain(tmp_path)
+
+    result = _run(tmp_path, mode="read", domain="No_Such_Domain")
+
+    assert "Unknown domain" in result
+    assert "'No_Such_Domain'" in result

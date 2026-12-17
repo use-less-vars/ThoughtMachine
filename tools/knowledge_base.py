@@ -390,6 +390,45 @@ DOMAIN_TEMPLATES: Dict[str, str] = {
 }
 
 
+def _kb_match_domain_key_ci(kb: Dict[str, Path], name: str) -> Optional[str]:
+    """Case-insensitive twin of ``kb_schema.resolve``: return the REAL key, or None.
+
+    Every mode lowercases its ``domain`` argument before resolving
+    (``self.domain.lower().replace(" ", "_")``), while the keys produced by
+    ``kb_schema.discover`` keep the real on-disk name (``project/LOG`` for
+    ``project/LOG.md``).  A domain whose file name carries capitals was
+    therefore unreachable under every spelling of itself.  This walks the same
+    two shapes ``kb_schema.resolve`` does -- exact key, then unique path suffix
+    -- ignoring case, and answers with the key the file ACTUALLY has.
+
+    Returns ``None`` when nothing matches OR when the match is ambiguous (two
+    keys differing only in case), so a case-insensitive hit is never a guess.
+    """
+    if not name:
+        return None
+
+    key = name.strip().replace("\\", "/")
+    while key.startswith("./"):
+        key = key[2:]
+    if key.endswith(".md"):
+        key = key[:-3]
+    folded = key.casefold()
+    if not folded:
+        return None
+
+    exact = [k for k in sorted(kb) if k.casefold() == folded]
+    if len(exact) == 1:
+        return exact[0]
+    if exact:
+        return None  # ambiguous: several keys differing only in case
+
+    suffix = "/" + folded
+    matches = [k for k in sorted(kb) if k.casefold().endswith(suffix)]
+    if len(matches) == 1:
+        return matches[0]
+    return None
+
+
 class KnowledgeBaseTool(ToolBase):
     """
     PROJECT NOTEBOOK — Persistent, domain-organized knowledge base.
@@ -830,7 +869,15 @@ class KnowledgeBaseTool(ToolBase):
         # nested domains resolve too. The six legacy names keep working: the
         # registry above catches the DOMAINS entries, `resolve` the rest.
         if kb_schema is not None:
-            resolved = kb_schema.resolve(kb_schema.discover(kb_root), domain_name)
+            kb = kb_schema.discover(kb_root)
+            resolved = kb_schema.resolve(kb, domain_name)
+            if resolved is None:
+                # The argument reaches us lowercased, but discovered keys keep
+                # the real file name, so retry the same lookup ignoring case
+                # and answer with the REAL on-disk relative path.
+                real_key = _kb_match_domain_key_ci(kb, domain_name)
+                if real_key is not None:
+                    resolved = kb[real_key]
             if resolved is not None:
                 _assert_inside_kb(resolved)
                 return resolved, resolved.relative_to(kb_root).as_posix()
@@ -846,8 +893,12 @@ class KnowledgeBaseTool(ToolBase):
                     rel = f"{subdir}/{domain_name}.md"
                     return candidate, rel
 
+        # Echo the caller's own spelling, not the lowercased form the modes
+        # derive from it, so the message names what the caller actually asked
+        # for.
+        shown_domain = self.domain or domain_name
         raise ValueError(
-            f"Unknown domain '{domain_name}'. "
+            f"Unknown domain '{shown_domain}'. "
             f"Available domains: {', '.join(sorted(DOMAINS.keys()))}. "
             f"Use `mode=list` to see all domains (including custom)."
         )
