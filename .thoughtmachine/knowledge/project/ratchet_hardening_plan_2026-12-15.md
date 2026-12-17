@@ -65,3 +65,19 @@ already negated at .gitignore:518), leaves the live file at or under its ceiling
 with a pointer line to the sibling, and re-records the ceiling in
 scripts/kb_size_baseline.json at the new measured size - at which point the
 DECLARED_KB_OVERAGE entry is deleted, because the debt will be paid.
+
+## 2026-12-17 - gitignored 95 KB files carry tracked ceilings (open)
+
+<!-- kb id=2026-12-17T2340-bigk class=plan source=project/ratchet_hardening_plan_2026-12-15.md -->
+
+[PLAN] About 95 KB files (~3.5 MB, e.g. personal/lessons_learned_archive_2026-10-29.md
+at 569256 B and personal/task_tracker_archive_2026-10-29.md at 522853 B) are
+gitignored (.gitignore:286 .thoughtmachine/knowledge/project/**/*.md, :288
+.thoughtmachine/knowledge/archive/, :316 .thoughtmachine/knowledge/personal/*) and
+untracked, so their ceilings now live in the tracked baseline
+(scripts/kb_size_baseline.json) while no clone has the files: the number is shared,
+the content is not, and a fresh checkout can only report those entries absent. Per
+file the decision is one of three - commit it (a negation line in .gitignore plus the
+commit, in the same change), archive it out of the measured corpus, or delete it -
+and nothing else closes the gap, because a ceiling on a file no one else can read
+bounds nothing. Open until every such path is decided.

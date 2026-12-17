@@ -40,6 +40,11 @@ if str(REPO_ROOT) not in sys.path:  # so ``tools`` imports without installing
 
 from scripts import git_read as GIT_READ  # noqa: E402 - path shim above runs first
 from tools import kb_size_ratchet as RATCHET  # noqa: E402 - path shim above runs first
+from tools.kb_size_ratchet import (  # noqa: E402 - path shim above runs first
+    APPEND_ONLY_JOURNALS,
+    DECLARED_KB_OVERAGE,
+    DECLARED_KB_OVERAGE_UNTIL,
+)
 
 AUDIT_SCRIPT = REPO_ROOT / "scripts" / "kb_audit.py"
 
@@ -178,7 +183,12 @@ def test_baseline_entry_with_no_file_is_an_advisory(tmp_path):
     result = RATCHET.evaluate(kb_root, _baseline({"project/split-away.md": 999, "project/kept.md": 10}))
 
     assert result["finding_count"] == 0
-    assert _kinds(result["advisories"]) == {"project/split-away.md": "absent"}
+    # ONE counted advisory row for the whole absent class - not one row per baselined key.
+    assert result["advisory_count"] == 1
+    advisory = result["advisories"][0]
+    assert advisory["kind"] == "absent"
+    assert advisory["count"] == 1
+    assert advisory["entries"] == [{"path": "project/split-away.md", "ceiling": 999}]
 
 
 # --- recording ------------------------------------------------------------
@@ -243,8 +253,11 @@ def test_absent_entry_survives_recording_and_stays_an_advisory(tmp_path):
     assert outcome["payload"]["files"]["project/split-away.md"] == 999
     assert [item["path"] for item in outcome["absent"]] == ["project/split-away.md"]
     verdict = RATCHET.evaluate(kb_root, outcome["payload"])
-    assert _kinds(verdict["advisories"])["project/split-away.md"] == "absent"
     assert verdict["finding_count"] == 0
+    # Still an advisory (never a finding), and still reported as the ONE counted absent row.
+    assert verdict["advisory_count"] == 1
+    assert verdict["advisories"][0]["kind"] == "absent"
+    assert verdict["advisories"][0]["entries"] == [{"path": "project/split-away.md", "ceiling": 999}]
     # The exact byte number, unchanged - AND named as carried. A re-record in a checkout
     # that cannot see the file must REPORT the carry; a silent delete here is the bug
     # (a linked worktree's KB holds only the files that worktree created).
@@ -425,14 +438,8 @@ def test_cli_records_lowers_and_only_raises_with_bless(tmp_path, capsys):
     kb_root = tmp_path / "kb"
     _write(kb_root, "project/one.md", _body(100))
     baseline_path = tmp_path / "kb_size_baseline.json"
-    # ``project/one.md`` is NEW on the first record, so the record has to decide which
-    # half owns it - and this suite has no git. The list says tracked, which is exactly
-    # where this ceiling went before the split existed. Later records adopt nothing and
-    # never read it.
-    tracked = tmp_path / "tracked-path-list.txt"
-    tracked.write_text("project/one.md\n", encoding="utf-8")
-    record_argv = ["--kb-root", str(kb_root), "--baseline", str(baseline_path), "--ratchet-record",
-                   "--assume-tracked-paths", str(tracked)]
+    record_argv = ["--kb-root", str(kb_root), "--baseline", str(baseline_path),
+                   "--ratchet-record"]
 
     assert audit.main(record_argv) == 0
     assert json.loads(baseline_path.read_text(encoding="utf-8"))["files"] == {"project/one.md": 100}
@@ -582,12 +589,8 @@ def test_cli_record_carries_unseen_entries_by_default_and_says_so(tmp_path, caps
     baseline_path = tmp_path / "kb_size_baseline.json"
     baseline_path.write_text(json.dumps(_baseline({"project/split-away.md": 999})),
                              encoding="utf-8")
-    # ``project/kept.md`` is NEW, so it must be routed, and there is no git here: the
-    # list says tracked, so the committed baseline is the half it lands in.
-    tracked = tmp_path / "tracked-path-list.txt"
-    tracked.write_text("project/kept.md\n", encoding="utf-8")
-    record_argv = ["--kb-root", str(kb_root), "--baseline", str(baseline_path), "--ratchet-record",
-                   "--assume-tracked-paths", str(tracked)]
+    record_argv = ["--kb-root", str(kb_root), "--baseline", str(baseline_path),
+                   "--ratchet-record"]
 
     assert audit.main(record_argv) == 0
     out = capsys.readouterr().out
@@ -614,13 +617,8 @@ def test_cli_record_exits_non_zero_when_a_path_is_refused(tmp_path, capsys):
     kb = tmp_path / "kb"
     _write(kb, "small.md", _body(20))
     baseline_path = tmp_path / "kb_size_baseline.json"
-    # BOTH files are NEW at some point, and each must be routed: there is no git here,
-    # so the list says tracked for both and the refusals below stay where they were - a
-    # tracked half that refuses the file, not a local half that never sees it.
-    tracked = tmp_path / "tracked-path-list.txt"
-    tracked.write_text("huge.md\nsmall.md\n", encoding="utf-8")
-    record_argv = ["--kb-root", str(kb), "--baseline", str(baseline_path), "--ratchet-record",
-                   "--assume-tracked-paths", str(tracked)]
+    record_argv = ["--kb-root", str(kb), "--baseline", str(baseline_path),
+                   "--ratchet-record"]
 
     assert audit.main(record_argv) == 0
     capsys.readouterr()
@@ -652,7 +650,7 @@ def test_cli_record_exits_non_zero_when_a_path_is_refused(tmp_path, capsys):
 #
 # ``--ratchet-record`` ADOPTS new files and moves nothing already recorded - not
 # up (a raise needs a blessing) and not down either. That is what makes it safe to
-# re-run in a checkout that was split: a ceiling a reviewer signed off on cannot
+# re-run: a ceiling a reviewer signed off on cannot
 # drift as a side effect of a re-record, and the run says so rather than letting a
 # green exit read as "every entry was re-measured".
 
@@ -671,10 +669,7 @@ def test_cli_record_is_narrow_and_never_moves_an_existing_ceiling(tmp_path, caps
     _write(kb_root, "project/brand-new.md", _body(40))
     baseline_path = tmp_path / "kb_size_baseline.json"
     _baseline_file(baseline_path, {"project/shrunk.md": 100, "project/grown.md": 150})
-    # The NEW file must be routed, and there is no git here: the list says tracked.
-    tracked = tmp_path / "tracked-path-list.txt"
-    tracked.write_text("project/brand-new.md\n", encoding="utf-8")
-    argv = _record_argv(kb_root, baseline_path, "--assume-tracked-paths", str(tracked))
+    argv = _record_argv(kb_root, baseline_path)
 
     assert audit.main(argv) == 1
     printed = capsys.readouterr()
@@ -697,35 +692,6 @@ def test_cli_record_is_narrow_and_never_moves_an_existing_ceiling(tmp_path, caps
     assert printed.out.splitlines()[-1].startswith("kb_audit: 1 path(s) refused")
 
 
-def test_cli_record_defers_the_split_when_git_cannot_answer(tmp_path, monkeypatch, capsys):
-    """Git failing is DEFERRED, not fail-closed: the new file is still recorded, and named."""
-    audit = _load_audit()
-    kb_root = tmp_path / "kb"
-    _write(kb_root, "personal/private.md", _body(20))
-    baseline_path = tmp_path / "kb_size_baseline.json"
-    _baseline_file(baseline_path, {})
-
-    def _git_cannot_answer(root, lister=None):
-        raise RATCHET.TrackedPathsError(
-            "git ls-files exited 128 in /nowhere - the tracked half cannot be determined")
-
-    monkeypatch.setattr(RATCHET, "tracked_paths", _git_cannot_answer)
-    argv = _record_argv(kb_root, baseline_path)
-
-    assert audit.main(argv) == 0, "a machine where git cannot answer must still be able to record"
-    printed = capsys.readouterr()
-    written = json.loads(baseline_path.read_text(encoding="utf-8"))["files"]
-    assert written == {"personal/private.md": 20}, (
-        "deferring means the ceiling is recorded - in the tracked half - not dropped")
-    assert not (tmp_path / "kb_size_baseline.local.json").exists(), (
-        "nothing may be routed into the local half on an UNKNOWN population")
-    assert "DEFERRED" in printed.err
-    assert "personal/private.md" in printed.err
-    assert "test_kb_baseline_tracked_guard.py" in printed.err
-    assert "--split-baseline" in printed.err
-    assert "NOTHING was written" not in printed.err
-
-
 def test_cli_record_bless_lowers_an_existing_ceiling_when_named(tmp_path, capsys):
     """--ratchet-bless is the deliberate exception: a NAMED existing ceiling still moves."""
     audit = _load_audit()
@@ -733,8 +699,6 @@ def test_cli_record_bless_lowers_an_existing_ceiling_when_named(tmp_path, capsys
     _write(kb_root, "project/blessed.md", _body(60))
     baseline_path = tmp_path / "kb_size_baseline.json"
     _baseline_file(baseline_path, {"project/blessed.md": 100})
-    # No NEW path, so no half is being chosen and the tracked population is never asked
-    # for - which is why no --assume-tracked-paths is needed here.
     argv = _record_argv(kb_root, baseline_path, "--ratchet-bless", "project/blessed.md")
 
     assert audit.main(argv) == 0
@@ -859,48 +823,9 @@ def test_ratchet_down_writes_the_lowered_entries_but_still_exits_non_zero(tmp_pa
 REAL_KB_ROOT = REPO_ROOT / ".thoughtmachine" / "knowledge"
 REAL_BASELINE = REPO_ROOT / "scripts" / "kb_size_baseline.json"
 
-# Files that are over their frozen ceiling TODAY, with the size they are over it at.
-# These entries are IOUs, not new ceilings:
-#
-# * a declared file may not grow past the byte count written here - growth on
-#   borrowed time is still growth, and catching it is the whole point of the map;
-# * an entry must be DELETED the moment its file is back at or under its baseline
-#   ceiling: a paid debt that stays declared is how a ratchet turns into advice;
-# * the map expires as a whole on DECLARED_KB_OVERAGE_UNTIL, so "we will get to it"
-#   cannot outlive the quarter that said it.
-#
-# One entry is left, and it is the only declared debt in the map.
-#
-# operator_observations.md no longer carries the two-copy hazard: its 2026-12-17 split into
-# .thoughtmachine/knowledge/_archive/project/operator_observations_2026-12-17.md left the
-# live file at 67,824 B, so that debt was paid and its entry removed from the map below.
-# Its 156,114 B ceiling described the pre-split file rather than the split one, so the
-# ceiling is re-recorded at the 67,971 B the file measures now (it measured 67,824 B when
-# the split landed).
-# development_guides.md was never inert: it is TRACKED on dev (git blob
-# 5472066475e02f36d99f5e8998ecfbc9962e21d6) and present in a fresh clone, so its overage
-# was live in CI and exempted only by this debt map - the sentence that called it absent
-# from a fresh clone (no .gitignore negation), hence inert in CI, was false. As of
-# 2026-12-17 its ceiling is re-recorded at its measured size and its entry is gone from
-# the map below; PRIORITIES.md is the only declared debt left.
-DECLARED_KB_OVERAGE = {
-    # The KB split has not reached PRIORITIES.md. It still carries the content the
-    # baseline recorded plus the sections added since, and it has not been re-recorded
-    # because re-recording is a deliberate act, not a way to go green.
-    "project/PRIORITIES.md": 144_173,
-}
-
-# Append-only journals are the raw record the KB is distilled from: they only ever
-# grow, so they cannot be split or shrunk and a byte ceiling on one is a lie with a
-# date on it. They are exempt from the undeclared-finding below - and from the debt
-# map above, whose rule ("the debt is paid, so its declaration is now a lie: delete
-# the entry") is one an append-only file can never satisfy.
-APPEND_ONLY_JOURNALS = frozenset({
-    "friction.jsonl",
-})
-
-# A debt with no deadline is a baseline with extra steps.
-DECLARED_KB_OVERAGE_UNTIL = dt.date(2027, 3, 31)
+# The exemption policy itself - the declared-overage debt map and the append-only
+# journals - lives in ``tools/kb_size_ratchet.py`` beside the ratchet that applies it,
+# and is imported above so this guard and the tool cannot drift apart.
 
 
 def _real_baseline_or_skip() -> dict:
@@ -936,15 +861,13 @@ def test_real_knowledge_base_is_at_or_under_its_recorded_ceilings():
     * the declaration outlived its expiry - the debt becoming permanent.
     """
     payload = _real_baseline_or_skip()
-    local_path = RATCHET.local_baseline_path(REAL_KB_ROOT)
-    local = RATCHET.load_baseline(local_path)[0] if local_path.is_file() else None
-    result = RATCHET.evaluate(REAL_KB_ROOT, payload, local=local)
+    result = RATCHET.evaluate(REAL_KB_ROOT, payload)
     assert result["status"] == "measured", result
     if result["measured"] == 0:
         pytest.skip(f"no markdown under {REAL_KB_ROOT} - nothing to ratchet")
 
     # The whole study in one line: no ceiling may be a stranger to this test.
-    assert result["baseline_entries"] == len(payload["files"]) + len((local or {}).get("files") or {})
+    assert result["baseline_entries"] == len(payload["files"])
 
     today = dt.date.today()
     assert today <= DECLARED_KB_OVERAGE_UNTIL, (
@@ -1097,31 +1020,19 @@ def test_an_admission_refusal_names_the_tool_and_the_budget(tmp_path):
     assert (kb / "huge.md").as_posix() in refused["remedy"]
 
 
-# --- the baseline split: a TRACKED half and a LOCAL half -------------------
+# --- the tracked set, and the ONE baseline --------------------------------
 #
-# ``scripts/kb_size_baseline.json`` is TRACKED but most of the KB it measures is
-# GITIGNORED, so a clone inherits ceilings for documents it does not have and the
-# documents it has go unguarded. The split fixes that by custody: the tracked half
-# freezes what git carries, the local half freezes the rest, per checkout. Reading
-# never needs git; only a caller recording the tracked half asks, and it asks through
-# ``tracked_paths``. Every test below injects a ``lister`` (or fakes the module's git
-# seam), so this file spawns no process at all.
+# ``scripts/kb_size_baseline.json`` is the ONE size baseline: every entry in it, tracked
+# or not, is policed in every checkout. What is left of the git seam is ``tracked_paths``,
+# which the guard (tests/test_kb_baseline_tracked_guard.py) asks which KB documents git
+# carries, and which fails closed rather than answer with a shorter list. Every test
+# below injects a ``lister`` (or fakes the module's git seam), so this file spawns no
+# process at all.
 
 
 def _raised(kb_root, lister):
     with pytest.raises(RATCHET.TrackedPathsError):
         RATCHET.tracked_paths(kb_root, lister=lister)
-
-
-def test_local_half_path_is_derived_from_the_kb_root(tmp_path):
-    kb_root = tmp_path / ".thoughtmachine" / "knowledge"
-    local = RATCHET.local_baseline_path(kb_root)
-
-    assert local == tmp_path / ".thoughtmachine" / RATCHET.LOCAL_BASELINE_NAME
-    # Beside the KB, not inside it: bookkeeping, not a knowledge document. And derived
-    # from the root the caller resolved, so no absolute path is pinned anywhere.
-    assert local.parent == kb_root.parent
-    assert not local.is_relative_to(kb_root)
 
 
 def test_normalise_key_is_the_one_idempotent_normalisation_point(tmp_path):
@@ -1235,67 +1146,8 @@ def test_tracked_paths_fails_closed_when_git_is_missing_or_refuses(tmp_path, mon
     assert "128" in str(refused.value), "git's exit status is not reported"
 
 
-def test_evaluate_reads_the_union_of_both_halves(tmp_path):
-    kb = tmp_path / "kb"
-    _write(kb, "project/tracked.md", _body(100))
-    _write(kb, "personal/local.md", _body(50))
-    _write(kb, "personal/grown-locally.md", _body(90))
-
-    result = RATCHET.evaluate(kb, _baseline({"project/tracked.md": 100}),
-                              local=_baseline({"personal/local.md": 50,
-                                               "personal/grown-locally.md": 60}))
-    assert result["status"] == "measured"
-    assert result["baseline_entries"] == 3, "the union of both halves is not policed"
-    # A ceiling that lives only in the local half still bites.
-    assert _kinds(result["findings"]) == {"personal/grown-locally.md": "grown"}
-    assert result["advisory_count"] == 0
-
-
-def test_a_path_in_both_halves_is_a_min_ceiling_and_an_advisory(tmp_path):
-    kb = tmp_path / "kb"
-    _write(kb, "project/both.md", _body(120))
-
-    tracked_tighter = RATCHET.evaluate(kb, _baseline({"project/both.md": 100}),
-                                       local=_baseline({"project/both.md": 200}))
-    assert [finding["kind"] for finding in tracked_tighter["findings"]] == ["grown"]
-    assert tracked_tighter["findings"][0]["ceiling"] == 100
-    # A conflict is an ADVISORY, never an error: two records for one file is a
-    # bookkeeping problem, and only min() may fail the guard.
-    conflict = [item for item in tracked_tighter["advisories"] if item["kind"] == "conflict"]
-    assert len(conflict) == 1
-    assert (conflict[0]["tracked"], conflict[0]["local"], conflict[0]["ceiling"]) == (100, 200, 100)
-
-    # The other direction: LOCAL tighter, and then it is the local number that bites.
-    local_tighter = RATCHET.evaluate(kb, _baseline({"project/both.md": 200}),
-                                     local=_baseline({"project/both.md": 100}))
-    assert [finding["ceiling"] for finding in local_tighter["findings"]] == [100], (
-        "a conflict relaxed a guard")
-
-    # min() never relaxes: 120 bytes fits under both, so nothing fails - and the
-    # disagreement is still reported rather than silently resolved.
-    fitting = RATCHET.evaluate(kb, _baseline({"project/both.md": 400}),
-                               local=_baseline({"project/both.md": 300}))
-    assert fitting["finding_count"] == 0
-    assert sorted(item["kind"] for item in fitting["advisories"]) == ["conflict", "shrunk"]
-    assert [item["ceiling"] for item in fitting["advisories"] if item["kind"] == "conflict"] == [300]
-
-
-def test_a_missing_local_half_is_empty_not_an_error(tmp_path):
-    kb = tmp_path / "kb"
-    _write(kb, "project/a.md", _body(10))
-    local_path = RATCHET.local_baseline_path(kb)
-    assert not local_path.exists()
-
-    payload, warnings = RATCHET.load_baseline(local_path)
-    assert payload is None and warnings == [], "an absent local half is not a warning"
-    assert not local_path.exists(), "reading conjured a local baseline"
-
-    result = RATCHET.evaluate(kb, _baseline({"project/a.md": 10}), local=payload)
-    assert (result["finding_count"], result["advisory_count"]) == (0, 0)
-    assert result["baseline_entries"] == 1
-
-
-def test_record_without_local_is_byte_identical_to_before(tmp_path):
+def test_record_outcome_shape_is_named_and_counted(tmp_path):
+    """The outcome of a record names every path it touched, and counts the carried ones."""
     kb = tmp_path / "kb"
     _write(kb, "project/added.md", _body(30))
     _write(kb, "personal/lowered.md", _body(60))
@@ -1303,71 +1155,26 @@ def test_record_without_local_is_byte_identical_to_before(tmp_path):
     baseline = _baseline({"personal/lowered.md": 100, "personal/grown.md": 50,
                           "project/split-away.md": 999})
 
-    plain = RATCHET.record(kb, baseline, now="2026-01-01T00:00:00+00:00")
-    explicit = RATCHET.record(kb, baseline, local=None, now="2026-01-01T00:00:00+00:00")
+    outcome = RATCHET.record(kb, baseline, now="2026-01-01T00:00:00+00:00")
 
-    # Omitting ``local`` is the unchanged path: same keys, same values, same text.
-    assert plain == explicit
-    assert set(plain) == {"payload", "added", "lowered", "held", "raised", "refused", "absent",
-                          "carried", "carried_count", "dropped", "dropped_count", "warnings"}
-    assert RATCHET.dump(plain["payload"]) == RATCHET.dump(explicit["payload"])
-    # ...with every behaviour it already had, still in place.
-    assert [item["path"] for item in plain["added"]] == ["project/added.md"]
-    assert [item["path"] for item in plain["lowered"]] == ["personal/lowered.md"]
-    assert [item["path"] for item in plain["refused"]] == ["personal/grown.md"]
-    assert plain["carried"] == ["project/split-away.md"] and plain["carried_count"] == 1
-    assert plain["dropped"] == [] and plain["dropped_count"] == 0
+    assert set(outcome) == {"payload", "added", "lowered", "held", "raised", "refused", "absent",
+                            "carried", "carried_count", "dropped", "dropped_count", "warnings"}
+    assert [item["path"] for item in outcome["added"]] == ["project/added.md"]
+    assert [item["path"] for item in outcome["lowered"]] == ["personal/lowered.md"]
+    assert [item["path"] for item in outcome["refused"]] == ["personal/grown.md"]
+    assert outcome["carried"] == ["project/split-away.md"] and outcome["carried_count"] == 1
+    assert outcome["dropped"] == [] and outcome["dropped_count"] == 0
+    assert outcome["payload"]["files"] == {"project/added.md": 30, "personal/lowered.md": 60,
+                                           "personal/grown.md": 50, "project/split-away.md": 999}
 
 
-def test_record_does_not_adopt_a_path_the_local_half_holds(tmp_path):
-    kb = tmp_path / "kb"
-    _write(kb, "project/tracked.md", _body(40))
-    _write(kb, "personal/local-only.md", _body(50))
-    _write(kb, "project/new.md", _body(60))
-    tracked = _baseline({})
-    local = _baseline({"personal/local-only.md": 50})
-
-    told = RATCHET.record(kb, tracked, local=local, now="2026-01-01T00:00:00+00:00")
-    assert "personal/local-only.md" not in told["payload"]["files"], (
-        "the tracked half stole an entry the local half holds")
-    assert [item["path"] for item in told["added"]] == ["project/new.md", "project/tracked.md"]
-
-    # Untold, the module cannot know custody and must not guess it: routing is the
-    # CALLER's decision, so the old adopt-everything behaviour stands untouched.
-    untold = RATCHET.record(kb, tracked, now="2026-01-01T00:00:00+00:00")
-    assert "personal/local-only.md" in untold["payload"]["files"]
-    assert len(untold["added"]) == 3
-
-
-@pytest.mark.parametrize("drop_absent", [False, True])
-def test_a_local_half_does_not_disturb_carrying_or_dropping(tmp_path, drop_absent):
-    kb = tmp_path / "kb"
-    _write(kb, "project/kept.md", _body(10))
-    _write(kb, "personal/local-only.md", _body(50))
-    tracked = _baseline({"project/split-away.md": 999, "project/kept.md": 10})
-    local = _baseline({"personal/local-only.md": 50})
-
-    outcome = RATCHET.record(kb, tracked, local=local, drop_absent=drop_absent,
-                             now="2026-01-01T00:00:00+00:00")
-
-    # ``absent`` is filled in BOTH modes; only carried/dropped say what happened.
-    assert [item["path"] for item in outcome["absent"]] == ["project/split-away.md"]
-    assert outcome["carried"] == ([] if drop_absent else ["project/split-away.md"])
-    assert outcome["dropped"] == (["project/split-away.md"] if drop_absent else [])
-    assert outcome["carried_count"] == len(outcome["carried"])
-    assert outcome["dropped_count"] == len(outcome["dropped"])
-    assert "personal/local-only.md" not in outcome["payload"]["files"]
-
-
-def test_an_unchanged_tree_keeps_its_stamp_with_a_local_half_in_play(tmp_path):
-    """The unchanged-tree branch, reached WITH a local half: no churn, no shadowing."""
+def test_an_unchanged_tree_keeps_its_stamp(tmp_path):
+    """The unchanged-tree branch: no churn, and no borrowed ``carried`` scratch."""
     kb = tmp_path / "kb"
     _write(kb, "project/a.md", _body(20))
-    _write(kb, "personal/local-only.md", _body(50))
     tracked = _baseline({"project/a.md": 20})
-    local = _baseline({"personal/local-only.md": 50})
 
-    outcome = RATCHET.record(kb, tracked, local=local, now="2026-06-06T06:06:06+00:00")
+    outcome = RATCHET.record(kb, tracked, now="2026-06-06T06:06:06+00:00")
     # Nothing changed, so the stamp must not move...
     assert outcome["payload"]["recorded_at"] == "2026-01-01T00:00:00+00:00"
     assert RATCHET.dump(outcome["payload"]) == RATCHET.dump(tracked)
@@ -1375,45 +1182,3 @@ def test_an_unchanged_tree_keeps_its_stamp_with_a_local_half_in_play(tmp_path):
     # string's length used to answer ``carried_count``, which is a real shipped bug.
     assert outcome["carried"] == [] and outcome["carried_count"] == 0
     assert outcome["payload"]["files"] == {"project/a.md": 20}
-
-
-def test_recording_never_writes_or_conjures_the_local_half(tmp_path):
-    kb = tmp_path / "kb"
-    _write(kb, "personal/local-only.md", _body(50))
-    local_path = RATCHET.local_baseline_path(kb)
-    local = _baseline({})
-
-    outcome = RATCHET.record(kb, _baseline({}), local=local, now="2026-01-01T00:00:00+00:00")
-
-    assert outcome["payload"]["files"] == {"personal/local-only.md": 50}
-    assert not local_path.exists(), "record conjured a local baseline file"
-    assert local == _baseline({}), "record mutated the local payload it was handed"
-
-
-def test_an_injected_lister_routes_each_path_into_the_right_half(tmp_path):
-    """End to end: the lister decides custody, and the union is what gets policed."""
-    kb = tmp_path / ".thoughtmachine" / "knowledge"
-    _write(kb, "project/tracked.md", _body(40))
-    _write(kb, "personal/gitignored.md", _body(50))
-
-    tracked_keys = RATCHET.tracked_paths(
-        kb, lister=lambda cwd: [".thoughtmachine/knowledge/project/tracked.md"])
-    assert tracked_keys == ["project/tracked.md"]
-
-    sizes, _ = RATCHET.scan(kb)
-    local_half = _baseline({rel: sizes[rel]["bytes"] for rel in sizes
-                            if rel not in tracked_keys})
-    tracked_half = RATCHET.record(kb, _baseline({}), local=local_half,
-                                  now="2026-01-01T00:00:00+00:00")["payload"]
-
-    assert list(tracked_half["files"]) == ["project/tracked.md"], (
-        "the tracked half adopted a document git does not carry")
-    assert sorted(local_half["files"]) == ["personal/gitignored.md"]
-    # Nothing wrote the local half; the caller owns that file.
-    assert not RATCHET.local_baseline_path(kb).exists()
-
-    # Reading both halves back is the union: two ceilings, no findings, no conflicts.
-    union = RATCHET.evaluate(kb, tracked_half, local=local_half)
-    assert union["baseline_entries"] == 2
-    assert (union["finding_count"], union["advisory_count"]) == (0, 0)
-

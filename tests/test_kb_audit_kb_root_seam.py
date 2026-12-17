@@ -308,18 +308,12 @@ def test_re_record_writes_ceilings_for_the_anchored_root_and_names_it(
     (main_kb / "project" / "one.md").write_text("x" * 100, encoding="utf-8")
     _note(repo_root / AUDIT.DEFAULT_KB_ROOT, "project/HERE.md")
     baseline = _baseline(tmp_path)
-    # ``project/one.md`` is NEW, so the record must decide which half owns it, and the
-    # tracked population cannot be asked of git here. The list answers it: tracked, so
-    # the ceiling belongs in the committed baseline this test is asserting on.
-    tracked = tmp_path / "tracked-path-list.txt"
-    tracked.write_text("project/one.md\n", encoding="utf-8")
 
     runner, _calls = _git_answering((main_worktree / ".git").as_posix())
     monkeypatch.setattr(AUDIT, "_git_common_dir", runner)
     monkeypatch.setattr(AUDIT, "REPO_ROOT", repo_root)
 
-    assert AUDIT.main(["--ratchet-record", "--baseline", str(baseline),
-                       "--assume-tracked-paths", str(tracked)]) == AUDIT.EXIT_CLEAN
+    assert AUDIT.main(["--ratchet-record", "--baseline", str(baseline)]) == AUDIT.EXIT_CLEAN
     printed = capsys.readouterr()
 
     assert json.loads(baseline.read_text(encoding="utf-8"))["files"] == {"project/one.md": 100}
