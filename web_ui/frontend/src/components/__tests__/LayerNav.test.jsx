@@ -40,15 +40,29 @@ describe('LayerNav — Case A: workspace view', () => {
     expect(current.textContent).toBe('Alpha')
   })
 
-  it('falls back to "Workspace" when workspaceLabel is null', () => {
+  it('shows the ROUTE workspace id when workspaceLabel is null (never an invented name)', () => {
+    // A null label means the workspace list has no name for this workspace --
+    // it does NOT licence printing a placeholder. The id carried by the route
+    // is a REAL value, so that is the crumb.
     const { container } = render(
       <LayerNav route={{ view: 'workspace', id: 'ws1' }} workspaceLabel={null} sessionLabel={null} />
     )
     const nav = navOf(container)
-    expect(nav.querySelector('[aria-current="page"]').textContent).toBe('Workspace')
+    expect(nav.querySelector('[aria-current="page"]').textContent).toBe('ws1')
     const links = nav.querySelectorAll('a')
     expect(links).toHaveLength(1)
     expect(links[0]).toHaveAttribute('href', '#/workspaces')
+  })
+
+  it('falls back to "Workspace" only for a route carrying neither label nor id', () => {
+    // Last-resort guard: nothing truthful is available, so the bar is never
+    // left with an empty crumb.
+    const { container } = render(
+      <LayerNav route={{ view: 'workspace' }} workspaceLabel={null} sessionLabel={null} />
+    )
+    const nav = navOf(container)
+    expect(nav.querySelector('[aria-current="page"]').textContent).toBe('Workspace')
+    expect(nav.querySelectorAll('a')).toHaveLength(1)
   })
 })
 
@@ -66,6 +80,19 @@ describe('LayerNav — Case B: session view with workspaceId', () => {
     expect(current).not.toBeNull()
     expect(current.tagName).toBe('SPAN')
     expect(current.textContent).toBe('Chat')
+  })
+
+  it('shows the ROUTE workspaceId in the workspace crumb when workspaceLabel is null', () => {
+    // Same truthfulness contract on the session view: a missing workspace name
+    // falls back to the id the route carries, NOT to a placeholder.
+    const { container } = render(
+      <LayerNav route={{ view: 'session', id: 's1', workspaceId: 'ws1' }} workspaceLabel={null} sessionLabel="Chat" />
+    )
+    const links = navOf(container).querySelectorAll('a')
+    expect(links).toHaveLength(2)
+    expect(links[0]).toHaveAttribute('href', '#/workspaces')
+    expect(links[1]).toHaveAttribute('href', '#/workspace/ws1')
+    expect(links[1].textContent).toBe('ws1')
   })
 
   it('encodes the workspaceId in the workspace crumb href', () => {
