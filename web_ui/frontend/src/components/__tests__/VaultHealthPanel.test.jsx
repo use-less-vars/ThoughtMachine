@@ -272,14 +272,14 @@ describe('VaultHealthPanel', () => {
 
   it('shows the healthy state with a working Re-scan button even when collapsed by default', async () => {
     const first = await renderPanel(makeStatus({ repairs_available: false }), false)
-    expect(screen.getByText('Vault is healthy \u2014 no issues found.')).toBeInTheDocument()
+    expect(screen.getByText('Vault is healthy \u2014 no findings.')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Re-scan' }))
     await waitFor(() => expect(fetchVaultRepairStatus).toHaveBeenCalledTimes(2))
     first.unmount()
 
     fetchVaultRepairStatus.mockClear()
     await renderPanel(makeStatus({ repairs_available: true }), false)
-    expect(screen.getByText('Vault is healthy \u2014 no issues found.')).toBeInTheDocument()
+    expect(screen.getByText('Vault is healthy \u2014 no findings.')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Re-scan' }))
     await waitFor(() => expect(fetchVaultRepairStatus).toHaveBeenCalledTimes(2))
   })

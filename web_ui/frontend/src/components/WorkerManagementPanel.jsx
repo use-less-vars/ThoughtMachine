@@ -101,6 +101,17 @@ const STATUS_DOT_COLORS = {
   stopped: '#313244',  /* dark/off — not spawned */
 };
 
+// State vocabulary for the shared container-state-chip (ContainerListPanel.jsx
+// :350). Only the five states the design ruling names get a modifier class;
+// every other backend token (busy, completed, error, failed, orphaned,
+// detaching, killed, stopped) keeps the base chip and its STATUS_TEXT_COLORS
+// hue. No CSS --<state> palette exists yet (slice 2).
+const STATE_CHIP_STATES = ['ready', 'running', 'pausing', 'paused', 'detached'];
+const stateChipClass = (status) =>
+  STATE_CHIP_STATES.includes(status)
+    ? `container-state-chip container-state-chip--${status}`
+    : 'container-state-chip';
+
 // Display labels for the statuses above. Anything NOT in this map is degraded
 // VISIBLY in the row by statusLabel() — a status this panel does not know must
 // never render blank and must never render as a healthy-looking state.
@@ -1611,12 +1622,23 @@ export default function WorkerManagementPanel({
               (selectedWorker.instance_id == null || selectedWorker.instance_id === w.instance_id);
 
             return (
+              // Shared container vocabulary (ContainerListPanel.jsx:341). The
+              // inline style stays for the geometry .container-row would
+              // otherwise change: it is a flex COLUMN card (padding + radius +
+              // surface background + 1px border) while an instance row is a
+              // compact HORIZONTAL line with a 2px left rule. flexDirection,
+              // borderTop and borderRight are pinned inline so adding the class
+              // moves no pixel. Slice 2 moves the row geometry into a modifier.
               <div
                 key={w.name ? instKey : i}
+                className="container-row"
                 data-testid="worker-instance-row"
                 data-worker-name={w.name}
                 data-instance-id={w.instance_id}
                 style={{
+                  flexDirection: 'row',
+                  borderTop: 'none',
+                  borderRight: 'none',
                   display: 'flex',
                   alignItems: 'center',
                   gap: '0.4rem',
@@ -1745,7 +1767,23 @@ export default function WorkerManagementPanel({
                       {/* Status text comes from the backend vocabulary only —
                           statusLabel() degrades an unknown status visibly rather
                           than printing it as if it were a known healthy state. */}
-                      <span style={{ color: statusTextColor(w.runtime_status) }}>
+                      {/* Shared container vocabulary (ContainerListPanel.jsx:350).
+                          The class is a token in this slice: .container-state-chip
+                          is a padded pill with ONE neutral colour and no --<state>
+                          modifiers, so background/padding/radius are pinned inline
+                          (the ruling for slice 1 is "no layout change") and the
+                          per-state hue stays inline from STATUS_TEXT_COLORS (the
+                          map the design cites). Slice 2 adds the --<state> palette
+                          in CSS and drops these overrides. */}
+                      <span
+                        className={stateChipClass(w.runtime_status)}
+                        style={{
+                          color: statusTextColor(w.runtime_status),
+                          background: 'transparent',
+                          padding: 0,
+                          borderRadius: 0,
+                        }}
+                      >
                         {statusLabel(w.runtime_status)}
                       </span>
                       {w.elapsed != null && (

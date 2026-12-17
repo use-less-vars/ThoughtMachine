@@ -245,17 +245,17 @@ afterEach(() => {
 // ===========================================================================
 describe('SessionSidebar — structure', () => {
   it(
-    'renders the four sections, the title and a close button that calls onClose',
+    'renders the three sections, the title and a close button that calls onClose',
     async () => {
     const { onClose } = renderSidebar()
     await act(async () => {}) // let fetchWorkspaceConfig settle
     expect(screen.getByText('Session Details')).toBeInTheDocument()
     expect(screen.getByRole('complementary')).toBeInTheDocument()
-    expect(screen.getAllByRole('heading', { level: 4 })).toHaveLength(4)
+    expect(screen.getAllByRole('heading', { level: 4 })).toHaveLength(3)
     expect(screen.getByRole('heading', { name: 'Permissions' })).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'Active Tools' })).toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'Workers' })).toBeInTheDocument()
-    expect(screen.getByRole('heading', { name: 'Containers' })).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Containers' })).not.toBeInTheDocument()
     fireEvent.click(screen.getByTitle('Close panel'))
     expect(onClose).toHaveBeenCalledTimes(1)
   }, 20000)
@@ -270,7 +270,6 @@ describe('SessionSidebar — structure', () => {
     expect(screen.getByText('Loading permissions...')).toBeInTheDocument()
     expect(screen.getByText('Loading workers...')).toBeInTheDocument()
     expect(screen.getByText('Session config not loaded yet.')).toBeInTheDocument()
-    expect(screen.getByText('No containers for this workspace.')).toBeInTheDocument()
   })
 
   it('renders every empty-state message when the backend has no data', async () => {
@@ -284,7 +283,6 @@ describe('SessionSidebar — structure', () => {
     expect(screen.getByText('No permission data for this workspace.')).toBeInTheDocument()
     expect(screen.getByText('No tools enabled for this session.')).toBeInTheDocument()
     expect(screen.getByText('No active workers in this workspace.')).toBeInTheDocument()
-    expect(screen.getByText('No containers for this workspace.')).toBeInTheDocument()
   })
 
   it('shows "Session config not loaded yet." when the config prop is null', async () => {
@@ -678,80 +676,32 @@ describe('SessionSidebar — workers', () => {
 })
 
 // ===========================================================================
-// Containers: kind==='resource' filtering, dot colors, Start/Stop, error
+// Containers: NOT a sidebar section — the list is workspace-scoped
 // ===========================================================================
-describe('SessionSidebar — containers', () => {
-  const CONTAINER_ROUTE = {
-    '/api/workspace/ws-1/containers': jsonOk({
-      containers: [
-        // A resource-class container is workspace infrastructure, so the
-        // sidebar must filter it out by KIND.  The name deliberately does NOT
-        // start with 'tm-resource-' so this proves the filter is kind-based,
-        // not name-based.  app-1 (ephemeral) and app-2 (persistent) exercise
-        // the two app-facing kind buckets.
-        { name: 'sys-resource', kind: 'resource', state: 'running' },
-        { name: 'app-1', kind: 'ephemeral', state: 'running' },
-        { name: 'app-2', kind: 'persistent', state: 'stopped' },
-      ],
-    }),
-  }
-
-  // The sidebar's mount effect calls fetchContainers before fetchWorkspaceConfig
-  // resolves, so the store must already know the workspace root for the
-  // containers fetch to fire.
-  function seedWorkspaceRoot() {
+describe('SessionSidebar — containers (workspace-scoped, not in the sidebar)', () => {
+  it('renders no Containers section and does not poll the container list', async () => {
     useWorkspaceStore.setState({
       workspaceList: [
         { id: 'ws-1', label: 'Code Development', name: 'Code Development', root: '/root', path: '/root' },
       ],
     })
-  }
-
-  it('lists containers, hides kind==="resource" entries, colors dots and shows Start/Stop', async () => {
-    seedWorkspaceRoot()
-    stubBackend(CONTAINER_ROUTE)
-    renderSidebar({ tools: [] })
-    await act(async () => {})
-    // Hidden because its kind is 'resource' (not because of its name).
-    expect(screen.queryByText('sys-resource')).not.toBeInTheDocument()
-    expect(screen.getByText('app-1')).toBeInTheDocument()
-    expect(screen.getByText('app-2')).toBeInTheDocument()
-    const section = screen.getByRole('heading', { name: 'Containers' }).closest('section')
-    expect(within(section).getByRole('button', { name: 'Stop' })).toBeInTheDocument() // app-1 running
-    expect(within(section).getByRole('button', { name: 'Start' })).toBeInTheDocument() // app-2 stopped
-    expect(screen.getByText('app-1').closest('li').querySelector('.session-sidebar-dot-green')).toBeTruthy()
-    expect(screen.getByText('app-2').closest('li').querySelector('.session-sidebar-dot-red')).toBeTruthy()
-    // Spec asked for a "containers used" counter — the real sidebar has none.
-    expect(screen.queryByText(/containers used/i)).not.toBeInTheDocument()
-  })
-
-  it('starts a stopped container through store.containerAction (POST .../containers/{name}/start)', async () => {
-    seedWorkspaceRoot()
-    const fetchMock = stubBackend(CONTAINER_ROUTE)
-    renderSidebar({ tools: [] })
-    await act(async () => {})
-    const section = screen.getByRole('heading', { name: 'Containers' }).closest('section')
-    fireEvent.click(within(section).getByRole('button', { name: 'Start' }))
-    await act(async () => {})
-    const calls = fetchMock.mock.calls.map(([url, opts]) => [String(url), opts])
-    expect(
-      calls.some(
-        ([url, opts]) => url.includes('/api/workspace/ws-1/containers/app-2/start') && opts.method === 'POST'
-      )
-    ).toBe(true)
-  })
-
-  it('surfaces a container action error under the Containers section', async () => {
-    seedWorkspaceRoot()
-    stubBackend({
-      ...CONTAINER_ROUTE,
-      '/api/workspace/ws-1/containers/app-2/start': jsonErr('container boom'),
+    const fetchMock = stubBackend({
+      '/api/workspace/ws-1/containers': jsonOk({
+        containers: [{ name: 'app-1', kind: 'ephemeral', state: 'running' }],
+      }),
     })
     renderSidebar({ tools: [] })
     await act(async () => {})
-    const section = screen.getByRole('heading', { name: 'Containers' }).closest('section')
-    fireEvent.click(within(section).getByRole('button', { name: 'Start' }))
-    expect(await screen.findByText('container boom')).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Containers' })).not.toBeInTheDocument()
+    expect(screen.queryByText('app-1')).not.toBeInTheDocument()
+    // The ONLY container-list request is the one the shared
+    // workspaceStore.fetchWorkspaceConfig() loader issues for every
+    // workspace load (it loads permissions/health/workers/containers in
+    // parallel). The sidebar must not add its own poll on top: exactly one
+    // call, and the rows are never rendered above.
+    const urls = fetchMock.mock.calls.map(([url]) => String(url))
+    const listCalls = urls.filter((u) => u.includes('/api/workspace/ws-1/containers'))
+    expect(listCalls).toHaveLength(1)
   })
 })
 

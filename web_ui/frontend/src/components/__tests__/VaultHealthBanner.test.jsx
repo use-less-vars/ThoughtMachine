@@ -105,7 +105,7 @@ describe('VaultHealthBanner', () => {
     expect(alert).toHaveClass('vault-health-error')
     expect(screen.getByText('⚠ Vault integrity issues detected')).toBeInTheDocument()
     // Issue list is collapsed by default so the page content stays visible.
-    const toggle = screen.getByRole('button', { name: /issues? found/i })
+    const toggle = screen.getByRole('button', { name: /drift warnings?/i })
     expect(toggle).toHaveAttribute('aria-expanded', 'false')
     expect(screen.queryByText('/vault/config.json')).not.toBeInTheDocument()
     // Expanding the banner reveals the full issue list.

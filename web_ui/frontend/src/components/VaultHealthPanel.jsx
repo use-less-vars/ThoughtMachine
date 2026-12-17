@@ -241,7 +241,7 @@ export default function VaultHealthPanel({ defaultOpen = false }) {
         >
           {healthy
             ? '\u2713 Vault is healthy'
-            : `\u26a0 ${findings.length} finding${findings.length === 1 ? '' : 's'} detected`}
+            : `\u26a0 ${findings.length} repairable finding${findings.length === 1 ? '' : 's'} (auto / manual review)`}
         </span>
         {!healthy ? (
           <button
@@ -282,7 +282,7 @@ export default function VaultHealthPanel({ defaultOpen = false }) {
         <div id="vault-health-panel-body" className="vault-health-panel-body">
           {healthy ? (
             <React.Fragment>
-              <p className="vault-health-panel-healthy">Vault is healthy — no issues found.</p>
+              <p className="vault-health-panel-healthy">Vault is healthy — no findings.</p>
               <button
                 type="button"
                 className="vault-health-panel-rescan"
