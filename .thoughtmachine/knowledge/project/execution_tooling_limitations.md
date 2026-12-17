@@ -4,12 +4,16 @@ title: Execution tooling limitations ledger
 owner: infra
 last_verified: 2026-12-16
 verified_against: [scripts/kb_size_baseline.json, tools/docker_code_runner.py, tools/git_write_tool.py, tools/knowledge_base.py, infra/container_manager.py, agent/config/defaults.py, resources/default_dockerfile.txt, .gitignore]
-expires_when: when resources/default_dockerfile.txt sets TMPDIR (item 1) and the code-runner timeout path drains its output (item 2) and worktrees are registered with host-relative paths so both namespaces resolve them (item 8)
+expires_when: never
 ---
 
-[MEASURED] This ledger records seventeen limits of the execution tooling that each cost
-real work, one line of what was measured and one of the fix. All line numbers in
-this file are as of bd1b6e6a.
+[MEASURED] This ledger records eighteen limits of the execution tooling that each
+cost real work, one line of what was measured and one of the fix. All line numbers
+in this file are as of bd1b6e6a unless an entry names its own. Expiry (front matter
+may hold only a date or `never`): the file expires when
+`resources/default_dockerfile.txt` sets `TMPDIR` (item 1), the code-runner timeout
+path drains its output (item 2), and worktrees are registered with host-relative
+paths so both namespaces resolve them (item 8).
 
 ## 1. /var/tmp is not writable inside code execution
 
@@ -325,17 +329,52 @@ of `c6c5b4a0`.
 every KB file whose basename carried capitals (e.g. `project/LOG.md`) was
 unreachable under ANY spelling of itself.
 
-[MEASURED] Fix exists on branch `a1/kb-domain-case-insensitive` at commit
-`da474e30` (2 files, +164/-2; unmerged at dev 8ced9502 when this entry was
-written): a module-level `_kb_match_domain_key_ci(kb, name)` (line 393 in
-that commit's diff, inserted immediately above
-`class KnowledgeBaseTool`) is retried only when the exact resolve returns
-None, returns the REAL key, and returns None when two keys differ only in
-case (never guesses); the workspace branch of `_resolve_domain_path` then
-returns the real relative path.
+[MEASURED] The fix LANDED on dev as squash merge `f2f0438a` (PR #735; branch
+`a1/kb-domain-case-insensitive`, tip `2ff694ba` before the merge): a module-level
+`_kb_match_domain_key_ci(kb, name)` (`tools/knowledge_base.py:393`, docstring
+`:394-409`, `key.casefold()` at `:415`) is retried only when the exact resolve
+returns None, returns the REAL key, and returns None when two keys differ only in
+case (`exact` matches at `:419`, ambiguity at `:422-423`; never guesses); the
+workspace branch of `_resolve_domain_path` (`:871-886`, retry at `:878-880`)
+then returns the real relative path (`:883`). The global-scope branch
+(`:807-855`) is STILL case-sensitive: `system_path` is built as
+`kb_root / "system" / f"{domain_name}.md"` (`:809`), `user_path` likewise
+(`:842`), and both are probed with `.exists()` only (`:845-850`), with no
+case-insensitive retry - while every mode lowercases the name first (`:757`,
+and the read-only system-domain guard at `:757-758` probes the lowercased
+name too), so a capitalised `system/` or `user/` domain stays unreachable.
+Line numbers as of `8107054a`.
 
-[PLAN] A shared normaliser - e.g. `kb_schema.domain_key(name) -> str` used
-by BOTH the discovery side and every call site, plus the global-scope
-branch (`tools/knowledge_base.py:768-816`, still case-sensitive) - would
-remove the whole class rather than this instance. Filed as a plan only; no
-code in this change. KB v0.1 remains held.
+[PLAN] A shared normaliser - e.g. `kb_schema.domain_key(name) -> str` used by
+BOTH the discovery side and every call site - would remove the whole class
+rather than this instance, and would cover the global-scope branch
+(`tools/knowledge_base.py:807-855`, still case-sensitive at `8107054a`) for
+free; no such normaliser exists anywhere in the tree at that commit. Filed as a
+plan only; no code in this change. KB v0.1 remains held.
+
+## 18. Pausing `host_bash` abandons the wait, not the command
+
+[MEASURED] Pausing a `host_bash` call returns `outcome: "paused"`, `exit_code:
+null` and empty `stdout`/`stderr` while the command keeps running on the host.
+The pause branch is `tools/host_bash_tool.py:386-400`: `stdout`/`stderr` carry
+only what the abandoned wait had captured (`result.stdout or ""`, `:392-393`;
+measured empty), `exit_code` is `None` (`:394`), `outcome` is `"paused"`
+(`:396`) with `PAUSED_MESSAGE` (`:397`, defined `:69-71`: "the command was
+paused; it continues on the host and its output is discarded"). Nothing is
+killed: the tool only hands the thread's pause event to the port
+(`pause_event=active_pause_event()`, `:356`, the port owning the slice loop at
+`:353-355`), unlike the STOPPED branch (`:368-382`) which reports a killed
+process group. Output written after the pause is discarded, and whether the
+command ever completed cannot be determined from the agent side (measurement:
+Agent 1 probe, 2026-12-17). An audit line does exist -
+`self._audit_log("paused", "paused", cmd)` (`:387`, mapped at `:40`) - but it
+records only that the wait was abandoned, never the eventual exit status. Line
+numbers as of `8107054a`.
+
+[PLAN] Options only, no code: (a) record the abandoned run on the pause path -
+the host pid and, where the port can still reach it, the eventual exit status -
+so a paused command can be reconciled afterwards instead of vanishing; (b)
+refuse a pause for side-effecting commands, or require an explicit
+acknowledgement that the command keeps running; (c) accept as residual, since
+`PAUSED_MESSAGE` already states that the command continues and that its output
+is discarded. Filed as a plan only; no code in this change.
