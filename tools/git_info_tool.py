@@ -105,6 +105,7 @@ _GIT_OPERATION_FIELDS: Dict[str, frozenset] = {
     "show_file": frozenset({
         "source", "ref", "path", "line_start", "line_end", "token_limit",
     }),
+    "check_ignore": frozenset({"path"}),
 }
 
 #: Field-name mix-ups worth naming in the refusal: the caller reached for the
@@ -149,6 +150,7 @@ def _derive_source_label(
     ref: Optional[str] = None,
     path: Optional[str] = None,
     source: Optional[str] = None,
+    rule_source: Optional[str] = None,
 ) -> str:
     """Return the ``source:`` label naming what was ACTUALLY compared.
 
@@ -163,6 +165,8 @@ def _derive_source_label(
     * ``diff_cached`` -> ``index-vs-<commit1 or HEAD>``
     * ``show_file`` committed -> ``<ref>:<path>`` (``HEAD:<path>`` if ref unset)
     * ``show_file`` working -> ``working:<path>``
+    * ``check_ignore`` with a matched rule -> ``ignore-rule:<source>`` (the
+      ``.gitignore``-style file git named in its verbose output)
 
     Anything else returns ``unknown (<one-line reason>)`` -- NEVER a plausible
     default.
@@ -199,6 +203,13 @@ def _derive_source_label(
         return _unknown(
             f"show_file source={source!r} is neither 'working' nor 'committed'"
         )
+    if op == "check_ignore":
+        named_rule_source = (
+            rule_source if isinstance(rule_source, str) and rule_source else None
+        )
+        if named_rule_source is None:
+            return _unknown("check_ignore without a matched rule names no source")
+        return f"ignore-rule:{named_rule_source}"
     if op in _UNNAMED_SOURCE_REASONS:
         return _unknown(_UNNAMED_SOURCE_REASONS[op])
     return _unknown(f"operation {op!r} has no derived compared source")
@@ -484,7 +495,8 @@ class GitReadTool(ToolBase):
 
     Operations: status, diff, diff_cached, log, branch, branch_list, show,
     remote, blame, config, rev_parse, show_ref, for_each_ref, ls_tree,
-    cat_file. Write operations (commit, init, clone,
+    cat_file, merge_base, stash_list, reflog, show_file, check_ignore.
+    Write operations (commit, init, clone,
     branch_create, checkout, stage, unstage) live in ``GitWriteTool``
     (tools/git_write_tool.py), which gates every write on the session
     ``git_write`` permission (``session_permissions['git_write']`` / the
@@ -504,6 +516,17 @@ class GitReadTool(ToolBase):
             reflog, blame and show_file(source="committed"). A commit SHA or
             ref name, never ``-...``; a value carrying its own ``:`` selector
             is refused where the tool builds ``<ref>:<path>`` itself.
+        path: single path, REQUIRED by ``check_ignore`` (the only argument that
+            verb honours) and optional for ls_tree / show_file. ``check_ignore``
+            answers "is PATH ignored by git, and by which rule?" by running
+            ``git check-ignore -v --no-index -- <path>``: the verbose rule
+            ``<source>:<linenum>:<pattern>`` plus a ``verdict:`` line reading
+            ``verdict: ignored``, ``verdict: re-included (negated rule)`` (the
+            matched pattern is a ``!`` negation) or ``verdict: not ignored (no
+            matching rule)`` (git exit 1). ``--no-index`` means a TRACKED file
+            still reports its matching rule. Any other exit code (128 for a
+            fatal error) is reported as a git error carrying stderr, never as
+            "not ignored".
 
     Explicit surface: no raw git flags are accepted from the agent. Every
     invocation is assembled from fixed argv lists and hardened internally;
@@ -616,12 +639,15 @@ class GitReadTool(ToolBase):
         "status", "diff", "diff_cached", "log", "branch", "branch_list",
         "show", "remote", "blame", "config",
         "rev_parse", "show_ref", "for_each_ref", "ls_tree", "cat_file",
-        "merge_base", "stash_list", "reflog", "show_file",
+        "merge_base", "stash_list", "reflog", "show_file", "check_ignore",
     ] = Field(
         description="Git read operation to perform: status, diff, diff_cached, log, "
         "branch, branch_list, show, remote, blame, config, rev_parse, "
         "show_ref, for_each_ref, ls_tree, cat_file, merge_base, stash_list, "
-        "reflog, show_file"
+        "reflog, show_file, check_ignore. check_ignore takes path=<path> and "
+        "reports the matching ignore rule (source:linenum:pattern) plus a "
+        "verdict: ignored | re-included (negated rule) | not ignored (no "
+        "matching rule)."
     )
     
     # Common parameters
@@ -794,7 +820,11 @@ class GitReadTool(ToolBase):
     )
     path: Optional[str] = Field(
         default=None,
-        description="Single path to scope ls_tree."
+        description="Single path to scope ls_tree, and the REQUIRED path for "
+        "check_ignore: is this path ignored by git, and by which .gitignore "
+        "rule? check_ignore reports the matched rule plus one verdict line: "
+        "'verdict: ignored', 'verdict: re-included (negated rule)' for a "
+        "'!'-negated pattern, or 'verdict: not ignored (no matching rule)'."
     )
 
     # cat_file parameters
@@ -1116,6 +1146,8 @@ class GitReadTool(ToolBase):
                 return self._git_reflog(repo_root)
             elif self.operation == "show_file":
                 return self._git_show_file(repo_root)
+            elif self.operation == "check_ignore":
+                return self._git_check_ignore(repo_root)
             else:
                 return self._truncate_output(f"Unknown operation: {self.operation}")
         
@@ -3292,6 +3324,122 @@ class GitReadTool(ToolBase):
             mode = self.type
         output = self._run_git(repo_root, ["cat-file", mode, obj])
         return self._with_mode(self._truncate_output(output))
+
+    @staticmethod
+    def _validate_check_ignore_path(value: str) -> str:
+        """Validate the single PATH handed to ``git check-ignore``.
+
+        The path travels as ONE argv element after a fixed ``--`` separator, but
+        it is still validated BEFORE any git call: a value beginning with '-'
+        could be read as an option by a git that ignored the separator, and a
+        shell metacharacter (``_REF_PATTERN_FORBIDDEN``) must never reach an
+        argv element. Raises ``ValueError``; callers convert it to an ``Error:``
+        string without spawning git.
+        """
+        if not isinstance(value, str):
+            raise ValueError("path must be a string")
+        if value == "" or value.strip() != value:
+            raise ValueError(f"invalid path: {value!r}")
+        if value.startswith("-"):
+            raise ValueError(
+                f"invalid path: {value!r} (must not start with '-')"
+            )
+        if any(ch in _REF_PATTERN_FORBIDDEN for ch in value):
+            raise ValueError(
+                f"invalid path: {value!r} (must not contain shell "
+                "metacharacters)"
+            )
+        return value
+
+    @staticmethod
+    def _split_ignore_rule(rule_line: str) -> tuple:
+        """Split git's verbose rule into ``(source, linenum, pattern)``.
+
+        The verbose form is ``<source>:<linenum>:<pattern>`` followed by a TAB
+        and the reported path. The SOURCE may itself contain a ``:`` (a Windows
+        drive letter, e.g. ``C:/repo/.gitignore``), so the head is split from
+        the RIGHT at most twice: the last two ``:``-separated fields are
+        ``linenum`` and ``pattern``, and every ``:`` before them belongs to the
+        source. A line that does not have that shape -- not three fields, an
+        empty source, ``linenum`` not digits, or an empty pattern -- returns
+        ``("", "", "")``: never a guessed pattern, because a wrong guess would
+        invert the verdict. (A pattern that itself contains a ``:`` therefore
+        fails this parse and is reported as unparseable rather than guessed.)
+        """
+        head = rule_line.split("\t", 1)[0]
+        parts = head.rsplit(":", 2)
+        if (
+            len(parts) != 3
+            or not parts[0]
+            or not parts[1].isdigit()
+            or not parts[2]
+        ):
+            return ("", "", "")
+        return (parts[0], parts[1], parts[2])
+
+    def _git_check_ignore(self, repo_root: Path) -> str:
+        """Answer "is PATH ignored by git, and by which rule?".
+
+        Fixed argv: ``check-ignore -v --no-index -- <path>`` -- no
+        agent-supplied flag ever reaches git. ``-v`` makes git name the matching
+        rule as ``<source>:<linenum>:<pattern>`` (a ``!``-prefixed pattern is a
+        NEGATION: the path is re-included, not ignored); ``--no-index`` makes a
+        TRACKED path still report its rule -- without it git answers nothing
+        for a path already in the index, which reads exactly like "not
+        ignored". A rule line that cannot be parsed yields an ERROR naming that
+        line and NO verdict: guessing one from an unparsed pattern could invert
+        the answer.
+
+        Exit codes are MEANINGFUL and are never collapsed:
+
+        * 0 -- ignored, or re-included when the matched pattern is a negation;
+        * 1 -- not ignored: no rule matched;
+        * anything else (128 for a fatal error) -- git's stderr is returned as
+          an error result, never a silent "not ignored".
+        """
+        if not self.path:
+            return self._truncate_output(
+                "Error: path is required for check_ignore operation"
+            )
+        try:
+            self._validate_check_ignore_path(self.path)
+            rels = self._validated_rel_paths(repo_root, self.path)
+        except ValueError as e:
+            return self._truncate_output(f"Error: {e}")
+        rel = rels[0]
+        args = ["check-ignore", "-v", "--no-index", "--", rel]
+        exit_code, stdout, stderr = self._run_git_raw(repo_root, args)
+        if exit_code == 1:
+            return self._with_mode(self._truncate_output(
+                "verdict: not ignored (no matching rule)"
+            ))
+        if exit_code != 0:
+            return self._with_mode(self._truncate_output(
+                f"Git command failed (exit code {exit_code}):\n{stderr}"
+            ))
+        lines = [ln for ln in stdout.splitlines() if ln.strip()]
+        if not lines:
+            return self._with_mode(self._truncate_output(
+                "Error: check-ignore exited 0 but printed no verbose rule; the "
+                "matching rule could not be named, so no verdict is reported"
+            ))
+        rule_line = lines[0]
+        source, _linenum, pattern = self._split_ignore_rule(rule_line)
+        if not pattern:
+            return self._with_mode(self._truncate_output(
+                "Error: check-ignore printed a rule line that could not be "
+                "parsed, so no verdict is reported: " + rule_line
+            ))
+        verdict = (
+            "verdict: re-included (negated rule)" if pattern.startswith("!")
+            else "verdict: ignored"
+        )
+        header = "source: " + _derive_source_label(
+            "check_ignore", rule_source=source or None,
+        )
+        return self._with_mode(self._truncate_output(
+            f"{verdict}\n{header}\nrule: {rule_line}"
+        ))
 
 # Backward-compatible alias: legacy code, imports and tests reference the old
 # class name; the canonical identifier is now ``GitReadTool`` with the stable
