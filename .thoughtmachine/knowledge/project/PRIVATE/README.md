@@ -1,5 +1,6 @@
 ---
 tier: 1
+title: PRIVATE/
 owner: housekeeping
 created: 2026-12-03
 last_verified: 2026-12-03

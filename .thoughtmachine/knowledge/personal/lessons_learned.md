@@ -629,3 +629,7 @@ Open items flagged, not fixed: `handleStopAll`:1029 optimistically marks every r
 Worker params that worked: fresh `Worker(action="spawn", force=True)` per chunk at the 120 s cap; a warm worker at 25–30k tokens was fine for a follow-up `action="query"` — and `action="query"` REQUIRES the `worker_query` field (`context={"query":...}` alone is rejected: "worker_query is required"). A tests-only mandate on a relabel task stops one line short: the label lives in source, so give the label grep to the SAME worker or expect one more turn.
 git_read traps re-confirmed: `show` ignores `max_count`; `format` is fed to `--pretty` (so `format="stat"` fails "invalid --pretty format"); `log` rejects `format`. Use plain `operation=log max_count=N` for the short-stat.
 
+
+## 2026-12-17 — [MEASURED] Asserting "component never fetches X" fails when ...
+
+[MEASURED] Asserting "component never fetches X" fails when a SHARED store loader fetches X: useWorkspaceStore.fetchWorkspaceConfig(id) loads /api/health/containers AND /api/workspace/{id}/containers in its Promise.all for every workspace load. A "never fetched" assertion must be written as a COUNT (exactly one call, from the shared loader) or scoped to a repeated-poll check, not as "no URL contains /containers" (also false-positives on /api/health/containers). Also: `2>&1 | tail -N` makes EXIT_PIPE report tail's status, so read the vitest summary lines, not the exit code.

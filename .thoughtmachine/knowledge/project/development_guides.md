@@ -811,3 +811,16 @@ WORKER TOOLING, measured Gen 71 (2026-12-12). Four facts that cost wall-clock an
 - **`WorkerRuntimeLost` (`worker_runtime_process.py:1103`, process mode) recurs, and the file writes usually SURVIVE it.** Hit at `spawn_dispatch` after 62 s; the two docstring edits the worker had been asked for were already on disk and correct. Always `git_read status` + `diff` before re-dispatching a failed spawn — retrying blind can double-apply an edit.
 - **A cut/timeout worker still returns its full report.** `status: "timeout"` came with complete content and a populated `meta.needs_direction`; read `meta` before assuming the work was lost.
 - `git_read diff` takes a SINGLE path string; a LIST silently yields `identical: true`. `git_read log` rejects `format`. `git_read diff_cached` rejects `name_only`. `git_write` has no amend/reset/rebase — a wrong commit needs a follow-up commit, so VERIFY before committing, not after.
+
+## 2026-12-17 — KB negations: one comment line, placed AFTER the ignore rule
+
+[MEASURED] `.thoughtmachine/knowledge/project/**/*.md` is ignored wholesale at `.gitignore:286`, so a file under `project/` is tracked only when its own `!` negation sits AFTER that line. The rule is spelled out at `.gitignore:335-342` (the "Gen 61 housekeeping" block) and the four-tier KB set is negated at `.gitignore:654-663`.
+
+Convention for a new tracked KB file under `project/`: one `!` negation line, placed AFTER the ignore rule, with exactly ONE comment line above it naming the file and why. No multi-line rationale blocks. Example:
+
+```
+# Why it must survive a clone: <one-line reason>
+!.thoughtmachine/knowledge/project/<file>.md
+```
+
+Without its negation the file is never staged, never committed, and gone on the next clone — while every tracked document that points at it survives.

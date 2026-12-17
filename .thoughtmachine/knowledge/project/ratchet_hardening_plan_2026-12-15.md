@@ -50,3 +50,18 @@ whether the tail moves under archive/ or to a dated sibling, and who triggers it
 - an agent-visible threshold in report_friction, or a housekeeping pass. Until
 this lands friction.jsonl has no size bound at all; that cost was accepted
 knowingly. Expires when the rotation follow-up lands.
+
+## 2026-12-17 - split project/PRIORITIES.md (open)
+
+<!-- kb id=2026-12-17T0000-prio class=plan source=project/ratchet_hardening_plan_2026-12-15.md -->
+
+[PLAN] Operator ruling 2026-12-17 leaves project/PRIORITIES.md declared over its
+ceiling: measured 144173 bytes against a 141690 ceiling, carried as
+"project/PRIORITIES.md": 144_173 in DECLARED_KB_OVERAGE in
+tests/test_kb_size_ratchet.py, on a map that expires 2027-03-31. The split is
+deferred, so this section records what it must do when it lands. A split moves
+the older sections out to a dated sibling under project/archive/ (the pattern
+already negated at .gitignore:518), leaves the live file at or under its ceiling
+with a pointer line to the sibling, and re-records the ceiling in
+scripts/kb_size_baseline.json at the new measured size - at which point the
+DECLARED_KB_OVERAGE entry is deleted, because the debt will be paid.

@@ -570,26 +570,53 @@ def test_manifest_records_provenance(tmp_path, capsys):
 
 KB_ROOT = REPO_ROOT / ".thoughtmachine" / "knowledge"
 BASELINE_PATH = REPO_ROOT / "scripts" / "kb_size_baseline.json"
-REAL_TARGET = KB_ROOT / "project" / "development_guides.md"
+
+
+def over_ceiling_target(baseline):
+    """The first real KB file in THIS checkout that is still over its ceiling.
+
+    Resolved at TEST time, never hardcoded. development_guides.md was the fixed
+    target until 2026-12-17, when its ceiling was re-recorded at its measured size:
+    the over-ceiling premise vanished and this guard failed on a debt that had just
+    been paid. Choosing the target from the baseline means the next debt paid cannot
+    kill the guard the same way -- it moves to whatever file is still over.
+    """
+    # journals are append-only and exempt (same set the ratchet uses)
+    from tests.test_kb_size_ratchet import APPEND_ONLY_JOURNALS
+
+    for rel, ceiling in sorted(baseline["files"].items()):
+        if rel in APPEND_ONLY_JOURNALS:
+            continue
+        path = KB_ROOT / rel
+        if path.is_file() and path.stat().st_size > ceiling:
+            return path, ceiling
+    return None
 
 
 def test_real_corpus_split_fits_its_recorded_ceiling(capsys):
     """A guard on the REAL corpus, not only on a ``tmp_path`` fixture.
 
-    The ceiling is read from the frozen baseline at test time (never hardcoded),
-    and the dry run proves nothing is written. Skips ONLY when the real KB file or
-    the baseline is absent, or when that path has no recorded entry.
+    Both the target and its ceiling are read at test time (never hardcoded): the
+    target is the first real KB file this checkout still has over its recorded
+    ceiling, and the ceiling comes from the frozen baseline. The dry run proves
+    nothing is written. Skips ONLY when the real KB or the baseline is absent, or
+    when no real KB file in this checkout is over its ceiling -- that premise is
+    gone, so the guard cannot run.
     """
-    if not REAL_TARGET.is_file() or not BASELINE_PATH.is_file():
+    if not KB_ROOT.is_dir() or not BASELINE_PATH.is_file():
         pytest.skip("the real KB corpus or its size baseline is not present")
     baseline = json.loads(BASELINE_PATH.read_text(encoding="utf-8"))
-    ceiling = baseline["files"].get(str(REAL_TARGET.relative_to(KB_ROOT)))
-    if ceiling is None:
-        pytest.skip(f"no recorded baseline entry for {REAL_TARGET}")
+    found = over_ceiling_target(baseline)
+    if found is None:
+        pytest.skip(
+            f"no real KB file under {KB_ROOT} is over its recorded ceiling - the "
+            "over-ceiling premise this guard rests on is gone, so there is nothing "
+            "here to split")
+    real_target, ceiling = found
 
-    assert REAL_TARGET.stat().st_size > ceiling, "the ratchet's finding: over ceiling"
+    assert real_target.stat().st_size > ceiling, "the ratchet's finding: over ceiling"
 
-    plan = mod.compute_plan(REAL_TARGET, target_bytes=ceiling)
+    plan = mod.compute_plan(real_target, target_bytes=ceiling)
     assert plan.live_bytes > 0
     assert plan.live_bytes <= ceiling, (
         "the pointer line is being counted on top of --target-bytes instead of "
@@ -602,12 +629,12 @@ def test_real_corpus_split_fits_its_recorded_ceiling(capsys):
     )
     assert plan.preamble_bytes + pointer_span + plan.kept_bytes == plan.live_bytes
 
-    before = REAL_TARGET.read_bytes()
-    code = mod.main([str(REAL_TARGET), "--target-bytes", str(ceiling)])
+    before = real_target.read_bytes()
+    code = mod.main([str(real_target), "--target-bytes", str(ceiling)])
     out = capsys.readouterr().out
     assert code == mod.EXIT_OK
     assert "files written   : none" in out, "a dry run must write nothing"
-    assert REAL_TARGET.read_bytes() == before
+    assert real_target.read_bytes() == before
 
 
 # ---------------------------------------------------------------------------
