@@ -1962,8 +1962,38 @@ class WorkerConfigUpdateBody(BaseModel):
     persist: bool = False
 
 
+def _worker_lookup_label(name: str, instance_id: Optional[int]) -> str:
+    """The on-disk directory name a worker instance is written under."""
+    return (
+        _WorkerRegistry.instance_label(name, instance_id)
+        if instance_id is not None
+        else name
+    )
+
+
+def _worker_dir_holders(workers_dir: Path, lookup: str) -> List[Path]:
+    """The session subdirs of *workers_dir* that actually hold *lookup*.
+
+    Sorted by directory name so the candidate order is stable -- the same
+    order ``_worker_dir_lookups`` reports.
+    """
+    if not workers_dir.is_dir():
+        return []
+    return sorted(
+        (
+            subdir
+            for subdir in workers_dir.iterdir()
+            if subdir.is_dir() and (subdir / lookup).is_dir()
+        ),
+        key=lambda path: path.name,
+    )
+
+
 def _resolve_worker_dir(
-    ws_dir: Path, name: str, instance_id: Optional[int]
+    ws_dir: Path,
+    name: str,
+    instance_id: Optional[int],
+    session_id: Optional[str] = None,
 ) -> tuple:
     """Resolve ``(worker_dir, session_id)`` for one worker instance.
 
@@ -1972,30 +2002,102 @@ def _resolve_worker_dir(
     ``workers/<name>[#N]`` (which yields ``session_id=None``, the key a legacy
     spawn registers its runtime handle under).  Returns ``(None, None)`` when
     nothing matches, so the caller can answer 404 exactly as ``stop`` does.
+
+    ``session_id`` is an IDENTITY CLAIM, not a filter: when the caller names a
+    session, only THAT session's directory (or the legacy by-name dir a
+    sessionless spawn writes) may answer it -- another session's worker of the
+    same name is never substituted.  When no session is named, the candidates
+    are every ``workers/<subdir>/<lookup>``: exactly one is an answer, two or
+    more is AMBIGUOUS and nothing is returned rather than guessing one.
+
+    An empty-string ``session_id`` (``?session_id=``) is not a session name:
+    it is normalized to ``None`` and behaves exactly as an absent one.
     """
-    lookup = (
-        _WorkerRegistry.instance_label(name, instance_id)
-        if instance_id is not None
-        else name
-    )
+    session_id = session_id or None
+    lookup = _worker_lookup_label(name, instance_id)
     workers_dir = ws_dir / "workers"
     if not workers_dir.is_dir():
         return None, None
-    # Session-scoped first, over EVERY subdirectory: a ``workers/<session_id>``
-    # dir is recognised by the child it holds, never by whichever entry it
-    # happens to yield first.  A ``workers/<name>`` dir that contains a
-    # subdirectory of its own is a LEGACY dir, not a session dir, and must not
-    # be probed for the non-existent ``workers/<name>/<name>``.
-    for subdir in workers_dir.iterdir():
-        if not subdir.is_dir():
-            continue
-        candidate = subdir / lookup
+    if session_id is not None:
+        candidate = workers_dir / session_id / lookup
         if candidate.is_dir():
-            return candidate, subdir.name
+            return candidate, session_id
+    else:
+        holders = _worker_dir_holders(workers_dir, lookup)
+        if len(holders) == 1:
+            return holders[0] / lookup, holders[0].name
+        if len(holders) > 1:
+            return None, None
     legacy = workers_dir / lookup
     if legacy.is_dir():
         return legacy, None
     return None, None
+
+
+def _worker_dir_lookups(
+    ws_dir: Path,
+    name: str,
+    instance_id: Optional[int],
+    session_id: Optional[str] = None,
+) -> List[str]:
+    """The EXACT paths ``_resolve_worker_dir`` probes, in probe order.
+
+    Reported in the 404 detail so a caller is told where the lookup went
+    instead of having to guess the on-disk layout.  Every entry is a path the
+    resolver really reads, so the list never claims a probe it never made:
+
+    * a named session -> ``workers/<session_id>/<lookup>``, then the legacy
+      ``workers/<lookup>``;
+    * no session -> the holder candidates ``workers/<subdir>/<lookup>``
+      (sorted) when any exist -- one holder is returned without probing the
+      legacy dir, and two or more is AMBIGUOUS (``None``) with the legacy dir
+      never reached, so it is NOT listed;
+    * no session and NO holder -> the legacy ``workers/<lookup>`` alone.
+    """
+    session_id = session_id or None
+    lookup = _worker_lookup_label(name, instance_id)
+    workers_dir = ws_dir / "workers"
+    if session_id is not None:
+        return [
+            str(workers_dir / session_id / lookup),
+            str(workers_dir / lookup),
+        ]
+    holders = _worker_dir_holders(workers_dir, lookup)
+    if holders:
+        return [str(holder / lookup) for holder in holders]
+    return [str(workers_dir / lookup)]
+
+
+def _worker_not_found_detail(
+    ws_id: str,
+    ws_dir: Path,
+    name: str,
+    instance_id: Optional[int],
+    session_id: Optional[str],
+) -> Dict[str, Any]:
+    """A 404 detail that says WHAT was looked for and WHERE.
+
+    Keeps the historical ``status`` / ``name`` keys and adds the instance, the
+    session that was asked for, every path searched and a human ``message`` so
+    the caller (and the panel's modal) can show why, not just ``404``.
+    """
+    looked_in = _worker_dir_lookups(ws_dir, name, instance_id, session_id)
+    target = f"worker '{name}'"
+    if instance_id is not None:
+        target = f"{target} instance {instance_id}"
+    if session_id is not None:
+        target = f"{target} of session '{session_id}'"
+    return {
+        "status": "not_found",
+        "name": name,
+        "instance_id": instance_id,
+        "session_id": session_id,
+        "looked_in": looked_in,
+        "message": (
+            f"No worker directory for {target} in workspace '{ws_id}': "
+            f"looked in {len(looked_in)} location(s): {', '.join(looked_in)}"
+        ),
+    }
 
 
 def _persist_config_patch(
@@ -2111,6 +2213,14 @@ async def update_worker_config(
     ws_id: str,
     name: str,
     body: WorkerConfigUpdateBody,
+    session_id: Optional[str] = Query(
+        None,
+        description=(
+            "Owning session of the worker instance (default: resolved by "
+            "scanning every session dir, ambiguous when more than one holds "
+            "the name)"
+        ),
+    ),
     instance_id: Optional[int] = Query(
         None,
         description="Target a specific worker instance (default: legacy by-name behavior)",
@@ -2154,12 +2264,17 @@ async def update_worker_config(
     ws_dir = _workspace_dir(ws_id)
     instance_id = _query_default(instance_id)
     persist = _query_default(persist)
+    requested_session_id = _query_default(session_id) or None
 
-    worker_dir, resolved_session_id = _resolve_worker_dir(ws_dir, name, instance_id)
+    worker_dir, resolved_session_id = _resolve_worker_dir(
+        ws_dir, name, instance_id, session_id=requested_session_id
+    )
     if worker_dir is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail={"status": "not_found", "name": name},
+            detail=_worker_not_found_detail(
+                ws_id, ws_dir, name, instance_id, requested_session_id
+            ),
         )
 
     resolved_instance_id = (
@@ -2409,9 +2524,11 @@ async def get_worker_effective_config(
     ensure_workspace_dirs(ws_id)
     ws_dir = _workspace_dir(ws_id)
     instance_id = _query_default(instance_id)
-    requested_session_id = _query_default(session_id)
+    requested_session_id = _query_default(session_id) or None
 
-    worker_dir, resolved_session_id = _resolve_worker_dir(ws_dir, name, instance_id)
+    worker_dir, resolved_session_id = _resolve_worker_dir(
+        ws_dir, name, instance_id, session_id=requested_session_id
+    )
     # Only a worker that ACTUALLY resolves to another session is a mismatch.
     # A legacy worker resolves to ``session_id=None``; a caller that names its
     # own session (the panel always does) must not 404 on a dir that exists.
@@ -2422,11 +2539,9 @@ async def get_worker_effective_config(
     ):
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail={
-                "status": "not_found",
-                "name": name,
-                "session_id": requested_session_id,
-            },
+            detail=_worker_not_found_detail(
+                ws_id, ws_dir, name, instance_id, requested_session_id
+            ),
         )
 
     resolved_instance_id = (
