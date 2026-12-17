@@ -358,6 +358,12 @@ web_ui/frontend/.npmrc
 !.thoughtmachine/knowledge/project/vision_ledger.md
 !.thoughtmachine/knowledge/project/MAIN_ONBOARDING.md
 !.thoughtmachine/knowledge/personal/lessons_learned.md
+# 2026-12-17 - the agent-lane notes. personal/lessons_learned.md sits at its frozen byte
+# ceiling (scripts/kb_size_baseline.json), so measured lane findings that do not fit there
+# live in this new, unbaselined file; tracked project/operator_observations.md links to it,
+# so a clone without the file has a dangling pointer. `.thoughtmachine/knowledge/personal/*`
+# is ignored wholesale above, so without this negation the file is never staged at all.
+!.thoughtmachine/knowledge/personal/agent_lane_notes.md
 !.thoughtmachine/knowledge/project/machine_history_and_vision.md
 !.thoughtmachine/knowledge/project/ORCHESTRATOR_GUIDE.md
 !.thoughtmachine/knowledge/project/CI_PROCESS.md
