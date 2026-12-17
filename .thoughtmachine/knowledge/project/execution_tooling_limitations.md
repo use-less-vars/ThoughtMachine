@@ -7,7 +7,7 @@ verified_against: [scripts/kb_size_baseline.json, tools/docker_code_runner.py, t
 expires_when: when resources/default_dockerfile.txt sets TMPDIR (item 1) and the code-runner timeout path drains its output (item 2) and worktrees are registered with host-relative paths so both namespaces resolve them (item 8)
 ---
 
-[MEASURED] This ledger records fifteen limits of the execution tooling that each cost
+[MEASURED] This ledger records sixteen limits of the execution tooling that each cost
 real work, one line of what was measured and one of the fix. All line numbers in
 this file are as of bd1b6e6a.
 
@@ -270,3 +270,25 @@ traced.
 `command=` with an empty `script`, or a `workdir=` it does not map) instead of
 running a no-op. Until then the caller must pass `working_dir=` plus a non-empty
 script and check the returned stdout is non-empty.
+
+## 16. No read operation reports a .gitignore verdict for a path
+
+[MEASURED] `git_read` has no operation that answers "is this path ignored by
+`.gitignore`?": the read surface is 19 operations (`tools/git_info_tool.py:615-626`
+- status, diff, diff_cached, log, branch, branch_list, show, remote, blame,
+config, rev_parse, show_ref, for_each_ref, ls_tree, cat_file, merge_base,
+stash_list, reflog, show_file) and none of them exposes git's `check-ignore`
+verdict; a grep of `tools/` for `check-ignore` / `check_ignore` returns 0 code
+hits (prose in `docs/` only).
+
+[INFERRED] Because the verdict cannot be READ, the only way to learn it is to
+attempt the write: `git add` over a path list holding ignored entries stages the
+rest and still reports success for the command, so a lane can be silently
+under-staged with nothing afterwards naming the dropped files. Not measured for
+this entry - no `git add` over an ignored path was run here.
+
+[PLAN] Requested: a read-only `git_read operation="check_ignore"` (taking
+`path=`) that asks git for the ignore verdict and writes nothing. Main Agent is
+implementing that operation now, under another workspace's request. This entry
+records the GAP: the op does not exist on this checkout, and nothing may cite
+`check_ignore` as available until the implementing change lands.
