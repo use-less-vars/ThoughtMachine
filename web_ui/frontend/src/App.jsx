@@ -258,10 +258,12 @@ export default function App() {
         : null
   // Session label: the LIVE shared-store name first (a rename is visible at
   // once), else the current-strip tab title. A strip tab can carry a stale
-  // title (persisted from an earlier load), so it may only fill a hole.
+  // title (persisted from an earlier load), so it may only fill a hole. If
+  // both are empty, the first 8 chars of the session id name the session —
+  // never a hole that LayerNav would fill with the generic 'Session'.
   const layerNavSessionLabel =
     route?.view === 'session' && route.id
-      ? (routeSessionStoreName || tabs.find(t => t.sessionId === route.id)?.title || null)
+      ? (routeSessionStoreName || tabs.find(t => t.sessionId === route.id)?.title || String(route.id).slice(0, 8))
       : null
 
   // Central rename application. Session renames reach this component through
