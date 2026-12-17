@@ -869,25 +869,25 @@ REAL_BASELINE = REPO_ROOT / "scripts" / "kb_size_baseline.json"
 # * the map expires as a whole on DECLARED_KB_OVERAGE_UNTIL, so "we will get to it"
 #   cannot outlive the quarter that said it.
 #
-# The numbers below are the LARGER of the two copies: the KB is ~2/3 gitignored, so
-# the two disagree: development_guides.md 68,392 (main) vs 63,067 (here).
-# operator_observations.md no longer carries that hazard: its 2026-12-17 split into
+# One entry is left, and it is the only declared debt in the map.
+#
+# operator_observations.md no longer carries the two-copy hazard: its 2026-12-17 split into
 # .thoughtmachine/knowledge/_archive/project/operator_observations_2026-12-17.md left the
-# live file at 67,824 B, under its 156,114 B ceiling, so that debt was paid and its entry
-# removed from the map below.
-# Here development_guides carries 5,325 bytes of slack before the guard fires: a real,
-# known defect, not a tolerance policy. It cannot be tightened from this file: which copy
-# is canonical is a property of the machine, not the repo, and nothing reconciles them,
-# so a number pinned to one copy fails in the other. The durable fix is to stop
-# ratcheting what git does not carry, or give the KB one copy; this comment is the
-# receipt until then. development_guides.md is absent from a fresh clone (no .gitignore
-# negation), so that entry is inert in CI, bounded only by the expiry.
+# live file at 67,824 B, so that debt was paid and its entry removed from the map below.
+# Its 156,114 B ceiling described the pre-split file rather than the split one, so the
+# ceiling is re-recorded at the 67,971 B the file measures now (it measured 67,824 B when
+# the split landed).
+# development_guides.md was never inert: it is TRACKED on dev (git blob
+# 5472066475e02f36d99f5e8998ecfbc9962e21d6) and present in a fresh clone, so its overage
+# was live in CI and exempted only by this debt map - the sentence that called it absent
+# from a fresh clone (no .gitignore negation), hence inert in CI, was false. As of
+# 2026-12-17 its ceiling is re-recorded at its measured size and its entry is gone from
+# the map below; PRIORITIES.md is the only declared debt left.
 DECLARED_KB_OVERAGE = {
-    # The KB split has not reached these two. Each still carries the content the
-    # baseline recorded plus the sections added since, and none has been re-recorded
+    # The KB split has not reached PRIORITIES.md. It still carries the content the
+    # baseline recorded plus the sections added since, and it has not been re-recorded
     # because re-recording is a deliberate act, not a way to go green.
     "project/PRIORITIES.md": 144_173,
-    "project/development_guides.md": 70_390,
 }
 
 # Append-only journals are the raw record the KB is distilled from: they only ever
