@@ -406,6 +406,10 @@ web_ui/frontend/.npmrc
 # without this negation the design lives only on the seat that wrote it while
 # scripts/kb_size_baseline.json carries a ceiling for a file a clone does not have.
 !.thoughtmachine/knowledge/project/resource_model_design_2026-12-17.md
+# 2026-12-17 worker-brief design — re-included: project/**/*.md is ignored wholesale above.
+!.thoughtmachine/knowledge/project/brief_design_2026-12-17.md
+# 2026-12-17 product decisions running list — re-included for the same wholesale ignore.
+!.thoughtmachine/knowledge/project/product_decisions.md
 
 # Gen 50 design pass: auth layer — re-included because docs/* is a catch-all.
 !docs/design-auth-layer.md
