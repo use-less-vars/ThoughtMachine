@@ -219,12 +219,21 @@ describe('WorkerManagementPanel — read-only definition/instance hierarchy', ()
     renderPanel()
 
     const rows = await screen.findAllByTestId('worker-instance-row')
-    const cs = getComputedStyle(rows[0])
-    expect(cs.borderLeftWidth).toBe('2px')
-    expect(cs.borderLeftStyle).toBe('solid')
+    // The instance-row geometry (the 2px left rule and the one-step
+    // indentation under its definition row) now lives in the
+    // .container-row--worker modifier in src/styles.css, not in an inline
+    // style. jsdom never loads the stylesheet, so getComputedStyle cannot
+    // see it -- the class assertion is what a unit test can honestly check.
+    // (The row separator is the sibling rule
+    // `.container-row--worker + .container-row--worker` in styles.css, so
+    // there is no per-row class to assert for it.)
+    expect(rows[0]).toHaveClass('container-row')
+    expect(rows[0]).toHaveClass('container-row--worker')
     // The definition row is NOT rule-marked: only its instances are.
     const tpl = screen.getByTestId('worker-template-row')
-    expect(getComputedStyle(tpl).borderLeftStyle).not.toBe('solid')
+    // jsdom cannot see styles.css, so a computed-style assertion here would be
+    // vacuous; the NEGATIVE class assertion is the honest form.
+    expect(tpl).not.toHaveClass('container-row--worker')
   })
 
   it('offers an instance-configuration control on EVERY instance row', async () => {

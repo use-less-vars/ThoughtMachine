@@ -2669,6 +2669,43 @@ body {
   border-radius: var(--radius);
 }
 
+/* Worker instance rows reuse the container-row vocabulary as a compact
+   HORIZONTAL line under their definition row: indented one step and
+   rule-marked so the nesting stays visible. Hover and selection are CSS
+   states here, not imperative handlers. */
+.container-row--worker {
+  flex-direction: row;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.45rem 0.5rem 0.45rem 1.1rem;
+  border-left: 2px solid #45475a;
+  border-top: none;
+  border-right: none;
+  border-bottom: none;
+  border-radius: 0;
+  font-size: 0.85rem;
+  color: #cdd6f4;
+  cursor: pointer;
+  transition: background 0.15s;
+  background: transparent;
+}
+
+.container-row--worker + .container-row--worker {
+  border-top: 1px solid #45475a;
+}
+
+.container-row--worker:hover {
+  background: #585b70;
+}
+
+.container-row--worker--selected {
+  background: #45475a;
+}
+
+.container-row--worker--selected:hover {
+  background: #585b70;
+}
+
 .container-row-main {
   display: flex;
   align-items: center;
@@ -2698,6 +2735,80 @@ body {
 .container-state-chip--oom {
   background: rgba(243, 139, 168, 0.18);
   color: var(--danger);
+}
+
+/* State-chip palette for the worker status vocabulary. The hue lives ONLY
+   here: the JSX no longer carries colour. `stopped` is dark-by-design; its
+   optics are to be revisited later. */
+
+.container-state-chip--ready {
+  background: rgba(166, 173, 200, 0.18);
+  color: #a6adc8;
+}
+
+.container-state-chip--completed {
+  background: rgba(166, 173, 200, 0.18);
+  color: #a6adc8;
+}
+
+.container-state-chip--stopped {
+  background: rgba(166, 173, 200, 0.18);
+  color: #a6adc8;
+}
+
+.container-state-chip--running {
+  background: rgba(137, 180, 250, 0.18);
+  color: #89b4fa;
+}
+
+.container-state-chip--busy {
+  background: rgba(137, 180, 250, 0.18);
+  color: #89b4fa;
+}
+
+.container-state-chip--error {
+  background: rgba(243, 139, 168, 0.18);
+  color: #f38ba8;
+}
+
+.container-state-chip--failed {
+  background: rgba(243, 139, 168, 0.18);
+  color: #f38ba8;
+}
+
+.container-state-chip--killed {
+  background: rgba(243, 139, 168, 0.18);
+  color: #f38ba8;
+}
+
+.container-state-chip--orphaned {
+  background: rgba(249, 226, 175, 0.18);
+  color: #f9e2af;
+}
+
+.container-state-chip--pausing {
+  background: rgba(249, 226, 175, 0.18);
+  color: #f9e2af;
+}
+
+.container-state-chip--paused {
+  background: rgba(249, 226, 175, 0.18);
+  color: #f9e2af;
+}
+
+.container-state-chip--detaching {
+  background: rgba(249, 226, 175, 0.18);
+  color: #f9e2af;
+}
+
+.container-state-chip--detached {
+  background: rgba(203, 166, 247, 0.18);
+  color: #cba6f7;
+}
+
+.container-state-chip--unknown {
+  background: rgba(249, 226, 175, 0.18);
+  color: #f9e2af;
 }
 
 .container-shared-chip {
@@ -2788,6 +2899,15 @@ body {
 .container-action:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+
+.container-action--danger {
+  color: var(--danger);
+  border-color: rgba(243, 139, 168, 0.4);
+}
+
+.container-action--danger:hover {
+  background: rgba(243, 139, 168, 0.18);
 }
 
 .container-inflight {
