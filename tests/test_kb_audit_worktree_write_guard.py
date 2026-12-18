@@ -104,13 +104,6 @@ def _tree(tmp_path: Path, lane_files: dict | None = None,
             "lane_kb": lane_kb, "lane_baseline": lane_baseline}
 
 
-def _tracked(tmp_path: Path, name: str, rels: list[str]) -> Path:
-    """A tracked-population list, so no git is needed to route a NEW path."""
-    path = tmp_path / name
-    path.write_text("".join(f"{rel}\n" for rel in rels), encoding="utf-8")
-    return path
-
-
 def _assert_refused(code: int, err: str, baseline: Path, before: bytes,
                     primary: Path, action: str) -> None:
     """The three things a refusal owes: non-zero, nothing written, the way out."""
@@ -137,19 +130,16 @@ def test_record_from_a_linked_worktree_is_refused_and_writes_nothing(
     """
     tree = _tree(tmp_path)
     before = tree["lane_baseline"].read_bytes()
-    tracked = _tracked(tmp_path, "tracked.txt", ["project/one.md"])
 
     code = AUDIT.main(["--kb-root", str(tree["lane_kb"]),
                        "--baseline", str(tree["lane_baseline"]),
-                       "--ratchet-record", "--assume-tracked-paths", str(tracked)])
+                       "--ratchet-record"])
     printed = capsys.readouterr()
 
     _assert_refused(code, printed.err, tree["lane_baseline"], before,
                     tree["primary"], "--ratchet-record")
     assert json.loads(tree["lane_baseline"].read_text(encoding="utf-8"))["files"] == {}
-    # Neither half of the pair was created: the guard is before the first write.
-    local_half = AUDIT.kb_size_ratchet.local_baseline_path(tree["lane_kb"])
-    assert not local_half.exists(), "the lane's local half must not be created either"
+    # Nothing at all was written: the guard is before the first write.
     assert "wrote " not in printed.out, printed.out
 
 
@@ -189,34 +179,6 @@ def test_ratchet_bless_with_record_from_a_linked_worktree_is_refused(
     assert "RAISE" not in printed.out, printed.out
 
 
-def test_split_baseline_from_a_linked_worktree_is_refused_and_writes_neither_half(
-    tmp_path, capsys
-):
-    """``--split-baseline`` writes BOTH halves, so a lane must not reach either one.
-
-    The lane's committed half holds an untracked ceiling, so this split had a real
-    move to make; the refusal has to land before the first write.
-    """
-    tree = _tree(tmp_path, lane_files={"project/one.md": 100})
-    before = tree["lane_baseline"].read_bytes()
-    tracked = _tracked(tmp_path, "tracked.txt", ["some/other.md"])
-    local_half = AUDIT.kb_size_ratchet.local_baseline_path(tree["lane_kb"])
-    assert not local_half.exists()
-
-    code = AUDIT.main(["--kb-root", str(tree["lane_kb"]),
-                       "--baseline", str(tree["lane_baseline"]),
-                       "--split-baseline", "--assume-tracked-paths", str(tracked)])
-    printed = capsys.readouterr()
-
-    _assert_refused(code, printed.err, tree["lane_baseline"], before,
-                    tree["primary"], "--split-baseline")
-    # Neither half: the committed file is byte-identical and the local one never appears.
-    assert json.loads(tree["lane_baseline"].read_text(encoding="utf-8"))["files"] == {
-        "project/one.md": 100}
-    assert not local_half.exists(), "the lane's local half must not be created either"
-    assert "MOVED" not in printed.out, printed.out
-
-
 # --- (b) the primary checkout records normally ----------------------------
 
 
@@ -224,21 +186,23 @@ def test_the_primary_checkout_records_normally(tmp_path, capsys):
     """Same command, same tree, PRIMARY root: allowed, and the ceiling is written.
 
     The one difference is the ``.git`` shape - a DIRECTORY, not a file - so the write
-    is permitted and the baseline ends up keyed with the adopted ceiling.
+    is permitted and the baseline ends up keyed with the adopted ceilings.
     """
     tree = _tree(tmp_path)
     _kb_file(tree["primary_kb"], "project/two.md", 100)
-    tracked = _tracked(tmp_path, "tracked.txt", ["project/two.md"])
 
     code = AUDIT.main(["--kb-root", str(tree["primary_kb"]),
                        "--baseline", str(tree["primary_baseline"]),
-                       "--ratchet-record", "--assume-tracked-paths", str(tracked)])
+                       "--ratchet-record"])
     printed = capsys.readouterr()
 
     assert code == AUDIT.EXIT_CLEAN, printed.out + printed.err
     assert "REFUSED" not in printed.err, printed.err
     payload = json.loads(tree["primary_baseline"].read_text(encoding="utf-8"))
-    assert payload["files"] == {"project/two.md": 100}
+    # ``record`` adopts a ceiling for EVERY unbaselined file it finds, not only the one
+    # this test added: the fixture's ``project/one.md`` is unbaselined too, so both are
+    # keyed. The half that matters here is that the WRITE happened at all.
+    assert payload["files"] == {"project/one.md": 100, "project/two.md": 100}
     assert tree["primary_baseline"].as_posix() in printed.out, printed.out
 
 
@@ -257,27 +221,6 @@ def test_the_primary_checkout_can_still_lower_a_ceiling(tmp_path, capsys):
         "project/one.md": 100}
 
 
-def test_the_primary_checkout_can_still_split_the_baseline(tmp_path, capsys):
-    """The same ``--split-baseline`` from the PRIMARY root moves the ceiling as before."""
-    tree = _tree(tmp_path, primary_files={"project/one.md": 100})
-    tracked = _tracked(tmp_path, "tracked.txt", ["some/other.md"])
-    local_half = AUDIT.kb_size_ratchet.local_baseline_path(tree["primary_kb"])
-    assert not local_half.exists()
-
-    code = AUDIT.main(["--kb-root", str(tree["primary_kb"]),
-                       "--baseline", str(tree["primary_baseline"]),
-                       "--split-baseline", "--assume-tracked-paths", str(tracked)])
-    printed = capsys.readouterr()
-
-    assert code == AUDIT.EXIT_CLEAN, printed.out + printed.err
-    assert "REFUSED" not in printed.err, printed.err
-    assert "MOVED project/one.md 100 bytes" in printed.out, printed.out
-    committed = json.loads(tree["primary_baseline"].read_text(encoding="utf-8"))
-    assert committed["files"] == {}
-    assert json.loads(local_half.read_text(encoding="utf-8"))["files"] == {
-        "project/one.md": 100}
-
-
 # --- (c) no ``.git`` anywhere is NOT a worktree ---------------------------
 
 
@@ -287,10 +230,9 @@ def test_a_tree_with_no_git_at_all_still_records(tmp_path, capsys):
     plain.mkdir()
     kb_root, baseline = _checkout(plain)
     assert not (plain / ".git").exists() and not (tmp_path / ".git").exists()
-    tracked = _tracked(tmp_path, "tracked.txt", ["project/one.md"])
 
     code = AUDIT.main(["--kb-root", str(kb_root), "--baseline", str(baseline),
-                       "--ratchet-record", "--assume-tracked-paths", str(tracked)])
+                       "--ratchet-record"])
     printed = capsys.readouterr()
 
     assert code == AUDIT.EXIT_CLEAN, printed.out + printed.err

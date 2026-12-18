@@ -614,7 +614,10 @@ class AgentState:
                root=root_here())
         return not already
 
-    def clear_restriction(self, reason: Optional[str] = None) -> bool:
+    def clear_restriction(self, reason: Optional[str] = None, *,
+                          workspace_id: Optional[str] = None,
+                          session_id: Optional[str] = None,
+                          actor: Optional[str] = None) -> bool:
         """Leave restricted mode, optionally only if `reason` owns it.
 
         Without `reason` the restriction is cleared unconditionally -- the
@@ -629,12 +632,24 @@ class AgentState:
         Safe to call from another thread: no lock is taken, each attribute
         write is individually atomic, and ownership-on-clear is exactly
         what stops one caller from clobbering another's restriction.
+
+        `workspace_id` / `session_id` / `actor` are passed EXPLICITLY through
+        to every ``restriction_release`` ledger record. AgentState holds no
+        session, so it cannot resolve them itself, and its callers are not
+        always inside a control-ledger scope (a ContextVar does NOT cross a
+        thread boundary -- see ``agent/control_ledger.py``): relying on the
+        ambient scope alone meant the release line was DROPPED (fail-closed,
+        no workspace_id) whenever the release ran on a thread that had not
+        opened one. Leaving one of these as ``None`` keeps the old behaviour
+        for it -- ``record()`` still falls back to the ambient scope.
         """
         was_active = bool(getattr(self, 'restrictions_active', False))
         was_pending = bool(getattr(self, 'restrictions_pending', False))
         was_reason = getattr(self, 'restriction_reason', None)
         if not was_active and not was_pending and was_reason is None:
             record("restriction_release", outcome="noop",
+                   workspace_id=workspace_id, session_id=session_id,
+                   actor=actor,
                    root=root_here(),
                    extra={"was_active": was_active,
                           "was_pending": was_pending,
@@ -644,6 +659,8 @@ class AgentState:
             # The silent refusal: until this line, a subsystem that tried to
             # release a restriction it did not own left no witness anywhere.
             record("restriction_release", outcome="refused", reason=reason,
+                   workspace_id=workspace_id, session_id=session_id,
+                   actor=actor,
                    root=root_here(),
                    extra={"owner": was_reason, "requested": reason})
             return False
@@ -651,6 +668,8 @@ class AgentState:
         self.restrictions_pending = False
         self.restriction_reason = None
         record("restriction_release", outcome="applied", reason=reason,
+               workspace_id=workspace_id, session_id=session_id,
+               actor=actor,
                root=root_here(),
                extra={"was_active": was_active,
                       "was_pending": was_pending,

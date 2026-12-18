@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import WorkerInstanceConfigModal from './WorkerInstanceConfigModal';
+import ConfirmDialog from './ConfirmDialog';
 
 // ── Inline Catppuccin palette (matching the shared config palette) ──────────
 const inputStyle = {
@@ -364,28 +365,21 @@ function EmptyState({ message, onNew, onFromTemplate }) {
 // ── Delete confirmation dialog ─────────────────────────────────────────────
 function DeleteConfirm({ name, onConfirm, onCancel }) {
   return (
-    <div style={modalOverlay} onClick={onCancel}>
-      <div
-        className="delete-confirm-dialog"
-        style={modalBox}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <h3 style={{ margin: '0 0 0.5rem', fontSize: '1rem', color: '#f38ba8' }}>
-          Delete Worker
-        </h3>
-        <p style={{ fontSize: '0.85rem', color: '#a6adc8', margin: '0 0 1rem' }}>
+    <ConfirmDialog
+      title="Delete Worker"
+      titleClassName="confirm-title confirm-title--danger"
+      message={
+        <>
           Are you sure you want to delete <strong>{name}</strong>? This cannot be undone.
-        </p>
-        <div style={{ display: 'flex', gap: '0.5rem', justifyContent: 'flex-end' }}>
-          <button style={{ ...btnGhost, color: '#cdd6f4', borderColor: '#585b70' }} onClick={onCancel}>
-            Cancel
-          </button>
-          <button style={btnDanger} onClick={() => onConfirm(name)}>
-            Delete
-          </button>
-        </div>
-      </div>
-    </div>
+        </>
+      }
+      confirmLabel="Delete"
+      destructive={true}
+      dismissOnOverlayClick={true}
+      className="delete-confirm-dialog"
+      onConfirm={() => onConfirm(name)}
+      onCancel={onCancel}
+    />
   );
 }
 
@@ -403,28 +397,19 @@ function StopAllConfirm({ count, sessionScoped, onConfirm, onCancel }) {
     ? `${count} worker ${count === 1 ? 'instance' : 'instances'} ${scope}`
     : `every worker instance ${scope}`;
   return (
-    <div style={modalOverlay} onClick={onCancel}>
-      <div
-        className="stop-all-confirm-dialog"
-        style={modalBox}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <h3 style={{ margin: '0 0 0.5rem', fontSize: '1rem', color: '#f9e2af' }}>
-          Detach All Workers
-        </h3>
-        <p style={{ fontSize: '0.85rem', color: '#a6adc8', margin: '0 0 1rem' }}>
-          Detach {subject}? They park as detached and can be resumed later.
-        </p>
-        <div style={{ display: 'flex', gap: '0.5rem', justifyContent: 'flex-end' }}>
-          <button style={{ ...btnGhost, color: '#cdd6f4', borderColor: '#585b70' }} onClick={onCancel}>
-            Cancel
-          </button>
-          <button style={btnDanger} onClick={onConfirm}>
-            Detach All
-          </button>
-        </div>
-      </div>
-    </div>
+    <ConfirmDialog
+      title="Detach All Workers"
+      titleClassName="confirm-title confirm-title--warn"
+      message={
+        <>Detach {subject}? They park as detached and can be resumed later.</>
+      }
+      confirmLabel="Detach All"
+      destructive={false}
+      dismissOnOverlayClick={true}
+      className="stop-all-confirm-dialog"
+      onConfirm={onConfirm}
+      onCancel={onCancel}
+    />
   );
 }
 
@@ -439,30 +424,23 @@ function KillConfirm({ label, queuedCount, onConfirm, onCancel }) {
       ? `its ${queuedCount} queued ${queuedCount === 1 ? 'query' : 'queries'}`
       : 'anything it has queued';
   return (
-    <div style={modalOverlay} onClick={onCancel}>
-      <div
-        className="kill-confirm-dialog"
-        style={modalBox}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <h3 style={{ margin: '0 0 0.5rem', fontSize: '1rem', color: '#f38ba8' }}>
-          Kill Worker
-        </h3>
-        <p style={{ fontSize: '0.85rem', color: '#a6adc8', margin: '0 0 1rem' }}>
+    <ConfirmDialog
+      title="Kill Worker"
+      titleClassName="confirm-title confirm-title--danger"
+      message={
+        <>
           Terminate <strong>{label}</strong>? Killing rejects {queueText} and
           cannot be undone — the worker cannot be resumed afterwards. Use{' '}
           <strong>Detach</strong> instead to park it as detached and keep it recoverable.
-        </p>
-        <div style={{ display: 'flex', gap: '0.5rem', justifyContent: 'flex-end' }}>
-          <button style={{ ...btnGhost, color: '#cdd6f4', borderColor: '#585b70' }} onClick={onCancel}>
-            Cancel
-          </button>
-          <button style={btnDanger} onClick={onConfirm}>
-            Kill now
-          </button>
-        </div>
-      </div>
-    </div>
+        </>
+      }
+      confirmLabel="Kill now"
+      destructive={true}
+      dismissOnOverlayClick={true}
+      className="kill-confirm-dialog"
+      onConfirm={onConfirm}
+      onCancel={onCancel}
+    />
   );
 }
 
@@ -1892,17 +1870,7 @@ export default function WorkerManagementPanel({
                               queuedCount,
                             });
                           }}
-                          style={{
-                            background: '#f38ba8',
-                            color: '#1e1e2e',
-                            border: 'none',
-                            borderRadius: '3px',
-                            padding: '0.1rem 0.4rem',
-                            cursor: 'pointer',
-                            fontWeight: 600,
-                            fontSize: '0.65rem',
-                            lineHeight: '1.4',
-                          }}
+                          className="btn btn-danger btn-xs"
                           title={`Kill ${dispLabel} — terminate now (unrecoverable, discards its queued queries)`}
                         >
                           Kill
@@ -2135,15 +2103,7 @@ export default function WorkerManagementPanel({
                     Edit
                   </button>
                   <button
-                    style={{
-                      background: 'transparent',
-                      color: '#f38ba8',
-                      border: 'none',
-                      cursor: 'pointer',
-                      fontSize: '0.75rem',
-                      padding: '0.1rem 0.3rem',
-                      borderRadius: '3px',
-                    }}
+                    className="btn btn-danger btn-xs"
                     onClick={() => setShowDeleteConfirm(w.name)}
                     title="Delete worker"
                   >

@@ -23,7 +23,7 @@ import traceback
 import uuid
 from datetime import datetime
 from typing import Optional, List, Dict, Any, Mapping, TYPE_CHECKING, Generator
-from agent.control_ledger import record, root_here
+from agent.control_ledger import current_scope, record, root_here
 from agent.logging import log
 from agent.logging_helpers import dump_messages
 from pydantic import ValidationError
@@ -605,6 +605,35 @@ def _pause_aware_sleep(seconds: float) -> bool:
             time.sleep(slice_seconds)
         elif pause_event.wait(slice_seconds):
             return True
+
+
+#: Actor for a reading-mode ledger record when the ambient control scope names
+#: none.  'operator' / 'system:worker_control' arrive through that scope
+#: (bridge Pause/Resume, WorkerThread.pause()/resume()); every other path -- the
+#: controller resuming on its own thread, a worker's implicit unpause on a new
+#: query -- is this code deciding, and the line says so instead of being
+#: written with actor=None.  Attribution is not fail-closed (see
+#: agent/control_ledger.py) but a nameless line is weaker evidence.
+_READING_MODE_SYSTEM_ACTOR = "system:reading_mode"
+
+
+def _reading_mode_actor() -> str:
+    """Who took this reading-mode decision: the scope's actor, else this code.
+
+    The AMBIENT scope wins when it names one: it carries the actor of the verb
+    that led here (the operator's Pause/Resume press, a worker control verb),
+    and that actor is the truth about who decided.  No scope (or a scope with
+    no actor, e.g. a worker turn's) means no human was named anywhere in the
+    chain, so the honest answer is the machinery that made the call.
+
+    A module-level function, not a method: the same value is needed by both
+    reading-mode verbs, and a test double standing in for the agent must not
+    have to grow a method to be recorded truthfully.
+    """
+    ambient = current_scope().get("actor")
+    if ambient is not None and str(ambient).strip():
+        return str(ambient)
+    return _READING_MODE_SYSTEM_ACTOR
 
 
 class Agent:
@@ -1588,6 +1617,7 @@ class Agent:
         # pause that fails to fire.
         self._pause_epoch += 1
         record("reading_mode_enter", reason=reason,
+               actor=_reading_mode_actor(),
                session_id=getattr(self, 'session_id', None),
                workspace_id=getattr(getattr(self, '_session', None), 'workspace_id', None),
                outcome="applied" if changed else "noop",
@@ -1609,7 +1639,17 @@ class Agent:
         Returns True only when this call actually released the restriction.
         """
         prior_reason = getattr(self.state, 'restriction_reason', None)
-        released = self.state.clear_restriction(reason)
+        # EXPLICIT ids, not the ambient scope: the release runs on whichever
+        # thread called resume(), and a ContextVar does not cross a thread
+        # boundary (see agent/control_ledger.py) -- on such a thread the
+        # restriction_release line was DROPPED fail-closed, no workspace_id.
+        _workspace_id = getattr(getattr(self, '_session', None), 'workspace_id', None)
+        _session_id = getattr(self, 'session_id', None)
+        _actor = _reading_mode_actor()
+        released = self.state.clear_restriction(reason,
+                                                workspace_id=_workspace_id,
+                                                session_id=_session_id,
+                                                actor=_actor)
         if released:
             self._pause_requested = False
             self._pause_nudge_sent = False
@@ -1627,8 +1667,9 @@ class Agent:
             if prior_reason == 'pause':
                 self._resume_notice_pending = True
         record("reading_mode_leave", reason=reason,
-               session_id=getattr(self, 'session_id', None),
-               workspace_id=getattr(getattr(self, '_session', None), 'workspace_id', None),
+               actor=_actor,
+               session_id=_session_id,
+               workspace_id=_workspace_id,
                outcome="applied" if released else "noop",
                root=root_here())
         pause_debug(f'leave_reading_mode({reason!r}) -> released={released}')

@@ -3876,7 +3876,17 @@ class WorkerThread(threading.Thread):
             log("WARNING", "tools.worker",
                 f"Refusing to pause worker '{self.worker_name}': worker is no longer "
                 f"live (status={self.status})")
+            # EXPLICIT ids: this refusal is recorded ABOVE the scope below, so
+            # the ambient scope is whatever the CALLER opened -- nothing, on a
+            # thread that opened none, and the line was then dropped fail-closed
+            # for want of a workspace_id.
             record("worker_pause", target=self.worker_name, outcome="refused",
+                   workspace_id=getattr(self, 'workspace_id', None),
+                   session_id=getattr(self, 'session_id', None),
+                   worker_name=self.worker_name,
+                   instance_id=getattr(self, 'instance_id', 1),
+                   actor=("operator" if (manual_only or getattr(self, "_manual_only_pause", False))
+                         else "system:worker_control"),
                    root=root_here(),
                    extra={"reason": "dead", "status": self.status})
             return False

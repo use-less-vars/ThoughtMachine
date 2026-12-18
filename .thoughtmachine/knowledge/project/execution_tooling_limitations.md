@@ -444,3 +444,5 @@ it also accepts `/workspace-evil`, which is not under `/workspace` at all; (c)
 land the branch above so the payload announces the tree and the directory it
 answered from. Filed as a plan only; no code in this change. Line numbers as of
 `2e3ac8f8`.
+
+[MEASURED] Landed: PR #750 squash-merged into dev as ca05f3c5 — "fix(docker_code_runner): every result names the tree and cwd it answered from (#750)", 2026-12-17 19:35:24 +0100.

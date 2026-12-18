@@ -10,6 +10,7 @@ decision the tool makes BEFORE anything runs.
 from __future__ import annotations
 
 import json
+import sys
 import threading
 import time
 from types import SimpleNamespace
@@ -229,6 +230,13 @@ class TestDefinitionResolution:
         assert "extra" in payload["error"]
         assert env.calls == []
 
+    def test_model_supplied_executable_argument_is_refused_before_any_spawn(self, env):
+        payload = _payload(_tool(arguments={"script": "print(1)", "executable": "/bin/sh"}))
+        assert payload["success"] is False
+        assert payload["outcome"] == "error"
+        assert "executable" in payload["error"]
+        assert env.calls == []
+
 
 class TestStart:
     def test_happy_path_returns_a_job_id_envelope(self, env):
@@ -242,6 +250,7 @@ class TestStart:
         assert payload["kind"] == "solver"
         assert payload["name"] == SOLVER_DEFINITION.name
         assert payload["handle_verbs"] == ["poll", "wait", "kill"]
+        assert payload["argv"][0] == sys.executable
         assert payload["argv"][1:] == ["-c", "print('solver-ok')"]
 
     def test_spawn_goes_through_the_port_with_no_shell_and_no_pause(self, env):

@@ -152,14 +152,8 @@ def test_update_baseline_is_deterministic_and_leaves_no_temp_file(tmp_path):
     _write(kb_root, "project/b.md", "beta\n")
     _write(kb_root, "personal/a.md", "alpha\n")
     baseline_path = tmp_path / "kb_size_baseline.json"
-    # Both files are NEW, so the record has to route them, and this suite has no git.
-    # The list says both are tracked: the committed baseline owns them, which is what
-    # this test asserts. The SECOND record adopts nothing, so it reads no list at all.
-    tracked = tmp_path / "tracked-path-list.txt"
-    tracked.write_text("personal/a.md\nproject/b.md\n", encoding="utf-8")
     record = ["--kb-root", str(kb_root), "--baseline", str(baseline_path),
-              "--update-baseline", "--free-bytes", "4096",
-              "--assume-tracked-paths", str(tracked)]
+              "--update-baseline", "--free-bytes", "4096"]
 
     assert RATCHET.main(record) == 0
     first = baseline_path.read_bytes()

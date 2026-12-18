@@ -582,7 +582,7 @@ def over_ceiling_target(baseline):
     kill the guard the same way -- it moves to whatever file is still over.
     """
     # journals are append-only and exempt (same set the ratchet uses)
-    from tests.test_kb_size_ratchet import APPEND_ONLY_JOURNALS
+    from tools.kb_size_ratchet import APPEND_ONLY_JOURNALS
 
     for rel, ceiling in sorted(baseline["files"].items()):
         if rel in APPEND_ONLY_JOURNALS:
