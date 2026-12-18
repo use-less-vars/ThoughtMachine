@@ -410,6 +410,11 @@ web_ui/frontend/.npmrc
 !.thoughtmachine/knowledge/project/brief_design_2026-12-17.md
 # 2026-12-17 product decisions running list — re-included for the same wholesale ignore.
 !.thoughtmachine/knowledge/project/product_decisions.md
+# 2026-12-18 — the Resource arc contract (definition, gate, port, audit, job, receipt).
+# `.thoughtmachine/knowledge/project/**/*.md` (:286) is ignored wholesale, so without this
+# negation the contract lives only on the seat that wrote it while scripts/kb_size_baseline.json
+# carries a ceiling for a file a clone does not have.
+!.thoughtmachine/knowledge/project/resource_arc_contract.md
 
 # Gen 50 design pass: auth layer — re-included because docs/* is a catch-all.
 !docs/design-auth-layer.md
