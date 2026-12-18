@@ -117,9 +117,10 @@ _MATRIX = {
     ("host_bash", "ask"): ("banned", "ask", "ask"),
     # allow + ask ceiling -> banned: a ceiling never fabricates a prompt.
     ("host_bash", "allow"): ("banned", "banned", "allow"),
-    ("credential", "banned"): ("banned", "banned", "banned"),
-    ("credential", "read"): ("banned", "read", "read"),
-    ("credential", "use"): ("banned", "read", "use"),
+    # ``credential`` has no ``read`` level any more (dead level, folded to
+    # ``banned``): banned < use over a banned|use ceiling vocabulary.
+    ("credential", "banned"): ("banned", "banned"),
+    ("credential", "use"): ("banned", "use"),
     ("visual", "banned"): ("banned", "banned", "banned"),
     ("visual", "ask"): ("banned", "ask", "ask"),
     ("visual", "view"): ("banned", "ask", "view"),

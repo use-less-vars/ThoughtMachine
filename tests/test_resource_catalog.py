@@ -49,7 +49,9 @@ def test_catalog_expected_shape():
     assert RESOURCE_CATALOG["mcp"] == ["banned", "connect", "full"]
     assert RESOURCE_CATALOG["host_bash"] == ["banned", "ask", "allow"]
     assert RESOURCE_CATALOG["ci"] == ["banned", "read"]
-    assert RESOURCE_CATALOG["credential"] == ["banned", "read", "use"]
+    # ``read`` (list credential NAMES) was a dead level -- no tool gated on it,
+    # so it was removed from the catalog and folded to ``banned`` on load.
+    assert RESOURCE_CATALOG["credential"] == ["banned", "use"]
     assert RESOURCE_CATALOG["visual"] == ["banned", "ask", "view"]
 
 

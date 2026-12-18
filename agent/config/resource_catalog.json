@@ -167,10 +167,9 @@
   {
     "name": "credential",
     "display_name": "Credential",
-    "description": "Stored credentials: list names (read) and inject values (use).",
+    "description": "Stored credentials: inject values (use).",
     "permission_grain_set": [
       "banned",
-      "read",
       "use"
     ],
     "execution_mode": "host",
