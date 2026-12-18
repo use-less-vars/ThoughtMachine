@@ -443,9 +443,16 @@ class HostSolverTool(ToolBase):
                 pass
         return ""
 
-    def _definition(self) -> Optional[SolverDefinition]:
-        """Resolve the declared definition this call names (``None`` if unknown)."""
-        return SOLVER_DEFINITIONS.get((self.kind, self.solver_name))
+    def _resolve(self, workspace_id: str):
+        """Resolve this call's definition through the resource scope ladder.
+
+        The ladder is global definition -> workspace import -> pinned revision
+        (``tools.resource_registry``); it returns the definition plus the import
+        reference, or a typed refusal naming the layer that refused.
+        """
+        from tools.resource_registry import resolve_resource
+
+        return resolve_resource(workspace_id, self.kind, self.solver_name)
 
     # -- execute -----------------------------------------------------------
 
@@ -464,13 +471,23 @@ class HostSolverTool(ToolBase):
                 default=str,
             )
 
-        definition = self._definition()
-        if definition is None:
-            return refused(
-                f"host_solver: unknown solver '{self.kind}/{self.solver_name}'",
-                None,
-                outcome="error",
-            )
+        from tools.resource_registry import LAYER_GLOBAL_DEFINITION, ResourceRefusal
+
+        # The scope ladder, read at the moment of use: the global definition,
+        # then this workspace's import of it, then the revision the import
+        # pinned.  Every refusal lands here, BEFORE any spawn.
+        ws_id = self._workspace_id()
+        resolved = self._resolve(ws_id)
+        if isinstance(resolved, ResourceRefusal):
+            if resolved.layer == LAYER_GLOBAL_DEFINITION:
+                message = (
+                    f"host_solver: unknown solver '{self.kind}/{self.solver_name}' "
+                    f"(refused by the {resolved.layer} layer)"
+                )
+            else:
+                message = f"host_solver: {resolved.message}"
+            return refused(message, None, outcome="error")
+        definition = resolved.definition
         if definition.placement != SOLVER_PLACEMENT:
             return refused(
                 f"host_solver: solver '{definition.kind}/{definition.name}' declares placement "
@@ -494,7 +511,6 @@ class HostSolverTool(ToolBase):
         grain = (self.effective_permissions or {}).get(SOLVER_GRAIN)
         if grain is None:
             grain = "banned"
-        ws_id = self._workspace_id()
         if ws_id:
             try:
                 from tools.host_resource_policy import workspace_allows_host_resources

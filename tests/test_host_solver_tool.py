@@ -26,6 +26,7 @@ from tools.host_solver_tool import (
     HostSolverTool,
     SolverDefinition,
 )
+from tools.resource_registry import definition_revision
 
 
 class _FakeRegistry:
@@ -119,7 +120,44 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(solver_mod, "host_run_async", fake_spawn)
     monkeypatch.setattr(solver_mod, "solver_job_registry", lambda: registry)
     monkeypatch.setattr(host_resource_policy, "workspace_allows_host_resources", lambda ws_id: True)
-    return SimpleNamespace(calls=calls, registry=registry, handles=handles, tmp_path=tmp_path)
+
+    # The workspace config the scope ladder reads at every call: the default
+    # solver is IMPORTED (a bare reference pinned to its current revision).
+    config_path = tmp_path / "vault" / "workspaces" / "ws-1" / "config.json"
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    config_path.write_text(
+        json.dumps(
+            {
+                "allow_host_resources": True,
+                "resources": [_import_ref(SOLVER_DEFINITION)],
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("THOUGHTMACHINE_VAULT_ROOT", str(tmp_path / "vault"))
+    return SimpleNamespace(
+        calls=calls,
+        registry=registry,
+        handles=handles,
+        tmp_path=tmp_path,
+        config_path=config_path,
+    )
+
+
+def _import_ref(definition):
+    """One workspace import reference, pinned to the definition's revision."""
+    return {
+        "kind": definition.kind,
+        "name": definition.name,
+        "revision": definition_revision(definition),
+    }
+
+
+def _import_definition(env, definition):
+    """Add one import reference for *definition* to the workspace config."""
+    config = json.loads(env.config_path.read_text(encoding="utf-8"))
+    config["resources"].append(_import_ref(definition))
+    env.config_path.write_text(json.dumps(config), encoding="utf-8")
 
 
 def _tool(**overrides):
@@ -208,6 +246,7 @@ class TestDefinitionResolution:
             kind="solver", name="docker-solver", executable=("/bin/echo",), placement="containerized"
         )
         monkeypatch.setitem(solver_mod.SOLVER_DEFINITIONS, (definition.kind, definition.name), definition)
+        _import_definition(env, definition)
         payload = _payload(_tool(solver_name="docker-solver"))
         assert payload["success"] is False
         assert "containerized" in payload["error"]
@@ -218,6 +257,7 @@ class TestDefinitionResolution:
             kind="solver", name="net-solver", executable=("/bin/echo",), grain="network"
         )
         monkeypatch.setitem(solver_mod.SOLVER_DEFINITIONS, (definition.kind, definition.name), definition)
+        _import_definition(env, definition)
         payload = _payload(_tool(solver_name="net-solver"))
         assert payload["success"] is False
         assert "network" in payload["error"]
