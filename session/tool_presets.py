@@ -2,7 +2,9 @@
 tool_presets.py — Tool presets for agent/engineer modes.
 
 Defines which tools are available per session mode.
-These presets are enforced when sessions are created or restored.
+These presets are applied as the DEFAULT tool list when a session is created
+or restored.  They are defaults, not a lock: the tool list stays editable
+afterwards in every mode.
 
 This is the single source of truth for the canonical tool list (``_ALL_TOOLS``)
 and the per-mode subsets.  ``agent/config/presets.py`` re-exports from here.

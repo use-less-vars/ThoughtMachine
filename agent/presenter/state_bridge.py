@@ -95,15 +95,17 @@ class StateBridge:
         This keeps the JSON config clean and avoids confusion between the two
         storage locations.
 
-        When ``mode='engineer'``, the custom prompt file is **always** removed
-        (regardless of the system_prompt value) so that the engineer-mode
-        prompt from the resources file is used instead.
+        When ``mode='engineer'``, the custom prompt file is left **untouched**:
+        the mode's own prompt resource supplies the runtime prompt, so there is
+        nothing to save here and the user's text is preserved for the other
+        modes instead of being overwritten with the engineer prompt.
 
         Args:
             config: Optional dictionary to save. If None, saves current config.
             path: Optional path to save to. If None, uses default config path.
-            mode: Optional session mode. When ``'engineer'``, the custom prompt
-                file is removed to force use of the engineer prompt resource.
+            mode: Optional session mode. When ``'engineer'``, the custom
+                prompt file is left untouched (the engineer prompt resource
+                supplies the runtime prompt).
         """
         config_to_save = config or self.current_config.model_dump(exclude={'api_key'}, exclude_none=True)
         save_path = path or self.config_path
@@ -112,15 +114,11 @@ class StateBridge:
         system_prompt = config_to_save.pop('system_prompt', None)
         custom_path = Path(config_loader.CUSTOM_SYSTEM_PROMPT_PATH)
 
-        # Engineer mode always uses its own prompt resource — never save custom prompt
+        # Engineer mode uses its own prompt resource — leave any custom prompt
+        # file untouched so the user's text survives instead of being clobbered.
         if mode == 'engineer':
-            try:
-                custom_path.unlink(missing_ok=True)
-            except (IOError, OSError) as exc:
-                log('WARNING', 'presenter.state_bridge',
-                    f'Could not remove {custom_path}: {exc}')
             log('DEBUG', 'presenter.state_bridge',
-                f'Engineer mode — removed custom prompt file at {custom_path}')
+                f'Engineer mode — leaving custom prompt file untouched at {custom_path}')
         elif system_prompt and system_prompt.strip():
             prompt_stripped = system_prompt.strip()
             # If the prompt matches the factory default, treat it as

@@ -293,6 +293,11 @@ def coerce_resource_permissions(raw: dict) -> dict:
     real booleans).  Valid entries are preserved in input order.
     """
     clean: Dict[str, Any] = {}
+    # Lazy import: ``security.permission_axis`` imports this module's
+    # ``RESOURCE_CATALOG`` at module level, so a top-level import here would
+    # be an import cycle.
+    from security import permission_axis
+
     for key, value in raw.items():
         if key not in canonical_resource_keys:
             logger.warning(
@@ -300,6 +305,36 @@ def coerce_resource_permissions(raw: dict) -> dict:
                 "RESOURCE_CATALOG)",
                 key,
             )
+            continue
+        if isinstance(value, dict):
+            # The nested two-axis form: read by ``security.permission_axis``
+            # (the SINGLE parser).  ``to_wire`` keeps a policy of ``allow``
+            # FLAT, so the only value that stays nested is a ``deny`` -- and
+            # an ``ask`` policy is refused BY NAME here (no prompt machinery
+            # exists) and dropped like any other invalid entry.
+            try:
+                level, policy = permission_axis.parse_permission(value)
+                permission_axis.refuse_ask_policy(
+                    policy, "the stored session permission record"
+                )
+            except permission_axis.InvalidPermissionError as exc:
+                logger.warning(
+                    "dropping invalid session permission %r for key %r: %s",
+                    value,
+                    key,
+                    exc,
+                )
+                continue
+            if not _value_is_valid(key, level):
+                logger.warning(
+                    "dropping invalid value %r for session permission key %r "
+                    "(allowed: %s)",
+                    level,
+                    key,
+                    RESOURCE_CATALOG[key],
+                )
+                continue
+            clean[key] = permission_axis.to_wire(level, policy)
             continue
         if not _value_is_valid(key, value):
             logger.warning(

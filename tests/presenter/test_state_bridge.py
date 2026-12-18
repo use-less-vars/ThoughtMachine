@@ -156,6 +156,29 @@ class TestSaveConfigSystemPrompt:
             "Custom file should be removed when prompt (after strip) matches factory default"
         )
 
+    def test_engineer_mode_leaves_custom_prompt_file_untouched(self, state_bridge):
+        """save_config(mode='engineer') must not clobber the user's custom prompt.
+
+        Engineer mode's prompt comes from its own resource, so saving in that
+        mode must leave ``custom_system_prompt.txt`` exactly as it was: neither
+        deleted nor overwritten with the engineer prompt text.
+        """
+        custom_path = Path(config_loader.CUSTOM_SYSTEM_PROMPT_PATH)
+        custom_path.parent.mkdir(parents=True, exist_ok=True)
+        custom_path.write_text("MY OWN PROMPT\n", encoding="utf-8")
+
+        state_bridge.save_config(
+            {"system_prompt": "engineer prompt resource text"},
+            mode="engineer",
+        )
+
+        assert custom_path.exists(), (
+            "engineer mode must not remove the custom system prompt file"
+        )
+        assert custom_path.read_text(encoding="utf-8") == "MY OWN PROMPT\n", (
+            "engineer mode must not overwrite the user's custom prompt"
+        )
+
     def test_reset_config_to_factory_removes_custom_file(self, state_bridge):
         """reset_config_to_factory should remove the custom system prompt file."""
         custom_path = Path(config_loader.CUSTOM_SYSTEM_PROMPT_PATH)

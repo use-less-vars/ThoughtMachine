@@ -2,7 +2,9 @@
 presets.py — Central tool presets for agent/engineer modes.
 
 Defines which tools are available per session mode.
-These presets are enforced when sessions are created (both PyQt and WebUI paths).
+These presets are applied as the DEFAULT tool list when a session is created
+or restored (both PyQt and WebUI paths).  They are defaults, not a lock: the
+tool list stays editable afterwards in every mode.
 
 Single source of truth: ``session/tool_presets.py`` — this module re-exports
 from there to avoid duplication.

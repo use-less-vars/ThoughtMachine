@@ -76,10 +76,15 @@ class SessionConfig(BaseModel):
     modified by the frontend at runtime.  Fields that are global/infrastructure
     (e.g. RAG settings, logging, workspace path) live elsewhere.
 
-    Mode enforcement:
-        When ``mode`` is not ``'custom'``, :meth:`update_tools` and
-        :meth:`update_prompt` are **no-ops** — the mode preset is enforced
-        and the frontend cannot override it.
+    Mode defaults (NOT enforcement):
+        ``mode`` supplies a DEFAULT tool preset and prompt resource, loaded
+        once at construction / mode switch (see :meth:`enforce_mode_presets`)
+        and written ONLY into fields the caller left UNSET: a supplied
+        ``enabled_tools`` / ``system_prompt`` is the caller's own value and
+        survives untouched.  Nothing is locked afterwards either:
+        :meth:`update_tools` and :meth:`update_prompt` take effect in EVERY
+        mode, so a user edit made in ``agent``/``engineer`` mode is stored
+        rather than dropped.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -152,13 +157,13 @@ class SessionConfig(BaseModel):
         description=(
             'Extra instructions APPENDED to the assembled system prompt, in every '
             'mode.  Distinct from ``system_prompt``: that one replaces the base '
-            'prompt and is mode-locked to "custom", this one only ever adds and '
-            'is therefore accepted in agent/engineer mode too.'
+            'prompt (in every mode), this one only ever adds and is therefore '
+            'safe alongside a mode\'s own default prompt too.'
         ),
     )
     mode: Optional[str] = Field(
         default=None,
-        description='Session mode — e.g. "engineer", "architect", or "custom".  When not "custom", tools and prompts are locked to the mode preset.',
+        description='Session mode — "agent", "engineer", or "custom".  Selects the DEFAULT tool preset and prompt resource loaded at construction / mode switch; it locks neither — update_tools()/update_prompt() still apply in every mode.',
     )
     max_turns: Optional[int] = Field(
         default=None,
@@ -248,9 +253,18 @@ class SessionConfig(BaseModel):
 
     @model_validator(mode='after')
     def enforce_mode_presets(self) -> 'SessionConfig':
-        """Lock tools and prompt to the factory preset for non‑custom modes."""
+        """Fill the mode's DEFAULT tool preset and prompt resource into UNSET fields.
+
+        A mode SUPPLIES DEFAULTS, it does not ENFORCE them: the preset and the
+        prompt resource are written only to a field the caller did NOT supply
+        (pydantic v2 ``model_fields_set``).  A value the caller supplied --
+        ``enabled_tools=[...]``, ``system_prompt="..."`` -- survives untouched,
+        and a later :meth:`update_tools` / :meth:`update_prompt` replaces those
+        values in every mode.
+        """
         if not self.mode:
             return self
+        supplied = self.model_fields_set
         if self.mode == 'custom':
             # Custom mode with no tools specified → populate default agent tools
             if self.enabled_tools is None:
@@ -260,27 +274,33 @@ class SessionConfig(BaseModel):
                     object.__setattr__(self, 'enabled_tools', list(preset_tools))
             return self
 
-        # ── tools ─────────────────────────────────────
-        from agent.config.presets import get_tools_for_mode
-        preset_tools = get_tools_for_mode(self.mode)
-        if preset_tools:
-            object.__setattr__(self, 'enabled_tools', list(preset_tools))
+        # ── tools ────────────────────────────────────
+        # ONLY a field the caller did NOT supply takes the mode preset; a
+        # supplied enabled_tools list (even an empty one) is the caller's own.
+        if 'enabled_tools' not in supplied:
+            from agent.config.presets import get_tools_for_mode
+            preset_tools = get_tools_for_mode(self.mode)
+            if preset_tools:
+                object.__setattr__(self, 'enabled_tools', list(preset_tools))
 
-        # ── system prompt ────────────────────────────
-        from pathlib import Path
-        resources_dir = Path(__file__).resolve().parent.parent.parent / 'resources'
-        prompt_map = {
-            'agent':     resources_dir / 'default_system_prompt.txt',
-            'engineer':  resources_dir / 'engineer_system_prompt.txt',
-        }
-        prompt_path = prompt_map.get(self.mode)
-        if prompt_path:
-            try:
-                text = prompt_path.read_text(encoding='utf-8')
-                if text:
-                    object.__setattr__(self, 'system_prompt', text)
-            except (FileNotFoundError, IOError):
-                pass  # keep whatever prompt was already set
+        # ── system prompt ───────────────────────────────────
+        # ONLY an EMPTY prompt (None / '') takes the mode's prompt resource; a
+        # prompt the caller supplied is theirs and is left alone.
+        if not (self.system_prompt or '').strip():
+            from pathlib import Path
+            resources_dir = Path(__file__).resolve().parent.parent.parent / 'resources'
+            prompt_map = {
+                'agent':     resources_dir / 'default_system_prompt.txt',
+                'engineer':  resources_dir / 'engineer_system_prompt.txt',
+            }
+            prompt_path = prompt_map.get(self.mode)
+            if prompt_path:
+                try:
+                    text = prompt_path.read_text(encoding='utf-8')
+                    if text:
+                        object.__setattr__(self, 'system_prompt', text)
+                except (FileNotFoundError, IOError):
+                    pass  # keep whatever prompt was already set
 
         return self
 
@@ -289,18 +309,18 @@ class SessionConfig(BaseModel):
     def update_tools(self, new_tools: List[str]) -> None:
         """Update the enabled tools list.
 
-        In ``'custom'`` mode this directly replaces the tool list.
-        In any other mode this is a **no-op** — the mode preset is enforced.
+        Replaces the tool list in EVERY mode (``agent``, ``engineer``,
+        ``custom``): the mode supplies a default preset at construction time,
+        it does not lock the list afterwards.
         """
-        if self.mode and self.mode != 'custom':
-            return  # mode-locked — cannot override
         self.enabled_tools = list(new_tools)
 
     def update_prompt(self, new_prompt: Any) -> None:
         """Update the system prompt.
 
-        In ``'custom'`` mode this replaces the prompt.
-        In any other mode this is a **no-op** — the mode preset is enforced.
+        Normalizes and assigns the prompt in EVERY mode (``agent``,
+        ``engineer``, ``custom``): the mode's factory prompt is a default
+        offered at construction time, not a lock on the field.
 
         ``new_prompt`` is normalized via :func:`normalize_system_prompt` before
         assignment, so a client-sent file-object dict
@@ -310,31 +330,14 @@ class SessionConfig(BaseModel):
         method returns (``''`` == factory default, matching ``None`` semantics
         downstream).
         """
-        if self.mode and self.mode != 'custom':
-            # Mode-locked: the factory prompt for this mode is authoritative.
-            # This used to be a BARE ``return`` - a pushed system_prompt then
-            # vanished with no log line, no error and a UI that still reported
-            # "Config applied", so a refusal was indistinguishable from a save.
-            # Only a genuine attempted CHANGE is logged: the panel echoes the
-            # locked preview back on every Apply, which is not an attempt.
-            normalized = normalize_system_prompt(new_prompt)
-            if normalized.strip() and normalized != (self.system_prompt or ''):
-                logger.warning(
-                    "update_prompt: system_prompt IGNORED in mode=%r - the base "
-                    "prompt is mode-locked (only 'custom' may replace it). Use "
-                    "system_prompt_addendum instead: it is additive and applies "
-                    "in every mode.",
-                    self.mode,
-                )
-            return
         self.system_prompt = normalize_system_prompt(new_prompt)
 
     def update_prompt_addendum(self, new_addendum: Any) -> None:
-        """Update the system-prompt ADDENDUM (never mode-locked).
+        """Update the system-prompt ADDENDUM.
 
-        Unlike :meth:`update_prompt`, this accepts a value in EVERY mode:
-        the addendum only ever appends to the assembled prompt, so it cannot
-        fight the mode preset the lock exists to protect.  ``new_addendum`` is
+        Accepted in EVERY mode like :meth:`update_prompt`: the addendum only
+        ever appends to the assembled prompt, so it composes with a mode's
+        default prompt instead of replacing it.  ``new_addendum`` is
         normalized through :func:`normalize_system_prompt` (same file-object
         dict defence), so the field is always ``str`` after this returns.
         """

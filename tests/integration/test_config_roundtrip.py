@@ -65,17 +65,20 @@ class TestConfigRoundtrip:
         # Mode
         assert restored.mode == config.mode
 
-        # Tools — for non-custom modes the validator overrides enabled_tools
-        # with the preset.  We check that the preset was applied.
-        expected_tools = set(PRESETS[config.mode])
-        assert set(restored.enabled_tools) == expected_tools
+        # Tools — the mode preset is a DEFAULT only: the explicitly supplied
+        # list is kept, not replaced by the mode preset, on both sides of the
+        # round-trip.
+        assert restored.enabled_tools == config.enabled_tools == [
+            "Respond",
+            "CheckSystem",
+            "git_read",
+        ]
 
-        # Prompt — validator loads resource prompt; our explicit value is
-        # replaced by the mode preset for non-custom modes.
-        assert restored.system_prompt is not None
-        assert "AI software engineer" in restored.system_prompt
+        # Prompt — likewise: the explicit value is kept, never replaced by the
+        # mode's prompt resource.
+        assert restored.system_prompt == "Custom prompt text"
 
-        # Other non-sensitive fields that are *not* overwritten by validator
+        # Other non-sensitive fields
         assert restored.workspace_path == config.workspace_path
         assert restored.provider_id == config.provider_id
         assert restored.model == config.model

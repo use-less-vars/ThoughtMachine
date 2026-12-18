@@ -19,6 +19,7 @@ import uuid
 from pydantic import BaseModel, Field, ConfigDict, field_validator
 
 from security.resource_catalog import RESOURCE_CATALOG
+from security import permission_axis
 from thoughtmachine.audit_logger import audit_event
 
 # Try to import the logging facade and types
@@ -286,6 +287,25 @@ def coerce_session_permissions(
     cleaned: Dict[str, Any] = {}
     for key, valid_values in schema.items():
         value = raw_perms.get(key)
+        if isinstance(value, dict):
+            # The nested two-axis form is read by ``security.permission_axis``
+            # (the SINGLE parser) and COLLAPSED to the level that actually
+            # applies (a ``deny`` collapses to the grain's deny token).  This
+            # function returns the LEVEL-ONLY profile SessionPermissions can
+            # represent; storing the nested form is the caller's business
+            # (``to_wire``).  An ``ask`` policy is refused BY NAME here (no
+            # prompt machinery exists) and falls back to the safe default.
+            try:
+                level, policy = permission_axis.parse_permission(value)
+                permission_axis.refuse_ask_policy(
+                    policy, "the session permission coercion layer"
+                )
+            except permission_axis.InvalidPermissionError:
+                cleaned[key] = defaults.get(key, value)
+                continue
+            level = permission_axis.effective_level(level, policy)
+            cleaned[key] = level if level in valid_values else defaults.get(key, level)
+            continue
         if value in valid_values:
             cleaned[key] = value
         else:

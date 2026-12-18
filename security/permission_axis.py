@@ -351,3 +351,35 @@ def from_wire(obj: Any) -> Tuple[Any, str]:
     two different readers would be one reader too many.
     """
     return parse_permission(obj)
+
+
+#: Refusal message raised wherever the policy axis cannot be honoured.  No
+#: prompt machinery exists in the layers below this module, so an ``ask``
+#: policy would be an unenforceable grant: it is refused BY NAME rather than
+#: stored and silently ignored.  ``{layer}`` names the layer refusing.
+ASK_POLICY_REFUSAL = (
+    "the policy axis 'ask' is refused at {layer}: no prompt machinery exists "
+    "there, so an 'ask' policy cannot be honoured (store 'allow' or 'deny')"
+)
+
+#: Refusal message raised when a nested (policy-bearing) value reaches the
+#: BINARY workspace ceiling.  The ceiling is permit/deny only and the policy
+#: axis is session-level only.
+CEILING_BINARY_REFUSAL = (
+    "the workspace ceiling is binary; the policy axis is session-level "
+    "(a nested permission such as {value!r} is refused at the ceiling)"
+)
+
+
+def refuse_ask_policy(policy: Any, layer: str) -> None:
+    """Raise :class:`InvalidPermissionError` when *policy* is ``POLICY_ASK``."""
+    _check_policy(policy)
+    if policy == POLICY_ASK:
+        raise InvalidPermissionError(ASK_POLICY_REFUSAL.format(layer=layer))
+
+
+def to_storable(value: Any, layer: str) -> Any:
+    """Read *value* on both axes, refuse ``ask`` at *layer*, return the wire form."""
+    level, policy = parse_permission(value)
+    refuse_ask_policy(policy, layer)
+    return to_wire(level, policy)

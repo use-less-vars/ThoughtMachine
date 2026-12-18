@@ -1,0 +1,538 @@
+"""Slice-3 part-1 pins: the two-axis (level, policy) value at every SESSION gate.
+
+The policy axis is a SESSION-level axis: a session grant may be written as the
+legacy scalar (``"write"``, ``True``) or as the nested form
+``{"level": "write", "policy": "deny"}``.  This file pins what each layer does
+with both forms, and that the legacy scalar path is BYTE-IDENTICAL to what it
+was before (nothing about the existing wire format moved):
+
+* the coercion helpers (``coerce_session_permissions`` /
+  ``coerce_resource_permissions``) and ``apply_workspace_ceiling`` leave a
+  scalar map exactly as it was;
+* ``PUT /api/session/{sid}/permissions`` accepts a nested value, REFUSES a
+  policy ``ask`` by name (no prompt machinery exists at that layer), stores a
+  ``deny`` NESTED as the ORIGINAL level plus the policy
+  (``{"level": "write", "policy": "deny"}`` -- lossless, so "deny off" can
+  restore the level) and stores a nested ``allow`` FLAT (byte-identical to a
+  legacy scalar);
+* the effective profile stays flat: a stored ``deny`` collapses to the grain's
+  deny token (``banned``, ``False`` for ``container``) on every read, and the
+  read never drops the entry;
+* the workspace CEILING is binary: a nested value is refused there naming the
+  binary ceiling (validator + 422 on the workspace PUT), and a nested ceiling
+  already on disk fails closed;
+* the host-execution port refuses a nested value outright and names the
+  refused ``ask`` policy (a policy ``ask`` has nowhere to go there).
+
+Isolation follows ``web_ui/backend/tests/test_permission_routes.py``: all
+vault-backed state goes to a per-test temp vault via
+``THOUGHTMACHINE_VAULT_ROOT``, and the session store is stubbed.
+"""
+
+from __future__ import annotations
+
+import json
+import pathlib
+import sys
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+import web_ui.backend.session_routes as session_routes
+from web_ui.backend.server import app
+from security import permission_axis
+from security.resource_catalog import coerce_resource_permissions
+from security.security_gate import apply_workspace_ceiling
+from thoughtmachine.permission_store import session_grants_path
+from thoughtmachine.security import (
+    PERMISSION_SCHEMA,
+    SAFE_DEFAULTS,
+    coerce_session_permissions,
+)
+from agent.config.resource_catalog import validate_workspace_permissions
+
+client = TestClient(app)
+
+SESSION_SCHEMA_KEYS = sorted(PERMISSION_SCHEMA.keys())
+
+#: A fully permissive workspace ceiling, so a session grant survives the merge
+#: and the assertions below are about the POLICY AXIS, not about the ceiling.
+PERMISSIVE_CEILING = {
+    "container": True,
+    "filesystem": "write",
+    "git": "write",
+    "host_bash": "allow",
+    "mcp": "full",
+    "network": "write",
+}
+
+#: The legacy scalar grant map used by the byte-identity tests.
+LEGACY_SCALAR_BODY = {
+    "container": True,
+    "filesystem": "write",
+    "git": "read",
+    "host_bash": "banned",
+    "mcp": "connect",
+    "network": "outbound",
+}
+
+
+# ---------------------------------------------------------------------------
+# helpers / fixtures
+# ---------------------------------------------------------------------------
+
+
+def _write_json(path: Path, data) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
+def _write_ceiling(vault: Path, ws: str, permissions: dict) -> None:
+    """Write a permissive capability set plus the workspace ceiling."""
+    _write_json(
+        vault / "workspaces" / ws / "capabilities.json",
+        {
+            "allow_docker": True,
+            "allow_network": True,
+            "filesystem_write": True,
+            "git_available": True,
+        },
+    )
+    _write_json(
+        vault / "workspaces" / ws / "config.json",
+        {"permissions": permissions, "allow_host_resources": True},
+    )
+
+
+class _FakeSession:
+    def __init__(self, session_id: str, workspace_id: str):
+        self.session_id = session_id
+        self.workspace_id = workspace_id
+        self.id = session_id
+
+
+class _StubSessionStore:
+    def __init__(self):
+        self.sessions = {}
+
+    def register(self, session_id: str, workspace_id: str) -> None:
+        self.sessions[session_id] = _FakeSession(session_id, workspace_id)
+
+    def load_session(self, session_id: str, workspace_id=None):
+        return self.sessions.get(session_id)
+
+
+@pytest.fixture
+def vault(tmp_path, monkeypatch):
+    root = tmp_path / "vault"
+    monkeypatch.setenv("THOUGHTMACHINE_VAULT_ROOT", str(root))
+    return root
+
+
+@pytest.fixture
+def stub_store(monkeypatch):
+    store = _StubSessionStore()
+    monkeypatch.setattr(session_routes, "_get_store", lambda: store)
+    return store
+
+
+def _sidecar(vault: Path, ws: str, sid: str) -> dict:
+    path = session_grants_path(vault, ws, sid)
+    assert path.exists(), f"no session grant sidecar at {path}"
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+# ---------------------------------------------------------------------------
+# 1. the legacy scalar path is unchanged
+# ---------------------------------------------------------------------------
+
+
+class TestLegacyScalarsUnchanged:
+    @pytest.mark.trust_harness
+    def test_coerce_session_permissions_scalars_unchanged(self):
+        got = dict(coerce_session_permissions(dict(LEGACY_SCALAR_BODY)))
+        expected = dict(SAFE_DEFAULTS)
+        expected.update(LEGACY_SCALAR_BODY)
+        assert got == expected
+        assert all(not isinstance(value, dict) for value in got.values())
+
+    @pytest.mark.trust_harness
+    def test_coerce_resource_permissions_scalars_unchanged(self):
+        got = coerce_resource_permissions(dict(LEGACY_SCALAR_BODY))
+        assert got == LEGACY_SCALAR_BODY
+        assert all(not isinstance(value, dict) for value in got.values())
+
+    @pytest.mark.trust_harness
+    def test_apply_workspace_ceiling_scalars_unchanged(self):
+        ceiling = {"container": True, "filesystem": "read", "git": "read", "network": "outbound"}
+        session = {"container": False, "filesystem": "write", "git": "write", "network": "banned"}
+        got = apply_workspace_ceiling(ceiling, session)
+        assert got == {"container": False, "filesystem": "read", "git": "read", "network": "banned"}
+        assert all(not isinstance(value, dict) for value in got.values())
+
+
+# ---------------------------------------------------------------------------
+# 2. the session PUT route: nested accepted, deny stored nested, allow flat
+# ---------------------------------------------------------------------------
+
+
+class TestSessionPermissionsRouteTwoAxis:
+    SID = "sess-two-axis-001"
+    WS = "ws-two-axis-a"
+
+    def _setup(self, vault, stub_store):
+        stub_store.register(self.SID, self.WS)
+        _write_ceiling(vault, self.WS, dict(PERMISSIVE_CEILING))
+
+    @pytest.mark.trust_harness
+    def test_nested_deny_is_stored_nested_and_effective_is_collapsed(
+        self, vault, stub_store
+    ):
+        self._setup(vault, stub_store)
+        put = client.put(
+            f"/api/session/{self.SID}/permissions",
+            json={"git": {"level": "write", "policy": "deny"}},
+        )
+        assert put.status_code == 200, put.text
+        data = put.json()
+        # The raw record keeps BOTH axes as written: the ORIGINAL level
+        # ("write", NOT its deny collapse) plus the policy, so the record can
+        # round-trip losslessly and "deny off" still knows the level.
+        assert data["raw"]["git"] == {"level": "write", "policy": "deny"}
+        # The EFFECTIVE profile collapses the deny to the grain's deny token.
+        assert data["effective"]["git"] == "banned"
+        assert sorted(data["raw"].keys()) == SESSION_SCHEMA_KEYS
+
+        # The sidecar holds the same nested deny, with the original level.
+        assert _sidecar(vault, self.WS, self.SID)["git"] == {
+            "level": "write",
+            "policy": "deny",
+        }
+        # Every other grain stayed flat.
+        assert all(
+            not isinstance(value, dict)
+            for key, value in data["raw"].items()
+            if key != "git"
+        )
+
+        # The GET reads the stored nested deny back and still collapses it.
+        get = client.get(f"/api/session/{self.SID}/permissions")
+        assert get.status_code == 200, get.text
+        get_data = get.json()
+        assert get_data["raw"]["git"] == {"level": "write", "policy": "deny"}
+        assert get_data["effective"]["git"] == "banned"
+
+    @pytest.mark.trust_harness
+    def test_stored_deny_round_trips_losslessly_through_the_route(
+        self, vault, stub_store
+    ):
+        """Stored = ORIGINAL level + policy; the read keeps it, effective denies."""
+        self._setup(vault, stub_store)
+        put = client.put(
+            f"/api/session/{self.SID}/permissions",
+            json={"git": {"level": "write", "policy": "deny"}},
+        )
+        assert put.status_code == 200, put.text
+
+        stored = _sidecar(vault, self.WS, self.SID)
+        # to_wire -> from_wire is LOSSLESS: the level the caller chose is still
+        # there, so a later "deny off" can restore it.
+        assert permission_axis.from_wire(stored["git"]) == ("write", "deny")
+        assert (
+            permission_axis.to_wire(*permission_axis.from_wire(stored["git"]))
+            == stored["git"]
+        )
+
+        # The READ path reads the record as-is and never drops the entry.
+        as_is = coerce_resource_permissions(dict(stored))
+        assert as_is["git"] == {"level": "write", "policy": "deny"}
+
+        get = client.get(f"/api/session/{self.SID}/permissions")
+        assert get.status_code == 200, get.text
+        get_data = get.json()
+        assert get_data["raw"]["git"] == {"level": "write", "policy": "deny"}
+        # ... and the EFFECTIVE value still collapses to the deny token.
+        assert get_data["effective"]["git"] == "banned"
+
+    @pytest.mark.trust_harness
+    def test_nested_deny_on_the_container_grain_collapses_to_false(
+        self, vault, stub_store
+    ):
+        self._setup(vault, stub_store)
+        put = client.put(
+            f"/api/session/{self.SID}/permissions",
+            json={"container": {"level": True, "policy": "deny"}},
+        )
+        assert put.status_code == 200, put.text
+        data = put.json()
+        # The stored record keeps the ORIGINAL boolean level (True) ...
+        assert data["raw"]["container"] == {"level": True, "policy": "deny"}
+        assert permission_axis.from_wire(data["raw"]["container"]) == (True, "deny")
+        # ... while the EFFECTIVE value collapses to the boolean deny token.
+        assert data["effective"]["container"] is False
+        assert _sidecar(vault, self.WS, self.SID)["container"] == {
+            "level": True,
+            "policy": "deny",
+        }
+
+    @pytest.mark.trust_harness
+    def test_nested_allow_is_stored_flat(self, vault, stub_store):
+        self._setup(vault, stub_store)
+        put = client.put(
+            f"/api/session/{self.SID}/permissions",
+            json={
+                "filesystem": {"level": "write", "policy": "allow"},
+                # An omitted policy is the legacy reading: allow.
+                "git": {"level": "write"},
+            },
+        )
+        assert put.status_code == 200, put.text
+        data = put.json()
+        assert data["raw"]["filesystem"] == "write"
+        assert data["raw"]["git"] == "write"
+        assert data["effective"]["filesystem"] == "write"
+        assert data["effective"]["git"] == "write"
+        sidecar = _sidecar(vault, self.WS, self.SID)
+        assert sidecar["filesystem"] == "write"
+        assert sidecar["git"] == "write"
+
+    @pytest.mark.trust_harness
+    def test_nested_ask_policy_refused_422_naming_ask(self, vault, stub_store):
+        self._setup(vault, stub_store)
+        put = client.put(
+            f"/api/session/{self.SID}/permissions",
+            json={"network": {"level": "outbound", "policy": "ask"}},
+        )
+        assert put.status_code == 422, put.text
+        errors = put.json().get("detail", {}).get("errors", [])
+        assert errors == [
+            "network: "
+            + permission_axis.ASK_POLICY_REFUSAL.format(
+                layer="the session permission route"
+            )
+        ]
+        assert "policy axis 'ask'" in errors[0]
+        # A refused write stores nothing.
+        assert not session_grants_path(vault, self.WS, self.SID).exists()
+
+    @pytest.mark.trust_harness
+    def test_unknown_policy_token_refused_422(self, vault, stub_store):
+        self._setup(vault, stub_store)
+        put = client.put(
+            f"/api/session/{self.SID}/permissions",
+            json={"network": {"level": "outbound", "policy": "frobnicate"}},
+        )
+        assert put.status_code == 422, put.text
+        errors = put.json().get("detail", {}).get("errors", [])
+        assert len(errors) == 1 and errors[0].startswith("network: ")
+        assert "frobnicate" in errors[0]
+        assert not session_grants_path(vault, self.WS, self.SID).exists()
+
+    @pytest.mark.trust_harness
+    def test_unknown_nested_level_token_refused_422(self, vault, stub_store):
+        self._setup(vault, stub_store)
+        put = client.put(
+            f"/api/session/{self.SID}/permissions",
+            json={"network": {"level": "sideways", "policy": "deny"}},
+        )
+        assert put.status_code == 422, put.text
+        errors = put.json().get("detail", {}).get("errors", [])
+        assert len(errors) == 1 and errors[0].startswith("network: ")
+        assert "sideways" in errors[0]
+
+    @pytest.mark.trust_harness
+    def test_unknown_nested_key_refused_422(self, vault, stub_store):
+        self._setup(vault, stub_store)
+        put = client.put(
+            f"/api/session/{self.SID}/permissions",
+            json={"git": {"level": "write", "policy": "deny", "why": "x"}},
+        )
+        assert put.status_code == 422, put.text
+        errors = put.json().get("detail", {}).get("errors", [])
+        assert len(errors) == 1 and errors[0].startswith("git: ")
+        assert "why" in errors[0]
+
+    @pytest.mark.trust_harness
+    def test_nested_level_above_the_ceiling_is_still_capped(self, vault, stub_store):
+        stub_store.register(self.SID, self.WS)
+        _write_ceiling(vault, self.WS, {**PERMISSIVE_CEILING, "git": "read"})
+        put = client.put(
+            f"/api/session/{self.SID}/permissions",
+            json={"git": {"level": "write", "policy": "allow"}},
+        )
+        assert put.status_code == 200, put.text
+        data = put.json()
+        # Stored flat at the requested level; the CEILING still caps it.
+        assert data["raw"]["git"] == "write"
+        assert data["effective"]["git"] == "read"
+
+
+# ---------------------------------------------------------------------------
+# 3. the workspace ceiling is binary: a nested value is refused there
+# ---------------------------------------------------------------------------
+
+
+class TestWorkspaceCeilingIsBinary:
+    WS = "ws-two-axis-b"
+
+    @pytest.mark.trust_harness
+    def test_validate_workspace_permissions_refuses_nested_value(self):
+        nested = {"level": "outbound", "policy": "deny"}
+        normalized, errors = validate_workspace_permissions({"network": nested})
+        assert normalized == {}
+        assert errors == [
+            "resource 'network': "
+            + permission_axis.CEILING_BINARY_REFUSAL.format(value=nested)
+        ]
+        assert "workspace ceiling is binary" in errors[0]
+
+    @pytest.mark.trust_harness
+    def test_workspace_put_nested_permission_422(self, vault):
+        nested = {"level": "read", "policy": "deny"}
+        put = client.put(
+            f"/api/workspace/{self.WS}/permissions",
+            json={"permissions": {"network": nested}},
+        )
+        assert put.status_code == 422, put.text
+        errors = put.json().get("detail", {}).get("errors", [])
+        assert errors == [
+            "resource 'network': "
+            + permission_axis.CEILING_BINARY_REFUSAL.format(value=nested)
+        ]
+
+    @pytest.mark.trust_harness
+    def test_workspace_put_scalar_permission_still_200(self, vault):
+        perms = {"filesystem": "write", "network": "outbound"}
+        put = client.put(
+            f"/api/workspace/{self.WS}/permissions",
+            json={"permissions": perms},
+        )
+        assert put.status_code == 200, put.text
+        assert put.json()["permissions"] == perms
+
+    @pytest.mark.trust_harness
+    def test_nested_ceiling_value_fails_closed_to_deny(self):
+        got = apply_workspace_ceiling(
+            {"git": {"level": "write", "policy": "deny"}}, {"git": "write"}
+        )
+        assert got["git"] == "banned"
+
+    @pytest.mark.trust_harness
+    def test_nested_session_deny_is_capped_by_the_ceiling(self):
+        got = apply_workspace_ceiling(
+            {"git": "write"}, {"git": {"level": "write", "policy": "deny"}}
+        )
+        assert got["git"] == "banned"
+
+    @pytest.mark.trust_harness
+    def test_nested_session_allow_passes_the_ceiling_at_its_level(self):
+        got = apply_workspace_ceiling(
+            {"git": "read"}, {"git": {"level": "write", "policy": "allow"}}
+        )
+        assert got["git"] == "read"
+
+    @pytest.mark.trust_harness
+    def test_nested_session_ask_policy_fails_closed(self):
+        got = apply_workspace_ceiling(
+            {"git": "write"}, {"git": {"level": "write", "policy": "ask"}}
+        )
+        assert got["git"] == "banned"
+
+
+# ---------------------------------------------------------------------------
+# 4. the host-execution port refuses a nested value outright
+# ---------------------------------------------------------------------------
+
+
+class _StubRegistry:
+    def __init__(self, entries):
+        self._entries = entries
+
+    def get(self, session_id):
+        return self._entries.get(session_id)
+
+    def get_all(self):
+        return dict(self._entries)
+
+
+class _HostSandbox:
+    """Minimal hermetic workspace + registry for one ``host_run`` refusal."""
+
+    WS = "ws-two-axis-host"
+    SID = "sess-two-axis-host"
+
+    def __init__(self, tmp_path, monkeypatch):
+        from session.session_registry import SessionRegistry
+
+        tmp = pathlib.Path(tmp_path)
+        self.vault = tmp / "vault"
+        self.ws_root = tmp / "ws_root"
+        self.audit_dir = tmp / "audit"
+        self.ws_root.mkdir(parents=True, exist_ok=True)
+        self.audit_dir.mkdir(parents=True, exist_ok=True)
+        monkeypatch.setenv("THOUGHTMACHINE_VAULT_ROOT", str(self.vault))
+        _write_json(
+            self.vault / "workspaces" / self.WS / "config.json",
+            {"allow_host_resources": True, "root": str(self.ws_root)},
+        )
+        entries = {self.SID: {"session_id": self.SID, "workspace_id": self.WS}}
+        monkeypatch.setattr(
+            SessionRegistry,
+            "get_default",
+            classmethod(lambda cls: _StubRegistry(entries)),
+            raising=True,
+        )
+
+    def refusal(self, **permissions: object) -> str:
+        from thoughtmachine.host_port import host_run
+
+        command = [sys.executable or "python3", "-c", "pass"]
+        with pytest.raises(PermissionError) as excinfo:
+            host_run(
+                command,
+                workspace_id=self.WS,
+                session_id=self.SID,
+                grain="host_bash",
+                effective_permissions=permissions,
+                audit_dir=self.audit_dir,
+                cwd=str(self.ws_root),
+                timeout=10,
+            )
+        return str(excinfo.value)
+
+
+@pytest.fixture
+def host_sandbox(tmp_path, monkeypatch):
+    return _HostSandbox(tmp_path, monkeypatch)
+
+
+class TestHostPortRefusesNestedValues:
+    @pytest.mark.trust_harness
+    def test_nested_ask_policy_is_refused_by_name(self, host_sandbox):
+        message = host_sandbox.refusal(
+            host_bash={"level": "allow", "policy": "ask"}
+        )
+        assert permission_axis.ASK_POLICY_REFUSAL.format(layer="the host port") in message
+        assert "not authorized for host execution" in message
+        assert "host_bash" in message
+
+    @pytest.mark.trust_harness
+    def test_nested_deny_allow_value_is_refused_flat(self, host_sandbox):
+        # Even a nested value whose LEVEL would be authorized is refused: the
+        # port's profile is flat, so a nested value never reaches a command.
+        message = host_sandbox.refusal(
+            host_bash={"level": "allow", "policy": "deny"}
+        )
+        assert "not authorized for host execution" in message
+        assert "requires one of" in message
+        assert "host_bash" in message
+
+    @pytest.mark.trust_harness
+    def test_scalar_ask_refusal_does_not_blame_the_policy_axis(
+        self, host_sandbox
+    ):
+        message = host_sandbox.refusal(host_bash="ask")
+        assert "not authorized for host execution" in message
+        assert "requires one of" in message
+        assert "policy axis" not in message
