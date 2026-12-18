@@ -5,9 +5,11 @@
 //  and security/security_gate.py _LEVEL_MAP).
 // Consumers: SessionSidebar (effective-permission words), SessionWorkspaceTab and
 // WorkerManagementPanel (effective-permission pills), and the transcript's
-// permissions-changed notice (chat/PermissionsNotice.jsx). ConfigPanel does NOT
-// import this module: it keeps its own <option> sets and its own
-// normalizeSessionPermissions() copy.
+// permissions-changed notice (chat/PermissionsNotice.jsx). ConfigPanel imports
+// ONLY the deny-axis helpers from this module (isDeniedValue, grainLevel,
+// serializeGrain - imported at ConfigPanel.jsx:9): it still keeps its OWN
+// <option> sets (SESSION_PERMISSION_OPTION_ORDER) and its own
+// normalizeSessionPermissions() copy, which are not read from here.
 
 // Session resources are the ONLY keys a session may store / the ConfigPanel may
 // PUT: git, filesystem, container, network, mcp, host_bash, ci, credential, visual
