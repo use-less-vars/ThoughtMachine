@@ -653,17 +653,31 @@ class AgentController:
         # objects (test doubles, half-constructed agents) on the old quiet
         # no-op path: only a state object that can actually take the write is
         # transitioned here.
-        if (
-            cur_state is not None
-            and hasattr(cur_state, 'set_execution_state')
-            and cur_state.execution_state in (
+        if cur_state is not None and hasattr(cur_state, 'set_execution_state'):
+            if cur_state.execution_state in (
                 ExecutionState.PAUSED, ExecutionState.PAUSING
-            )
-        ):
-            target = ExecutionState.RUNNING if self._processing_query else ExecutionState.READY
-            self._set_execution_state(target)
-            log('DEBUG', 'core.controller',
-                f'resume(): released pause state, settled to {target.value}')
+            ):
+                target = ExecutionState.RUNNING if self._processing_query else ExecutionState.READY
+                self._set_execution_state(target)
+                log('DEBUG', 'core.controller',
+                    f'resume(): released pause state, settled to {target.value}')
+            else:
+                # ── Resume from a state the pause axis does NOT own ──
+                # The RUN axis may already be off PAUSED/PAUSING (e.g. the
+                # _run() finally block settled READY because pause_event was
+                # cleared first), yet the client can still be painted PAUSED --
+                # the OTHER axis (bridge._to_settling_state, driven by a
+                # session_stop stop_reason) writes the same token.  Nothing
+                # else re-announces the run axis here, so the browser keeps
+                # that last PAUSED frame forever.  Re-write the CURRENT state
+                # through the same setter: the value is unchanged (no invented
+                # transition) but the execution_state_change event reaches the
+                # bridge (→ state_changed) and repaints the client with the
+                # real state.
+                self._set_execution_state(cur_state.execution_state)
+                log('DEBUG', 'core.controller',
+                    'resume(): already off the pause axis, re-announced '
+                    f'{cur_state.execution_state.value}')
 
     def _emit_event(self, event):
         """Emit event to queue, plain callbacks, and global event bus."""

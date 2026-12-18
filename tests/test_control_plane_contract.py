@@ -73,6 +73,16 @@ def _make_agent(session_id: str = "test-control-plane-contract") -> Agent:
     )
 
 
+def _drain(q):
+    """Drain a controller event queue into a list (oldest first)."""
+    events = []
+    while True:
+        try:
+            events.append(q.get_nowait())
+        except Exception:
+            return events
+
+
 def _make_controller(agent: Agent) -> AgentController:
     """A real ``AgentController`` bound to *agent*, never ``start()``ed.
 
@@ -242,6 +252,40 @@ class TestExecutionStateTransitions:
         controller.pause()
 
         assert agent.state.execution_state is ExecutionState.PAUSED
+
+    def test_resume_off_the_pause_axis_still_announces_the_current_state(self):  # PIN
+        """``resume()`` always ends in an ``execution_state_change`` the client gets.
+
+        The resume path used to write the RUN axis ONLY when it was sitting on
+        PAUSED/PAUSING.  A pause whose turn has already wound down (``_run``'s
+        finally block settles READY once ``pause_event`` is cleared) leaves the
+        axis on READY, so resume emitted NOTHING -- while the OTHER axis
+        (``bridge._to_settling_state(stop_reason='paused')``) had already painted
+        the browser PAUSED.  The UI then stayed on '⏸ Paused' until a page
+        reload, because the zustand store is fed by ``state_changed`` alone.
+
+        So a resume from a state pause does NOT own must still go through
+        ``_set_execution_state`` -- reporting the current state, unchanged, so
+        the bridge emits ``state_changed`` with the real token.
+        """
+        agent = _make_agent()
+        controller = _make_controller(agent)
+        # Precondition: off the pause axis, so the old PAUSED/PAUSING guard
+        # skipped the write entirely.
+        assert agent.state.execution_state is ExecutionState.READY
+        _drain(controller.event_queue)
+
+        controller.resume()
+
+        # The state is NOT invented: resume reports what is already true.
+        assert agent.state.execution_state is ExecutionState.READY
+        changes = [
+            e for e in _drain(controller.event_queue)
+            if e.get("type") == "execution_state_change"
+        ]
+        assert len(changes) == 1, changes
+        assert changes[0]["old_state"] == ExecutionState.READY.value
+        assert changes[0]["new_state"] == ExecutionState.READY.value
 
 
 # ────────────────────────────────────────────────────────────────────────────

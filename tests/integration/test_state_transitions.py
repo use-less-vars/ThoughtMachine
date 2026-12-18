@@ -546,21 +546,28 @@ def test_session_stop_maps_to_idle_state_changed(contract_server):
 
 
 # ══════════════════════════════════════════════════════════════════════════
-# F. resume releases PAUSED and emits exactly one state_changed (supersedes delta 3)
+# F. resume always announces the current state (supersedes delta 3 and the old
+# "resume from READY emits nothing" pin)
 # ══════════════════════════════════════════════════════════════════════════
 
-def test_resume_from_non_paused_emits_no_events(contract_server):
-    """resume() on a NON-paused controller emits NOTHING (no spurious events).
+def test_resume_from_non_paused_re_announces_the_current_state(contract_server):
+    """resume() off the pause axis STILL re-announces the current state.
 
-    Supersedes ``test_resume_emits_no_events`` (delta 3), which asserted the
-    same "resume emits no events" claim for a PAUSING controller — but only
-    ever passed VACUOUSLY: the fixture's fake state object had no
-    ``set_execution_state``, so ``Controller.resume()`` never reached the
-    release block and the claim was never exercised against a real
-    transition.  The engineer has formally superseded that pin (authorised
-    ruling, not a test weakening): the anti-spurious-events intent is kept
-    here, where resume genuinely has no state to release, and the release
-    path itself is pinned by the test below.
+    Supersedes ``test_resume_from_non_paused_emits_no_events``, which pinned
+    the pre-ruling contract ("resume from READY must not emit any events").
+    That pin was a defect, not a guarantee: PAUSED is not painted only by the
+    pause axis — ``bridge._to_settling_state(stop_reason)`` paints PAUSED from
+    the other axis too — so the controller can be genuinely off the pause axis
+    when resume() arrives while the browser's status banner still shows
+    PAUSED.  Nothing re-announces the run axis on that path, so the banner
+    would stay stuck on PAUSED after a resume.  Operator ruling: no PAUSED
+    frame may survive a resume, therefore resume() always re-announces the
+    session's real state (a same-value execution_state_change).
+
+    The anti-spurious-events discipline is KEPT: resume from READY emits
+    EXACTLY ONE event and it is that state_changed — no session_stop, no
+    duplicates.  The bridge maps the raw ``ready`` value to the frontend token
+    'IDLE' (see the section-A parametrisation ``("ready", "IDLE")``).
     """
     from agent.core.state import ExecutionState
 
@@ -568,7 +575,23 @@ def test_resume_from_non_paused_emits_no_events(contract_server):
     bridge = _make_bridge(events, exec_state=ExecutionState.READY)
     bridge.resume()
 
-    assert events == [], f"resume from READY must not emit any events (got {events!r})"
+    state_events = [e for e in events if e.get("type") == "state_changed"]
+    assert len(state_events) == 1, (
+        f"resume from READY must emit exactly one state_changed "
+        f"(got {events!r})"
+    )
+    assert len(events) == 1, (
+        f"resume from READY must not emit any other event "
+        f"(got {events!r})"
+    )
+    assert state_events[0].get("state") == "IDLE", (
+        f"re-announced state_changed.state must be IDLE (ready → IDLE), "
+        f"got {state_events[0].get('state')!r}"
+    )
+    assert isinstance(state_events[0].get("is_running"), bool), (
+        f"state_changed.is_running must be a bool "
+        f"(got {state_events[0].get('is_running')!r})"
+    )
 
 
 @pytest.mark.parametrize("paused_state", ["PAUSED", "PAUSING"])
