@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react'
 import useWorkspaceStore from '../store/workspaceStore'
-import { effectivePermissionLabel } from '../data/permissionVocab'
+import { effectivePermissionLabel, isDeniedValue } from '../data/permissionVocab'
 import './SessionSidebar.css'
 
 const WORKER_STATUS_COLORS = {
@@ -35,8 +35,18 @@ const workerStatusLabel = (status) => WORKER_STATUS_LABELS[status] || status
 // which echo the token the operator chose or was capped to — so a 'banned' cap
 // keeps its own word. The EFFECTIVE column is an outcome, not a token, and goes
 // through permissionVocab.effectivePermissionLabel (one word per state).
-const renderPermissionValue = (value) =>
-  typeof value === 'boolean' ? (value ? 'Enabled' : 'Disabled') : (value ?? '—')
+// A grain's stored value is EITHER a level scalar OR the two-axis object
+// { level, policy: 'deny' } (see data/permissionVocab.js). A denied grain is a
+// HARD BLOCK whatever level it carries, so the cell must say 'Denied': printing
+// the level would present a block as if it applied, and String(value) on the
+// object would leak the literal '[object Object]'. NOTE: grainLevel() is
+// deliberately NOT used here — it returns a NON-denied object unchanged, so
+// calling it on an object recurses forever. Only `.level` is unwrapped.
+const renderPermissionValue = (value) => {
+  if (isDeniedValue(value)) return 'Denied'
+  if (value && typeof value === 'object') return renderPermissionValue(value.level ?? '—')
+  return typeof value === 'boolean' ? (value ? 'Enabled' : 'Disabled') : (value ?? '—')
+}
 
 // ── Ceiling-scale rank (mirror of the backend comparison) ────────────────
 // The ceiling-vs-grant comparison uses the rank table that
@@ -98,6 +108,10 @@ const ceilingScaleRank = (name, value) => {
 const isCapOnly = (name, ceiling, grant) => {
   if (ceiling === undefined || ceiling === null) return false
   if (grant === undefined || grant === null) return false
+  // A denied grain is HARD-BLOCKED whatever the ceiling says: the cap's
+  // permissiveness can no longer grant anything, so the cap-only hint ("cap
+  // only — will not grant; set the session grant to enable") would be a lie.
+  if (isDeniedValue(grant)) return false
   const ceilingRank = ceilingScaleRank(name, ceiling)
   const grantRank = ceilingScaleRank(name, grant)
   if (ceilingRank === null || grantRank === null) return false
@@ -269,8 +283,20 @@ export default function SessionSidebar({ workspaceId, config, tools, sendCommand
                           >{' '}cap only — will not grant; set the session grant to enable.</span>
                         )}
                       </td>
-                      <td>{renderPermissionValue(grant)}</td>
-                      <td>{effectivePermissionLabel(p.effective)}</td>
+                      <td>
+                        {renderPermissionValue(grant)}
+                        {isDeniedValue(grant) && (
+                          <span
+                            className="session-sidebar-denied"
+                            data-testid={`denied-${p.name}`}
+                          >{' '}denied — hard block; its level cannot apply.</span>
+                        )}
+                      </td>
+                      <td>
+                        {isDeniedValue(p.effective)
+                          ? 'Disabled'
+                          : effectivePermissionLabel(p.effective)}
+                      </td>
                     </tr>
                   )
                 })}
