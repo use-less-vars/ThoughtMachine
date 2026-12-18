@@ -420,10 +420,12 @@ class AgentConfig(BaseModel):
         1. ``~/.thoughtmachine/custom_system_prompt.txt`` (if it exists and is non-empty)
         2. Explicit value passed to constructor (if non-empty)
 
-        The mode-specific fallback (``resources/default_system_prompt.txt`` for
+        The mode-specific DEFAULT (``resources/default_system_prompt.txt`` for
         ``"agent"`` mode, ``resources/engineer_system_prompt.txt`` for
         ``"engineer"`` mode) is handled by ``_apply_mode_system_prompt``
-        after all fields have been validated.
+        after all fields have been validated -- and it only fills the field
+        when this validator left it ``None`` (an empty/absent prompt); a
+        prompt returned here is never overwritten.
         """
         from pathlib import Path
         # 1. Check custom_system_prompt.txt first
@@ -512,16 +514,30 @@ class AgentConfig(BaseModel):
 
     @model_validator(mode='after')
     def _apply_mode_system_prompt(self):
-        """Apply mode-specific system prompt.
+        """Fill the mode's DEFAULT prompt and tool preset into UNSET fields.
 
-        Unlike the ``load_default_system_prompt`` field validator (which loads
-        from ``~/.thoughtmachine/custom_system_prompt.txt``), this after-validator
-        ALWAYS applies the mode-specific factory prompt for ``"agent"`` and
-        ``"engineer"`` modes, regardless of what was loaded earlier.
+        A mode SUPPLIES DEFAULTS, it does not ENFORCE them.  A field the caller
+        supplied is the caller's value and survives untouched; the mode default
+        only fills what the caller left out (pydantic v2 ``model_fields_set``
+        tells the two apart):
 
-        - ``"agent"``     → ``resources/default_system_prompt.txt``
-        - ``"engineer"``  → ``resources/engineer_system_prompt.txt``
-        - ``"custom"``    → leave the user-provided prompt intact (no override)
+        - ``system_prompt`` -- filled with the mode's prompt resource when the
+          field is EMPTY (``None`` / ``''``; the ``load_default_system_prompt``
+          field validator maps ``''`` to ``None`` precisely so the default can
+          fill it, and a prompt it loaded from
+          ``~/.thoughtmachine/custom_system_prompt.txt`` is non-empty and is
+          therefore kept):
+
+          * ``"agent"``     -> ``resources/default_system_prompt.txt``
+          * ``"engineer"``  -> ``resources/engineer_system_prompt.txt``
+
+        - ``enabled_tools`` -- replaced with the mode preset (``AGENT_TOOLS`` /
+          ``ENGINEER_TOOLS``) ONLY when the field was NOT supplied.  The
+          ``default_factory`` value is not a supplied value, so a bare
+          ``AgentConfig(mode="engineer")`` still gets ``ENGINEER_TOOLS``, while
+          an ``enabled_tools=[...]`` from the caller survives verbatim
+          (including an explicitly supplied ``[]``).
+        - ``"custom"`` -- no mode default at all: both fields stand as given.
 
         Worker-mode configs (``worker_mode=True``, built by
         ``WorkerThread._build_agent_config``) are exempt: they carry their
@@ -529,33 +545,37 @@ class AgentConfig(BaseModel):
         so neither the factory prompt nor the mode preset is applied.
         """
         # Workers carry their definition-provided system prompt + blocklist-filtered
-        # enabled_tools (tools/workspace/worker.py). The mode factory prompt /
-        # tool-preset stomp must NOT apply to them.
+        # enabled_tools (tools/workspace/worker.py). The mode default prompt /
+        # tool-preset must NOT apply to them.
         if self.worker_mode:
             return self
+        supplied = self.model_fields_set
         resources_dir = Path(__file__).resolve().parent.parent.parent / 'resources'
-        if self.mode == 'agent':
-            prompt_path = resources_dir / 'default_system_prompt.txt'
-            try:
-                text = prompt_path.read_text(encoding='utf-8')
-                if text:
-                    object.__setattr__(self, 'system_prompt', text)
-            except (FileNotFoundError, IOError) as exc:
-                log.warning('Could not load default system prompt from %s: %s', prompt_path, exc)
-        elif self.mode == 'engineer':
-            prompt_path = resources_dir / 'engineer_system_prompt.txt'
-            try:
-                text = prompt_path.read_text(encoding='utf-8')
-                if text:
-                    object.__setattr__(self, 'system_prompt', text)
-            except (FileNotFoundError, IOError) as exc:
-                log.warning('Could not load engineer system prompt from %s: %s', prompt_path, exc)
-        # Enforce mode-specific tool presets
-        if self.mode == 'agent':
-            object.__setattr__(self, 'enabled_tools', list(AGENT_TOOLS))
-        elif self.mode == 'engineer':
-            object.__setattr__(self, 'enabled_tools', list(ENGINEER_TOOLS))
-        # mode == 'custom': leave existing enabled_tools unchanged
+        # system_prompt: a default only fills an EMPTY field. A prompt the caller
+        # supplied -- or one the field validator loaded from the custom prompt
+        # file -- is non-empty here and is therefore left untouched.
+        if not (self.system_prompt or '').strip():
+            if self.mode == 'agent':
+                prompt_path = resources_dir / 'default_system_prompt.txt'
+            elif self.mode == 'engineer':
+                prompt_path = resources_dir / 'engineer_system_prompt.txt'
+            else:
+                prompt_path = None
+            if prompt_path is not None:
+                try:
+                    text = prompt_path.read_text(encoding='utf-8')
+                    if text:
+                        object.__setattr__(self, 'system_prompt', text)
+                except (FileNotFoundError, IOError) as exc:
+                    log.warning('Could not load %s system prompt from %s: %s', self.mode, prompt_path, exc)
+        # enabled_tools: the mode preset is a DEFAULT for a field the caller did
+        # NOT supply; anything present in model_fields_set is the caller's own
+        # list and survives untouched. mode == 'custom' has no mode preset.
+        if 'enabled_tools' not in supplied:
+            if self.mode == 'agent':
+                object.__setattr__(self, 'enabled_tools', list(AGENT_TOOLS))
+            elif self.mode == 'engineer':
+                object.__setattr__(self, 'enabled_tools', list(ENGINEER_TOOLS))
         return self
 
     @model_validator(mode='after')

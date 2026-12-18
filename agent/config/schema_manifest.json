@@ -1002,7 +1002,7 @@
         "system_prompt_addendum": {
           "type": "string",
           "required": false,
-          "description": "Extra instructions APPENDED to the assembled system prompt, in every mode (distinct from system_prompt, which replaces the base prompt and is mode-locked to \"custom\"; this one only ever adds). Model default None (Optional[str], agent/config/session_config.py:150)."
+          "description": "Extra instructions APPENDED to the assembled system prompt, in every mode (distinct from system_prompt, which replaces the base prompt and whose mode resource prompt is only a default applied when system_prompt was not supplied; this one only ever adds). Model default None (Optional[str], agent/config/session_config.py:150)."
         },
         "mode": {
           "type": "string",

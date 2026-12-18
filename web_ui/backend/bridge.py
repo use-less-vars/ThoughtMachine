@@ -2713,12 +2713,14 @@ class WebAgentBridge:
     def apply_config(self, config_dict: Dict[str, Any], source: str = 'user') -> Dict[str, Any]:
         """Apply partial config updates from the frontend.
 
-        Delegates validation and mode enforcement to ``ConfigManager.apply_config``,
+        Delegates validation and translation to ``ConfigManager.apply_config``,
         then handles controller update, container re-sync, and persistence.
 
-        SessionConfig enforces mode rules:
-        - agent/engineer mode: tools and prompt are LOCKED (update_tools/update_prompt log warnings and no-op)
-        - custom mode: tools and prompt can be freely changed
+        The session mode supplies DEFAULTS, it does not lock the fields:
+        - agent/engineer mode: the mode's tool preset and prompt resource are
+          applied as defaults at construction / mode switch, and
+          ``update_tools`` / ``update_prompt`` still take effect afterwards.
+        - custom mode: no mode preset or prompt resource is applied.
         - Other fields (provider_id, model, temperature, etc.) are always mutable.
         """
         if self._session_config is None:

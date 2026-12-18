@@ -1007,6 +1007,14 @@ class Agent:
                 old_val = normalize_base_url(old_val)
                 new_val = normalize_base_url(new_val)
 
+            # enabled_tools is a SET of capabilities, not a sequence: the mode
+            # preset lists the same tools in a different order than the tool
+            # catalogue the frontend echoes back, and an explicitly supplied
+            # list now survives the preset, so a pure re-order is not a change.
+            if field_name == 'enabled_tools':
+                old_val = set(old_val or ())
+                new_val = set(new_val or ())
+
             if old_val != new_val:
                 log('DEBUG', 'core.agent',
                     f'Config field "{field_name}" differs: '

@@ -1209,7 +1209,7 @@ class ConfigManager:
         session_id: Optional[str] = None,
     ) -> tuple[Dict[str, Any], Optional[Any]]:
         """
-        Validate + translate frontend config dict, enforce mode rules.
+        Validate + translate the frontend config dict and apply it to the session.
 
         Moves the validation logic from ``bridge.apply_config()`` into here.
         Does **not** do controller update, container sync, or persistence.
@@ -1255,11 +1255,12 @@ class ConfigManager:
                     log("WARNING", "server.bridge",
                         f"apply_config: failed to apply mode '{new_mode}': {e}")
 
-        # Tool changes (mode-locked: only works in custom mode)
+        # Tool changes (apply in EVERY mode: the mode preset is a default, not a lock)
         if "enabled_tools" in config_dict:
             session_config.update_tools(config_dict["enabled_tools"])
 
-        # Prompt changes (mode-locked: only works in custom mode)
+        # Prompt changes (apply in EVERY mode: the mode's prompt resource is a
+        # default, not a lock)
         # Defense-in-depth: normalize the raw client value BEFORE update_prompt
         # (SessionConfig.update_prompt also normalizes) so a file-object dict
         # {"name", "content", ...} can never be stored raw and later
@@ -1269,10 +1270,10 @@ class ConfigManager:
                 normalize_system_prompt(config_dict["system_prompt"])
             )
 
-        # Additive prompt channel — NOT mode-locked.  The addendum only ever
-        # APPENDS to the assembled prompt (LLMClient.ensure_system_prompt), so
-        # it cannot replace the mode preset the lock protects; it is therefore
-        # the one free-text prompt field that works in agent/engineer mode.
+        # Additive prompt channel — behaves like the base prompt: accepted in
+        # EVERY mode.  The addendum only ever APPENDS to the assembled prompt
+        # (LLMClient.ensure_system_prompt), so it composes with a mode's
+        # default prompt instead of replacing it.
         if "system_prompt_addendum" in config_dict:
             session_config.update_prompt_addendum(
                 normalize_system_prompt(config_dict["system_prompt_addendum"])

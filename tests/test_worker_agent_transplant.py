@@ -1256,13 +1256,14 @@ class TestWorkerConfigForwarding:
         agent_cfg = worker_thread._build_agent_config()
         assert agent_cfg is not None
 
-        # system_prompt from definition — applied via worker_mode. Normally
-        # AgentConfig mode-locks the prompt for mode 'agent'/'engineer', but
-        # _build_agent_config() sets worker_mode=True and the
+        # system_prompt from definition — applied via worker_mode. A supplied
+        # prompt is never overwritten anyway (the mode's prompt resource is a
+        # DEFAULT that fills only an unset field), and the worker path is
+        # doubly safe: _build_agent_config() sets worker_mode=True and the
         # _apply_mode_system_prompt after-validator (agent/config/models.py)
-        # early-returns for worker_mode configs, so the definition's explicit
-        # system_prompt is preserved even though the fixture agent_config has
-        # no "mode" key (mode defaults to "agent").
+        # early-returns for worker_mode configs. The definition's explicit
+        # system_prompt is therefore preserved even though the fixture
+        # agent_config has no "mode" key (mode defaults to "agent").
         assert agent_cfg.mode == "agent"
         assert agent_cfg.worker_mode is True
         assert agent_cfg.system_prompt == "Worker override prompt."
@@ -1290,8 +1291,10 @@ class TestWorkerConfigForwarding:
         Regardless of the parent config's mode, _build_agent_config() marks
         the worker's AgentConfig with worker_mode=True and the
         _apply_mode_system_prompt after-validator (agent/config/models.py)
-        early-returns for worker_mode configs, so the mode factory prompt
-        never replaces the worker's definition prompt (see also
+        early-returns for worker_mode configs — and a supplied prompt
+        survives in every mode in any case, because the mode's prompt
+        resource is only a DEFAULT — so the mode factory prompt never
+        replaces the worker's definition prompt (see also
         test_worker_overrides_take_precedence for the mode='agent' default)."""
         from pathlib import Path as _Path
         from tools.workspace.worker import WorkerThread

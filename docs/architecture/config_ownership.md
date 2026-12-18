@@ -123,12 +123,12 @@ persists* a saved “global default”.
 
 ## `system_prompt` semantics
 
-A `system_prompt` saved in `user/defaults.json` is applied to new sessions via
-`SessionManager.create_session` **only when the session mode is `custom`**.
-For `agent`/`engineer` modes the mode resource prompt
-(`~/.thoughtmachine/resources/…` / `custom_system_prompt.txt` precedence in
+The mode resource prompt (`~/.thoughtmachine/resources/…` /
+`custom_system_prompt.txt` precedence in
 `agent/config/models.py::load_default_system_prompt` + `_apply_mode_system_prompt`)
-wins — mode-locked behaviour is by design and out of scope here.
+and the mode tool preset in `SessionConfig.enforce_mode_presets` are **defaults**:
+they are applied only when the field was not supplied.  A supplied value wins in
+every mode, and a user edit is never silently overwritten.
 
 ## Session application of global defaults
 

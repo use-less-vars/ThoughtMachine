@@ -659,8 +659,11 @@ class TestWorker:
         WorkerThread.run() keeps the loaded conversation intact — the current
         definition's system prompt is applied later when the worker's Agent is
         created (agent.core.agent.Agent.__init__ → ensure_system_prompt).
-        Whether that prompt reaches the LLM is governed by the worker_mode
-        guard in _apply_mode_system_prompt — see the comment at the
+        Whether that prompt reaches the LLM is governed by the worker's
+        AgentConfig: a supplied ``system_prompt`` survives in every mode (the
+        mode's prompt resource is a DEFAULT that fills only an unset field),
+        and the worker_mode guard in _apply_mode_system_prompt exempts worker
+        configs from the mode default altogether — see the comment at the
         _build_agent_config() call below.
         """
         # Write a persisted context with an OLD system prompt + messages
@@ -712,11 +715,12 @@ class TestWorker:
         #
         # worker_mode contract: _build_agent_config() marks the worker's
         # AgentConfig with worker_mode=True, and _apply_mode_system_prompt
-        # (agent/config/models.py) early-returns for worker_mode configs — so
-        # the definition's explicit system_prompt survives even though the
-        # agent_config dict above has no "mode" key (mode defaults to 'agent').
-        # The mode factory prompt / tool-preset stomp applies to non-worker
-        # configs only.
+        # (agent/config/models.py) early-returns for worker_mode configs. On
+        # top of that the mode prompt / tool preset are DEFAULTS: they fill
+        # only the fields the caller left UNSET, so the definition's explicit
+        # system_prompt survives in any mode even without the guard —
+        # despite the agent_config dict above having no "mode" key (mode
+        # defaults to 'agent').
         #
         # monkeypatch home first so the field-validator fallback is
         # deterministic (~/.thoughtmachine/custom_system_prompt.txt neutralized).
@@ -739,7 +743,8 @@ class TestWorker:
         cfg = cfg_thread._build_agent_config()
         assert cfg is not None
         # worker_mode=True → the definition's system_prompt survives the
-        # mode-factory stomp (mode still defaults to 'agent').
+        # mode-factory default (mode still defaults to 'agent'), and a
+        # supplied prompt survives the mode default in any case.
         assert cfg.worker_mode is True
         assert cfg.mode == "agent"
         assert cfg.system_prompt == "You are a NEW assistant."
