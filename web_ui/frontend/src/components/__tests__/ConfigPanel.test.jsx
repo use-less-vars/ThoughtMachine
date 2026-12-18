@@ -164,7 +164,7 @@ describe('Permissions tab', () => {
     expect(selects[5].value).toBe(TEST_PERMISSION_DEFAULTS.ci);         // 'banned'
     expect(selects[6].value).toBe(TEST_PERMISSION_DEFAULTS.credential); // 'banned'
     expect(selects[7].value).toBe(TEST_PERMISSION_DEFAULTS.visual);     // 'banned'
-    const checkbox = container.querySelector('input[type="checkbox"]');
+    const checkbox = container.querySelector('.toggle-switch input[type="checkbox"]');
     expect(checkbox).not.toBeChecked();
   });
 
@@ -203,7 +203,7 @@ describe('Permissions tab', () => {
     selectKeys.forEach((key, i) => {
       expect(selects[i].value).toBe(TEST_PERMISSION_DEFAULTS[key]);
     });
-    const checkbox = container.querySelector('input[type="checkbox"]');
+    const checkbox = container.querySelector('.toggle-switch input[type="checkbox"]');
     expect(checkbox.checked).toBe(TEST_PERMISSION_DEFAULTS.container);
   });
 
@@ -224,7 +224,7 @@ describe('Permissions tab', () => {
       expect(select).toBeDisabled();
     });
 
-    const checkbox = container.querySelector('input[type="checkbox"]');
+    const checkbox = container.querySelector('.toggle-switch input[type="checkbox"]');
     expect(checkbox).toBeDisabled();
 
     expect(screen.getByText(/Loading permission defaults/)).toBeInTheDocument();
@@ -635,6 +635,37 @@ describe('Permissions tab — grant host_bash quick action', () => {
       name: 'Grant host_bash: allow to this session',
     });
     await waitFor(() => expect(grantButton).toBeDisabled());
+  });
+
+  it('hydrates a denied grain from the GET: checkbox checked, level locked, enforced profile says Denied', async () => {
+    stubSessionPerms({ ...SESSION_RAW, ci: 'banned', credential: 'banned', visual: 'banned', git: { level: 'write', policy: 'deny' } });
+    renderPanel({ sessionId: 's1' });
+    fireEvent.click(screen.getByRole('button', { name: 'Permissions' }));
+    await waitFor(() => expect(screen.getByTestId('perm-deny-git')).toBeChecked());
+    // Deny wins whatever the level says, so the level control is locked.
+    expect(screen.getByTestId('perm-deny-git').closest('div').querySelector('select')).toBeDisabled();
+    const enforced = await screen.findByText(/Effective profile \(enforced\)/);
+    await waitFor(() => expect(enforced.closest('div').textContent).toContain('git: Denied'));
+  });
+
+  it('PUTs the two-axis object for a denied grain and the legacy scalar for the rest', async () => {
+    const calls = stubSessionPerms({ ...SESSION_RAW, ci: 'banned', credential: 'banned', visual: 'banned' });
+    renderPanel({ sessionId: 's1' });
+    fireEvent.click(screen.getByRole('button', { name: 'Permissions' }));
+    // Wait for the session-permissions GET: until it lands the tab is a
+    // display-only fallback and edits are ignored (fail-closed). The enforced
+    // profile block only renders once that GET has resolved.
+    await screen.findByText(/Effective profile \(enforced\)/);
+    const denyGit = screen.getByTestId('perm-deny-git');
+    fireEvent.click(denyGit);
+    expect(denyGit).toBeChecked();
+    expect(denyGit.closest('div').querySelector('select')).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Grant host_bash: allow to this session' }));
+    await waitFor(() => expect(calls.filter((c) => c.method === 'PUT')).toHaveLength(1));
+    const put = calls.find((c) => c.method === 'PUT');
+    expect(put.body.git).toEqual({ level: 'write', policy: 'deny' });
+    expect(put.body.host_bash).toBe('allow');
+    expect(put.body.network).toBe('ask');
   });
 });
 
