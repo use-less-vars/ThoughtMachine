@@ -8379,7 +8379,15 @@ class Worker(ToolBase):
                 try:
                     self._dispatch_budget = TimeBudget.resolve(
                         self.timeout_seconds,
-                        default=DEFAULT_REQUEST_SECONDS,
+                        # The default is the THREAD's own timeout, not the
+                        # 300 s request default: the worker's agent loop runs
+                        # against WORKER_TIMEOUT_SECONDS, so that is the number
+                        # that governs.  The spawn re-resolve below
+                        # (default=WORKER_TIMEOUT_SECONDS) already said so; a
+                        # hop that returns before its handler re-resolves the
+                        # budget (an early query envelope) must report the SAME
+                        # clock instead of a contradicting 300.
+                        default=WORKER_TIMEOUT_SECONDS,
                         cap=DECLARED_CEILING,
                         strict=True,
                         source=f"worker_thread.{self.action}",

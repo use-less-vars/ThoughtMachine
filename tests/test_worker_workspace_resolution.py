@@ -242,7 +242,13 @@ class TestExecutePassesParentWorkspaceId(unittest.TestCase):
             {
                 "spawned": True,
                 "requested_timeout_seconds": None,
-                "effective_timeout_seconds": 300,
+                # The outer dispatch resolve defaults to the THREAD's own
+                # timeout (WORKER_TIMEOUT_SECONDS), not the 300 s request
+                # default: that is the clock the worker's agent loop runs
+                # against, so it is the one the envelope must report.  The
+                # spawn re-resolve (worker_thread.py, source='worker_thread.
+                # spawn') already used this default; the outer hop now agrees.
+                "effective_timeout_seconds": 600,
                 "timeout_clamped": False,
                 "timeout_clamped_by": None,
                 "timeout_source": "worker_thread.spawn",
