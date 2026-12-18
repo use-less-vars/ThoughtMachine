@@ -19,8 +19,9 @@ What this module deliberately is NOT:
 * it has NO pause: the async path of the port carries no ``pause_event`` (only
   the synchronous ``host_run`` does), so a pause request cannot abandon this
   wait -- the run keeps going and only a Stop/timeout/session close kills it.
-  The waiter's wake is the registry's condition variable, never a
-  ``time.sleep`` poll of the store.
+  The waiter's wake is the signal bus channel ``job:<id>:done``, published by
+  the watcher once the record is terminal, never a ``time.sleep`` poll of the
+  store.
 
 Gating: a bare host child spends the ``host_bash`` grain, and BOTH layers are
 checked here in the same order ``host_bash`` uses -- the workspace operator
@@ -51,6 +52,7 @@ from pydantic import Field
 from thoughtmachine.host_port import host_run_async
 
 from .base import ToolBase
+from .signal_bus import SIGNAL_BUS as signal_bus
 
 logger = logging.getLogger(__name__)
 
@@ -254,7 +256,9 @@ def _watch_solver_job(
 
     One watcher thread per job: ``handle.wait()`` blocks on the child and
     enforces the definition's deadline (killing the process group on expiry),
-    and ``registry.complete()`` is what wakes ``wait_for_solver_job``.  The
+    and ``registry.complete()`` publishes the terminal record.  The bus wake on
+    ``job:<id>:done`` is published AFTER that, so a waiter it wakes can never
+    read a non-terminal record for a job that has in fact finished.  The
     map entry is dropped BEFORE completion is published, so a release that
     races this moment finds the record already finished rather than killing a
     handle whose result is cached.
@@ -293,6 +297,13 @@ def _watch_solver_job(
         )
     except Exception as exc:  # pragma: no cover - defensive
         logger.warning("host_solver: could not publish completion for job %s: %s", job_id, exc)
+    try:
+        signal_bus.publish(
+            f"job:{job_id}:done",
+            {"job_id": job_id, "outcome": envelope.get("outcome")},
+        )
+    except Exception as exc:  # pragma: no cover - defensive
+        logger.warning("host_solver: could not publish wake for job %s: %s", job_id, exc)
 
 
 def wait_for_solver_job(
@@ -304,17 +315,24 @@ def wait_for_solver_job(
 ) -> Optional[Dict[str, Any]]:
     """Block until *job_id* reaches a terminal status; return its record.
 
-    Wakes on the registry's ``wait_for_change`` condition variable and
-    RE-READS the record after every wake: a spurious wake and a timeout slice
-    are indistinguishable on purpose, so the predicate decides, never the
-    wake.  There is no ``time.sleep`` here.
+    Waits on the signal bus channel ``job:<id>:done`` -- the wake the watcher
+    publishes once the record is terminal -- and RE-READS the record after
+    every wake: a timeout slice and a wake are indistinguishable on purpose,
+    so the predicate decides, never the wake.  The cursor is read BEFORE the
+    first record read, so a completion between the read and the block is not
+    lost.  There is no ``time.sleep`` here.
 
-    Returns the terminal record, or (on ``timeout``) the last record seen
-    (``None`` when the job is unknown) -- the caller checks ``status``.
+    Returns the terminal record, or (on ``timeout`` or a pause) the last record
+    seen (``None`` when the job is unknown) -- the caller checks ``status``.
     """
     reg = registry if registry is not None else solver_job_registry()
+    from tools.cancellation import active_pause_event, active_stop_event
     from tools.workspace.job_registry import TERMINAL_STATUSES
 
+    channel = f"job:{job_id}:done"
+    cursor = signal_bus.cursor(channel)
+    pause_event = active_pause_event()
+    stop_event = active_stop_event()
     deadline = None if timeout is None else time.monotonic() + float(timeout)
     while True:
         record = reg.job(job_id, session_id=session_id)
@@ -326,7 +344,17 @@ def wait_for_solver_job(
             if remaining <= 0:
                 return record
             wait = min(wait, remaining)
-        reg.wait_for_change(wait)
+        woke = signal_bus.wait(
+            [channel],
+            {channel: cursor},
+            wait,
+            pause_event=pause_event,
+            stop_event=stop_event,
+        )
+        if woke.get("seq") is not None:
+            cursor = max(cursor, int(woke["seq"]))
+        if woke.get("interrupted"):
+            return record
 
 
 def release_session(workspace_id: Optional[str], session_id: Optional[str]) -> int:
