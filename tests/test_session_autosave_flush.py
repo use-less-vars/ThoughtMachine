@@ -267,7 +267,18 @@ def test_flush_loop_keeps_ticking_and_survives_failures(tmp_path, server_module)
             server._periodic_session_flush_loop(interval_s=0.02))
         await asyncio.sleep(0.05)
         session.add_message('user', 'TURN-ONE')
-        await asyncio.sleep(0.2)
+        # Wait for the flush to be OBSERVED, not for a fixed wall-clock
+        # window.  One tick is two sequential to_thread round trips plus real
+        # file I/O (flock + fsync), and the loop sleeps BETWEEN ticks, so a
+        # loaded runner can miss a 0.2 s budget entirely and fail while the
+        # flusher is perfectly healthy.
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 5.0
+        while loop.time() < deadline:
+            if 'TURN-ONE' in await asyncio.to_thread(
+                    _persisted_text, store, session_id):
+                break
+            await asyncio.sleep(0.02)
         assert not task.done(), 'flush loop should still be running'
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
