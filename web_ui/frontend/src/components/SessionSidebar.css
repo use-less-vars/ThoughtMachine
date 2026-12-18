@@ -203,3 +203,9 @@
   opacity: 0.5;
   cursor: default;
 }
+
+.session-sidebar-denied {
+  margin-left: 0.25rem;
+  color: #f38ba8;
+  font-size: 0.7rem;
+}

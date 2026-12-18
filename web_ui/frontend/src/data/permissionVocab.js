@@ -95,3 +95,29 @@ export function effectivePermissionLabel(value) {
   // A level-axis denial is the same state as a boolean-axis denial.
   return token.toLowerCase() === 'banned' ? 'Disabled' : token;
 }
+
+// ── The deny axis (a second, independent axis) ─────────────────────
+// A session grain's stored value is EITHER a legacy level scalar (a string
+// like 'write'/'banned', or a boolean for container) OR the two-axis object
+// { level, policy: 'deny' }. The LEVEL says how much the grain would allow;
+// the POLICY says whether it is hard-blocked regardless of that level. Deny
+// is the ONLY policy: it is never an "ask", and a denied grain grants
+// nothing, whatever its level says.
+export const DENY_POLICY = 'deny';
+
+export function isDeniedValue(value) {
+  return !!value && typeof value === 'object' && value.policy === DENY_POLICY;
+}
+
+// The level a grain carries, whether it arrived as a scalar or wrapped in the
+// deny object. Callers that need a <select> value use this, never the raw.
+export function grainLevel(value) {
+  return isDeniedValue(value) ? value.level : value;
+}
+
+// Build the value that is stored / PUT for a grain: the legacy scalar while
+// the deny toggle is off (so an unchanged panel keeps sending the same wire
+// shape it always did), the two-axis object only when it is on.
+export function serializeGrain(level, denied) {
+  return denied ? { level, policy: DENY_POLICY } : level;
+}
