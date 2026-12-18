@@ -178,6 +178,69 @@ describe('QueryBar UI truth (D9)', () => {
     expect(queryButtons().textContent).not.toContain('▶ Run');
   });
 
+  it('IDLE offers no Resume control at all', async () => {
+    renderTab({ sessionId: 'sess-1' });
+    const ws = await connectWs();
+    act(() => ws.receive({ type: 'state_changed', state: 'IDLE', is_running: false }));
+
+    expect(useStore.getState().pauseIntent['sess-1'] ?? null).toBeNull();
+    // Nothing to resume: an Idle session must not offer a control that would
+    // do nothing.
+    expect(queryButtons().textContent).not.toContain('Resume');
+    expect(document.querySelector('[data-testid="query-resume-notice"]')).toBeNull();
+  });
+
+  it('a sent resume says so, names the turn and withdraws the Resume button', async () => {
+    renderTab({ sessionId: 'sess-1' });
+    const ws = await connectWs();
+    act(() => ws.receive({ type: 'state_changed', state: 'PAUSED', is_running: false }));
+
+    const resumeBtn = screen.getByRole('button', { name: /resume/i });
+    act(() => { resumeBtn.click(); });
+
+    expect(useStore.getState().pauseIntent['sess-1']).toBe('resuming');
+    // The wire frame is unchanged: still one resume_session command.
+    expect(ws.sent.some((raw) => String(raw).includes('resume_session'))).toBe(true);
+    // No second click while the resume is unanswered, and the bar says what
+    // it is doing with the held draft.
+    expect(queryButtons().textContent).not.toContain('Resume');
+    const notice = document.querySelector('[data-testid="query-resume-notice"]');
+    expect(notice).not.toBeNull();
+    expect(notice.textContent).toContain('resuming turn 1 · draft held');
+  });
+
+  it('a PAUSED frame after the resume settles the intent and re-offers Resume', async () => {
+    renderTab({ sessionId: 'sess-1' });
+    const ws = await connectWs();
+    act(() => ws.receive({ type: 'state_changed', state: 'PAUSED', is_running: false }));
+    act(() => useStore.getState().setPauseIntent('sess-1', 'resuming'));
+
+    expect(document.querySelector('[data-testid="query-resume-notice"]')).not.toBeNull();
+    expect(queryButtons().textContent).not.toContain('Resume');
+
+    // The resume did not take: the backend re-announces PAUSED, so the bar
+    // must stop claiming to resume and hand the control back.
+    act(() => ws.receive({ type: 'state_changed', state: 'PAUSED', is_running: false }));
+
+    expect(useStore.getState().pauseIntent['sess-1'] ?? null).toBeNull();
+    expect(document.querySelector('[data-testid="query-resume-notice"]')).toBeNull();
+    expect(screen.getByRole('button', { name: /resume/i })).not.toBeDisabled();
+  });
+
+  it('a RUNNING frame settles the resume intent and offers Pause instead', async () => {
+    renderTab({ sessionId: 'sess-1' });
+    const ws = await connectWs();
+    act(() => ws.receive({ type: 'state_changed', state: 'PAUSED', is_running: false }));
+    act(() => useStore.getState().setPauseIntent('sess-1', 'resuming'));
+
+    act(() => ws.receive({ type: 'state_changed', state: 'RUNNING', is_running: true }));
+
+    expect(useStore.getState().pauseIntent['sess-1'] ?? null).toBeNull();
+    expect(document.querySelector('[data-testid="query-resume-notice"]')).toBeNull();
+    expect(screen.queryByRole('button', { name: /resume/i })).toBeNull();
+    expect(queryButtons().textContent).toContain('Pause');
+  });
+
   /* FIXME(dead-hub-relay): this block and the one below it write the store
      directly (`setTabIsRunning`) because the hub is not mounted here -- and in
      production that write has exactly one caller, the hub relay at
