@@ -23,7 +23,7 @@ import threading
 import pytest
 
 from session.session_registry import SessionRegistry
-from thoughtmachine.host_port import host_run_async
+from thoughtmachine.host_port import host_run, host_run_async
 
 import tools.host_solver_tool as solver_mod
 from tools.host_solver_tool import SOLVER_DEFINITION, HostSolverTool, wait_for_solver_job
@@ -36,6 +36,11 @@ SESSION_ID = "session-of-cred"
 SECRET_KEY = "GITHUB_TOKEN"
 SECRET_VALUE = "ghp_solver_test_value_do_not_leak"
 SAFE_KEY = "SOLVER_SAFE_VAR"
+
+#: A vault credential entry: its NAME is the child's env KEY (the port never
+#: invents a variable name) and its VALUE may appear nowhere but the child env.
+CRED_NAME = "SOLVER_API_TOKEN"
+CRED_VALUE = "solver_credential_value_do_not_leak"
 
 
 class _StubRegistry:
@@ -140,6 +145,26 @@ class Sandbox:
             raising=True,
         )
 
+    def pin(self, definition):
+        """Re-pin the workspace import to *definition*'s current revision."""
+        config_path = self.vault / "workspaces" / WS_ID / "config.json"
+        config = json.loads(config_path.read_text(encoding="utf-8"))
+        config["resources"] = [
+            {
+                "kind": definition.kind,
+                "name": definition.name,
+                "revision": definition_revision(definition),
+            }
+        ]
+        config_path.write_text(json.dumps(config), encoding="utf-8")
+
+    def write_credential(self, name=CRED_NAME, value=CRED_VALUE):
+        """Drop one credential file into this workspace's vault scope."""
+        path = self.vault / "credentials" / WS_ID / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(value + "\n", encoding="utf-8")
+        return path
+
     @property
     def audit_path(self):
         return self.audit_dir / AUDIT_FILENAME
@@ -207,6 +232,8 @@ class TestCallerSuppliedCredential:
     def test_the_solver_tool_has_no_env_field(self):
         assert "env" not in HostSolverTool.model_fields
         assert "credential_inject" not in HostSolverTool.model_fields
+        assert "credential_ref" not in HostSolverTool.model_fields
+        assert "network_allowlist" not in HostSolverTool.model_fields
 
     def test_the_solver_spawn_passes_no_env_and_no_credential_inject(self):
         tree = ast.parse(SOLVER_PATH.read_text(encoding="utf-8"))
@@ -221,6 +248,24 @@ class TestCallerSuppliedCredential:
         keywords = {kw.arg for kw in calls[0].keywords}
         assert "env" not in keywords
         assert "credential_inject" not in keywords
+        # The two declared-inert fields are FORWARDED (as keywords) and nothing
+        # else: the adapter never resolves the credential itself.
+        assert "credential_ref" in keywords
+        assert "network_allowlist" in keywords
+        forwarded = {
+            kw.arg: kw.value
+            for kw in calls[0].keywords
+            if kw.arg in {"credential_ref", "network_allowlist"}
+        }
+        for arg, value in forwarded.items():
+            assert isinstance(value, ast.Attribute), f"{arg} must come from the definition"
+            assert value.attr == arg
+            assert isinstance(value.value, ast.Name) and value.value.id == "definition"
+
+    def test_the_solver_tool_never_touches_the_credential_reader(self):
+        source = SOLVER_PATH.read_text(encoding="utf-8")
+        assert "CredentialInjector" not in source
+        assert "agent.credentials" not in source
 
 
 class TestInheritedCredential:
@@ -260,3 +305,206 @@ class TestInheritedCredential:
         assert SECRET_KEY in text, "the stripped key NAME is what gets audited"
         assert SECRET_VALUE not in text, "the credential VALUE must never be audited"
         assert SECRET_VALUE not in marker.read_text(encoding="utf-8")
+
+
+def _credential_definition(**overrides):
+    """The default solver, plus the inert ``credential_ref`` declaration."""
+    base = dict(
+        kind=SOLVER_DEFINITION.kind,
+        name=SOLVER_DEFINITION.name,
+        executable=SOLVER_DEFINITION.executable,
+        argument_schema=SOLVER_DEFINITION.argument_schema,
+        timeout=SOLVER_DEFINITION.timeout,
+        credential_ref=CRED_NAME,
+    )
+    base.update(overrides)
+    return solver_mod.SolverDefinition(**base)
+
+
+class TestCredentialRef:
+    """``credential_ref``: the credential grain's ``use`` tier, and nothing else."""
+
+    @pytest.mark.parametrize("level", ["banned", "read", "ask"])
+    def test_a_credential_ref_needs_the_credential_use_grant(self, sandbox, level):
+        sandbox.write_credential()
+        with pytest.raises(PermissionError) as excinfo:
+            host_run_async(
+                [sys.executable, "-c", "print('x')"],
+                credential_ref=CRED_NAME,
+                **sandbox.kwargs(
+                    effective_permissions={"host_bash": "allow", "credential": level}
+                ),
+            )
+        assert str(excinfo.value) == (
+            f"credential_ref {CRED_NAME!r} is refused: the effective grant for grain "
+            f"'credential' is {level!r} but this port requires 'use' "
+            "(an 'ask' policy has nowhere to go: the port cannot prompt)"
+        )
+        assert [row["event"] for row in sandbox.audit_lines()] == ["refused"], (
+            "no PRE row, no child"
+        )
+        assert sandbox.audit_lines()[0]["decision"] == "deny"
+
+    def test_a_missing_credential_grant_reads_as_banned(self, sandbox):
+        sandbox.write_credential()
+        with pytest.raises(PermissionError) as excinfo:
+            host_run_async(
+                [sys.executable, "-c", "print('x')"],
+                credential_ref=CRED_NAME,
+                **sandbox.kwargs(),
+            )
+        assert "the effective grant for grain 'credential' is 'banned'" in str(excinfo.value)
+        assert [row["event"] for row in sandbox.audit_lines()] == ["refused"]
+
+    def test_a_credential_ref_that_is_not_an_env_key_name_is_refused(self, sandbox):
+        sandbox.write_credential()
+        with pytest.raises(PermissionError) as excinfo:
+            host_run_async(
+                [sys.executable, "-c", "print('x')"],
+                credential_ref="solver-api-token",
+                **sandbox.kwargs(
+                    effective_permissions={"host_bash": "allow", "credential": "use"}
+                ),
+            )
+        assert str(excinfo.value) == (
+            "credential_ref 'solver-api-token' is not a usable child env key name "
+            "(must match ^[A-Z][A-Z0-9_]*$): the port does not guess a variable name"
+        )
+        assert [row["event"] for row in sandbox.audit_lines()] == ["refused"]
+
+    def test_a_missing_vault_entry_is_refused(self, sandbox):
+        with pytest.raises(PermissionError) as excinfo:
+            host_run_async(
+                [sys.executable, "-c", "print('x')"],
+                credential_ref="NOT_IN_THE_VAULT",
+                **sandbox.kwargs(
+                    effective_permissions={"host_bash": "allow", "credential": "use"}
+                ),
+            )
+        assert "NOT_IN_THE_VAULT" in str(excinfo.value)
+        assert [row["event"] for row in sandbox.audit_lines()] == ["refused"]
+
+    def test_the_value_reaches_the_child_and_only_the_entry_name_is_audited(
+        self, sandbox, tmp_path
+    ):
+        sandbox.write_credential()
+        marker = tmp_path / "child_env.txt"
+        script = (
+            "import os, pathlib; "
+            f"pathlib.Path({str(marker)!r}).write_text(str(os.environ.get({CRED_NAME!r})))"
+        )
+        result = host_run(
+            [sys.executable, "-c", script],
+            credential_ref=CRED_NAME,
+            **sandbox.kwargs(
+                effective_permissions={"host_bash": "allow", "credential": "use"}
+            ),
+        )
+        assert result.exit_code == 0
+        assert marker.read_text(encoding="utf-8") == CRED_VALUE, (
+            "the child got the real value, not the '***' mask"
+        )
+        assert CRED_VALUE not in (result.stdout or "")
+        assert CRED_VALUE not in (result.stderr or "")
+
+        lines = sandbox.audit_lines()
+        pre = lines[0]
+        assert pre["event"] == "pre"
+        assert pre["credential_ref"] == CRED_NAME
+        assert pre["credential_key_names"] == [CRED_NAME]
+        assert pre["credential_inject"] is False, "the opt-in flag is untouched"
+        assert isinstance(pre["stripped_env_keys"], list)
+
+        text = sandbox.audit_text()
+        assert CRED_NAME in text, "the entry NAME is what gets audited"
+        assert CRED_VALUE not in text, "the credential VALUE must never be audited"
+        assert "***" not in text, "and never the mask either"
+
+    def test_the_tool_result_the_job_record_and_the_config_carry_no_secret(
+        self, sandbox, registry, monkeypatch, tmp_path
+    ):
+        sandbox.write_credential()
+        definition = _credential_definition()
+        monkeypatch.setitem(
+            solver_mod.SOLVER_DEFINITIONS, (definition.kind, definition.name), definition
+        )
+        sandbox.pin(definition)
+        monkeypatch.setattr(solver_mod, "solver_job_registry", lambda: registry)
+
+        marker = tmp_path / "child_env.txt"
+        script = (
+            "import os, pathlib; "
+            f"pathlib.Path({str(marker)!r}).write_text(str(os.environ.get({CRED_NAME!r}))); "
+            "print('solver-done')"
+        )
+        tool = HostSolverTool(
+            tool="host_solver",
+            kind=definition.kind,
+            solver_name=definition.name,
+            arguments={"script": script},
+            effective_permissions={"host_bash": "allow", "credential": "use"},
+            session_id=sandbox.session_id,
+            agent_config={
+                "workspace_id": sandbox.workspace_id,
+                "log_dir": str(sandbox.audit_dir),
+            },
+        )
+        raw = tool.execute()
+        payload = json.loads(raw)
+        assert payload["success"] is True
+
+        record = wait_for_solver_job(
+            payload["job_id"], registry=registry, timeout=30, slice_seconds=0.02
+        )
+        assert record["status"] == "completed"
+        assert record["result"]["exit_code"] == 0
+        # An async run's stdout/stderr are the child's live pipes, never a
+        # captured buffer, so the terminal envelope carries empty strings.
+        # The marker file is the proof the child ran and got the value.
+        assert record["result"]["stdout"] == ""
+        assert record["result"]["stderr"] == ""
+
+        assert marker.read_text(encoding="utf-8") == CRED_VALUE, "the child got the value"
+        assert CRED_VALUE not in raw, "the tool JSON result never carries the credential"
+        assert CRED_VALUE not in json.dumps(record, default=str), "nothing on the job record"
+        config_text = (
+            sandbox.vault / "workspaces" / WS_ID / "config.json"
+        ).read_text(encoding="utf-8")
+        assert CRED_VALUE not in config_text
+        assert CRED_VALUE not in sandbox.audit_text()
+
+
+class TestNetworkAllowlist:
+    """A host child's network is the host's: any non-empty list is refused."""
+
+    def test_an_empty_network_allowlist_is_admitted_and_ignored(self, sandbox):
+        result = host_run(
+            [sys.executable, "-c", "print('ok')"],
+            network_allowlist=(),
+            **sandbox.kwargs(),
+        )
+        assert result.exit_code == 0
+        assert "ok" in result.stdout
+        assert sandbox.audit_lines()[0]["event"] == "pre"
+
+    def test_a_non_empty_network_allowlist_is_refused_with_no_pre_row_and_no_child(
+        self, sandbox, tmp_path
+    ):
+        marker = tmp_path / "child_ran.txt"
+        script = f"import pathlib; pathlib.Path({str(marker)!r}).write_text('ran')"
+        with pytest.raises(PermissionError) as excinfo:
+            host_run_async(
+                [sys.executable, "-c", script],
+                network_allowlist=("api.example.com",),
+                **sandbox.kwargs(),
+            )
+        assert str(excinfo.value) == (
+            "network_allowlist ['api.example.com'] is refused by the host-trusted "
+            "placement layer: a host child's network is the host's and this "
+            "placement has no per-destination control"
+        )
+        assert [row["event"] for row in sandbox.audit_lines()] == ["refused"], (
+            "no PRE row, no child"
+        )
+        assert not marker.exists()
+

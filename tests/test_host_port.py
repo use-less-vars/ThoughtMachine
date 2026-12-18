@@ -67,6 +67,10 @@ PRE_FIELDS = {
     # W3a: the credential boundary is auditable from the PRE line alone.
     "credential_inject",
     "stripped_env_keys",
+    # §6: the credential_ref declaration is auditable from the PRE line alone,
+    # by entry NAME only -- the value never reaches the audit trail.
+    "credential_ref",
+    "credential_key_names",
 }
 
 #: POST line fields, exactly as the contract lists them.

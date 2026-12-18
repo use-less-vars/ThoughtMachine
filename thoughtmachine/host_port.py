@@ -806,6 +806,83 @@ def _signal_group(proc: "subprocess.Popen[str]", sig: int) -> None:
 # ═══════════════════════════════════════════════════════════════════════════
 
 
+#: A vault credential entry is used as the child env KEY name itself, so the
+#: name has to be a usable env key -- the port never invents one (see
+#: :func:`_credential_env`).
+_CREDENTIAL_ENV_KEY = re.compile(r"^[A-Z][A-Z0-9_]*$")
+
+
+def _credential_env(
+    workspace_id: str,
+    credential_ref: str,
+    *,
+    session_id: Any,
+    grain: Any,
+    argv: Optional[List[str]],
+    audit_dir: Any,
+) -> Dict[str, str]:
+    """Resolve *credential_ref* into the ONE child env entry it names.
+
+    The vault entry's NAME is the child env KEY: the port does not guess a
+    variable name, so a ``credential_ref`` that is not a usable env key name
+    (``^[A-Z][A-Z0-9_]*$``) is refused rather than renamed.
+
+    Resolution goes through
+    :class:`agent.credentials.injector.CredentialInjector` -- workspace scope
+    first, then global, read per call (never cached).  A missing entry (or any
+    other ``CredentialError``) refuses.  The VALUE reaches the child
+    environment and nowhere else: it is never audited, never returned and
+    never put in a refusal message.
+
+    ``Secret`` is a ``str`` subclass whose ``__str__`` returns ``***``, so the
+    value is unwrapped with ``str.__str__`` (an exact ``str``) and anything
+    that is still not an exact ``str`` refuses rather than handing the mask --
+    or an unvalidated object -- to the child.
+    """
+    if not isinstance(credential_ref, str) or not _CREDENTIAL_ENV_KEY.match(
+        credential_ref
+    ):
+        _refuse(
+            f"credential_ref {credential_ref!r} is not a usable child env key "
+            "name (must match ^[A-Z][A-Z0-9_]*$): the port does not guess a "
+            "variable name",
+            workspace_id=workspace_id,
+            session_id=session_id,
+            grain=grain,
+            argv=argv,
+            audit_dir=audit_dir,
+        )
+
+    from agent.credentials.injector import CredentialError, CredentialInjector
+
+    try:
+        resolved = CredentialInjector(workspace_id).resolve(credential_ref)
+    except CredentialError as exc:
+        _refuse(
+            f"credential_ref {credential_ref!r} could not be resolved from the "
+            f"vault: {exc}",
+            workspace_id=workspace_id,
+            session_id=session_id,
+            grain=grain,
+            argv=argv,
+            audit_dir=audit_dir,
+        )
+
+    value = str.__str__(resolved) if isinstance(resolved, str) else resolved
+    if type(value) is not str:
+        _refuse(
+            f"credential_ref {credential_ref!r} resolved to a "
+            f"{type(value).__name__}, not a plain str: the port will not hand "
+            "an unwrapped value (a Secret stringifies to '***') to the child",
+            workspace_id=workspace_id,
+            session_id=session_id,
+            grain=grain,
+            argv=argv,
+            audit_dir=audit_dir,
+        )
+    return {credential_ref: value}
+
+
 class _Prepared(NamedTuple):
     """What the fixed-order pre-spawn checks hand to the spawn itself.
 
@@ -835,8 +912,10 @@ def _preflight(
     client_type: Optional[str],
     effective_permissions: Optional[Mapping],
     audit_dir: Any,
+    credential_ref: Optional[str] = None,
+    network_allowlist: Sequence[str] = (),
 ) -> _Prepared:
-    """Checks (1)-(9) in the fixed order, then the PRE audit row.
+    """Checks (1)-(10) in the fixed order, then the PRE audit row.
 
     Shared by :func:`host_run` and :func:`host_run_async` so the two doors can
     never drift; :func:`host_run`'s docstring is the normative description of
@@ -1003,6 +1082,29 @@ def _preflight(
                     "unwrap it at the call site first."
                 )
 
+    # (7c) a credential_ref needs the credential grain's 'use' level ----
+    # ``credential_ref`` makes the port read a vault entry and hand it to the
+    # child: that is the ``credential`` grain's ``use`` tier and nothing else.
+    # ``banned`` and ``read`` both refuse (``read`` may see a credential, never
+    # inject one) and an ``ask`` policy has nowhere to go -- this port cannot
+    # prompt.  ``credential`` is deliberately NOT a row of AUTHORIZED_VALUES:
+    # it is spent through a port PARAMETER, never through a caller-named
+    # ``grain``.
+    if credential_ref is not None:
+        credential_level = permissions.get("credential", "banned")
+        if credential_level != "use":
+            _refuse(
+                f"credential_ref {credential_ref!r} is refused: the effective "
+                f"grant for grain 'credential' is {credential_level!r} but "
+                "this port requires 'use' (an 'ask' policy has nowhere to go: "
+                "the port cannot prompt)",
+                workspace_id=workspace_id,
+                session_id=session_id,
+                grain=grain,
+                argv=preview,
+                audit_dir=audit_dir,
+            )
+
     # (8) cwd containment -------------------------------------------------
     cwd_resolved = _resolve_cwd(
         cwd,
@@ -1016,6 +1118,23 @@ def _preflight(
 
     # (9) argv typing -----------------------------------------------------
     argv = _build_argv(command, shell)
+
+    # (10) network_allowlist ----------------------------------------------
+    # A host child inherits the HOST's network.  This placement has no
+    # per-destination control, so a non-empty allowlist is refused by name
+    # rather than silently ignored; the empty allowlist (the default) is the
+    # only value this port admits.
+    if network_allowlist:
+        _refuse(
+            f"network_allowlist {list(network_allowlist)!r} is refused by the "
+            "host-trusted placement layer: a host child's network is the "
+            "host's and this placement has no per-destination control",
+            workspace_id=workspace_id,
+            session_id=session_id,
+            grain=grain,
+            argv=argv,
+            audit_dir=audit_dir,
+        )
 
     # ── environment: the F-A closure (W3a) ───────────────────────────────
     # ``os.environ.copy()`` forwards every INHERITED key to the child.  Check
@@ -1033,6 +1152,24 @@ def _preflight(
             stripped_env_keys.append(inherited_key)
         stripped_env_keys.sort()
 
+    # ── credential_ref: resolve ONE child env entry (before the PRE row) ──
+    # The vault entry's VALUE is fetched here and merged into the child env
+    # only.  It is resolved BEFORE the PRE row so a missing entry refuses with
+    # no "allow" line standing for a call that never ran; the row records the
+    # entry's NAME (``credential_key_names``), never its value.
+    credential_env: Dict[str, str] = {}
+    credential_key_names: List[str] = []
+    if credential_ref is not None:
+        credential_env = _credential_env(
+            workspace_id,
+            credential_ref,
+            session_id=session_id,
+            grain=grain,
+            argv=preview,
+            audit_dir=audit_dir,
+        )
+        credential_key_names = sorted(credential_env)
+
     # ── permitted: audit PRE, execute, audit POST ─────────────────────────
     started = time.monotonic()
     _write_audit_or_refuse(
@@ -1049,9 +1186,14 @@ def _preflight(
             "cwd": cwd_resolved,
             "decision": "allow",
             "credential_inject": credential_inject,
+            "credential_ref": credential_ref,
+            "credential_key_names": credential_key_names,
             "stripped_env_keys": stripped_env_keys,
         },
     )
+
+    if credential_env:
+        merged_env.update(credential_env)
 
     if env:
         merged_env.update({str(key): str(value) for key, value in env.items()})
@@ -1075,6 +1217,8 @@ def host_run(
     cwd: Any = None,
     env: Optional[Mapping] = None,
     credential_inject: bool = False,
+    credential_ref: Optional[str] = None,
+    network_allowlist: Sequence[str] = (),
     client_type: Optional[str] = None,
     effective_permissions: Optional[Mapping] = None,
     audit_dir: Any = None,
@@ -1095,8 +1239,20 @@ def host_run(
        ``credential_inject=True``;
     7b. every supplied ``env`` value is a plain ``str`` when
        ``credential_inject=True`` (``TypeError``, not a refusal);
+    7c. a supplied ``credential_ref`` requires the effective grant for the
+       ``credential`` grain to be ``use`` (``banned`` and ``read`` refuse; an
+       ``ask`` policy has nowhere to go -- this port cannot prompt);
     8. ``cwd`` (default: the workspace root) resolves inside the workspace root;
-    9. ``shell``/``command`` are a sane pair (``TypeError``, not a refusal).
+    9. ``shell``/``command`` are a sane pair (``TypeError``, not a refusal);
+    10. ``network_allowlist`` is empty -- a host child's network is the host's
+       and this placement has no per-destination control.
+
+    ``credential_ref`` names a vault credential entry whose NAME is also the
+    child's env KEY (the port never invents a variable name; a name that is
+    not ``^[A-Z][A-Z0-9_]*$`` refuses).  The entry is resolved per call from
+    the workspace scope, then the global one, and its VALUE is merged into the
+    child environment and nowhere else: the PRE audit line records the entry
+    name (``credential_ref`` / ``credential_key_names``) and never the value.
 
     ``credential_inject`` is the credential path's explicit opt-in, and it
     gates BOTH sides of the credential boundary:
@@ -1169,6 +1325,8 @@ def host_run(
         client_type=client_type,
         effective_permissions=effective_permissions,
         audit_dir=audit_dir,
+        credential_ref=credential_ref,
+        network_allowlist=network_allowlist,
     )
 
     proc: "subprocess.Popen[str]" = subprocess.Popen(
@@ -1304,6 +1462,8 @@ def host_run_async(
     cwd: Any = None,
     env: Optional[Mapping] = None,
     credential_inject: bool = False,
+    credential_ref: Optional[str] = None,
+    network_allowlist: Sequence[str] = (),
     client_type: Optional[str] = None,
     effective_permissions: Optional[Mapping] = None,
     audit_dir: Any = None,
@@ -1315,7 +1475,9 @@ def host_run_async(
     runs the SAME fixed-order checks as :func:`host_run` (see its docstring for
     the order: grain vocabulary, identity present, identity consistency, the
     operator kill switch, the effective grant, the ``client_type`` gate for the
-    ``mcp`` grain, credential-shaped caller env, cwd containment, argv typing)
+    ``mcp`` grain, credential-shaped caller env, the ``credential`` grant for a
+    ``credential_ref``, cwd containment, argv typing, an empty
+    ``network_allowlist``)
     BEFORE any process exists, and it applies ``credential_inject`` exactly as
     :func:`host_run` does -- both the caller-supplied keys check (7) and the
     inherited-env strip behind the PRE audit row, whose ``stripped_env_keys``
@@ -1344,6 +1506,8 @@ def host_run_async(
         client_type=client_type,
         effective_permissions=effective_permissions,
         audit_dir=audit_dir,
+        credential_ref=credential_ref,
+        network_allowlist=network_allowlist,
     )
 
     proc: "subprocess.Popen[str]" = subprocess.Popen(

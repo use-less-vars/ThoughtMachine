@@ -132,8 +132,17 @@ class TestTheOneDoor:
             "timeout",
             "effective_permissions",
             "audit_dir",
+            # §6: the two new keys are forwarded from the declared definition,
+            # never from the call's arguments or from anything the tool holds.
+            "credential_ref",
+            "network_allowlist",
         }
         assert isinstance(keywords["shell"], ast.Constant) and keywords["shell"].value is False
+        for key in ("credential_ref", "network_allowlist"):
+            value = keywords[key]
+            assert isinstance(value, ast.Attribute), f"{key} must be read off the definition"
+            assert isinstance(value.value, ast.Name) and value.value.id == "definition"
+            assert value.attr == key
         # No caller-supplied env and no credential opt-in: the port's own
         # inherited-key strip (credential_inject=False) is the whole env story.
         assert "env" not in keywords
