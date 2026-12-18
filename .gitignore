@@ -759,6 +759,14 @@ web_ui/frontend/.dist-build-stamp
 # that deleted KB_SCHEMA_V2.md. This line must stay AFTER the `docs/*` rule.
 !docs/ARCHITECTURE_SPINE.md
 
+# W11 resource scope ladder and two-axis gate plan (branch docs/w11-resource-scope-plan-1218):
+# the design page that answers the three questions left open by the resource model
+# design -- scope ladder, two-axis gate, credential and network fields. `docs/*` above
+# is a catch-all, so this negation is required or the file is never versioned, never
+# committed, and vanishes on the next clone -- while every pointer to it survives. This
+# line must stay AFTER the `docs/*` rule.
+!docs/w11-resource-scope-and-two-axis-plan-2026-12-18.md
+
 # Engineer plan (branch docs/engineer-plan-2026-12-18-resource-arc): the engineer's
 # plan for the resource arc -- the 8 rulings on the W11 plan's questions, the strands
 # to run after them, and the suggested next-sprint order, recorded before a planned
