@@ -1,9 +1,14 @@
-"""``wait_for_solver_job``: the wake is the registry's condition variable.
+"""``wait_for_solver_job``: the wake is the signal bus channel ``job:<id>:done``.
 
-The waiter NEVER polls with ``time.sleep``: it blocks on the registry's
-``wait_for_change`` and RE-READS the record after every wake, so a spurious
-wake, a timeout slice and an unrelated job's completion are indistinguishable
-on purpose -- the predicate decides, never the wake.
+The waiter NEVER polls with ``time.sleep``: it blocks on the bus channel the
+watcher publishes once the record is terminal, and RE-READS the record after
+every wake, so a timeout slice, a wake and an unrelated job's advance are
+indistinguishable on purpose -- the predicate decides, never the wake.
+
+The fakes: ``_WaiterRegistry`` is the record store (``job`` / ``finish``) and
+``_FakeBus`` stands in for the process bus, so a test can drive the wake itself
+-- scripted, through a fake clock, or (by delegating to the real bus) through
+the bus's own condition variable.
 """
 
 from __future__ import annotations
@@ -19,46 +24,41 @@ import pytest
 
 import tools.host_solver_tool as solver_mod
 from tools.host_solver_tool import SOLVER_WAIT_SLICE_SECONDS, wait_for_solver_job
+from tools.signal_bus import SignalBus
 from tools.workspace.job_registry import TERMINAL_STATUSES
 
 WAIT_JOB = "job-wait"
 OTHER_JOB = "job-other"
 
 
+def _job_channel(job_id):
+    return f"job:{job_id}:done"
+
+
+def _timed_out():
+    """The bus wait's answer for a slice that produced nothing."""
+    return {
+        "channel": None,
+        "seq": None,
+        "payload": None,
+        "timed_out": True,
+        "interrupted": None,
+    }
+
+
 class _WaiterRegistry:
-    """Stand-in for ``WorkerJobRegistry`` (only ``job`` / ``wait_for_change``).
+    """Stand-in for ``WorkerJobRegistry`` (only the ``job`` read and ``finish``)."""
 
-    With ``script`` given, ``wait_for_change`` returns the scripted booleans
-    immediately (a scripted wake).  Otherwise it blocks on a real condition
-    variable and returns as soon as :meth:`finish` notifies -- the shape the
-    real registry has.
-    """
-
-    def __init__(self, records=None, script=None):
+    def __init__(self, records=None):
         self._cond = threading.Condition()
         self.records = {jid: dict(rec) for jid, rec in (records or {}).items()}
-        self.script = list(script) if script is not None else None
         self.job_reads = 0
-        self.waits = 0
-        self.wait_timeouts = []
-        self.wake_results = []
 
     def job(self, job_id, *, session_id=None):
         with self._cond:
             self.job_reads += 1
             record = self.records.get(job_id)
             return dict(record) if record is not None else None
-
-    def wait_for_change(self, timeout):
-        with self._cond:
-            self.waits += 1
-            self.wait_timeouts.append(timeout)
-            if self.script is not None:
-                woke = self.script.pop(0) if self.script else False
-            else:
-                woke = self._cond.wait(timeout)
-            self.wake_results.append(woke)
-            return woke
 
     def finish(self, job_id, status="completed", envelope=None):
         with self._cond:
@@ -67,8 +67,80 @@ class _WaiterRegistry:
             )
             record["status"] = status
             record["result"] = envelope
-            self._cond.notify_all()
             return dict(record)
+
+
+class _FakeBus(SignalBus):
+    """The bus the waiter is handed, with the counters a test asserts on.
+
+    Three modes, chosen by what the test passes:
+
+    * ``clock`` set -- every wait SPENDS fake clock (``spend``, or the wait's
+      own timeout when that is None) and returns ``timed_out``, so the waiter's
+      budget arithmetic runs deterministically;
+    * ``script`` set -- every wait returns the next scripted boolean: True is a
+      real advance (the channel moves one seq past the caller's cursor), False
+      is a slice that produced nothing;
+    * neither -- the REAL :meth:`SignalBus.wait`, so a threaded test can wake
+      the waiter by publishing on the bus.
+    """
+
+    def __init__(self, script=None, clock=None, spend=None):
+        super().__init__()
+        self.script = list(script) if script is not None else None
+        self.clock = clock
+        self.spend = spend
+        self.waits = 0
+        self.wait_timeouts = []
+        self.wake_results = []
+
+    def wait(
+        self,
+        channels,
+        cursors,
+        timeout=None,
+        *,
+        pause_event=None,
+        stop_event=None,
+        slice_seconds=0.1,
+    ):
+        self.waits += 1
+        self.wait_timeouts.append(timeout)
+        if self.clock is not None:
+            self.clock.now += (
+                self.spend if self.spend is not None else float(timeout or 0.0)
+            )
+            self.wake_results.append(False)
+            return _timed_out()
+        if self.script is not None:
+            woke = self.script.pop(0) if self.script else False
+            self.wake_results.append(woke)
+            if not woke:
+                return _timed_out()
+            channel = list(channels)[0]
+            cursor = int((cursors or {}).get(channel, 0) or 0)
+            return {
+                "channel": channel,
+                "seq": cursor + 1,
+                "payload": None,
+                "timed_out": False,
+                "interrupted": None,
+            }
+        return super().wait(
+            channels,
+            cursors,
+            timeout,
+            pause_event=pause_event,
+            stop_event=stop_event,
+            slice_seconds=slice_seconds,
+        )
+
+
+def _install_bus(monkeypatch, **kwargs):
+    """Hand the waiter a fake bus (see :class:`_FakeBus`) and return it."""
+    bus = _FakeBus(**kwargs)
+    monkeypatch.setattr(solver_mod, "signal_bus", bus)
+    return bus
 
 
 class _FakeClock:
@@ -79,44 +151,6 @@ class _FakeClock:
 
     def monotonic(self):
         return self.now
-
-
-class _SlicedWakeRegistry(_WaiterRegistry):
-    """A registry whose slice wait ADVANCES the fake clock by the slice.
-
-    Every ``wait_for_change(timeout)`` spends exactly ``timeout`` of fake
-    clock, so the waiter's budget arithmetic runs deterministically and the
-    exact number of slices in a budget is pinned instead of measured.
-    """
-
-    def __init__(self, clock, **kwargs):
-        super().__init__(**kwargs)
-        self.clock = clock
-
-    def wait_for_change(self, timeout):
-        with self._cond:
-            self.waits += 1
-            self.wait_timeouts.append(timeout)
-            self.clock.now += timeout
-            self.wake_results.append(False)
-            return False
-
-
-class _OverrunningWaitRegistry(_WaiterRegistry):
-    """A wait that is descheduled past the whole budget (the macOS CI shape)."""
-
-    def __init__(self, clock, overrun, **kwargs):
-        super().__init__(**kwargs)
-        self.clock = clock
-        self.overrun = overrun
-
-    def wait_for_change(self, timeout):
-        with self._cond:
-            self.waits += 1
-            self.wait_timeouts.append(timeout)
-            self.clock.now += self.overrun
-            self.wake_results.append(False)
-            return False
 
 
 class _ReadyAfterReads(_WaiterRegistry):
@@ -141,36 +175,38 @@ def _running(job_id):
 
 
 class TestPredicateDecides:
-    def test_a_true_wake_with_the_job_still_running_does_not_end_the_wait(self):
+    def test_a_true_wake_with_the_job_still_running_does_not_end_the_wait(
+        self, monkeypatch
+    ):
+        bus = _install_bus(monkeypatch, script=[True, True, True])
         registry = _ReadyAfterReads(
-            ready_after=3,
-            records={WAIT_JOB: _running(WAIT_JOB)},
-            script=[True, True, True],
+            ready_after=3, records={WAIT_JOB: _running(WAIT_JOB)}
         )
         record = wait_for_solver_job(
             WAIT_JOB, registry=registry, timeout=5.0, slice_seconds=0.01
         )
         assert record["status"] == "completed"
-        # TWO true wakes were NOT trusted; only the third read reported terminal.
+        # TWO advanced wakes were NOT trusted; only the third read reported
+        # terminal.
         assert registry.job_reads == 3
-        assert registry.waits == 2
-        assert registry.wake_results == [True, True]
+        assert bus.waits == 2
+        assert bus.wake_results == [True, True]
 
-    def test_a_false_wake_keeps_waiting_until_the_predicate_accepts(self):
+    def test_a_false_wake_keeps_waiting_until_the_predicate_accepts(self, monkeypatch):
+        bus = _install_bus(monkeypatch, script=[False, False])
         registry = _ReadyAfterReads(
-            ready_after=3,
-            records={WAIT_JOB: _running(WAIT_JOB)},
-            script=[False, False],
+            ready_after=3, records={WAIT_JOB: _running(WAIT_JOB)}
         )
         record = wait_for_solver_job(
             WAIT_JOB, registry=registry, timeout=5.0, slice_seconds=0.01
         )
         assert record["status"] == "completed"
-        assert registry.waits == 2
-        assert registry.wake_results == [False, False]
+        assert bus.waits == 2
+        assert bus.wake_results == [False, False]
         assert registry.job_reads == 3
 
-    def test_an_already_terminal_record_returns_without_any_wait(self):
+    def test_an_already_terminal_record_returns_without_any_wait(self, monkeypatch):
+        bus = _install_bus(monkeypatch)
         registry = _WaiterRegistry(
             records={
                 WAIT_JOB: {
@@ -185,11 +221,12 @@ class TestPredicateDecides:
         )
         assert record["status"] == "stopped"
         assert record["result"] == {"outcome": "stopped"}
-        assert registry.waits == 0
+        assert bus.waits == 0
 
 
 class TestWakes:
-    def test_the_wake_is_the_registry_condition_not_a_poll(self):
+    def test_the_wake_is_the_bus_channel_not_a_poll(self, monkeypatch):
+        bus = _install_bus(monkeypatch)
         registry = _WaiterRegistry(records={WAIT_JOB: _running(WAIT_JOB)})
         out = {}
 
@@ -201,15 +238,19 @@ class TestWakes:
         thread = threading.Thread(target=waiter, name="waiter-test", daemon=True)
         thread.start()
         time.sleep(0.05)
-        assert thread.is_alive(), "the waiter must still be blocked on the condition"
+        assert thread.is_alive(), "the waiter must still be blocked on the bus channel"
         registry.finish(WAIT_JOB, envelope={"outcome": "completed"})
+        bus.publish(_job_channel(WAIT_JOB), {"job_id": WAIT_JOB, "outcome": "completed"})
         thread.join(5)
         assert not thread.is_alive()
         assert out["record"]["status"] == "completed"
         assert out["record"]["result"] == {"outcome": "completed"}
-        assert registry.waits >= 1
+        assert bus.waits >= 1
 
-    def test_an_unrelated_job_completing_does_not_report_this_job_complete(self):
+    def test_an_unrelated_job_completing_does_not_report_this_job_complete(
+        self, monkeypatch
+    ):
+        bus = _install_bus(monkeypatch)
         registry = _WaiterRegistry(
             records={WAIT_JOB: _running(WAIT_JOB), OTHER_JOB: _running(OTHER_JOB)}
         )
@@ -224,12 +265,14 @@ class TestWakes:
         thread.start()
         time.sleep(0.05)
         registry.finish(OTHER_JOB, envelope={"outcome": "completed"})
+        bus.publish(_job_channel(OTHER_JOB), {"job_id": OTHER_JOB, "outcome": "done"})
         time.sleep(0.15)
-        # The other job's notify_all woke the waiter; THIS job is not done, so
-        # the waiter re-read its own record and went back to waiting.
+        # Another job's channel advanced; THIS job's did not, so the waiter
+        # re-read its own record and went back to waiting.
         assert thread.is_alive()
         assert "record" not in out
         registry.finish(WAIT_JOB, envelope={"outcome": "completed"})
+        bus.publish(_job_channel(WAIT_JOB), {"job_id": WAIT_JOB, "outcome": "completed"})
         thread.join(5)
         assert not thread.is_alive()
         assert out["record"]["job_id"] == WAIT_JOB
@@ -237,7 +280,8 @@ class TestWakes:
 
 
 class TestTimeout:
-    def test_the_deadline_ends_the_wait_and_returns_the_last_record(self):
+    def test_the_deadline_ends_the_wait_and_returns_the_last_record(self, monkeypatch):
+        bus = _install_bus(monkeypatch)
         registry = _WaiterRegistry(records={WAIT_JOB: _running(WAIT_JOB)})
         started = time.monotonic()
         record = wait_for_solver_job(
@@ -251,16 +295,17 @@ class TestTimeout:
         # inside a real-clock budget is scheduling-dependent and is NOT asserted
         # here.  The exact slicing is pinned deterministically by the new
         # fake-clock test below and by the scripted-wake tests in TestPredicateDecides.
-        assert registry.waits >= 1
+        assert bus.waits >= 1
         # Schedule-independent invariant of the loop: a read precedes and
         # follows every wait, in every single-threaded run.
-        assert registry.job_reads == registry.waits + 1
+        assert registry.job_reads == bus.waits + 1
         # No single wake outlives the slice OR the remaining budget.
-        assert max(registry.wait_timeouts) <= 0.03 + 1e-6
+        assert max(bus.wait_timeouts) <= 0.03 + 1e-6
 
     def test_the_slice_loop_re_waits_until_the_budget_is_spent(self, monkeypatch):
         clock = _FakeClock()
-        registry = _SlicedWakeRegistry(clock, records={WAIT_JOB: _running(WAIT_JOB)})
+        bus = _install_bus(monkeypatch, clock=clock)
+        registry = _WaiterRegistry(records={WAIT_JOB: _running(WAIT_JOB)})
         monkeypatch.setattr(
             solver_mod, "time", types.SimpleNamespace(monotonic=clock.monotonic)
         )
@@ -270,15 +315,14 @@ class TestTimeout:
             WAIT_JOB, registry=registry, timeout=0.25, slice_seconds=0.0625
         )
         assert record["status"] == "running"
-        assert registry.waits == 4
+        assert bus.waits == 4
         assert registry.job_reads == 5
-        assert registry.wait_timeouts == [0.0625] * 4
+        assert bus.wait_timeouts == [0.0625] * 4
 
     def test_one_wait_that_overruns_the_budget_still_ends_the_wait(self, monkeypatch):
         clock = _FakeClock()
-        registry = _OverrunningWaitRegistry(
-            clock, overrun=0.15, records={WAIT_JOB: _running(WAIT_JOB)}
-        )
+        bus = _install_bus(monkeypatch, clock=clock, spend=0.15)
+        registry = _WaiterRegistry(records={WAIT_JOB: _running(WAIT_JOB)})
         monkeypatch.setattr(
             solver_mod, "time", types.SimpleNamespace(monotonic=clock.monotonic)
         )
@@ -289,11 +333,12 @@ class TestTimeout:
         # budget.  The waiter returns the last record and never asks for a
         # second wait past the deadline.
         assert record["status"] == "running"
-        assert registry.waits == 1
+        assert bus.waits == 1
         assert registry.job_reads == 2
-        assert registry.wait_timeouts == [0.03]
+        assert bus.wait_timeouts == [0.03]
 
-    def test_an_unknown_job_times_out_to_none(self):
+    def test_an_unknown_job_times_out_to_none(self, monkeypatch):
+        bus = _install_bus(monkeypatch)
         registry = _WaiterRegistry()
         assert (
             wait_for_solver_job(
@@ -301,7 +346,7 @@ class TestTimeout:
             )
             is None
         )
-        assert registry.waits >= 1
+        assert bus.waits >= 1
 
     def test_the_default_slice_is_the_module_constant(self):
         default = inspect.signature(wait_for_solver_job).parameters["slice_seconds"].default
@@ -334,16 +379,18 @@ class TestNoSleep:
             if isinstance(call.func, ast.Name):
                 assert call.func.id not in {"sleep", "eval", "exec"}
 
-    def test_the_waiter_wakes_on_the_registry_condition_variable(self):
+    def test_the_waiter_wakes_on_the_signal_bus(self):
         node = _waiter_node()
         wait_calls = [
             sub
             for sub in ast.walk(node)
             if isinstance(sub, ast.Call)
             and isinstance(sub.func, ast.Attribute)
-            and sub.func.attr == "wait_for_change"
+            and sub.func.attr == "wait"
+            and isinstance(sub.func.value, ast.Name)
+            and sub.func.value.id == "signal_bus"
         ]
-        assert wait_calls, "the waiter must block on registry.wait_for_change"
+        assert wait_calls, "the waiter must block on signal_bus.wait"
         # ...and it re-reads the record on every iteration (the predicate read).
         job_calls = [
             sub
@@ -353,3 +400,12 @@ class TestNoSleep:
             and sub.func.attr == "job"
         ]
         assert job_calls, "the waiter must re-read the record after each wake"
+        # The registry's condition variable is no longer the wake.
+        assert all(
+            not (
+                isinstance(sub, ast.Call)
+                and isinstance(sub.func, ast.Attribute)
+                and sub.func.attr == "wait_for_change"
+            )
+            for sub in ast.walk(node)
+        ), "the waiter must not wake on the registry's condition variable"

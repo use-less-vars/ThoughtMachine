@@ -327,6 +327,13 @@ try:
 except ImportError as e:
     _record_import_failure("Sleep", e)
 
+try:
+    from .signal_tool import SignalPublishTool, WaitSignalTool
+    TOOL_CLASSES.append(SignalPublishTool)
+    TOOL_CLASSES.append(WaitSignalTool)
+except ImportError as e:
+    _record_import_failure("SignalPublishTool", e)
+
 # MCP tools are registered lazily via register_mcp_tools() when the agent starts.
 # Do NOT call register_mcp_tools() here - it starts MCP server subprocesses
 # which can hang if servers are unavailable (see bug #BUG001).
