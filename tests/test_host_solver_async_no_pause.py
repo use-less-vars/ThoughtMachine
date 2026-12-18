@@ -1,22 +1,34 @@
-"""``host_run_async`` carries NO pause/stop hook -- and one solver run spends
-exactly ONE PRE and ONE POST audit row.
+"""``host_run_async`` carries the pause/stop hooks -- and one solver run still
+spends exactly ONE PRE and ONE POST audit row.
 
-Q1 pin: slice 1 ships the solver without pause.  The pause slice loop and the
-stop kill belong to the SYNCHRONOUS ``host_run`` only; the async door's
-signature ends at ``audit_dir``, so there is no ``pause_event``/``stop_event``
-for a solver to be interrupted by (a pause request cannot abandon the wait).
+The pause slice loop now lives in the PORT for BOTH doors, and the solver owns
+no pause machine of its own: the events are the controller's, bound to the
+calling thread (``active_pause_event()`` / ``active_stop_event()``) and handed
+to ``host_run_async`` at spawn.  So:
 
-The end-to-end test drives the DEFAULT python solver through the real host
+* a set ``pause_event`` ABANDONS the wait and NEVER kills the child (the result
+  reports ``paused=True`` / ``exit_code=None``; the solver record is
+  terminalised ``paused`` and flags ``work_may_still_be_running``), and
+* a set ``stop_event`` KILLS the process group (``stopped=True``, ONE POST row
+  carrying ``"stopped": true``), and
+* the async door's signature still ends at ``audit_dir`` -- ``pause_event`` /
+  ``stop_event`` sit BEFORE it, defaulting to ``None`` (the historical
+  uninterruptible wait, unchanged).
+
+The end-to-end tests drive the DEFAULT python solver through the real host
 port into a hermetic sandbox (tmp vault + tmp audit dir + stubbed session
-registry), and asserts the port's own audit trail is one PRE and one POST row
-for that run -- never one per poll.
+registry), and assert the port's own audit trail is one PRE and one POST row
+for that run -- never one per poll, and never a second row when a paused child
+is later killed.
 """
 
 from __future__ import annotations
 
 import inspect
 import json
+import os
 import pathlib
+import signal
 import sys
 import threading
 import time
@@ -27,12 +39,19 @@ from session.session_registry import SessionRegistry
 from thoughtmachine.host_port import host_run_async
 
 import tools.host_solver_tool as solver_mod
+from tools.cancellation import (
+    active_pause_event,
+    active_stop_event,
+    bind_pause_event,
+    bind_stop_event,
+)
 from tools.host_solver_tool import (
     SOLVER_DEFINITION,
     HostSolverTool,
     wait_for_solver_job,
 )
 from tools.resource_registry import definition_revision
+from tools.workspace.job_registry import TERMINAL_STATUSES
 
 AUDIT_FILENAME = "host_port_audit.jsonl"
 WS_ID = "ws-solver-async"
@@ -164,6 +183,9 @@ class _JobRegistry:
             record = self.records.setdefault(job_id, {"job_id": job_id})
             record["status"] = status
             record["result"] = envelope
+            record["work_may_still_be_running"] = kwargs.get(
+                "work_may_still_be_running", False
+            )
             self._cond.notify_all()
             return dict(record)
 
@@ -202,34 +224,73 @@ def registry():
     return _JobRegistry()
 
 
+# ---------------------------------------------------------------------------
+# helpers: an event set after a delay, and "is this child actually alive"
+# ---------------------------------------------------------------------------
+
+
+def _timed_event(delay=0.3):
+    """Return ``(event, timer)``: *event* is set after *delay* seconds."""
+    event = threading.Event()
+    timer = threading.Timer(delay, event.set)
+    timer.start()
+    return event, timer
+
+
+def _read_pid(pid_file, timeout=2.0):
+    """Wait for *pid_file* to hold a pid; return it (or ``None``)."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if pid_file.exists():
+            text = pid_file.read_text(encoding="utf-8").strip()
+            if text.isdigit():
+                return int(text)
+        time.sleep(0.05)
+    return None
+
+
+def _alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:  # pragma: no cover - defensive
+        return True
+    return True
+
+
+def _kill_group(pid):
+    """Best-effort SIGKILL of a leftover child's process group."""
+    for killer in (lambda: os.killpg(pid, signal.SIGKILL), lambda: os.kill(pid, signal.SIGKILL)):
+        try:
+            killer()
+            return
+        except (ProcessLookupError, PermissionError):
+            continue
+
+
+def _sleeper(pid_file):
+    """argv of a child that writes its pid and then outlives the wait."""
+    return [
+        sys.executable,
+        "-c",
+        "import os, sys, time; open(sys.argv[1], 'w').write(str(os.getpid())); time.sleep(30)",
+        str(pid_file),
+    ]
+
+
 class TestSignature:
-    def test_the_async_door_has_no_pause_event_and_no_stop_event(self):
+    def test_the_async_door_carries_pause_event_and_stop_event(self):
         parameters = inspect.signature(host_run_async).parameters
-        assert "pause_event" not in parameters
-        assert "stop_event" not in parameters
+        for name in ("pause_event", "stop_event"):
+            assert name in parameters, f"the async door must offer {name}"
+            assert parameters[name].default is None
+            assert parameters[name].kind is inspect.Parameter.KEYWORD_ONLY
 
     def test_the_signature_ends_at_audit_dir(self):
         parameters = list(inspect.signature(host_run_async).parameters)
         assert parameters[-1] == "audit_dir"
         assert parameters[0] == "command"
-
-    def test_pause_event_is_not_accepted_at_all(self, sandbox):
-        with pytest.raises(TypeError):
-            host_run_async(
-                [sys.executable, "-c", "print('x')"],
-                pause_event=threading.Event(),
-                **sandbox.kwargs(),
-            )
-        assert sandbox.audit_lines() == [], "a TypeError must not reach the audit trail"
-
-    def test_stop_event_is_not_accepted_at_all(self, sandbox):
-        with pytest.raises(TypeError):
-            host_run_async(
-                [sys.executable, "-c", "print('x')"],
-                stop_event=threading.Event(),
-                **sandbox.kwargs(),
-            )
-        assert sandbox.audit_lines() == []
 
 
 class TestOnePreOnePost:
@@ -273,6 +334,10 @@ class TestOnePreOnePost:
         assert pre["session_id"] == SESSION_ID
         assert post["exit_code"] == 0
         assert isinstance(post["duration_ms"], int) and post["duration_ms"] >= 0
+        # No pause/stop was requested: the historical POST field set is
+        # unchanged -- neither marker appears.
+        assert "paused" not in post
+        assert "stopped" not in post
 
         # A second poll() / wait() / kill() on the finished handle adds NO row.
         handle = handles[0]
@@ -315,8 +380,140 @@ class TestAbandonedHandle:
             handle.kill()
 
 
-class TestNoPauseInTheSolverPath:
-    def test_the_solver_spawn_never_requests_a_pause_or_stop_hook(self, sandbox, monkeypatch):
+# ---------------------------------------------------------------------------
+# the pause / stop hooks on the async door
+# ---------------------------------------------------------------------------
+
+
+class TestPauseAndStopOnTheAsyncDoor:
+    def test_a_pause_abandons_the_wait_and_leaves_the_child_alive(self, sandbox):
+        pid_file = sandbox.tmp_path / "pause-pid"
+        event, timer = _timed_event(0.3)
+        handle = host_run_async(
+            _sleeper(pid_file), **sandbox.kwargs(timeout=20, pause_event=event)
+        )
+        try:
+            result = handle.wait()
+        finally:
+            timer.cancel()
+        try:
+            assert result.paused is True
+            assert result.stopped is False
+            assert result.timed_out is False
+            assert result.ok is False
+            assert result.exit_code is None
+
+            pid = _read_pid(pid_file)
+            assert pid is not None, "the child never wrote its pid"
+            assert _alive(pid), "a pause must never kill the child"
+
+            lines = sandbox.audit_lines()
+            assert [row["event"] for row in lines] == ["pre", "post"]
+            post = lines[1]
+            assert post["paused"] is True
+            assert post["exit_code"] is None
+            assert "stopped" not in post
+        finally:
+            handle.kill()
+
+    def test_a_stop_kills_the_child_and_returns_the_stop_receipt(self, sandbox):
+        pid_file = sandbox.tmp_path / "stop-pid"
+        event, timer = _timed_event(0.3)
+        handle = host_run_async(
+            _sleeper(pid_file), **sandbox.kwargs(timeout=20, stop_event=event)
+        )
+        try:
+            result = handle.wait()
+        finally:
+            timer.cancel()
+
+        assert result.stopped is True
+        assert result.paused is False
+        assert result.timed_out is False
+        assert result.ok is False
+        assert result.exit_code is not None
+
+        pid = _read_pid(pid_file)
+        assert pid is not None, "the child never wrote its pid"
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and _alive(pid):
+            time.sleep(0.05)
+        if _alive(pid):  # pragma: no cover - failure path cleanup
+            _kill_group(pid)
+        assert not _alive(pid), "a stop must terminate the process group"
+
+        lines = sandbox.audit_lines()
+        assert [row["event"] for row in lines] == ["pre", "post"]
+        post = lines[1]
+        assert post["stopped"] is True
+        assert "paused" not in post
+
+    def test_stop_wins_when_both_events_are_set(self, sandbox):
+        pid_file = sandbox.tmp_path / "both-pid"
+        pause = threading.Event()
+        stop = threading.Event()
+
+        def _both():
+            pause.set()
+            stop.set()
+
+        timer = threading.Timer(0.3, _both)
+        timer.start()
+        handle = host_run_async(
+            _sleeper(pid_file),
+            **sandbox.kwargs(timeout=20, pause_event=pause, stop_event=stop),
+        )
+        try:
+            result = handle.wait()
+        finally:
+            timer.cancel()
+
+        assert result.stopped is True
+        assert result.paused is False
+        lines = sandbox.audit_lines()
+        assert [row["event"] for row in lines] == ["pre", "post"]
+        post = lines[1]
+        assert post["stopped"] is True
+        assert "paused" not in post
+
+    def test_kill_after_a_pause_reaps_the_child_and_adds_no_second_post_row(self, sandbox):
+        pid_file = sandbox.tmp_path / "kill-pid"
+        event, timer = _timed_event(0.3)
+        handle = host_run_async(
+            _sleeper(pid_file), **sandbox.kwargs(timeout=20, pause_event=event)
+        )
+        try:
+            result = handle.wait()
+        finally:
+            timer.cancel()
+        assert result.paused is True
+
+        pid = _read_pid(pid_file)
+        assert pid is not None, "the child never wrote its pid"
+        assert _alive(pid), "a pause must never kill the child"
+
+        handle.kill()
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and _alive(pid):
+            time.sleep(0.05)
+        if _alive(pid):  # pragma: no cover - failure path cleanup
+            _kill_group(pid)
+        assert not _alive(pid), "kill() on a paused handle must reap the child"
+
+        lines = sandbox.audit_lines()
+        assert [row["event"] for row in lines] == ["pre", "post"]
+        assert lines[1]["paused"] is True
+
+
+# ---------------------------------------------------------------------------
+# the solver path: the controller's thread-bound events are what is handed over
+# ---------------------------------------------------------------------------
+
+
+class TestTheSolverThreadsTheControllersEvents:
+    def test_the_solver_spawn_passes_the_threads_events_and_invents_nothing(
+        self, sandbox, monkeypatch
+    ):
         seen = {}
 
         class _Exploding:
@@ -327,7 +524,122 @@ class TestNoPauseInTheSolverPath:
         monkeypatch.setattr(solver_mod, "host_run_async", _Exploding)
         payload = json.loads(_tool(sandbox).execute())
         assert payload["success"] is False
-        assert "pause_event" not in seen
-        assert "stop_event" not in seen
+        # No event is bound on this thread: the accessors answer None and the
+        # solver invents no pause of its own.
+        assert seen["pause_event"] is active_pause_event() is None
+        assert seen["stop_event"] is active_stop_event() is None
         assert seen["shell"] is False
         assert seen["grain"] == "host_bash"
+
+    def test_a_bound_event_is_handed_to_the_port_by_identity(self, sandbox, monkeypatch):
+        pause = threading.Event()
+        stop = threading.Event()
+        bind_pause_event(pause)
+        bind_stop_event(stop)
+        seen = {}
+
+        class _Exploding:
+            def __init__(self, *args, **kwargs):
+                seen.update(kwargs)
+                raise RuntimeError("stop")
+
+        monkeypatch.setattr(solver_mod, "host_run_async", _Exploding)
+        try:
+            json.loads(_tool(sandbox).execute())
+        finally:
+            bind_pause_event(None)
+            bind_stop_event(None)
+        assert seen["pause_event"] is pause
+        assert seen["stop_event"] is stop
+
+
+class TestPausedAndStoppedSolverRecords:
+    """The watcher's terminal record for a paused / stopped solver run."""
+
+    def _capture_spawns(self, sandbox, monkeypatch, registry):
+        handles = []
+        real_spawn = host_run_async
+
+        def capture(*args, **kwargs):
+            handle = real_spawn(*args, **kwargs)
+            handles.append(handle)
+            return handle
+
+        monkeypatch.setattr(solver_mod, "host_run_async", capture)
+        monkeypatch.setattr(solver_mod, "solver_job_registry", lambda: registry)
+        return handles
+
+    def _wait_until_terminal(self, job_id, registry, timeout=15.0):
+        """Poll the waiter until the watcher has published a terminal record."""
+        deadline = time.monotonic() + timeout
+        record = None
+        while time.monotonic() < deadline:
+            record = wait_for_solver_job(
+                job_id, registry=registry, timeout=1.0, slice_seconds=0.05
+            )
+            if record is not None and record.get("status") in TERMINAL_STATUSES:
+                return record
+            time.sleep(0.05)
+        return record
+
+    def test_a_paused_solver_record_is_paused_and_may_still_be_running(
+        self, sandbox, registry, monkeypatch
+    ):
+        pause = threading.Event()
+        bind_pause_event(pause)
+        handles = self._capture_spawns(sandbox, monkeypatch, registry)
+        try:
+            payload = json.loads(
+                _tool(sandbox, script="import time; time.sleep(30)").execute()
+            )
+            assert payload["success"] is True
+            assert len(handles) == 1, "one solver call is exactly one host spawn"
+            pause.set()
+            record = self._wait_until_terminal(payload["job_id"], registry)
+        finally:
+            bind_pause_event(None)
+            for handle in handles:
+                handle.kill()
+
+        assert record["status"] == "paused"
+        assert record["work_may_still_be_running"] is True
+        envelope = record["result"]
+        assert envelope["success"] is False
+        assert envelope["outcome"] == "paused"
+        assert envelope["exit_code"] is None
+        assert envelope["timed_out"] is False
+
+        lines = sandbox.audit_lines()
+        assert [row["event"] for row in lines] == ["pre", "post"]
+        assert lines[1]["paused"] is True
+        assert "stopped" not in lines[1]
+
+    def test_a_stopped_solver_record_reports_the_stopped_outcome(
+        self, sandbox, registry, monkeypatch
+    ):
+        """PIN of today's behaviour: a stopped run completes with outcome ``stopped``."""
+        stop = threading.Event()
+        bind_stop_event(stop)
+        handles = self._capture_spawns(sandbox, monkeypatch, registry)
+        try:
+            payload = json.loads(
+                _tool(sandbox, script="import time; time.sleep(30)").execute()
+            )
+            assert payload["success"] is True
+            stop.set()
+            record = self._wait_until_terminal(payload["job_id"], registry)
+        finally:
+            bind_stop_event(None)
+            for handle in handles:
+                handle.kill()
+
+        assert record["status"] == "completed"
+        envelope = record["result"]
+        assert envelope["success"] is False
+        assert envelope["outcome"] == "stopped"
+        assert envelope["timed_out"] is False
+
+        lines = sandbox.audit_lines()
+        assert [row["event"] for row in lines] == ["pre", "post"]
+        assert lines[1]["stopped"] is True
+        assert "paused" not in lines[1]

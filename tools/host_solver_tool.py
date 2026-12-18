@@ -16,12 +16,15 @@ What this module deliberately is NOT:
   ``host_port_audit.jsonl`` trail apply unchanged;
 * it has NO shell: ``shell=False`` and every argument is a declared,
   pattern-checked value, so nothing the caller sends can become a shell word;
-* it has NO pause: the async path of the port carries no ``pause_event`` (only
-  the synchronous ``host_run`` does), so a pause request cannot abandon this
-  wait -- the run keeps going and only a Stop/timeout/session close kills it.
-  The waiter's wake is the signal bus channel ``job:<id>:done``, published by
-  the watcher once the record is terminal, never a ``time.sleep`` poll of the
-  store.
+* it has NO pause machine of its own: the pause and stop events are the
+  controller's, bound to the calling thread (``active_pause_event()`` /
+  ``active_stop_event()``) and threaded straight into the port's
+  ``host_run_async`` pause/stop hooks.  The PORT owns the slice loop, so a
+  pause ABANDONS this wait without killing the child (the job record is
+  terminalised ``paused`` and flagged as possibly still running on the host)
+  and a stop KILLS its process group.  The waiter's wake is the signal bus
+  channel ``job:<id>:done``, published by the watcher once the record is
+  terminal, never a ``time.sleep`` poll of the store.
 
 Gating: a bare host child spends the ``host_bash`` grain, and BOTH layers are
 checked here in the same order ``host_bash`` uses -- the workspace operator
@@ -275,15 +278,20 @@ def _watch_solver_job(
     """Wait for the live run, then publish the terminal envelope.
 
     One watcher thread per job: ``handle.wait()`` blocks on the child and
-    enforces the definition's deadline (killing the process group on expiry),
-    and ``registry.complete()`` publishes the terminal record.  The bus wake on
-    ``job:<id>:done`` (and on the definition's ``wake_channel``, when it
+    enforces the definition's deadline (killing the process group on expiry)
+    or honours the caller's pause/stop events.  A normal result is published
+    through ``registry.complete()`` (outcome ``completed`` / ``stopped`` /
+    ``timeout`` / ``error``); a PAUSED result is published through
+    ``registry.terminalize(status="paused", work_may_still_be_running=True)``
+    because the abandoned child may still be alive on the host.  The bus wake
+    on ``job:<id>:done`` (and on the definition's ``wake_channel``, when it
     declares one) is published AFTER that, so a waiter it wakes can never
     read a non-terminal record for a job that has in fact finished.  The
     map entry is dropped BEFORE completion is published, so a release that
     races this moment finds the record already finished rather than killing a
     handle whose result is cached.
     """
+    paused = False
     try:
         result = handle.wait()
     except Exception as exc:  # pragma: no cover - defensive
@@ -295,27 +303,64 @@ def _watch_solver_job(
             error=f"host_solver: watcher error: {exc}",
         )
     else:
-        envelope = _solver_envelope(
-            definition,
-            job_id,
-            success=bool(result.ok),
-            outcome="completed" if result.ok else ("timeout" if result.timed_out else "error"),
-            exit_code=result.exit_code,
-            timed_out=bool(result.timed_out),
-            duration_ms=result.duration_ms,
-            stdout=result.stdout or "",
-            stderr=result.stderr or "",
-        )
+        paused = bool(getattr(result, "paused", False))
+        if paused:
+            # A pause ABANDONS the wait without killing the child: the record
+            # is terminalised ``paused`` and flagged as possibly still running
+            # rather than reported as a completion.
+            envelope = _solver_envelope(
+                definition,
+                job_id,
+                success=False,
+                outcome="paused",
+                exit_code=None,
+                timed_out=False,
+                duration_ms=result.duration_ms,
+                stdout="",
+                stderr="",
+            )
+        else:
+            stopped = bool(getattr(result, "stopped", False))
+            envelope = _solver_envelope(
+                definition,
+                job_id,
+                success=bool(result.ok),
+                outcome=(
+                    "completed"
+                    if result.ok
+                    else (
+                        "stopped"
+                        if stopped
+                        else ("timeout" if result.timed_out else "error")
+                    )
+                ),
+                exit_code=result.exit_code,
+                timed_out=bool(result.timed_out),
+                duration_ms=result.duration_ms,
+                stdout=result.stdout or "",
+                stderr=result.stderr or "",
+            )
     with _SOLVER_JOBS_LOCK:
         _SOLVER_JOBS.pop(job_id, None)
     try:
-        registry.complete(
-            job_id,
-            envelope,
-            worker_name=SOLVER_WORKER_NAME,
-            session_id=session_id,
-            instance_id=None,
-        )
+        if paused:
+            registry.terminalize(
+                job_id,
+                status="paused",
+                envelope=envelope,
+                work_may_still_be_running=True,
+                worker_name=SOLVER_WORKER_NAME,
+                session_id=session_id,
+                instance_id=None,
+            )
+        else:
+            registry.complete(
+                job_id,
+                envelope,
+                worker_name=SOLVER_WORKER_NAME,
+                session_id=session_id,
+                instance_id=None,
+            )
     except Exception as exc:  # pragma: no cover - defensive
         logger.warning("host_solver: could not publish completion for job %s: %s", job_id, exc)
     for channel in _wake_channels(definition, job_id):
@@ -626,10 +671,13 @@ class HostSolverTool(ToolBase):
         session_id = self.session_id or ""
         job_id = str(uuid.uuid4())
         try:
-            # The ONE host door.  No pause_event / stop_event exist on the
-            # async path, and none is invented here: the port's own PRE/POST
-            # audit trail, kill switch and cwd/argv checks are the whole of the
-            # host-side policy for this run.
+            # The ONE host door.  The pause and stop events are the
+            # controller's (bound to this thread) and are threaded straight
+            # into the port's hooks: the PORT owns the slice loop, the kill
+            # switch, the cwd/argv checks and the PRE/POST audit trail.  None
+            # is invented here.
+            from tools.cancellation import active_pause_event, active_stop_event
+
             handle = host_run_async(
                 argv,
                 workspace_id=ws_id,
@@ -641,6 +689,8 @@ class HostSolverTool(ToolBase):
                 audit_dir=self._audit_dir(),
                 credential_ref=definition.credential_ref,
                 network_allowlist=definition.network_allowlist,
+                pause_event=active_pause_event(),
+                stop_event=active_stop_event(),
             )
         except PermissionError as exc:
             return refused(f"host_solver: host port refused execution: {exc}", grain)

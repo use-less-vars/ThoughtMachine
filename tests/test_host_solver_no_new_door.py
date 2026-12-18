@@ -136,6 +136,10 @@ class TestTheOneDoor:
             # never from the call's arguments or from anything the tool holds.
             "credential_ref",
             "network_allowlist",
+            # The pause/stop hooks: the controller's thread-bound events are
+            # threaded straight into the port, which owns the slice loop.
+            "pause_event",
+            "stop_event",
         }
         assert isinstance(keywords["shell"], ast.Constant) and keywords["shell"].value is False
         for key in ("credential_ref", "network_allowlist"):
@@ -147,8 +151,17 @@ class TestTheOneDoor:
         # inherited-key strip (credential_inject=False) is the whole env story.
         assert "env" not in keywords
         assert "credential_inject" not in keywords
-        assert "pause_event" not in keywords
-        assert "stop_event" not in keywords
+        # The pause/stop hooks are the CONTROLLER's events read off this thread
+        # (``active_pause_event()`` / ``active_stop_event()``), never an event
+        # the solver invents or a value the call's arguments supply.
+        for key, accessor in (
+            ("pause_event", "active_pause_event"),
+            ("stop_event", "active_stop_event"),
+        ):
+            value = keywords[key]
+            assert isinstance(value, ast.Call), f"{key} must be the thread's bound event"
+            assert isinstance(value.func, ast.Name) and value.func.id == accessor
+            assert value.args == [] and not value.keywords
 
 
 class TestNotANewDoor:

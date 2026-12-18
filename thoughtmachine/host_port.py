@@ -29,7 +29,9 @@ and the hand-run ``mcp_examples/test_client.py``.  ``tools/host_bash_tool.py``,
 ``shell=True`` / ``grain=`` / ``client_type=`` keywords are arguments to
 ``host_run()`` / ``host_run_async()``, which is the only place that reaches the
 spawn.  ``tools/mcp_client.py`` migrated here: its MCP stdio child is spent
-through ``host_run_async(grain='mcp', client_type='mcp')``.
+through ``host_run_async(grain='mcp', client_type='mcp')``.  ``host_run_async()``
+takes the SAME optional ``pause_event`` / ``stop_event`` pause/stop hooks as
+``host_run()``.
 
 Why this port refuses ``host_bash`` levels other than ``allow``
 ---------------------------------------------------------------
@@ -159,11 +161,14 @@ _KILL_GRACE_SECONDS = 5.0
 #: Exit code reported for a timed-out call.
 TIMEOUT_EXIT_CODE = -9
 
-#: Slice length of the pause-aware wait in :func:`host_run` (0.5 s, matching
-#: ``infra/container_manager.py``'s ``_WAIT_SLICE_SECONDS``).  A pause request
-#: raised while the port is waiting is therefore observed within one slice.
-#: Only used when the caller supplies a ``pause_event``; without one the wait
-#: stays the single uninterruptible ``communicate(timeout=timeout)``.
+#: Slice length of the pause-aware wait of BOTH doors -- :func:`host_run`'s
+#: ``communicate`` slice loop and :meth:`HostRunHandle.wait`'s ``proc.wait``
+#: slice loop (0.5 s, matching ``infra/container_manager.py``'s
+#: ``_WAIT_SLICE_SECONDS``).  A pause request raised while the port is waiting
+#: is therefore observed within one slice.  Only used when the caller supplies
+#: a ``pause_event`` or a ``stop_event``; without either the wait stays the
+#: single uninterruptible ``communicate(timeout=timeout)`` /
+#: ``proc.wait(timeout=budget)``.
 PAUSE_SLICE_SECONDS = 0.5
 
 
@@ -235,6 +240,14 @@ class HostRunHandle:
     finalisation: whichever of them first observes the child finished writes
     the POST audit row (exactly once) and caches the result, and
     ``duration_ms`` is measured from the PRE audit row.
+
+    :meth:`wait` takes the same optional ``pause_event`` / ``stop_event``
+    pause/stop hooks :func:`host_run` takes, supplied to :func:`host_run_async`
+    at start, and observes them in a slice loop of at most
+    :data:`PAUSE_SLICE_SECONDS`.  A STOP kills the process group; a PAUSE NEVER
+    does -- the child is left running on the host and the result reports
+    ``paused=True`` / ``exit_code=None``, and it is :meth:`kill` that actually
+    kills a paused child afterwards.
     """
 
     def __init__(
@@ -248,6 +261,8 @@ class HostRunHandle:
         timeout: Optional[float],
         audit_dir: Any,
         started: float,
+        pause_event: Optional[threading.Event] = None,
+        stop_event: Optional[threading.Event] = None,
     ) -> None:
         self._proc = proc
         self._argv = argv
@@ -257,6 +272,10 @@ class HostRunHandle:
         self._timeout = timeout
         self._audit_dir = audit_dir
         self._started = started
+        #: The caller's pause / stop hooks (normal polarity: cleared = running,
+        #: set = requested).  This handle never sets or clears either of them.
+        self._pause_event = pause_event
+        self._stop_event = stop_event
         self._result: Optional[HostRunResult] = None
         #: The child's live text streams; the caller owns them.
         self.stdin = proc.stdin
@@ -284,25 +303,75 @@ class HostRunHandle:
         after :data:`_KILL_GRACE_SECONDS`, and the result reports
         ``exit_code == TIMEOUT_EXIT_CODE`` / ``timed_out=True`` -- exactly what
         the synchronous :func:`host_run` reports.
+
+        When the run was started with a ``pause_event`` or a ``stop_event`` the
+        wait is the SAME slice loop :func:`host_run` runs -- the same deadline,
+        sliced so a request is observed within at most
+        :data:`PAUSE_SLICE_SECONDS`, checked between slices in this order:
+
+        1. ``stop_event`` set -- the caller asked to stop: the process group
+           gets SIGTERM, then SIGKILL after :data:`_KILL_GRACE_SECONDS`, and the
+           result reports ``stopped=True`` / ``timed_out=False`` with the
+           child's real exit status (ONE POST row carrying ``"stopped": true``).
+        2. ``pause_event`` set -- the wait is abandoned and the result reports
+           ``paused=True`` / ``timed_out=False`` / ``exit_code=None`` (ONE POST
+           row carrying ``"paused": true``).  **Pause NEVER kills**: the child
+           is NOT signalled and keeps running on the host, and its live pipes
+           are NOT drained here (they are the caller's, unlike the sync path's
+           background reaper).
+        3. deadline passed -- the unchanged timeout path (``timed_out=True``,
+           ``exit_code == TIMEOUT_EXIT_CODE``).
+
+        A stop is checked BEFORE a pause, so a stop wins when both are set.
+        With NEITHER event supplied the wait is the historical single
+        ``self._proc.wait(timeout=budget)``.
         """
         if self._result is not None:
             return self._result
         budget = self._timeout if timeout is None else timeout
-        try:
-            returncode = self._proc.wait(timeout=budget)
-        except subprocess.TimeoutExpired:
-            _signal_group(self._proc, signal.SIGTERM)
+        if self._pause_event is None and self._stop_event is None:
+            # No pause/stop hook: the historical wait, unchanged.
             try:
-                self._proc.wait(timeout=_KILL_GRACE_SECONDS)
+                returncode = self._proc.wait(timeout=budget)
             except subprocess.TimeoutExpired:
-                _signal_group(self._proc, signal.SIGKILL)
-                self._proc.wait()
-            return self._finalise(
-                TIMEOUT_EXIT_CODE,
-                timed_out=True,
-                duration_ms=int(budget * 1000),
+                self._kill_group()
+                return self._finalise(
+                    TIMEOUT_EXIT_CODE,
+                    timed_out=True,
+                    duration_ms=int(budget * 1000),
+                )
+            return self._finalise(returncode, timed_out=False)
+        # The handle owns the slice loop, exactly like host_run's: STOP first,
+        # then PAUSE (which never kills), then the deadline.
+        deadline = None if budget is None else time.monotonic() + budget
+        while True:
+            if self._stop_event is not None and self._stop_event.is_set():
+                # STOP WINS: the caller asked for the child to be killed.
+                self._kill_group()
+                return self._finalise(
+                    self._proc.returncode, timed_out=False, stopped=True
+                )
+            if self._pause_event is not None and self._pause_event.is_set():
+                # PAUSE NEVER KILLS: the child is left running on the host.
+                return self._finalise(None, timed_out=False, paused=True)
+            remaining = None if deadline is None else deadline - time.monotonic()
+            if remaining is not None and remaining <= 0:
+                self._kill_group()
+                return self._finalise(
+                    TIMEOUT_EXIT_CODE,
+                    timed_out=True,
+                    duration_ms=int(budget * 1000),
+                )
+            slice_seconds = (
+                PAUSE_SLICE_SECONDS
+                if remaining is None
+                else min(PAUSE_SLICE_SECONDS, remaining)
             )
-        return self._finalise(returncode, timed_out=False)
+            try:
+                returncode = self._proc.wait(timeout=slice_seconds)
+            except subprocess.TimeoutExpired:
+                continue
+            return self._finalise(returncode, timed_out=False)
 
     def kill(self) -> None:
         """Kill the whole process group now (SIGTERM, then SIGKILL after grace).
@@ -310,16 +379,31 @@ class HostRunHandle:
         Idempotent: a run that already finished is left alone -- its result and
         its POST audit row are already recorded.  The child's death is finalised
         here, so a caller that kills and never waits still gets its POST row.
+
+        ONE exception: a handle whose cached result is a PAUSE receipt
+        (``paused=True``) -- a pause left that child ALIVE -- still signals its
+        process group and reaps it, because killing the paused child is the
+        whole point of calling ``kill()`` there.  NO second POST row is written:
+        the paused row already stands as this run's ONE POST line.
         """
         if self._result is not None:
+            if not self._result.paused:
+                return
+            # A pause left the child running: kill and reap it, but write NO
+            # second POST row (the paused row stands).
+            self._kill_group()
             return
+        self._kill_group()
+        self._finalise(self._proc.returncode, timed_out=False)
+
+    def _kill_group(self) -> None:
+        """SIGTERM the process group, then SIGKILL after grace, and reap."""
         _signal_group(self._proc, signal.SIGTERM)
         try:
             self._proc.wait(timeout=_KILL_GRACE_SECONDS)
         except subprocess.TimeoutExpired:
             _signal_group(self._proc, signal.SIGKILL)
             self._proc.wait()
-        self._finalise(self._proc.returncode, timed_out=False)
 
     def _finalise(
         self,
@@ -327,25 +411,34 @@ class HostRunHandle:
         *,
         timed_out: bool,
         duration_ms: Optional[int] = None,
+        paused: bool = False,
+        stopped: bool = False,
     ) -> "HostRunResult":
         """Write the POST audit row once and cache the result."""
         if self._result is not None:
             return self._result
         if duration_ms is None:
             duration_ms = int((time.monotonic() - self._started) * 1000)
-        _write_audit_after_run(
-            self._audit_dir,
-            {
-                "timestamp": _timestamp(),
-                "event": "post",
-                "workspace_id": self._workspace_id,
-                "session_id": self._session_id,
-                "grain": self._grain,
-                "argv": list(self._argv),
-                "exit_code": exit_code,
-                "duration_ms": duration_ms,
-            },
-        )
+        post_record: Dict[str, Any] = {
+            "timestamp": _timestamp(),
+            "event": "post",
+            "workspace_id": self._workspace_id,
+            "session_id": self._session_id,
+            "grain": self._grain,
+            "argv": list(self._argv),
+            "exit_code": exit_code,
+            "duration_ms": duration_ms,
+        }
+        if paused:
+            # Explicit marker: this row records an ABANDONED wait, not a
+            # finished command.  Only the pause path adds it, so the historical
+            # POST field set is unchanged for every other outcome.
+            post_record["paused"] = True
+        if stopped:
+            # A different marker from ``paused``: a stopped row never carries
+            # ``paused``, and a paused row never carries ``stopped``.
+            post_record["stopped"] = True
+        _write_audit_after_run(self._audit_dir, post_record)
         self._result = HostRunResult(
             exit_code=exit_code,
             stdout="",
@@ -354,6 +447,8 @@ class HostRunHandle:
             timed_out=timed_out,
             argv=list(self._argv),
             grain=self._grain,
+            paused=paused,
+            stopped=stopped,
         )
         return self._result
 
@@ -1466,6 +1561,8 @@ def host_run_async(
     network_allowlist: Sequence[str] = (),
     client_type: Optional[str] = None,
     effective_permissions: Optional[Mapping] = None,
+    pause_event: Optional[threading.Event] = None,
+    stop_event: Optional[threading.Event] = None,
     audit_dir: Any = None,
 ) -> HostRunHandle:
     """Start *command* on the host and return a live :class:`HostRunHandle`.
@@ -1492,6 +1589,18 @@ def host_run_async(
     ``timeout`` is the run's default deadline: ``wait(timeout=None)`` uses it,
     and an expired deadline kills the group and reports
     ``TIMEOUT_EXIT_CODE``.
+
+    ``pause_event`` / ``stop_event`` (optional) are the SAME pause/stop hooks
+    :func:`host_run` takes, with the same normal polarity (cleared = running,
+    set = requested) -- this port never sets or clears either of them.  They are
+    carried on the returned handle, whose ``wait()`` observes them in a slice
+    loop of at most :data:`PAUSE_SLICE_SECONDS`: a STOP kills the process group
+    (SIGTERM, then SIGKILL after :data:`_KILL_GRACE_SECONDS`) and reports
+    ``stopped=True`` with the child's real exit status, and a PAUSE abandons the
+    wait WITHOUT signalling the child (it keeps running on the host) and reports
+    ``paused=True`` / ``exit_code=None``.  A stop is checked before a pause, so
+    a stop wins when both are set.  With NEITHER event supplied ``wait()`` is the
+    historical single ``self._proc.wait(timeout=budget)``.
     """
     prepared = _preflight(
         command,
@@ -1532,4 +1641,6 @@ def host_run_async(
         timeout=timeout,
         audit_dir=audit_dir,
         started=prepared.started,
+        pause_event=pause_event,
+        stop_event=stop_event,
     )

@@ -294,7 +294,7 @@ class TestStart:
         assert payload["argv"][0] == sys.executable
         assert payload["argv"][1:] == ["-c", "print('solver-ok')"]
 
-    def test_spawn_goes_through_the_port_with_no_shell_and_no_pause(self, env):
+    def test_spawn_goes_through_the_port_with_no_shell_and_the_controllers_events(self, env):
         payload = _payload(_tool())
         assert len(env.calls) == 1
         spawn = env.calls[0]
@@ -306,8 +306,13 @@ class TestStart:
         assert kwargs["session_id"] == "sess-1"
         assert kwargs["timeout"] == SOLVER_DEFINITION.timeout
         assert kwargs["effective_permissions"] == {"host_bash": "allow"}
-        assert "pause_event" not in kwargs
-        assert "stop_event" not in kwargs
+        # The pause/stop hooks ARE passed: they are the controller's own
+        # thread-bound events, and nothing is bound on this thread.  The solver
+        # owns no pause machine of its own.
+        from tools.cancellation import active_pause_event, active_stop_event
+
+        assert kwargs["pause_event"] is active_pause_event() is None
+        assert kwargs["stop_event"] is active_stop_event() is None
         assert "credential_inject" not in kwargs
 
     def test_job_is_registered_and_completed_by_the_watcher(self, env):

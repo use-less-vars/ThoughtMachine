@@ -1,6 +1,6 @@
 # Host Port: the single chokepoint for host access
 
-**Status: shipped, with one deferral and the async primitive still a stub.** `thoughtmachine/host_port.py`
+**Status: shipped, with one deferral.** `thoughtmachine/host_port.py`
 exists, exports `host_run`, `host_run_async`, `HostRunResult`, `HostRunHandle`,
 `AUTHORIZED_VALUES` and `CREDENTIAL_SHAPED`, and is the only module in `thoughtmachine/`
 and `tools/` that may import `subprocess` without a pinned exception; every other
@@ -8,7 +8,8 @@ importer in those roots is on the scan's exception list (section 5), each with a
 named reason. The scan's roots are those two directories; modules in other roots
 are not yet covered. `tools/host_bash_tool.py`
 and the `event_log` read in `tools/workspace/check_system.py` are migrated. One stdio
-spawn in `tools/mcp_client.py` is deferred on the async primitive (section 11). The
+spawn in `tools/mcp_client.py` is still deferred (section 11) -- the async primitive it
+was waiting on has shipped, so that migration is unblocked work now, not a wait. The
 inherited-environment hole is closed in the default path: with `credential_inject=False`
 the port strips credential-shaped keys inherited from the parent environment and audits
 their names only (section 7).
@@ -66,7 +67,10 @@ host_run(command, *, workspace_id, session_id, grain, shell=False, timeout=60,
          network_allowlist=(), client_type=None, effective_permissions=None,
          audit_dir=None) -> HostRunResult
 
-host_run_async(command, *, workspace_id, session_id, grain, ...) -> HostRunHandle
+host_run_async(command, *, workspace_id, session_id, grain, shell=False, timeout=60,
+               cwd=None, env=None, credential_inject=False, credential_ref=None,
+               network_allowlist=(), client_type=None, effective_permissions=None,
+               pause_event=None, stop_event=None, audit_dir=None) -> HostRunHandle
 ```
 
 `command` is what runs on the host, in the form that will actually be executed. It is
@@ -122,12 +126,26 @@ having it resolved from the vault. `audit_dir` overrides where the audit line la
 (section 9).
 
 `HostRunResult` carries `exit_code`, `stdout`, `stderr`, `duration_ms`, `timed_out`,
-`argv`, `grain`, plus an `ok` property that is true only for `exit_code == 0 and not
-timed_out` -- a timed-out run reports `exit_code == -9` and must never be read as success.
+`argv`, `grain`, `paused` and `stopped`, plus an `ok` property that is true only for
+`exit_code == 0 and not timed_out and not paused and not stopped`. `exit_code` is typed
+`Optional[int]` because the pause receipt has no exit status: a timed-out run reports
+`exit_code == -9`; a paused run reports `paused=True` and `exit_code is None` (the wait
+was abandoned on the caller's `pause_event` and the child was NOT killed -- it is still
+running on the host); a stopped run reports `stopped=True` with the child's real exit
+status (the caller's `stop_event` killed the process group). None of the three may be
+read as success.
 
-`host_run_async` and `HostRunHandle` exist as signature-only stubs that raise
-`NotImplementedError` (section 11). They reserve the name of the async twin so nothing can
-grow a second path to the host while claiming to be "the async one".
+`host_run_async` returns a live `HostRunHandle` (section 11): `poll()` is the
+non-blocking liveness check, `wait()` blocks (and honours the `pause_event` /
+`stop_event` the start accepted, in slices of `PAUSE_SLICE_SECONDS`), `kill()`
+terminates the process group, and the child's live `stdin` / `stdout` / `stderr` are the
+handle's own streams -- the port never reads or closes them, so an async result's
+`stdout` / `stderr` are empty strings. A pause abandons the wait WITHOUT signalling the
+child; `kill()` on a paused handle reaps that child. A stop kills the process group. The
+audit trail is one POST row per run, written by whichever of `poll` / `wait` / `kill`
+first observes the child finish: a paused run's POST row carries `"paused": true`, a
+stopped row `"stopped": true` (never both), and a paused handle that is killed later
+writes NO second POST row -- the paused row stands.
 
 ## 3. What `host_run` checks, in order
 
@@ -421,7 +439,7 @@ makes (section 1); they are not oversights.
 | Site | What is done | What is missing |
 |---|---|---|
 | MCP tool permission gating (`tools/mcp_manager.create_tool_class`) | stdio server classes declare `mcp:connect`; HTTP/SSE classes declare `network:outbound`. A session holding neither can no longer drive a stdio MCP server. | -- |
-| MCP stdio spawn (`tools/mcp_client.StdioMCPClient.start`) | Nothing. It still calls `subprocess.Popen(...)` directly and therefore still bypasses the port. | The migration is blocked on `host_run_async` / `HostRunHandle`, which are stubs. An MCP stdio child is long-lived (stdin/stdout stay open for the session), so the sync `host_run` cannot express it. |
+| MCP stdio spawn (`tools/mcp_client.StdioMCPClient.start`) | Nothing. It still calls `subprocess.Popen(...)` directly and therefore still bypasses the port. | The spawn itself is unmigrated. The blocker named here is gone: `host_run_async` / `HostRunHandle` now spawn and drive a live long-lived child (an MCP stdio child is long-lived, so the sync `host_run` still cannot express it). This is unblocked work, not a wait. |
 
 The deferral is documented in a comment at the Popen site and pinned twice: the import scan
 requires the deferral markers to stay while the import stays, and
@@ -448,7 +466,9 @@ outside the port, and section 9.3 names the execution paths the port does not au
    (section 7): `credential_inject=False` strips credential-shaped inherited keys and
    audits their names, but a credential exported under a non-matching name is still
    forwarded.
-2. `host_run_async` and every `HostRunHandle` method raise `NotImplementedError`.
+2. The stdio MCP spawn (`tools/mcp_client.StdioMCPClient.start`) still calls
+   `subprocess.Popen` directly. The async door it was blocked on has shipped; the
+   migration itself has not been done (section 11).
 3. Runtime-obfuscated reach defeats the import scan (section 12).
 
 ## 12. What the port does not cover
@@ -488,10 +508,13 @@ intent.
    name shape, not an allowlist, so a credential whose variable name matches nothing in
    `CREDENTIAL_SHAPED` is still forwarded. Pass secrets as credentials through
    `credential_inject=True`, never as ordinary `env` values (section 7).
-6. **A long-lived child is the async gap.** `host_run` is synchronous: it waits, enforces
-   the timeout and returns. A child whose pipes stay open for the session (an MCP stdio
-   server, an interactive process) needs `host_run_async` + `HostRunHandle`, which do not
-   work yet.
+6. **A long-lived child needs the async door.** `host_run` is synchronous: it waits,
+   enforces the timeout and returns. A child whose pipes stay open for the session (an
+   MCP stdio server, an interactive process) uses `host_run_async` + `HostRunHandle`,
+   which work today: `poll()` for liveness, `wait()` to block (honouring `pause_event` /
+   `stop_event`), `kill()` for the process group, and the child's own live `stdin` /
+   `stdout` / `stderr` on the handle. Pause abandons the wait without killing the child;
+   the caller must `kill()` a paused child to reap it.
 7. **Do not copy the `mcp_client` deferral pattern.** A comment explaining why a direct
    spawn is temporarily acceptable, plus two tests pinning the comment, is what the
    exception list looks like when it is honest. `ALLOWED_EXCEPTIONS` is not a fix -- it is
@@ -506,5 +529,6 @@ intent.
 2026-10-24, Gen 49, ruled by Main Gen 39. Taxonomy confirmed (Main, 2026-10-24).
 `host_port.py` and the two migrations shipped after the design pass. `credential_inject`
 shipped in W3, including the inherited-environment strip (W3a) that section 7 used to
-describe as an open hole. `host_run_async`, every `HostRunHandle` method and the stdio MCP
-spawn remain W3 work; that deferral is the one still live.
+describe as an open hole. `host_run_async` and `HostRunHandle` have since shipped -- the
+async door is live today, including the `pause_event` / `stop_event` hooks -- so the
+stdio MCP spawn is the one deferral still live.
