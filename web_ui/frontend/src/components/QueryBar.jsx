@@ -152,7 +152,7 @@ function probeImageDimensions(dataUrl) {
   })
 }
 
-function QueryBar({ sendCommand, status, isRunning, config, mode, sessionId, sessionReady, workspaceId = null, queryOutcome = null, connectionState = 'open' }) {
+function QueryBar({ sendCommand, status, isRunning, config, mode, sessionId, sessionReady, workspaceId = null, queryOutcome = null, connectionState = 'open', turnNumber = 1 }) {
   /* Draft persistence: the typed-but-unsent prompt lives in the Zustand store
    * (sessionQueryDrafts) while sessionId is known, so it survives this pane
    * being unmounted (route change / keep-mounted deck eviction) and remounted.
@@ -209,6 +209,9 @@ function QueryBar({ sendCommand, status, isRunning, config, mode, sessionId, ses
   const isWaiting = status === 'WAITING_FOR_USER'
   const isConnecting = !sessionReady && !sessionId // fresh tab waiting for session_loaded
   const pausePending = pauseIntent === 'pending'
+  /* The mirror of 'pending' for the other direction: a resume_session has been
+   * sent and no state frame has answered it yet. */
+  const resumePending = pauseIntent === 'resuming'
   const busy = tabIsRunning === true
 
   const setImageList = (next) => {
@@ -427,7 +430,12 @@ function QueryBar({ sendCommand, status, isRunning, config, mode, sessionId, ses
   }
 
   const handleResume = () => {
-    sendCommand('resume_session', {})
+    const outcome = sendCommand('resume_session', {})
+    // A resume that never left the client (stale session) must not claim to be
+    // in flight. Otherwise it is fire-and-forget like pause_session: record
+    // the intent until a state frame answers it.
+    if (outcome === 'blocked') return
+    if (sessionId) setPauseIntent(sessionId, 'resuming')
   }
 
   const handleKeyDown = (e) => {
@@ -518,13 +526,18 @@ function QueryBar({ sendCommand, status, isRunning, config, mode, sessionId, ses
           <button className="btn btn-stop" onClick={handleStop} disabled={isConnecting || (isIdle && !busy)}>
             ⏹ Stop
           </button>
-          {isPaused && !pausePending && !busy && (
+          {isPaused && !pausePending && !resumePending && !busy && (
             <button className="btn btn-resume" onClick={handleResume}>
               ▶ Resume
             </button>
           )}
         </div>
       </div>
+      {resumePending && (
+        <div className="query-send-notice query-resume-notice" role="status" data-testid="query-resume-notice">
+          ⏸ resuming turn {turnNumber} · draft held
+        </div>
+      )}
       {CONNECTION_NOTICES[connectionState] && (
         <div className="composer-connection-notice" role="status" data-testid="composer-connection-notice">
           {CONNECTION_NOTICES[connectionState]}

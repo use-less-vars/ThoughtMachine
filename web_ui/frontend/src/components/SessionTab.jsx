@@ -722,6 +722,15 @@ function SessionTab({ sessionId, tabId, hubReady, staggerMs = 0, loadOnConnect =
           break
         }
         useStore.getState().receiveStateChanged(msg.session_id || currentSessionIdRef.current, msg.state)
+        // A resume is fire-and-forget too: the first state frame after it IS
+        // the answer, whatever it says (RUNNING = it landed, PAUSED = it did
+        // not, so the Resume control must come back). Only the 'resuming'
+        // intent settles here - 'pending' keeps its own pause-ack contract.
+        {
+          const resumeKey = msg.session_id || currentSessionIdRef.current
+          const store = useStore.getState()
+          if (store.pauseIntent[resumeKey] === 'resuming') store.setPauseIntent(resumeKey, null)
+        }
         // Crash tolerance: the run is over without a terminal conversation_changed
         // for the streamed turn, so drop the half-streamed bubble rather than
         // leaving phantom text on screen.
@@ -1680,6 +1689,11 @@ function SessionTab({ sessionId, tabId, hubReady, staggerMs = 0, loadOnConnect =
             /* Ack channel: query_accepted / query_rejected for the composer's
              * sends, correlated by client_msg_id. */
             queryOutcome={queryOutcome}
+            /* The turn a pause interrupted: the 1-based position of the last
+             * user message in the transcript - resume_session continues THAT
+             * turn, so that is the number the bar must name. 1 when nothing
+             * has been sent yet. */
+            turnNumber={viewMessages.reduce((n, m) => n + (m && m.role === 'user' ? 1 : 0), 0) || 1}
           />
         </div>
         {/* Session list is rendered by App, not per-tab */}

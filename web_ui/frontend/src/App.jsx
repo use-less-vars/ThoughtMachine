@@ -615,6 +615,11 @@ export default function App() {
         // A settled state proves any in-flight pause either landed or was never
         // needed, so the pending intent must not outlive it.
         if (state === 'PAUSED' || state === 'IDLE') st.setPauseIntent(sid, null)
+        // A resume intent is answered by any settled frame: RUNNING means the
+        // resume landed, PAUSED/IDLE (above) means it did not.
+        if (state === 'RUNNING' && useStore.getState().pauseIntent[sid] === 'resuming') {
+          st.setPauseIntent(sid, null)
+        }
         break
       }
 
