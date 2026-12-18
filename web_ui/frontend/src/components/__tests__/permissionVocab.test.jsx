@@ -91,7 +91,9 @@ const TAB_RESOURCE_ORDER = ['git', 'filesystem', 'network', 'mcp', 'host_bash', 
 // Canonical levels the UI deliberately does NOT offer, because the backend never
 // consults them: credential:read is consulted nowhere (only credential:use is, at
 // agent/core/tool_executor.py:1024), so offering it would promise a grant that does
-// not exist. The canonical vocab still carries it, hence the per-grain carve-out.
+// not exist. The frontend mirror no longer advertises 'read' either
+// (SESSION_RESOURCE_VOCAB.credential), so this map is belt-and-braces: it still
+// guards the rendered <option> list if a level is ever re-added to the mirror.
 const WITHHELD_UI_OPTIONS = { credential: ['read'] };
 
 beforeEach(() => {
@@ -117,7 +119,10 @@ describe('SESSION_RESOURCE_VOCAB (frontend mirror of backend)', () => {
       // The ninth grain the gate emits — security/resource_catalog.py
       // RESOURCE_CATALOG['ci'] == ['banned', 'read'].
       ci: ['banned', 'read'],
-      credential: ['banned', 'read', 'use'],
+      // credential:read is in the backend catalog but is consulted NOWHERE, so
+      // the frontend mirror does not advertise it (the backend catalog deletion
+      // lands separately).
+      credential: ['banned', 'use'],
       visual: ['banned', 'ask', 'view'],
     });
   });
@@ -304,5 +309,59 @@ describe('deny axis vocabulary', () => {
     expect(serializeGrain('write', false)).toBe('write');
     expect(serializeGrain(true, false)).toBe(true);
     expect(DENY_POLICY).toBe('deny');
+  });
+});
+
+// ── A stored level the panel does not offer must still be NAMED ───────
+// A <select> whose value matches no <option> renders blank, hiding what the
+// session actually holds. The panel therefore appends ONE extra DISABLED
+// option naming the stored value, and leaves the stored value untouched.
+describe('withheld stored level is named, not hidden', () => {
+  const selectAt = (i) => document.querySelectorAll('select')[i];
+  const valuesOf = (sel) => Array.from(sel.options).map((o) => o.value);
+  const storedConfig = (grain, value) => ({
+    mode: 'custom',
+    session_permissions: { [grain]: value },
+  });
+
+  it('names a stored credential:read (consulted nowhere) as a disabled option', () => {
+    renderPanel(storedConfig('credential', 'read'));
+    openPermissionsTab();
+    const credential = selectAt(6);
+    const options = Array.from(credential.options);
+    expect(options.map((o) => o.value)).toEqual(['use', 'banned', 'read']);
+    expect(options[2].disabled).toBe(true);
+    expect(options[2].textContent.trim()).toBe('Read (not offered)');
+    // the control shows what the session actually holds, not the first option
+    expect(credential.value).toBe('read');
+    // and the offered options keep their own order and stay selectable
+    expect(options[0].disabled).toBe(false);
+    expect(options[1].disabled).toBe(false);
+  });
+
+  it('names a stored filesystem:ask, which the panel does not offer', () => {
+    renderPanel(storedConfig('filesystem', 'ask'));
+    openPermissionsTab();
+    const filesystem = selectAt(1);
+    const options = Array.from(filesystem.options);
+    expect(options.map((o) => o.value)).toEqual(['write', 'read', 'banned', 'ask']);
+    expect(options[3].disabled).toBe(true);
+    expect(options[3].textContent.trim()).toBe('Ask (not offered)');
+    expect(filesystem.value).toBe('ask');
+  });
+
+  it('adds no extra option when the stored level is one the panel offers', () => {
+    renderPanel(storedConfig('credential', 'use'));
+    openPermissionsTab();
+    expect(valuesOf(selectAt(6))).toEqual(['use', 'banned']);
+  });
+
+  it('unwraps a denied two-axis value before deciding, so no phantom option appears', () => {
+    renderPanel(storedConfig('network', { level: 'write', policy: 'deny' }));
+    openPermissionsTab();
+    const network = selectAt(2);
+    expect(valuesOf(network)).toEqual(['write', 'outbound', 'ask', 'banned']);
+    // denied: the level control is locked, the deny box is what is left to edit
+    expect(network.disabled).toBe(true);
   });
 });

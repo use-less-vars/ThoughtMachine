@@ -25,7 +25,12 @@ export const SESSION_RESOURCE_VOCAB = {
   // security/resource_catalog.py RESOURCE_CATALOG['ci'] == ['banned', 'read']
   // (and the ceiling whitelist WORKSPACE_CEILING_VOCAB['ci']).
   ci: ['banned', 'read'],
-  credential: ['banned', 'read', 'use'],
+  // credential:'read' is in the backend catalog
+  // (security/resource_catalog.py RESOURCE_CATALOG['credential']) but is
+  // consulted NOWHERE: only credential:use is, at
+  // agent/core/tool_executor.py:1024. The frontend mirror therefore does NOT
+  // advertise it; Main Agent's backend catalog deletion makes the two agree.
+  credential: ['banned', 'use'],
   visual: ['banned', 'ask', 'view'],
 };
 
