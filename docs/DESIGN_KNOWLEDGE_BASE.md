@@ -179,7 +179,9 @@ link graph, no expiry and no TTL. There is no TTL anywhere in the repo today.
 **Size ratchet.** A threshold would fail on day one -- every file is already too
 big -- so the audit ratchets instead: `scripts/kb_size_baseline.json` freezes the byte
 size each `.md` has today as a ceiling, and only growth is a finding. Two things fail
-the audit under `--strict`: a baselined file that grew past its ceiling, and a `.md`
+the audit under `--strict`: a baselined file that grew past its ceiling (unless it is
+exempt by class in `APPEND_ONLY_JOURNALS`, or still inside a declared overage in
+`DECLARED_KB_OVERAGE` before `DECLARED_KB_OVERAGE_UNTIL`), and a `.md`
 with no entry that is over the admission limit (`KB_MAX_NEW_FILE_BYTES`, 64 KiB, in
 `tools/kb_size_ratchet.py`; a baseline that records its own `free_bytes` keeps that
 smaller limit across re-records). Shrinking a file, deleting one, and adding a small
