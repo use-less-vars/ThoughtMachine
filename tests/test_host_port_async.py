@@ -55,6 +55,8 @@ PRE_FIELDS = {
     "decision",
     "credential_inject",
     "stripped_env_keys",
+    "credential_ref",
+    "credential_key_names",
 }
 
 #: POST line fields, exactly as the sync contract lists them.

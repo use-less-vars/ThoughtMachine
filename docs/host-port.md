@@ -62,8 +62,9 @@ reader will otherwise overestimate:
 
 ```
 host_run(command, *, workspace_id, session_id, grain, shell=False, timeout=60,
-         cwd=None, env=None, credential_inject=False, client_type=None,
-         effective_permissions=None, audit_dir=None) -> HostRunResult
+         cwd=None, env=None, credential_inject=False, credential_ref=None,
+         network_allowlist=(), client_type=None, effective_permissions=None,
+         audit_dir=None) -> HostRunResult
 
 host_run_async(command, *, workspace_id, session_id, grain, ...) -> HostRunHandle
 ```
@@ -103,6 +104,18 @@ from the parent environment are stripped before the child is spawned (section 7)
 is `True` both are forwarded instead, every `env` value must be an exact `str` (step 7b),
 and the PRE audit line records `credential_inject: true` so the bypass is auditable.
 
+`credential_ref` (default `None`) names **one** vault credential entry, and that entry's
+name is also the child's env key: the port does not invent a variable name, so a name that
+is not a usable env key (`^[A-Z][A-Z0-9_]*$`) is refused rather than renamed. The entry is
+resolved **in the port** -- per call, the workspace scope first then the global one, never
+cached -- and not by the caller or by the tool adapter that declared it; the resolved value
+is merged into the child environment and nowhere else, so it is never audited, never
+returned and never quoted in a refusal message. It requires the `credential` grain's `use`
+level (step 7c). `network_allowlist` (default `()`) is the placement layer's declaration: a
+host child's network is the host's and this placement has no per-destination control, so
+any non-empty list is refused (step 10). `host_run_async` takes both parameters and runs
+the same checks.
+
 `client_type` is only consulted for `grain="mcp"` (step 6). `effective_permissions` is the
 test/executor injection point that lets a caller supply its own authority map instead of
 having it resolved from the vault. `audit_dir` overrides where the audit line lands
@@ -120,7 +133,7 @@ grow a second path to the host while claiming to be "the async one".
 
 The order is the implementation, not a description of it: each step is only safe given the
 ones before it, and a version that performs them in another order is a different design.
-Everything before step 9 is a refusal or a raise, never a silent widening.
+Everything before step 10 is a refusal or a raise, never a silent widening.
 
 1. **Grain must be a known category.** `grain not in AUTHORIZED_VALUES` -> refuse
    ("unknown permission grain ..."). This stops a caller naming a category the port has no
@@ -157,11 +170,27 @@ Everything before step 9 is a refusal or a raise, never a silent widening.
    exact `str` raises `TypeError`, because `Secret` is a `str` subclass whose `__str__`
    returns `***` -- coercing it would hand the mask to the child. A raise, not a refusal,
    so it writes no audit line.
+7c. **A declared `credential_ref` needs the `credential` grain's `use` level.** With a
+   `credential_ref` supplied, the port reads a vault entry and hands it to the child, which
+   is the `credential` grain's `use` tier and nothing else: an effective grant of `banned`,
+   `read` or `ask` refuses, and an absent grant reads as `banned`. The port cannot prompt,
+   so `ask` has nowhere to go; `read` may see a credential, never inject one. `credential`
+   is deliberately **not** a row of `AUTHORIZED_VALUES` -- it is spent through a port
+   *parameter*, never through a caller-named `grain`.
 8. **cwd must be inside the workspace root.** `_resolve_cwd` returns the workspace root
    for `cwd=None`, and for an explicit `cwd` resolves symlinks and requires the result to
    equal the root or sit beneath it; otherwise refuse (section 6).
 9. **argv must be well-formed.** `_build_argv` normalises the command and raises
    `TypeError` on an insane `shell`/`command` pair.
+10. **`network_allowlist` must be empty.** A host child inherits the host's network and
+   this placement has no per-destination control, so a non-empty allowlist is refused by
+   name rather than silently ignored; only the empty list (the default) is admitted. The
+   refusal lands before the PRE audit row, so a refused call leaves one `refused` line and
+   no child.
+
+The vault read for a `credential_ref` (section 7) happens after these checks and **before**
+the PRE audit row, so a missing entry refuses with no `allow` line standing for a call that
+never ran.
 
 Refusals raise `PermissionError` with the reason as the message, and are audited on a
 best-effort basis: one `refused` line when an audit destination resolves, nothing when it
@@ -269,6 +298,16 @@ What is enforced today, exactly:
 - With `credential_inject=True` both halves are forwarded instead -- the caller's
   credential-shaped keys and the inherited ones. The PRE line records
   `credential_inject: true`, so the bypass is auditable rather than invisible.
+- A declared `credential_ref` makes the **port** read one vault credential entry -- the
+  workspace scope first, then the global one, per call and never cached -- and merge it into
+  the child environment. The entry's **name is the child's env key**: the port does not
+  guess a variable name, so a name that is not `^[A-Z][A-Z0-9_]*$` is refused rather than
+  renamed as `something_else`. The read is gated at step 7c (`credential:use`); a missing
+  entry, or any other credential-store error, refuses. The value reaches the child
+  environment and nowhere else: it is never written to the audit trail, never returned on
+  `HostRunResult`, and never quoted in a refusal message -- the PRE line records the entry
+  **name** only (`credential_ref`, `credential_key_names`). The tool adapter declares the
+  name and never resolves it: the gate, the read and the record all sit in the port.
 
 The inherited-environment hole was real and it is closed in the default path; the code
 labels the fix "the F-A closure" (W3a). Two limits belong next to that claim so it is not

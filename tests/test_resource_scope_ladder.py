@@ -318,3 +318,100 @@ class TestDefinitionRevisionIsAPureHash:
         other = SolverDefinition(kind="solver", name="hash-me", executable=("/bin/echo",), timeout=7)
         assert definition_revision(base) == definition_revision(same)
         assert definition_revision(base) != definition_revision(other)
+
+
+class TestCredentialRefAndNetworkAllowlistFields:
+    """``credential_ref`` / ``network_allowlist`` are DECLARED, never acted on."""
+
+    @staticmethod
+    def _definition(**overrides):
+        base = dict(
+            kind=SOLVER_DEFINITION.kind,
+            name=SOLVER_DEFINITION.name,
+            executable=SOLVER_DEFINITION.executable,
+            argument_schema=SOLVER_DEFINITION.argument_schema,
+            timeout=SOLVER_DEFINITION.timeout,
+        )
+        base.update(overrides)
+        return SolverDefinition(**base)
+
+    def test_the_new_fields_move_the_definition_revision(self):
+        plain = self._definition()
+        assert definition_revision(plain) == definition_revision(SOLVER_DEFINITION), (
+            "the defaults are inert: an undeclared solver hashes as before"
+        )
+        with_ref = self._definition(credential_ref="SOLVER_API_TOKEN")
+        with_list = self._definition(network_allowlist=("api.example.com",))
+        assert definition_revision(with_ref) != definition_revision(plain)
+        assert definition_revision(with_list) != definition_revision(plain)
+        assert definition_revision(with_list) != definition_revision(with_ref)
+        assert definition_revision(with_ref) == definition_revision(
+            self._definition(credential_ref="SOLVER_API_TOKEN")
+        ), "the hash stays pure"
+
+    def test_a_declared_credential_ref_refuses_a_stale_pin_and_admits_after_repinning(
+        self, ladder, monkeypatch
+    ):
+        changed = self._definition(credential_ref="SOLVER_API_TOKEN")
+        assert definition_revision(changed) != definition_revision(SOLVER_DEFINITION)
+        monkeypatch.setitem(
+            solver_mod.SOLVER_DEFINITIONS, (changed.kind, changed.name), changed
+        )
+
+        # The workspace still pins the revision it imported BEFORE the new
+        # field existed: the changed definition refuses, by name.
+        ladder.workspace.write([_import_ref(SOLVER_DEFINITION)])
+        payload = _payload(_tool())
+        assert payload["success"] is False
+        assert payload["outcome"] == "error"
+        assert LAYER_WORKSPACE_IMPORT_REVISION in payload["error"]
+        assert ladder.calls == [], "a changed definition never re-resolves silently"
+
+        # Re-pinning the import to the current revision admits the call, and the
+        # declaration is handed to the host port, which owns the credential.
+        ladder.workspace.write([_import_ref(changed)])
+        payload = _payload(_tool())
+        assert payload["success"] is True
+        assert payload["outcome"] == "started"
+        assert len(ladder.calls) == 1
+        kwargs = ladder.calls[0]["kwargs"]
+        assert kwargs["credential_ref"] == "SOLVER_API_TOKEN"
+        assert kwargs["network_allowlist"] == ()
+
+    def test_a_non_empty_network_allowlist_is_refused_by_the_adapter_before_any_spawn(
+        self, ladder, monkeypatch
+    ):
+        changed = self._definition(network_allowlist=("api.example.com",))
+        monkeypatch.setitem(
+            solver_mod.SOLVER_DEFINITIONS, (changed.kind, changed.name), changed
+        )
+        ladder.workspace.write([_import_ref(changed)])
+        payload = _payload(_tool())
+        assert payload["success"] is False
+        assert payload["outcome"] == "error"
+        assert (
+            "network_allowlist ['api.example.com'] is refused by the host-trusted "
+            "placement layer" in payload["error"]
+        )
+        assert ladder.calls == [], "the refusal landed before any spawn"
+
+    @pytest.mark.parametrize("placement", ["containerized", "somewhere-else"])
+    def test_a_non_host_placement_still_refuses_at_the_placement_layer(
+        self, ladder, monkeypatch, placement
+    ):
+        changed = self._definition(
+            placement=placement, network_allowlist=("api.example.com",)
+        )
+        monkeypatch.setitem(
+            solver_mod.SOLVER_DEFINITIONS, (changed.kind, changed.name), changed
+        )
+        ladder.workspace.write([_import_ref(changed)])
+        payload = _payload(_tool())
+        assert payload["success"] is False
+        assert payload["outcome"] == "error"
+        assert f"declares placement '{placement}'" in payload["error"]
+        assert "network_allowlist" not in payload["error"], (
+            "the placement refusal comes first"
+        )
+        assert ladder.calls == []
+

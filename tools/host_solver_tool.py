@@ -115,6 +115,14 @@ class SolverDefinition:
     placement: str = SOLVER_PLACEMENT
     grain: str = SOLVER_GRAIN
     timeout: int = SOLVER_TIMEOUT
+    #: Vault credential entry this solver needs.  DECLARED here and never
+    #: resolved here: the declaration is inert, and the host port is the one
+    #: that checks the ``credential`` grant (``use``) and reads the entry.
+    credential_ref: Optional[str] = None
+    #: Destinations this solver may reach.  DECLARED here and never enforced
+    #: here: the host-trusted placement refuses any non-empty list in the port
+    #: (a host child's network is the host's).
+    network_allowlist: Tuple[str, ...] = ()
 
     def build_argv(self, arguments: Optional[Mapping[str, Any]] = None) -> List[str]:
         """Return the exact argv for one call, or raise :class:`SolverArgumentError`.
@@ -495,6 +503,17 @@ class HostSolverTool(ToolBase):
                 None,
                 outcome="error",
             )
+        if definition.network_allowlist:
+            # Mirror of the host port's own check (10): the placement layer is
+            # where a host child has the host's network, so a per-destination
+            # list is refused by name here too rather than being dropped.
+            return refused(
+                f"network_allowlist {list(definition.network_allowlist)!r} is refused by the "
+                "host-trusted placement layer: a host child's network is the host's and this "
+                "placement has no per-destination control",
+                None,
+                outcome="error",
+            )
         if definition.grain != SOLVER_GRAIN:
             return refused(
                 f"host_solver: solver '{definition.kind}/{definition.name}' declares grain "
@@ -550,6 +569,8 @@ class HostSolverTool(ToolBase):
                 timeout=definition.timeout,
                 effective_permissions=self.effective_permissions,
                 audit_dir=self._audit_dir(),
+                credential_ref=definition.credential_ref,
+                network_allowlist=definition.network_allowlist,
             )
         except PermissionError as exc:
             return refused(f"host_solver: host port refused execution: {exc}", grain)
