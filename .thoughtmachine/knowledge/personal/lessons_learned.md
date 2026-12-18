@@ -641,3 +641,7 @@ git_read traps re-confirmed: `show` ignores `max_count`; `format` is fed to `--p
 [MEASURED] DockerCodeRunner containers are ephemeral per call: /tmp written in one worker call is gone in the next -> write log, capture exit, tail in ONE shell sequence. `git` is absent inside the container (use host-side git_read).
 [MEASURED] `| tail` masks exit status in dash -> `cmd > /tmp/x 2>&1 ; echo EXIT=$? ; tail /tmp/x`.
 [MEASURED] Worktree frontend tests need `ln -sfn /workspace/web_ui/frontend/node_modules node_modules`; remove the symlink before committing or it shows as a dirty path.
+
+## 2026-12-18 — [MEASURED] Closing a wide vitest sweep in the frontend workt...
+
+[MEASURED] Closing a wide vitest sweep in the frontend worktree: `npx vitest run <filters>` takes POSITIONAL FILTERS that are SUBSTRING matches on the test file path, so one filter like `WorkerManagementPanel` or `WorkspaceDetailPage` expands to 3-5 files and a batch you thought was 5 files becomes 12. Keep each run to <=7 real files inside `timeout 90`. Use `--reporter=basic` (NOT `--reporter=dot`): basic prints one line per completed file, so a `timeout` kill (EXIT=124) still tells you which files passed and lets `grep -E '×|✗|FAIL|AssertionError'` prove nothing failed before the kill. `--reporter=dot` emits nothing per file and a killed run teaches you nothing. Measured: 8 sidebar files 76s, 4 files (WorkspaceSelector 25 tests alone took 18s) 58s, 7 files 73s, 5 files 51s; a 12-file batch was killed at 100s.

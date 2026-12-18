@@ -824,3 +824,12 @@ Convention for a new tracked KB file under `project/`: one `!` negation line, pl
 ```
 
 Without its negation the file is never staged, never committed, and gone on the next clone — while every tracked document that points at it survives.
+
+## Worker delegation &amp; UI truth notes
+
+## 2026-12-18 — [MEASURED] Worker delegation: a worker instance whose contex...
+
+[MEASURED] Worker delegation: a worker instance whose context is near its cap comes back with tools DISABLED. The envelope shows `restriction_reason: token` with `restriction_origin: carried` (or elapsed ~9s with tool_call_count unchanged from the previous call) and the content says reads/greps are unavailable — its answer is then stale-context only and must be discarded. Fix: respawn with `force=True` to get a FRESH instance; do NOT re-query the exhausted one.
+[MEASURED] 2026-12 UI paused/resume: the wire carries NO turn number (`state_changed` = state / is_running / optional stop_reason, emitted at bridge.py:4165). The truthful turn N is derived client-side: 1-based index of the last `role === 'user'` message in the transcript (SessionTab viewMessages); backend passes role through, and the only client-injected row is role 'system'.
+[MEASURED] `pauseIntent` slice (store/useStore.js:274, setter setPauseIntent) now holds 'pending' | 'resuming' | null. 'pending' is written by QueryBar.handleToggle on pause_session and cleared by the pause ack (SessionTab.jsx:978-980 when msg.pause is an object) and by the App.jsx hub relay on PAUSED/IDLE (App.jsx:617); 'resuming' is written by QueryBar.handleResume and cleared by the first state_changed frame in SessionTab, plus a RUNNING clear added to App.jsx:617.
+
