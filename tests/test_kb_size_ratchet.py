@@ -370,23 +370,29 @@ def test_a_ledger_is_measured_by_scan(tmp_path):
 
 
 def test_a_baselined_ledger_is_ratcheted_like_a_markdown_file(tmp_path):
+    """A ``.jsonl`` ledger is ratcheted like a ``.md`` file - unless it is EXEMPT.
+
+    ``events.jsonl``, not ``friction.jsonl``: the exemption is by class and the class is
+    ``APPEND_ONLY_JOURNALS``, so the proof that a ledger is ratcheted has to use a ledger
+    that is not in it. The exempt journal has its own tests below.
+    """
     kb_root = tmp_path / "kb"
     small, big = _jsonl(2), _jsonl(2, pad=60)
-    _write(kb_root, "friction.jsonl", big)
-    grown = RATCHET.evaluate(kb_root, _baseline({"friction.jsonl": len(small.encode("utf-8"))}))
+    _write(kb_root, "events.jsonl", big)
+    grown = RATCHET.evaluate(kb_root, _baseline({"events.jsonl": len(small.encode("utf-8"))}))
 
     assert grown["finding_count"] == 1
     finding = grown["findings"][0]
-    assert (finding["kind"], finding["path"]) == ("grown", "friction.jsonl")
+    assert (finding["kind"], finding["path"]) == ("grown", "events.jsonl")
     assert (finding["bytes"], finding["ceiling"]) == (len(big.encode("utf-8")),
                                                        len(small.encode("utf-8")))
 
     # Appending is the ledger's normal motion, so it is the ADVISORY that gets reported
     # here - the ceiling is slack, never silently followed down.
-    _write(kb_root, "friction.jsonl", small)
-    shrunk = RATCHET.evaluate(kb_root, _baseline({"friction.jsonl": len(big.encode("utf-8"))}))
+    _write(kb_root, "events.jsonl", small)
+    shrunk = RATCHET.evaluate(kb_root, _baseline({"events.jsonl": len(big.encode("utf-8"))}))
     assert shrunk["finding_count"] == 0
-    assert _kinds(shrunk["advisories"]) == {"friction.jsonl": "shrunk"}
+    assert _kinds(shrunk["advisories"]) == {"events.jsonl": "shrunk"}
     assert shrunk["advisories"][0]["delta"] == (len(big.encode("utf-8"))
                                                  - len(small.encode("utf-8")))
 
@@ -407,6 +413,96 @@ def test_an_unbaselined_ledger_is_judged_by_the_admission_limit(tmp_path):
     assert over["advisory_count"] == 0
     assert _kinds(over["findings"]) == {"friction.jsonl": "oversized-new"}
     assert (over["findings"][0]["ceiling"], over["findings"][0]["delta"]) == (size - 1, 1)
+
+
+# --- the exemption policy, honoured by evaluate() itself ------------------
+#
+# These constants used to be enforced only by the real-KB test, which meant the module
+# shipped a policy its own `evaluate` did not implement. Each case below pins one branch:
+# the class exemption, the declared debt inside its deadline, the declared debt past its
+# declared number, and the declaration that has outlived its deadline.
+
+
+def test_an_exempt_append_only_journal_over_its_ceiling_is_an_advisory(tmp_path):
+    kb_root = tmp_path / "kb"
+    text = _jsonl(2, pad=60)
+    size = len(text.encode("utf-8"))
+    _write(kb_root, "friction.jsonl", text)
+    result = RATCHET.evaluate(kb_root, _baseline({"friction.jsonl": 10}))
+
+    assert result["finding_count"] == 0
+    assert result["advisory_count"] == 1
+    advisory = result["advisories"][0]
+    assert (advisory["kind"], advisory["path"]) == ("append-only", "friction.jsonl")
+    assert (advisory["bytes"], advisory["ceiling"], advisory["delta"]) == (size, 10, size - 10)
+    assert "APPEND_ONLY_JOURNALS" in advisory["message"]
+
+
+def test_a_declared_overage_within_its_declared_bytes_is_an_advisory(tmp_path):
+    kb_root = tmp_path / "kb"
+    _write(kb_root, "project/PRIORITIES.md", _body(160))
+    declared = {"project/PRIORITIES.md": 200}
+    # ``today == the deadline`` is still INSIDE the deadline: the map expires when the
+    # date has passed, not on the day it names.
+    result = RATCHET.evaluate(kb_root, _baseline({"project/PRIORITIES.md": 100}),
+                              declare_overage=declared, today=DECLARED_KB_OVERAGE_UNTIL)
+
+    assert result["finding_count"] == 0
+    assert result["advisory_count"] == 1
+    advisory = result["advisories"][0]
+    assert (advisory["kind"], advisory["path"]) == ("declared-overage", "project/PRIORITIES.md")
+    assert (advisory["bytes"], advisory["ceiling"], advisory["declared"]) == (160, 100, 200)
+    assert advisory["expires"] == DECLARED_KB_OVERAGE_UNTIL.isoformat()
+
+
+def test_a_declared_path_past_its_declared_number_is_a_grown_finding(tmp_path):
+    """Borrowed time is still time: growth past the DECLARED number is a finding."""
+    kb_root = tmp_path / "kb"
+    _write(kb_root, "project/PRIORITIES.md", _body(300))
+    result = RATCHET.evaluate(kb_root, _baseline({"project/PRIORITIES.md": 100}),
+                              declare_overage={"project/PRIORITIES.md": 200})
+
+    assert result["finding_count"] == 1
+    finding = result["findings"][0]
+    # The finding KIND does not change - a debt has no finding kind of its own.
+    assert (finding["kind"], finding["path"]) == ("grown", "project/PRIORITIES.md")
+    assert (finding["bytes"], finding["ceiling"], finding["delta"]) == (300, 100, 200)
+    assert finding["declared"] == 200
+    assert "declared 200 bytes" in finding["message"]
+    assert not [a for a in result["advisories"] if a["kind"] == "declared-overage"]
+
+
+def test_an_expired_declaration_returns_the_grown_finding_and_one_collapsed_row(tmp_path):
+    kb_root = tmp_path / "kb"
+    after = DECLARED_KB_OVERAGE_UNTIL + dt.timedelta(days=1)
+    _write(kb_root, "project/PRIORITIES.md", _body(160))
+    _write(kb_root, "project/status.md", _body(150))
+    baseline = _baseline({"project/PRIORITIES.md": 100, "project/status.md": 100})
+    declared = {"project/PRIORITIES.md": 200, "project/status.md": 100}
+
+    result = RATCHET.evaluate(kb_root, baseline, declare_overage=declared, today=after)
+
+    # Both declared paths are ordinary findings again, and each still carries its number.
+    assert result["finding_count"] == 2
+    assert {f["path"]: f["kind"] for f in result["findings"]} == {
+        "project/PRIORITIES.md": "grown", "project/status.md": "grown"}
+    assert {f["path"]: f["declared"] for f in result["findings"]} == {
+        "project/PRIORITIES.md": 200, "project/status.md": 100}
+
+    # ...and ONE row counts the class, never one row per path.
+    expired = [a for a in result["advisories"] if a["kind"] == "overage-expired"]
+    assert len(expired) == 1
+    assert expired[0]["count"] == 2
+    assert expired[0]["expires"] == DECLARED_KB_OVERAGE_UNTIL.isoformat()
+    assert expired[0]["entries"] == ["project/PRIORITIES.md", "project/status.md"]
+
+    # A declaration with nothing over its ceiling has nothing to count: the row is emitted
+    # only when at least one declared path is actually over its ceiling.
+    _write(kb_root, "project/PRIORITIES.md", _body(80))
+    _write(kb_root, "project/status.md", _body(80))
+    none_over = RATCHET.evaluate(kb_root, baseline, declare_overage=declared, today=after)
+    assert none_over["finding_count"] == 0
+    assert not [a for a in none_over["advisories"] if a["kind"] == "overage-expired"]
 
 
 def test_json_is_deliberately_not_measured(tmp_path):

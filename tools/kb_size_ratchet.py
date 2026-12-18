@@ -6,7 +6,7 @@ A ratchet instead freezes the size each file has TODAY as a ceiling and only eve
 complains about growth. Shrinking is not punished - it makes the ceiling slack, and
 slack is reported so a human can lower it deliberately.
 
-Five outcomes, and exactly two of them are findings (they fail ``--strict``):
+Eight outcomes, and exactly two of them are findings (they fail ``--strict``):
 
 * ``grown`` - a baselined path is bigger than its frozen ceiling.
 * ``oversized-new`` - a path with no ceiling is bigger than
@@ -16,6 +16,18 @@ Five outcomes, and exactly two of them are findings (they fail ``--strict``):
   as deleted, so re-recording CARRIES the entry over at its ceiling by default and
   only ``--drop-absent`` removes it.
 * ``unbaselined`` - advisory: free, but only up to the admission limit.
+* ``append-only`` - advisory: a path named in ``APPEND_ONLY_JOURNALS`` is past its
+  ceiling; a journal cannot be split or shrunk, so its ceiling is reported, never
+  enforced.
+* ``declared-overage`` - advisory: a path declared in ``DECLARED_KB_OVERAGE`` is past
+  its ceiling but still within the size it declared, and ``DECLARED_KB_OVERAGE_UNTIL``
+  has not passed yet.
+* ``overage-expired`` - advisory: ONE collapsed row for the declared paths still over
+  their ceiling after ``DECLARED_KB_OVERAGE_UNTIL``; an expired declaration excuses
+  nothing, so those paths are also reported as ``grown``.
+
+``evaluate()`` honours those three exemption constants itself - no caller has to
+filter for them.
 
 Recording is the ratchet's one dangerous operation, so it is asymmetric: adding an
 entry is always allowed, raising a ceiling requires the caller to name the path
@@ -546,14 +558,33 @@ def _percent(delta: int, base: int) -> str:
 
 
 def evaluate(root: Path, baseline: Optional[Mapping[str, Any]],
-             max_new: Optional[int] = None) -> dict[str, Any]:
+             max_new: Optional[int] = None,
+             *, today: Optional[dt.date] = None,
+             declare_overage: Optional[Mapping[str, int]] = None) -> dict[str, Any]:
     """Compare the live tree to the baseline's ceilings; return findings as data.
 
     ``baseline`` may be ``None`` (absent == empty), and READING never needs git.
     ``None`` yields ``status == "uninitialised"``: no findings, no advisories, no
     exit-code movement. Everything else is ``status == "measured"``.
+
+    The exemption policy declared in this module is honoured HERE, not only by the test
+    layer: a path in ``APPEND_ONLY_JOURNALS`` over its ceiling is an ``append-only``
+    ADVISORY (it cannot be split or shrunk, so its ceiling is reported, not enforced); a
+    path in ``DECLARED_KB_OVERAGE`` is a ``declared-overage`` ADVISORY while it is at or
+    under the byte count declared for it; past that count the finding stays ``grown``,
+    now carrying the ``declared`` number it broke; and once ``DECLARED_KB_OVERAGE_UNTIL``
+    has passed the declaration excuses nothing - every declared path is an ordinary
+    finding again, plus ONE collapsed ``overage-expired`` row counting those still over
+    their ceiling. The exemption is scoped to over-ceiling findings only: an unbaselined
+    oversized file is an ``oversized-new`` finding whatever its name.
+
+    ``today`` and ``declare_overage`` are keyword-only and default to the module
+    constants, so every existing call site keeps its behaviour and still gets the
+    shipped policy; a caller that needs another date or another debt map injects it.
     """
     limit = KB_MAX_NEW_FILE_BYTES if max_new is None else int(max_new)
+    day = dt.date.today() if today is None else today
+    expired = day > DECLARED_KB_OVERAGE_UNTIL
     sizes, warnings = scan(root)
     if baseline is None:
         return {"status": "uninitialised", "findings": [], "advisories": [],
@@ -572,8 +603,20 @@ def evaluate(root: Path, baseline: Optional[Mapping[str, Any]],
             continue
         ceilings[key] = size
 
+    # The declared debt is normalised through the SAME one point as the ceilings, so a
+    # repo-root-relative declaration and a KB-root-relative one cannot describe two files.
+    declared: dict[str, int] = {}
+    for rel, value in (DECLARED_KB_OVERAGE if declare_overage is None else declare_overage).items():
+        key = normalise_key(rel, root)
+        if key in declared:
+            continue
+        declared[key] = int(value)
+
     findings: list[dict[str, Any]] = []
     advisories: list[dict[str, Any]] = []
+    # Declared paths still over their ceiling once the deadline has passed: counted, not
+    # listed, because the collapse below is one fact and N rows are that fact repeated.
+    over_expired: list[str] = []
     # The baselined-but-absent class becomes ONE advisory ROW carrying a count, not one row
     # per key: the baseline is tracked and the documents it names are not, so a worktree or
     # a clone measures the whole class absent every time and N rows are one fact repeated.
@@ -588,20 +631,77 @@ def evaluate(root: Path, baseline: Optional[Mapping[str, Any]],
         current = sizes[rel]["bytes"]
         if current > ceiling:
             delta = current - ceiling
-            remedy = _split_command(root, rel, current, ceiling)
-            findings.append({"kind": "grown", "path": rel, "bytes": current, "lines": sizes[rel]["lines"],
-                             "ceiling": ceiling, "delta": delta, "percent": _percent(delta, ceiling),
-                             "remedy": remedy,
-                             "message": (f"{rel}: {current} bytes exceeds its frozen ceiling of {ceiling} "
-                                         f"bytes by {delta} bytes (+{_percent(delta, ceiling)}) - split the "
-                                         f"file, or raise the ceiling deliberately with --ratchet-record "
-                                         f"--ratchet-bless {rel}")})
+            declared_bytes = declared.get(rel)
+            if rel in APPEND_ONLY_JOURNALS:
+                # Exempt BY CLASS, not by an absent number: the ceiling stays recorded so
+                # the size is still measured, but an append-only journal only ever grows,
+                # so over-ceiling here is reported and never enforced.
+                advisories.append({
+                    "kind": "append-only", "path": rel, "bytes": current, "ceiling": ceiling,
+                    "delta": delta,
+                    "message": (f"{rel}: {current} bytes, past its frozen ceiling of {ceiling} "
+                                f"bytes by {delta} bytes (+{_percent(delta, ceiling)}) - exempt by "
+                                f"CLASS: an append-only journal cannot be split or shrunk, so its "
+                                f"ceiling is reported, never enforced (APPEND_ONLY_JOURNALS)")})
+            elif declared_bytes is not None and not expired and current <= declared_bytes:
+                # Borrowed time, and the borrowing is on the record: an IOU, not a new
+                # ceiling, and it expires with the map.
+                advisories.append({
+                    "kind": "declared-overage", "path": rel, "bytes": current,
+                    "ceiling": ceiling, "declared": declared_bytes,
+                    "expires": DECLARED_KB_OVERAGE_UNTIL.isoformat(),
+                    "message": (f"{rel}: {current} bytes, past its frozen ceiling of {ceiling} "
+                                f"bytes by {delta} bytes (+{_percent(delta, ceiling)}) - declared "
+                                f"overage of {declared_bytes} bytes, expired "
+                                f"{DECLARED_KB_OVERAGE_UNTIL.isoformat()}")})
+            else:
+                # Still ``grown``: either a declared file that grew past its DECLARED
+                # number (growth on borrowed time is still growth), or a declaration whose
+                # deadline has passed and so excuses nothing.
+                finding = {"kind": "grown", "path": rel, "bytes": current,
+                           "lines": sizes[rel]["lines"],
+                           "ceiling": ceiling, "delta": delta, "percent": _percent(delta, ceiling),
+                           "remedy": _split_command(root, rel, current, ceiling)}
+                if declared_bytes is not None:
+                    finding["declared"] = declared_bytes
+                    if expired:
+                        over_expired.append(rel)
+                    finding["message"] = (
+                        f"{rel}: {current} bytes exceeds its frozen ceiling of {ceiling} bytes by "
+                        f"{delta} bytes (+{_percent(delta, ceiling)}) - "
+                        + (f"the declared overage expired on {DECLARED_KB_OVERAGE_UNTIL.isoformat()}"
+                           if expired else
+                           f"it has passed its declared {declared_bytes} bytes")
+                        + f" - split the file, or raise the ceiling deliberately with "
+                          f"--ratchet-record --ratchet-bless {rel}")
+                else:
+                    finding["message"] = (
+                        f"{rel}: {current} bytes exceeds its frozen ceiling of {ceiling} bytes "
+                        f"by {delta} bytes (+{_percent(delta, ceiling)}) - split the file, or "
+                        f"raise the ceiling deliberately with --ratchet-record "
+                        f"--ratchet-bless {rel}")
+                findings.append(finding)
         elif current < ceiling:
             delta = ceiling - current
             advisories.append({"kind": "shrunk", "path": rel, "bytes": current, "ceiling": ceiling,
                                "delta": delta, "message": (
                                    f"{rel}: ceiling is slack - {current} bytes now, ceiling {ceiling}; it can "
                                    f"be lowered by {delta} bytes (--ratchet-down {rel})")})
+
+    if over_expired:
+        # ONE row for the class, like the absent class: the count is the measured fact and
+        # the paths are kept beside it. ``path`` is present and empty because the report
+        # reader indexes it for every advisory it prints one per line; a collapsed row has
+        # no single path, and an empty one says that instead of naming a stranger.
+        advisories.append({
+            "kind": "overage-expired", "path": "", "count": len(over_expired),
+            "entries": over_expired, "expires": DECLARED_KB_OVERAGE_UNTIL.isoformat(),
+            "message": (
+                f"{len(over_expired)} declared path(s) are still over their ceiling and "
+                f"DECLARED_KB_OVERAGE expired on {DECLARED_KB_OVERAGE_UNTIL.isoformat()} "
+                f"(first: {over_expired[0]}) - a declaration that outlives its deadline "
+                f"excuses nothing: pay the debt, or re-declare with a fresh date and a note "
+                f"saying what was tried")})
 
     if absent:
         advisories.append({"kind": "absent", "count": len(absent), "entries": absent,
