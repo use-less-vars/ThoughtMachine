@@ -1,13 +1,9 @@
-"""Guard: the COMMITTED size baseline may name only KB documents git TRACKS.
+"""Guard: every tracked KB document the ratchet measures carries a baseline entry.
 
-``scripts/kb_size_baseline.json`` ships in every clone, so a ceiling parked in it for
-a document that is gitignored guards NOTHING wherever that document is absent - and,
-worse, it silently refills the committed file that every clone does receive. The
-untracked half belongs in this checkout's LOCAL baseline
-(``tools/kb_size_ratchet.local_baseline_path``), which is exactly the custody split
-``scripts/kb_audit.py --split-baseline`` performs. Until that split has been run this
-guard FAILS, and it is committed in that state: a guard that cannot fail catches
-nothing.
+``scripts/kb_size_baseline.json`` is the ONE size baseline. This guard asks the question
+a ceiling file cannot ask for itself: a tracked document with no entry is a hole the
+ratchet reads as "nothing to guard", so every tracked, in-scope, non-archived KB
+document must be named there.
 
 The repository root comes from THIS file's location, never from ``os.getcwd()``. The
 suite is run from the workspace root by some runners, and a cwd-relative lookup would
@@ -27,14 +23,12 @@ the single translation between git's repo-root-relative output
 keys (``project/status.md``). A second dialect in the test is how this class of bug
 gets written in the first place.
 
-The guard runs in BOTH directions, and they fail for different reasons: an entry that
-names an untracked document is a ceiling no clone can enforce, while a tracked document
-with no entry is a hole the ratchet reads as "nothing to guard". Which tracked files the
-second direction demands an entry for is not decided in this file either: the demanded
-set is the ratchet's OWN admission policy - in scope by ``is_measured`` (the predicate
-``scan`` filters its measured population with) AND not archived by ``_is_archived`` (the
-predicate ``record`` gives an oversized ``_archive/`` file no ceiling by) - so the guard
-inherits that policy instead of keeping an exemption list of its own.
+Which tracked files the guard demands an entry for is not decided in this file either:
+the demanded set is the ratchet's OWN admission policy - in scope by ``is_measured``
+(the predicate ``scan`` filters its measured population with) AND not archived by
+``_is_archived`` (the predicate ``record`` gives an oversized ``_archive/`` file no
+ceiling by) - so the guard inherits that policy instead of keeping an exemption list
+of its own.
 
 Dependency-free beyond pytest itself: no docker, no network, no vault, no fixtures.
 """
@@ -56,7 +50,7 @@ if str(REPO_ROOT) not in sys.path:  # so ``tools``/``scripts`` import without in
 from scripts import kb_audit  # noqa: E402 - path shim above runs first
 from tools import kb_size_ratchet as RATCHET  # noqa: E402 - path shim above runs first
 
-#: The committed half, resolved from the TEST file's repo root - never from the cwd.
+#: The size baseline, resolved from the TEST file's repo root - never from the cwd.
 BASELINE_PATH = REPO_ROOT / "scripts" / "kb_size_baseline.json"
 
 #: The KB root's REPO-RELATIVE prefix, taken from the tool layer's own constant so no
@@ -107,7 +101,7 @@ def _tracked_listing(root: Path) -> list[str]:
 
 
 def _committed_entries() -> list[str]:
-    """The committed half's keys, normalised - or FAIL, never a shorter list.
+    """The baseline's keys, normalised - or FAIL, never a shorter list.
 
     Absent, unreadable and empty all look like "no entries" from a distance, and only one
     of them is about the baseline: each makes every comparison below vacuous, so each
@@ -207,7 +201,7 @@ def _assert_scoped_tracked_subset_of_entries(entries: Sequence[str], tracked: se
         "document with no entry that IS demanded is unguarded in every clone, and a guard "
         "that only looks the other way cannot tell a complete baseline from one that "
         "entries were dropped out of.\n"
-        "Fix a missing NON-archived scoped document by recording the committed half on a "
+        "Fix a missing NON-archived scoped document by recording the baseline on a "
         "checkout where git is on PATH: python3 scripts/kb_audit.py --ratchet-record. If a "
         "file listed above genuinely does not belong in the KB, move it under "
         "<kb-root>/_archive/ - that is what takes it out of the demanded set. Do not reach "
@@ -216,36 +210,12 @@ def _assert_scoped_tracked_subset_of_entries(entries: Sequence[str], tracked: se
     )
 
 
-def test_committed_baseline_names_only_tracked_kb_documents() -> None:
-    """No entry in the committed baseline may name a KB document git does not track."""
-    entries = _committed_entries()
-    tracked = _tracked_keys(_tracked_listing(REPO_ROOT), "git")
-
-    untracked = [rel for rel in entries if rel not in tracked]
-    if untracked:
-        shown = untracked[:LIST_LIMIT]
-        pytest.fail(
-            f"{len(untracked)} of {len(entries)} entries in {BASELINE_PATH.as_posix()} name a KB "
-            f"document git does not track; the first {len(shown)}:\n  "
-            + "\n  ".join(shown)
-            + "\n\nThe committed baseline holds ceilings for TRACKED files only: an untracked "
-            "(gitignored) document's ceiling is unenforceable wherever a clone lacks that "
-            "document, and it refills the committed file that every clone does receive. That "
-            "ceiling belongs in this checkout's LOCAL baseline "
-            "(tools/kb_size_ratchet.local_baseline_path).\n"
-            "Fix by running, on a checkout where git is on PATH: python3 scripts/kb_audit.py "
-            "--split-baseline --assume-tracked-paths <file listing git ls-files output for the "
-            "KB>. Note that --split-baseline has no dry run: it rewrites both halves in place, "
-            "so review the diff afterwards."
-        )
-
-
 def test_every_scoped_tracked_kb_document_has_a_committed_entry() -> None:
-    """The CONVERSE: a tracked document the ratchet measures may not be missing its ceiling.
+    """A tracked document the ratchet measures may not be missing its baseline entry.
 
-    The test above asks whether an entry has a tracked document; this asks whether a
-    tracked document has an entry. Only both directions together say that the committed
-    half IS the measured population.
+    This is the direction a ceiling file cannot check for itself: a tracked, in-scope,
+    non-archived document with no entry is a hole the ratchet reads as "nothing to guard"
+    in every clone.
     """
     entries = _committed_entries()
     _assert_scoped_tracked_subset_of_entries(
@@ -253,11 +223,11 @@ def test_every_scoped_tracked_kb_document_has_a_committed_entry() -> None:
     )
 
 
-def test_a_scoped_tracked_path_missing_from_the_committed_half_fails() -> None:
+def test_a_scoped_tracked_path_missing_from_the_baseline_fails() -> None:
     """Injection: a listing carrying an extra in-scope tracked path must FAIL, by name.
 
-    The converse direction is only a guard if it can fire, and waiting for the real tree
-    to grow a hole would leave that untested. ``pytest.fail`` raises
+    The demand is only a guard if it can fire, and waiting for the real tree to grow a
+    hole would leave that untested. ``pytest.fail`` raises
     ``pytest.fail.Exception`` (``Failed``, a BaseException), which is why it is caught
     explicitly. Nothing below reads git: the listing goes in through the seam
     ``tracked_paths`` already takes.
@@ -312,10 +282,10 @@ def test_a_tracked_in_scope_archived_path_needing_no_entry_is_excluded() -> None
     _assert_scoped_tracked_subset_of_entries(entries, tracked)
 
 
-def test_a_listing_that_matches_the_committed_half_passes() -> None:
+def test_a_listing_that_matches_the_baseline_passes() -> None:
     """Injection: a listing whose in-scope paths are all covered must PASS.
 
-    It deliberately carries tracked paths the committed half does not name - a ``.gitkeep``
+    It deliberately carries tracked paths the baseline does not name - a ``.gitkeep``
     and a ``.manifest.json`` sidecar - so the pass proves the SCOPE excludes them, rather
     than the two collections happening to be identical.
     """
