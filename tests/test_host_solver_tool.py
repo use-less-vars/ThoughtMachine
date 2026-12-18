@@ -19,11 +19,12 @@ import pytest
 
 import tools.host_resource_policy as host_resource_policy
 import tools.host_solver_tool as solver_mod
-from tools import SIMPLIFIED_TOOL_CLASSES, TOOL_CLASSES
+from tools import SIMPLIFIED_TOOL_CLASSES, TOOL_CLASSES, signal_bus
 from tools.host_solver_tool import (
     SOLVER_DEFINITION,
     SOLVER_WORKER_NAME,
     HostSolverTool,
+    SolverArgument,
     SolverDefinition,
 )
 from tools.resource_registry import definition_revision
@@ -346,3 +347,84 @@ class TestStart:
         assert payload["success"] is False
         assert payload["outcome"] == "error"
         assert "spawn exploded" in payload["error"]
+
+
+class TestWakeChannel:
+    """A definition's declared wake channel: additive to ``job:<id>:done`` and
+    scope-checked BEFORE any spawn."""
+
+    @pytest.fixture(autouse=True)
+    def _clean_bus(self):
+        signal_bus.reset_for_tests()
+        yield
+        signal_bus.reset_for_tests()
+
+    def _declare(self, env, monkeypatch, name, wake_channel):
+        definition = SolverDefinition(
+            kind="solver",
+            name=name,
+            executable=("/bin/echo",),
+            argument_schema=(
+                SolverArgument(name="script", flag="-c", pattern=r"[\s\S]{1,4096}", required=True),
+            ),
+            wake_channel=wake_channel,
+        )
+        monkeypatch.setitem(
+            solver_mod.SOLVER_DEFINITIONS, (definition.kind, definition.name), definition
+        )
+        _import_definition(env, definition)
+        return definition
+
+    def test_declared_wake_channel_is_echoed_in_the_envelope(self, env, monkeypatch):
+        declared = "session:sess-1:solver-done"
+        self._declare(env, monkeypatch, "wake-solver", declared)
+        payload = _payload(_tool(solver_name="wake-solver"))
+        assert payload["success"] is True
+        assert payload["wake_channel"] == declared
+
+    def test_watcher_publishes_on_the_job_wake_and_the_declared_channel(self, env, monkeypatch):
+        declared = "session:sess-1:solver-done"
+        self._declare(env, monkeypatch, "wake-solver", declared)
+        payload = _payload(_tool(solver_name="wake-solver"))
+        job_id = payload["job_id"]
+        job_channel = f"job:{job_id}:done"
+        deadline = time.monotonic() + 5.0
+        while job_id not in env.registry.completed and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert job_id in env.registry.completed
+        while (
+            signal_bus.cursor(job_channel) < 1 or signal_bus.cursor(declared) < 1
+        ) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert signal_bus.cursor(job_channel) >= 1
+        assert signal_bus.cursor(declared) >= 1
+
+    def test_default_definition_reports_the_job_wake(self, env):
+        payload = _payload(_tool())
+        assert payload["success"] is True
+        assert payload["wake_channel"] == f"job:{payload['job_id']}:done"
+
+    def test_controller_owned_wake_channel_is_refused_before_any_spawn(self, env, monkeypatch):
+        self._declare(env, monkeypatch, "pause-wake-solver", "session:sess-1:pause")
+        payload = _payload(_tool(solver_name="pause-wake-solver"))
+        assert payload["success"] is False
+        assert payload["outcome"] == "error"
+        assert "controller-owned" in payload["error"]
+        assert env.calls == []
+
+    def test_job_wake_declared_as_wake_channel_is_refused(self, env, monkeypatch):
+        self._declare(env, monkeypatch, "job-wake-solver", "job:abc:done")
+        payload = _payload(_tool(solver_name="job-wake-solver"))
+        assert payload["success"] is False
+        assert payload["outcome"] == "error"
+        assert "published by the job's watcher" in payload["error"]
+        assert env.calls == []
+
+    def test_out_of_scope_wake_channel_is_refused(self, env, monkeypatch):
+        self._declare(env, monkeypatch, "scope-wake-solver", "news")
+        payload = _payload(_tool(solver_name="scope-wake-solver"))
+        assert payload["success"] is False
+        assert payload["outcome"] == "error"
+        assert "layer: channel scope" in payload["error"]
+        assert env.calls == []
+

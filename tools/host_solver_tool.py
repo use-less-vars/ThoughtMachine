@@ -125,6 +125,12 @@ class SolverDefinition:
     #: here: the host-trusted placement refuses any non-empty list in the port
     #: (a host child's network is the host's).
     network_allowlist: Tuple[str, ...] = ()
+    #: Channel the watcher publishes the completion wake on, for a waiter that
+    #: never reads the registry.  ``None`` means the job's own
+    #: ``job:<id>:done`` channel, resolved at spawn.  A declared channel is
+    #: checked against the bus's scope rule BEFORE the spawn and is ADDITIVE to
+    #: the ``job:<id>:done`` wake, never a replacement (D-c3).
+    wake_channel: Optional[str] = None
 
     def build_argv(self, arguments: Optional[Mapping[str, Any]] = None) -> List[str]:
         """Return the exact argv for one call, or raise :class:`SolverArgumentError`.
@@ -244,6 +250,20 @@ def _solver_envelope(definition: SolverDefinition, job_id: str, **fields: Any) -
     return envelope
 
 
+def _wake_channels(definition: SolverDefinition, job_id: str) -> Tuple[str, ...]:
+    """The channels the watcher publishes a job's completion wake on.
+
+    ``job:<id>:done`` ALWAYS -- that is the wake the registry-shaped waiter
+    reads -- plus the definition's declared ``wake_channel`` when it names a
+    DIFFERENT one: the declared channel is additive, never a replacement
+    (D-c3).
+    """
+    channels: List[str] = [f"job:{job_id}:done"]
+    if definition.wake_channel and definition.wake_channel not in channels:
+        channels.append(definition.wake_channel)
+    return tuple(channels)
+
+
 def _watch_solver_job(
     job_id: str,
     handle: Any,
@@ -257,7 +277,8 @@ def _watch_solver_job(
     One watcher thread per job: ``handle.wait()`` blocks on the child and
     enforces the definition's deadline (killing the process group on expiry),
     and ``registry.complete()`` publishes the terminal record.  The bus wake on
-    ``job:<id>:done`` is published AFTER that, so a waiter it wakes can never
+    ``job:<id>:done`` (and on the definition's ``wake_channel``, when it
+    declares one) is published AFTER that, so a waiter it wakes can never
     read a non-terminal record for a job that has in fact finished.  The
     map entry is dropped BEFORE completion is published, so a release that
     races this moment finds the record already finished rather than killing a
@@ -297,13 +318,19 @@ def _watch_solver_job(
         )
     except Exception as exc:  # pragma: no cover - defensive
         logger.warning("host_solver: could not publish completion for job %s: %s", job_id, exc)
-    try:
-        signal_bus.publish(
-            f"job:{job_id}:done",
-            {"job_id": job_id, "outcome": envelope.get("outcome")},
-        )
-    except Exception as exc:  # pragma: no cover - defensive
-        logger.warning("host_solver: could not publish wake for job %s: %s", job_id, exc)
+    for channel in _wake_channels(definition, job_id):
+        try:
+            signal_bus.publish(
+                channel,
+                {"job_id": job_id, "outcome": envelope.get("outcome")},
+            )
+        except Exception as exc:  # pragma: no cover - defensive
+            logger.warning(
+                "host_solver: could not publish wake on %s for job %s: %s",
+                channel,
+                job_id,
+                exc,
+            )
 
 
 def wait_for_solver_job(
@@ -542,6 +569,21 @@ class HostSolverTool(ToolBase):
                 None,
                 outcome="error",
             )
+        if definition.wake_channel:
+            # The wake channel is a channel this bus can order, or it is
+            # refused BY NAME before any spawn: a channel the caller invented
+            # is not a scope (D-b3), a controller-owned session channel may
+            # not be published by a tool, and a job's own ``job:<id>:done``
+            # wake belongs to its watcher rather than to a declaration.
+            from tools.signal_bus import channel_scope_refusal
+
+            wake_refusal = channel_scope_refusal(
+                definition.wake_channel,
+                session_id=self.session_id,
+                publish=True,
+            )
+            if wake_refusal is not None:
+                return refused(wake_refusal, None, outcome="error")
         if definition.grain != SOLVER_GRAIN:
             return refused(
                 f"host_solver: solver '{definition.kind}/{definition.name}' declares grain "
@@ -637,6 +679,7 @@ class HostSolverTool(ToolBase):
                 "argv": argv,
                 "timeout": definition.timeout,
                 "permission_level": grain,
+                "wake_channel": definition.wake_channel or f"job:{job_id}:done",
                 "outcome": "started",
                 # The handle verbs this run is driven by.  The caller does not
                 # hold the handle: it addresses the run by ``job_id`` (the
