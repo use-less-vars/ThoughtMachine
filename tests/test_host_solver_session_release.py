@@ -27,6 +27,7 @@ from tools.host_solver_tool import (
     HostSolverTool,
     release_session,
 )
+from tools.resource_registry import definition_revision
 
 BRIDGE_PATH = pathlib.Path(__file__).resolve().parent.parent / "web_ui" / "backend" / "bridge.py"
 
@@ -236,11 +237,32 @@ class TestReleaseSession:
 
 
 class TestToolRegisteredJobIsReleasable:
-    def test_a_job_the_tool_started_is_released_by_its_own_session(self, jobs, registry, monkeypatch):
+    def test_a_job_the_tool_started_is_released_by_its_own_session(
+        self, jobs, registry, monkeypatch, tmp_path
+    ):
         """The identity the tool registers is the identity release filters on."""
         handle = _BlockingHandle()
         monkeypatch.setattr(solver_mod, "host_run_async", lambda argv, **kwargs: handle)
         monkeypatch.setattr(host_resource_policy, "workspace_allows_host_resources", lambda ws: True)
+        # The workspace imports the default solver, pinned to its revision.
+        config_path = tmp_path / "vault" / "workspaces" / "ws-1" / "config.json"
+        config_path.parent.mkdir(parents=True, exist_ok=True)
+        config_path.write_text(
+            json.dumps(
+                {
+                    "allow_host_resources": True,
+                    "resources": [
+                        {
+                            "kind": SOLVER_DEFINITION.kind,
+                            "name": SOLVER_DEFINITION.name,
+                            "revision": definition_revision(SOLVER_DEFINITION),
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        monkeypatch.setenv("THOUGHTMACHINE_VAULT_ROOT", str(tmp_path / "vault"))
         tool = HostSolverTool(
             tool="host_solver",
             kind=SOLVER_DEFINITION.kind,

@@ -49,7 +49,7 @@ never overwrites the profile's timeout/retry policy.
 | `model` | `global_defaults` / `session_config` (explicit) | `model_override` wins in `resolve_from_profile` |
 | `temperature` | `global_defaults` / `session_config` | worker-scoped copy on `WorkerDefinition` |
 | `max_turns` | `global_defaults` / `session_config` | |
-| `system_prompt` | `global_defaults` / mode resource | mode-locked behaviour |
+| `system_prompt` | `global_defaults` / mode resource (default only) | mode prompt resource is a default applied only when `system_prompt` was not supplied; a supplied value always wins |
 | `mode` | `session_config` | |
 | `enabled_tools` | `session_config` | |
 | `session_permissions` | `session_config` | contains `git_read`/`git_write` grains |

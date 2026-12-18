@@ -11,6 +11,10 @@ import {
   PILL_COLORS,
   getPill,
   effectivePermissionLabel,
+  DENY_POLICY,
+  isDeniedValue,
+  grainLevel,
+  serializeGrain,
 } from '../../data/permissionVocab';
 
 // ── Backend stub (same conventions as ConfigPanelDraft.test.jsx) ─────────────
@@ -273,5 +277,32 @@ describe('ConfigPanel permission option drift guard', () => {
     expect(labels).toEqual(['Write', 'Outbound', 'Ask', 'Banned']);
     const gitLabels = Array.from(selects[0].options).map((o) => o.textContent.trim());
     expect(gitLabels).toEqual(['Write', 'Write on feature branches', 'Read', 'Ask', 'Banned']);
+  });
+});
+
+// ── The deny axis (a second, independent axis) ────────────────────────
+describe('deny axis vocabulary', () => {
+  it('isDeniedValue is true only for an object carrying the deny policy', () => {
+    expect(isDeniedValue({ level: 'write', policy: 'deny' })).toBe(true);
+    expect(isDeniedValue('write')).toBe(false);
+    expect(isDeniedValue(true)).toBe(false);
+    expect(isDeniedValue(null)).toBe(false);
+    expect(isDeniedValue(undefined)).toBe(false);
+    // an object WITHOUT the policy is not a denial
+    expect(isDeniedValue({ level: 'write' })).toBe(false);
+  });
+
+  it('grainLevel unwraps the deny object and passes a scalar through', () => {
+    expect(grainLevel({ level: 'write', policy: 'deny' })).toBe('write');
+    expect(grainLevel('write')).toBe('write');
+    expect(grainLevel(true)).toBe(true);
+    expect(grainLevel(false)).toBe(false);
+  });
+
+  it('serializeGrain keeps the legacy scalar unless the deny toggle is on', () => {
+    expect(serializeGrain('write', true)).toEqual({ level: 'write', policy: 'deny' });
+    expect(serializeGrain('write', false)).toBe('write');
+    expect(serializeGrain(true, false)).toBe(true);
+    expect(DENY_POLICY).toBe('deny');
   });
 });

@@ -767,6 +767,15 @@ web_ui/frontend/.dist-build-stamp
 # line must stay AFTER the `docs/*` rule.
 !docs/w11-resource-scope-and-two-axis-plan-2026-12-18.md
 
+# Engineer plan (branch docs/engineer-plan-2026-12-18-resource-arc): the engineer's
+# plan for the resource arc -- the 8 rulings on the W11 plan's questions, the strands
+# to run after them, and the suggested next-sprint order, recorded before a planned
+# server-down window. `docs/*` above is a catch-all, so the negation is required: without
+# it the plan is never versioned, never committed, and vanishes on the next clone --
+# while the strands it schedules are what the next sprints build from. Public tier,
+# ships with the repo. This line must stay AFTER the `docs/*` rule.
+!docs/engineer-plan-2026-12-18-resource-arc.md
+
 # Signal and wait design page (branch docs/signal-wait-design-2026-12-18): the design
 # page that reduces the repo's seven hand-rolled wait loops to one wait shape, with
 # channels, a monotonic seq and a cursor. `docs/*` above is a catch-all, so this

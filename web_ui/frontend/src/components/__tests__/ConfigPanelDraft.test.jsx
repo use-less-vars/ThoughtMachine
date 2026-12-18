@@ -508,7 +508,7 @@ describe('ConfigPanel draft persistence (disk-pure permissions flow)', () => {
     // Flip the container grant on (RAW_PROFILE.container is false): the stub
     // refuses any PUT carrying container:true with 422, so this edit can never
     // be persisted and handleApply must abort before apply_config.
-    const checkbox = container.querySelector('input[type="checkbox"]')
+    const checkbox = container.querySelector('.toggle-switch input[type="checkbox"]')
     expect(checkbox.checked).toBe(false)
     fireEvent.click(checkbox)
     expect(checkbox.checked).toBe(true)
@@ -545,7 +545,7 @@ describe('ConfigPanel draft persistence (disk-pure permissions flow)', () => {
 
     // (5) The edit is still tab-local and unpersisted → the dirty label stays.
     expect(screen.getByText('Unsaved permission changes')).toBeInTheDocument()
-    expect(container.querySelector('input[type="checkbox"]').checked).toBe(true)
+    expect(container.querySelector('.toggle-switch input[type="checkbox"]').checked).toBe(true)
   })
 
   it('a permission save never revokes grains the UI did not show (ci/credential/visual round-trip untouched)', async () => {

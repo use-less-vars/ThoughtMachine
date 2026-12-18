@@ -145,6 +145,14 @@ workspace bootstrap, or create the worktree from the host. A prune tool must
 refuse any entry that fails to resolve while its basename exists under a known
 alternate mount: unresolvable is not dead.
 
+[PLAN] `git_write worktree_remove` must refuse a worktree that holds ignored-but-present
+files unless `force` names them, and the refusal must return the ignored inventory.
+Measured 2026-12-18 on `.worktrees/a1-kb-baseline-fold`: the tree was git-clean, yet 328
+files under its gitignored `.thoughtmachine/` (working_docs/ticket-*.md and friends) would
+have been deleted by a removal and no git-level check reports them. Once implemented, the
+tear-down order is: refuse and list the inventory, then let the caller re-issue with
+`force` naming the paths it accepts losing.
+
 ## 9. Under squash merges, ancestry is not evidence: compare content
 
 [MEASURED] Every PR lands on `dev` as one squashed commit (`#704`-`#709` are

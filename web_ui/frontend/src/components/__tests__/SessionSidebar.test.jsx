@@ -733,3 +733,72 @@ describe('SessionSidebar — SessionTab wiring', () => {
     expect(within(sidebar).getByText('read_file')).toBeInTheDocument()
   })
 })
+
+// ===========================================================================
+// The deny axis — a session grain's second axis: { level, policy: 'deny' }
+// ===========================================================================
+describe('SessionSidebar — a denied grain is a hard block', () => {
+  const seedActiveSession = () =>
+    useSessionTabsStore.setState({
+      byWorkspace: {
+        'ws-1': { tabs: [{ sessionId: 's1', title: 'T' }], activeSessionId: 's1' },
+      },
+    })
+
+  const rowFor = (name) => {
+    const section = screen.getByRole('heading', { name: 'Permissions' }).closest('section')
+    const row = Array.from(section.querySelectorAll('tbody tr')).find(
+      (r) => r.querySelectorAll('td')[0].textContent === name
+    )
+    return { section, cells: row.querySelectorAll('td') }
+  }
+
+  it('reads Denied in the session-grant column and Disabled in the effective column', async () => {
+    seedActiveSession()
+    stubBackend({
+      '/api/workspace/ws-1/effective_permissions': jsonOk({
+        effective_permissions: { host_bash: 'banned' },
+        workspace_ceiling: { host_bash: 'allow' },
+        contradictions: [],
+      }),
+      '/api/session/s1/permissions': jsonOk({
+        raw: { host_bash: { level: 'allow', policy: 'deny' } },
+        effective: { host_bash: 'banned' },
+        resolved_at: '2024-01-01T00:00:00Z',
+      }),
+    })
+    renderSidebar({ tools: [] })
+    await waitFor(() => {
+      expect(screen.getByTestId('denied-host_bash')).toBeInTheDocument()
+    })
+    const { section, cells } = rowFor('host_bash')
+    // Column layout: name | ceiling [1] | session grant [2] | effective [3].
+    expect(cells[1].textContent).toBe('allow') // the ceiling keeps its cap token
+    // The hard block is named, and the level ('allow') is NOT presented as if it
+    // applied — a denied grain grants nothing whatever its level says.
+    expect(cells[2].textContent).toContain('Denied')
+    expect(cells[2].textContent).not.toContain('allow')
+    // Effective is an OUTCOME: the same word a level/boolean denial prints.
+    expect(cells[3].textContent).toBe('Disabled')
+    // A denied grain is hard-blocked, so the cap-only hint must not claim the
+    // permissive ceiling could grant anything.
+    expect(screen.queryByTestId('cap-only-host_bash')).not.toBeInTheDocument()
+    expect(section.textContent).not.toContain('[object Object]')
+  })
+
+  it('never leaks a two-axis object into the effective column', async () => {
+    stubBackend({
+      '/api/workspace/ws-1/effective_permissions': jsonOk({
+        effective_permissions: { git: { level: 'write', policy: 'deny' } },
+        workspace_ceiling: { git: 'write' },
+        contradictions: [],
+      }),
+    })
+    renderSidebar({ tools: [] })
+    await act(async () => {})
+    const { section, cells } = rowFor('git')
+    expect(cells[3].textContent).toBe('Disabled')
+    expect(cells[2].textContent).toBe('\u2014') // no session grant stubbed
+    expect(section.textContent).not.toContain('[object Object]')
+  })
+})

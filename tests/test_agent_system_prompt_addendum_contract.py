@@ -2,17 +2,19 @@
 system prompt of a NEW session, in EVERY mode.
 
 The operator writes extra instructions ("added context") for the agent.  The
-base system prompt is legitimately mode-locked (``agent`` / ``engineer`` carry a
-factory prompt, and ``custom`` may replace it), so the only free-text channel
-that can promise "what you write is what the model sees" is an ADDITIVE one.
-This test drives that channel through the canonical configuration path used by
+addendum is the ADDITIVE channel: it appends to whichever base prompt the mode
+supplies (``agent`` / ``engineer`` carry a factory prompt resource, ``custom``
+may replace it), and the base prompt itself is no longer mode-locked either -
+``SessionConfig.update_prompt`` now applies in EVERY mode.
+This test drives the addendum through the canonical configuration path used by
 the web UI's ``apply_config`` (ConfigManager -> SessionConfig) and then the
 canonical assembly point (``LLMClient.ensure_system_prompt``).
 
-Regression guard for the three ways an earlier build dropped the text:
+Regression guard for the ways an earlier build dropped the text:
 
 1. mode lock - ``SessionConfig.update_prompt`` returned silently for any mode
-   but ``custom``, so the value vanished while the UI still said "applied";
+   but ``custom``, so the value vanished while the UI still said "applied"
+   (removed: the mode supplies DEFAULTS at construction, it no longer locks);
 2. ``~/.thoughtmachine/custom_system_prompt.txt`` precedence - it rewrote
    ``system_prompt`` wholesale, so a configured value was overwritten;
 3. the field-validator / after-validator rewrite of ``system_prompt`` for
@@ -126,15 +128,14 @@ def test_custom_system_prompt_file_cannot_clobber_the_addendum(tmp_path, monkeyp
     )
 
 
-def test_locked_mode_still_refuses_the_base_prompt_and_says_so(caplog):
-    """The base prompt stays locked - but the refusal is logged, not silent."""
+def test_base_prompt_push_takes_effect_in_engineer_mode(caplog):
+    """The base prompt is NOT locked: a push in engineer mode is applied."""
     session_config = SessionConfig(mode="engineer")
 
     with caplog.at_level("WARNING"):
         updated = _apply(session_config, {"system_prompt": CANARY})
 
-    assert updated.system_prompt != CANARY
-    assert any(
-        "IGNORED" in record.getMessage() and "system_prompt_addendum" in record.getMessage()
-        for record in caplog.records
-    ), "a mode-locked system_prompt push must warn and point at the addendum channel"
+    assert updated.system_prompt == CANARY
+    assert not [
+        record for record in caplog.records if "IGNORED" in record.getMessage()
+    ], "no mode-lock refusal may be logged any more"

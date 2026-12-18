@@ -1301,7 +1301,7 @@ def test_case12_system_prompt_file_object_dict_normalized(contract_server):
 
             bridge = _server_mod()._session_bridges.get(sid)
             assert bridge is not None
-            # custom mode → update_prompt applies (not mode-locked).
+            # custom mode → update_prompt applies (no mode gates the field).
             assert bridge._session_config.mode == "custom"
 
             evt, events = _apply_config(ws, {

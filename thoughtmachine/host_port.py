@@ -915,6 +915,29 @@ def _preflight(
         audit_dir=audit_dir,
     )
     granted = permissions.get(grain)
+    if isinstance(granted, dict):
+        # A nested (two-axis) value must never reach this port -- the
+        # effective profile is flat.  It is read through
+        # ``security.permission_axis`` (the SINGLE parser) so the one policy
+        # that needs machinery this port does not have is refused BY NAME: a
+        # policy ``ask`` has nowhere to go (no event bus, queue or
+        # interactive user).  Anything else stays fail-closed via the
+        # non-str refusal below.
+        from security import permission_axis as _permission_axis
+
+        try:
+            _stored_level, _stored_policy = _permission_axis.parse_permission(granted)
+            _permission_axis.refuse_ask_policy(_stored_policy, "the host port")
+        except _permission_axis.InvalidPermissionError as exc:
+            _refuse(
+                f"permission grain {grain!r} is not authorized for host "
+                f"execution: the effective grant is {granted!r} and {exc}",
+                workspace_id=workspace_id,
+                session_id=session_id,
+                grain=grain,
+                argv=preview,
+                audit_dir=audit_dir,
+            )
     if not isinstance(granted, str) or granted not in AUTHORIZED_VALUES[grain]:
         detail = (
             " this port cannot prompt (no event bus, queue or interactive "

@@ -158,3 +158,47 @@ Tier 2, `expires_when: 2027-03-12` (about 90 days): a spec that outlives its own
 **Blessing / expiry: this document is blessed at its measured size, and that blessing is a deletion condition.** While the rules in §F are prose, this file has to exist to state them; the moment they land as real tests, every `[PLAN]` row above is replaced by a pointer to its gate - `tests/test_kb_append_refusal.py::...`, not a paragraph *about* `test_kb_append_refusal.py` - and the document shrinks by the argument it no longer has to make. The front matter's `expires_when: 2027-03-12` forces that review: on that date each remaining `[PLAN]` row is either enforced and cited, or the claim it makes is struck from the document, because a blessed plan that nobody promoted is a wish wearing a spec's authority. The size recorded in `scripts/kb_size_baseline.json` is the number this blessing was granted at; it may fall without a ruling, and it may only rise with a fresh one.
 
 **2026-12-13 operator ruling: compression -> archival.** Granted on the pilot measurement above - 100,404 -> 97,891 B is -2.5% against a 35% target - so from this date the remedy for an over-ceiling file is relocation under B3, and no seat re-tries distillation without a fresh ruling.
+
+## H. The alive KB: claims, versions, scopes
+
+This proposal is stated here because its intended home is not on disk: `claim_ledger_design.md` is cited by `v3_roadmap.md` (L95) and `architecture_audit_2026-09.md` (L143) and is absent from the tree (`INFRA_ONBOARDING.md:166-167`). [MEASURED]
+
+Everything below is a PROPOSAL. [MEASURED] No claim id, no supersession link and no read-side hiding exist today: `supersedes`, `evidence` and `include_superseded` return 0 matches in `tools/knowledge_base.py`, `tools/kb_schema.py` and `scripts/kb_audit.py` (L22 above), and `last_verified` is validated as a date shape only (`tools/kb_schema.py::validate` L231-282). K1-K9 add keys to the metadata line E2 already defines and add derived states; none is enforced, and none becomes a row in the F table above until it has a seam and a gate (see the doctrine under that table).
+
+- [PLAN] **K1 Claim identity is the `id:`, never the address.** The `id:` of §C is the claim's identity: a claim moved between files keeps its id, because resolution spans the tree (C above) while `file:line` is a cache that drifts. A move is a byte-preserving relocation of the entry under the same id; one id appearing twice is a `kb_audit` finding - reported, never repaired, as S2 rules for a dangling link.
+
+- [MEASURED] Position is the only identity the code has: `_build_section_index` (L1211-1247) keys sections by their `## ` heading text, and no metadata key beyond E2's is parsed anywhere (L22-23).
+
+- [PLAN] **K2 Revisions, supersession, refutation.** A claim has versions: the appended entry is immutable (tier 0, `ORIENTATION.md:44`) and a revision is a NEW entry whose `supersedes:` names the prior id - the link, its dangling check and its cycle check are S1-S3 and are not restated here. REFUTED is DERIVED, never stored (the §C ruling): a claim is refuted when a later entry carrying `refutes: <id>` names the artefact that contradicts it, and that entry is `MEASURED` class only, because §B forbids a class moving up by editing the tag.
+
+- [PLAN] A refuted claim is kept, never deleted: deleting it destroys the record that the machine once asserted it. The refuting entry must name the command, test node or `file:line` that would have failed had the refutation been wrong.
+
+- [PLAN] **K3 Concurrent edits are detected, not merged.** Every claim carries `rev:` (an integer, 1 on creation, monotonic per id); a write presents `expected_rev` and is REFUSED when the stored rev has moved, naming both revs. Last-write-wins is unusable on a file several seats append to: a claim silently overwritten cannot be recovered from the region that overwrote it.
+
+- [INFERRED] The seam is the one B1 already names (L1520-1535, before the write at L1559), because that pre-write gate is the only point where the append path can see the target's prior state.
+
+- [PLAN] **K4 Freshness is a clock over artefacts, not a date typed by hand.** `verified_against` names concrete artefacts - source file, test node, script, command - and a claim goes STALE the moment any named artefact's bytes change; there is no second expiry a writer may set. `last_verified` survives only as the fallback for a claim whose `verified_against` resolves to nothing hashable, and it is then `TOLD`, not `MEASURED`.
+
+- [MEASURED] Today `last_verified` is checked as a date and `verified_against` as a list (L16), and this document's own expiring truth is a typed date, `expires_when: 2027-03-12`, over the five-file `verified_against` list named in §G - a date comparable to nothing.
+
+- [PLAN] **K5 The current-truth query.** One query returns the live set: entries neither superseded (S1) nor refuted (K2), in the reader's scopes (K8), computed at read time from the links - no materialised "current" table, for the reason §C gives for deriving status. Superseded history is returned only on request (S1's opt-in) and every answer carries S1's count line, so an empty result cannot be read as a clean KB.
+
+- [PLAN] **K6 Todo and calendar are projections of that one set.** A TODO view lists live claims carrying an open obligation (an owner, a state, or a `PLAN` intent not yet enforced); a calendar view answers "what expires when" from `expires_when`, from `last_verified`, and from each named artefact's last change. Both are queries, never exports: a stored projection is the second source of truth §C rejects for status.
+
+- [PLAN] **K7 Agent exchange items are ledger items.** A cross-agent handoff is an entry of `kind: exchange` carrying the claim id, an owner and a state (`open | accepted | closed`), so a handoff is auditable, citable and supersedable exactly like any other claim. State changes are appended as new entries superseding the prior exchange entry - never edited in place.
+
+- [MEASURED] No such item exists: E2's metadata line carries `id:`, `evidence:` and optionally `supersedes:` and nothing else (L42-43), and `personal/handoffs.md` holds handoffs as dated `## ` snapshots (`personal/handoffs.md:11`, tier 0 at L2) with no per-item id, owner or state field.
+
+- [PLAN] **K8 Knowledge scopes.** Every claim declares `scope:` - `global` (true of the machine), `workspace` (true of one workspace), `session` (true for one session) - and a read returns the reader's scope plus the narrower claims it owns, never a narrower claim promoted silently into a wider one.
+
+- [PLAN] Promotion is an explicit new entry in the wider scope whose `supersedes:` names the narrower id, with the narrow entry kept (K2). On session end, `session` claims are archived under B3's relocation rule, not deleted; a session claim still named by a surviving `supersedes:` link is a finding (S2's check, inverted).
+
+- [INFERRED] The three scopes mirror the three audiences already named in `ORIENTATION.md:44-45` (history, current truth, task-scoped dispatch), so scope is a visibility axis orthogonal to the tier axis.
+
+- [PLAN] **K9 Tie-back to the CDD truth discipline.** The ledger keeps the two tiers physically apart. Tier 0 is append-only history: nothing is edited or deleted, so every version, refutation and exchange state stays recoverable. Tier 1 is current truth: the live set of K5, edited in place only by superseding. [MEASURED] That split is the doctrine already stated at `ORIENTATION.md:44` - "Tier 0 is history: append, never edit. Tier 1 is current truth, edited in place."
+
+- [MEASURED] So nothing here is enforced yet: `kb_schema.validate` still checks shapes only (L16), all ten rules in the F table are unenforced (L14), and the three code paths named at L22 have no notion of a claim id, a supersession or a conflict. Per the doctrine above, K1-K9 land advisory first.
+
+- [INFERRED] Order of landing: K1 and K4 first, because an id that survives a move and a freshness clock derived from artefacts are the two facts every other rule here reads; K5's query and K6's views are then pure functions of them.
+
+- [MEASURED] This section adds 6,888 B to a file blessed at 17,708 B; §G above admits a rise only with a fresh ruling, so the section is provisional until the 24,596 recorded in `scripts/kb_size_baseline.json` is blessed.

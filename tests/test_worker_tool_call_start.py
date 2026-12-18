@@ -351,7 +351,12 @@ class TestParallelToolCallIds:
             base_url="http://localhost:9999",
             model="mock-model",
             provider_type="echopar",
-            enabled_tools=["Thought"],
+            # No REAL tool is enabled: both names the provider calls must
+            # resolve to nothing, so each result is the deterministic
+            # "Unknown tool: <its own name>" text.  An explicit enabled_tools
+            # now survives the mode preset (the preset is only a DEFAULT), so
+            # a real tool name here would actually execute.
+            enabled_tools=[],
             system_prompt="You are a helpful assistant.",
             max_turns=3,
             enable_logging=False,

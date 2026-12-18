@@ -32,6 +32,7 @@ from tools.host_solver_tool import (
     HostSolverTool,
     wait_for_solver_job,
 )
+from tools.resource_registry import definition_revision
 
 AUDIT_FILENAME = "host_port_audit.jsonl"
 WS_ID = "ws-solver-async"
@@ -73,7 +74,20 @@ class Sandbox:
         config_path = self.vault / "workspaces" / WS_ID / "config.json"
         config_path.parent.mkdir(parents=True, exist_ok=True)
         config_path.write_text(
-            json.dumps({"allow_host_resources": True, "root": str(self.ws_root)}),
+            json.dumps(
+                {
+                    "allow_host_resources": True,
+                    "root": str(self.ws_root),
+                    # The workspace imports the default solver, pinned to its revision.
+                    "resources": [
+                        {
+                            "kind": SOLVER_DEFINITION.kind,
+                            "name": SOLVER_DEFINITION.name,
+                            "revision": definition_revision(SOLVER_DEFINITION),
+                        }
+                    ],
+                }
+            ),
             encoding="utf-8",
         )
 

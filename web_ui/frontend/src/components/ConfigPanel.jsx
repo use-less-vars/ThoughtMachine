@@ -6,6 +6,7 @@ import PromptLibrary from './PromptLibrary';
 import useStore from '../store/useStore';
 import { apiUrl } from '../apiBase';
 import { activateProvider } from '../globalApi';
+import { isDeniedValue, grainLevel, serializeGrain } from '../data/permissionVocab';
 
 // Canonical-only option lists, permissive-first; no rank map needed — some
 // canonical levels share a rank (write_on_feature_branch is a write-tier grant).
@@ -60,14 +61,22 @@ const ADDENDUM_APPLIED_LABELS = {
 const addendumAppliedLabel = (applied) =>
   ADDENDUM_APPLIED_LABELS[applied] ?? `applied ${applied ?? 'next_query'}`
 
-// Flat-map deep equality for the permissions raw maps (string/bool values).
+// Deep equality for the permissions raw maps. A grain's value is a level scalar
+// (a string, or a boolean for container) or, once denied, the two-axis object
+// { level, policy } — an object compared by identity would pin the panel dirty
+// forever, so one grain's value is compared by its own fields.
+const sameRawValue = (a, b) => {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
+  return a.level === b.level && a.policy === b.policy;
+}
 const isEqualRaw = (a, b) => {
   if (a === b) return true;
   if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false;
   const keysA = Object.keys(a);
   const keysB = Object.keys(b);
   if (keysA.length !== keysB.length) return false;
-  return keysA.every((k) => a[k] === b[k]);
+  return keysA.every((k) => sameRawValue(a[k], b[k]));
 }
 
 // Stable empty array: a zustand selector must not return a fresh [] on every
@@ -1036,7 +1045,6 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
 
   // Fallback: use config?.mode when the mode prop is null (e.g. on session load)
   const effectiveMode = mode || config?.mode || null;
-  const isModeLocked = effectiveMode && effectiveMode !== 'custom'
 
   const TAB_KEYS = ['live_view', 'permissions', 'system_prompt', 'general', 'model', 'tools', 'container', 'advanced'];
   const TAB_LABELS = { live_view: 'Live View', permissions: 'Permissions', system_prompt: 'Prompt', general: 'General', model: 'Model', tools: 'Tools', container: 'Container', advanced: 'Advanced' };
@@ -1062,7 +1070,6 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
           fontWeight: 600,
         }}>
           {modeBadge}
-          {isModeLocked && <span style={{ marginLeft: '0.15rem', opacity: 0.7, fontSize: '0.7rem' }}>(locked)</span>}
         </div>
       )}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.75rem' }}>
@@ -1543,18 +1550,13 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
       {/* ── Tools Tab ────────────────────────────────────────────────── */}
       {activeTab === 'tools' && (
         <div>
-          {isModeLocked && (
-            <div style={{
-              background: 'rgba(249,226,175,0.1)',
-              border: '1px solid rgba(249,226,175,0.3)',
-              borderRadius: '4px',
-              padding: '0.5rem 0.6rem',
-              marginBottom: '0.75rem',
-              color: '#f9e2af',
-              fontSize: '0.8rem',
-            }}>
-              Tools are locked in {effectiveMode === 'agent' ? 'Agent' : 'Engineer'} mode.
-              Switch to Custom mode to enable tool configuration.
+          {effectiveMode && effectiveMode !== 'custom' && (
+            <div
+              data-testid="mode-default-hint-tools"
+              style={{ color: '#6c7086', fontSize: '0.75rem', fontStyle: 'italic', marginBottom: '0.75rem' }}
+            >
+              These are the {effectiveMode === 'agent' ? 'Agent' : 'Engineer'} mode defaults.
+              Change them any time — they are saved with this session.
             </div>
           )}
           {/* ── Tool Output Token Limit (above tool checkboxes) ───── */}
@@ -1568,12 +1570,10 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
               type="number"
               min="0"
               step="100"
-              disabled={isModeLocked}
               style={{
                 ...inputStyle,
                 width: '100%',
                 marginTop: '0.3rem',
-                opacity: isModeLocked ? 0.5 : 1,
               }}
               value={draft.tool_output_token_limit ?? 10000}
               onChange={(e) => {
@@ -1588,8 +1588,7 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
           </div>
           <div style={{ borderTop: '1px solid #45475a', paddingTop: '0.75rem' }}>
             {(() => {
-              /* Locked modes show allTools (mode presets); custom shows availableTools */
-              const displayTools = isModeLocked ? allTools : availableTools;
+              const displayTools = availableTools?.length ? availableTools : allTools;
               return (
                 <>
                   <label style={labelStyle}>
@@ -1603,11 +1602,10 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
                       const enabled = toolConfig ? toolConfig.enabled : false;
                 return (
                   <div key={toolName} style={{ marginBottom: '0.35rem' }}>
-                    <label style={{ cursor: isModeLocked ? 'default' : 'pointer', display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.85rem', opacity: isModeLocked ? 0.6 : 1 }}>
+                    <label style={{ cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.85rem' }}>
                       <input
                         type="checkbox"
                         checked={enabled}
-                        disabled={isModeLocked}
                         onChange={(e) => {
                           const updatedTools = draft.tools?.map(t =>
                             t.name === toolName ? { ...t, enabled: e.target.checked } : t
@@ -1619,7 +1617,6 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
                         }}
                       />
                       {toolName}
-                      {isModeLocked && <span style={{ color: '#6c7086', fontSize: '0.7rem', marginLeft: '0.25rem' }}>(read-only)</span>}
                     </label>
                   </div>
                 );
@@ -1649,6 +1646,13 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
               control is disabled (a <select value={undefined}> is uncontrolled
               and paints its FIRST option - the most permissive on each grain),
               so the panel shows no value it cannot back. */}
+          <div
+            data-testid="perm-two-axis-note"
+            style={{ color: '#6c7086', fontSize: '0.75rem', fontStyle: 'italic', marginBottom: '0.5rem' }}
+          >
+            Each grain has two independent axes: the level says how much it allows,
+            and Deny hard-blocks it whatever the level says — Deny never asks first.
+          </div>
           {!permissionDefaultsHydrated && (
             <div style={{ color: '#f9e2af', fontSize: '0.75rem', fontStyle: 'italic', marginBottom: '0.5rem' }}>
               Loading permission defaults… controls are disabled until they arrive
@@ -1669,7 +1673,9 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
                 ];
                 return pairs
                   .filter(([, v]) => v !== undefined && v !== null)
-                  .map(([k, v]) => `${k}: ${typeof v === 'boolean' ? (v ? 'Enabled' : 'Disabled') : permissionOptionLabel(String(v))}`)
+                  .map(([k, v]) => isDeniedValue(v)
+                    ? `${k}: Denied`
+                    : `${k}: ${typeof v === 'boolean' ? (v ? 'Enabled' : 'Disabled') : permissionOptionLabel(String(grainLevel(v)))}`)
                   .join(' · ');
               })()}
               {enforcedResolvedAt && (
@@ -1680,15 +1686,25 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
           <div style={{ marginBottom: '1rem' }}>
             <label style={labelStyle}><strong>Git</strong></label>
             <select
-              value={permsRaw.git ?? CANONICAL_PERMISSION_DEFAULTS.git}
+              value={grainLevel(permsRaw.git) ?? CANONICAL_PERMISSION_DEFAULTS.git}
               onChange={(e) => handlePermissionChange('git', e.target.value)}
-              disabled={!permissionDefaultsHydrated}
+              disabled={!permissionDefaultsHydrated || isDeniedValue(permsRaw.git)}
               style={inputStyle}
             >
               {SESSION_PERMISSION_OPTION_ORDER.git.map((value) => (
                 <option key={value} value={value} style={permissionOptionStyle}>{permissionOptionLabel(value)}</option>
               ))}
             </select>
+            <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', marginTop: '0.3rem', color: '#cdd6f4', fontSize: '0.8rem' }}>
+              <input
+                type="checkbox"
+                data-testid="perm-deny-git"
+                checked={isDeniedValue(permsRaw.git)}
+                onChange={(e) => handlePermissionChange('git', serializeGrain(grainLevel(permsRaw.git) ?? CANONICAL_PERMISSION_DEFAULTS.git, e.target.checked))}
+                disabled={!permissionDefaultsHydrated}
+              />
+              Deny Git
+            </label>
             <small style={{ color: '#6c7086', fontSize: '0.75rem', marginTop: '0.25rem', display: 'block' }}>
               Access level for Git operations. "Ask" prompts for approval on each write operation (commit, push, pull, etc.); "Write on feature branches" restricts writes to feature branches.
             </small>
@@ -1697,15 +1713,25 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
           <div style={{ marginBottom: '1rem' }}>
             <label style={labelStyle}><strong>Filesystem</strong></label>
             <select
-              value={permsRaw.filesystem ?? CANONICAL_PERMISSION_DEFAULTS.filesystem}
+              value={grainLevel(permsRaw.filesystem) ?? CANONICAL_PERMISSION_DEFAULTS.filesystem}
               onChange={(e) => handlePermissionChange('filesystem', e.target.value)}
-              disabled={!permissionDefaultsHydrated}
+              disabled={!permissionDefaultsHydrated || isDeniedValue(permsRaw.filesystem)}
               style={inputStyle}
             >
               {SESSION_PERMISSION_OPTION_ORDER.filesystem.map((value) => (
                 <option key={value} value={value} style={permissionOptionStyle}>{permissionOptionLabel(value)}</option>
               ))}
             </select>
+            <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', marginTop: '0.3rem', color: '#cdd6f4', fontSize: '0.8rem' }}>
+              <input
+                type="checkbox"
+                data-testid="perm-deny-filesystem"
+                checked={isDeniedValue(permsRaw.filesystem)}
+                onChange={(e) => handlePermissionChange('filesystem', serializeGrain(grainLevel(permsRaw.filesystem) ?? CANONICAL_PERMISSION_DEFAULTS.filesystem, e.target.checked))}
+                disabled={!permissionDefaultsHydrated}
+              />
+              Deny Filesystem
+            </label>
             <small style={{ color: '#6c7086', fontSize: '0.75rem', marginTop: '0.25rem', display: 'block' }}>
               Read/write access to the workspace filesystem.
             </small>
@@ -1735,15 +1761,25 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
           <div style={{ marginBottom: '1rem' }}>
             <label style={labelStyle}><strong>Network</strong></label>
             <select
-              value={permsRaw.network ?? CANONICAL_PERMISSION_DEFAULTS.network}
+              value={grainLevel(permsRaw.network) ?? CANONICAL_PERMISSION_DEFAULTS.network}
               onChange={(e) => handlePermissionChange('network', e.target.value)}
-              disabled={!permissionDefaultsHydrated}
+              disabled={!permissionDefaultsHydrated || isDeniedValue(permsRaw.network)}
               style={inputStyle}
             >
               {SESSION_PERMISSION_OPTION_ORDER.network.map((value) => (
                 <option key={value} value={value} style={permissionOptionStyle}>{permissionOptionLabel(value)}</option>
               ))}
             </select>
+            <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', marginTop: '0.3rem', color: '#cdd6f4', fontSize: '0.8rem' }}>
+              <input
+                type="checkbox"
+                data-testid="perm-deny-network"
+                checked={isDeniedValue(permsRaw.network)}
+                onChange={(e) => handlePermissionChange('network', serializeGrain(grainLevel(permsRaw.network) ?? CANONICAL_PERMISSION_DEFAULTS.network, e.target.checked))}
+                disabled={!permissionDefaultsHydrated}
+              />
+              Deny Network
+            </label>
             <small style={{ color: '#6c7086', fontSize: '0.75rem', marginTop: '0.25rem', display: 'block' }}>
               Allow the agent to make network requests.
             </small>
@@ -1752,15 +1788,25 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
           <div style={{ marginBottom: '1rem' }}>
             <label style={labelStyle}><strong>MCP</strong></label>
             <select
-              value={permsRaw.mcp ?? CANONICAL_PERMISSION_DEFAULTS.mcp}
+              value={grainLevel(permsRaw.mcp) ?? CANONICAL_PERMISSION_DEFAULTS.mcp}
               onChange={(e) => handlePermissionChange('mcp', e.target.value)}
-              disabled={!permissionDefaultsHydrated}
+              disabled={!permissionDefaultsHydrated || isDeniedValue(permsRaw.mcp)}
               style={inputStyle}
             >
               {SESSION_PERMISSION_OPTION_ORDER.mcp.map((value) => (
                 <option key={value} value={value} style={permissionOptionStyle}>{permissionOptionLabel(value)}</option>
               ))}
             </select>
+            <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', marginTop: '0.3rem', color: '#cdd6f4', fontSize: '0.8rem' }}>
+              <input
+                type="checkbox"
+                data-testid="perm-deny-mcp"
+                checked={isDeniedValue(permsRaw.mcp)}
+                onChange={(e) => handlePermissionChange('mcp', serializeGrain(grainLevel(permsRaw.mcp) ?? CANONICAL_PERMISSION_DEFAULTS.mcp, e.target.checked))}
+                disabled={!permissionDefaultsHydrated}
+              />
+              Deny MCP
+            </label>
             <small style={{ color: '#6c7086', fontSize: '0.75rem', marginTop: '0.25rem', display: 'block' }}>
               Allow the agent to connect to external MCP servers.
             </small>
@@ -1769,15 +1815,25 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
           <div style={{ marginBottom: '1rem' }}>
             <label style={labelStyle}><strong>Host Bash</strong></label>
             <select
-              value={permsRaw.host_bash ?? CANONICAL_PERMISSION_DEFAULTS.host_bash}
+              value={grainLevel(permsRaw.host_bash) ?? CANONICAL_PERMISSION_DEFAULTS.host_bash}
               onChange={(e) => handlePermissionChange('host_bash', e.target.value)}
-              disabled={!permissionDefaultsHydrated}
+              disabled={!permissionDefaultsHydrated || isDeniedValue(permsRaw.host_bash)}
               style={inputStyle}
             >
               {SESSION_PERMISSION_OPTION_ORDER.host_bash.map((value) => (
                 <option key={value} value={value} style={permissionOptionStyle}>{permissionOptionLabel(value)}</option>
               ))}
             </select>
+            <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', marginTop: '0.3rem', color: '#cdd6f4', fontSize: '0.8rem' }}>
+              <input
+                type="checkbox"
+                data-testid="perm-deny-host_bash"
+                checked={isDeniedValue(permsRaw.host_bash)}
+                onChange={(e) => handlePermissionChange('host_bash', serializeGrain(grainLevel(permsRaw.host_bash) ?? CANONICAL_PERMISSION_DEFAULTS.host_bash, e.target.checked))}
+                disabled={!permissionDefaultsHydrated}
+              />
+              Deny Host Bash
+            </label>
             <small style={{ color: '#6c7086', fontSize: '0.75rem', marginTop: '0.25rem', display: 'block' }}>
               Supervised host-shell access outside the sandbox. "Ask" prompts for approval before each command.
             </small>
@@ -1786,7 +1842,7 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
             <button
               type="button"
               onClick={handleGrantHostBash}
-              disabled={!permissionDefaultsHydrated || (permsRaw.host_bash ?? CANONICAL_PERMISSION_DEFAULTS.host_bash) === 'allow'}
+              disabled={!permissionDefaultsHydrated || (grainLevel(permsRaw.host_bash) ?? CANONICAL_PERMISSION_DEFAULTS.host_bash) === 'allow'}
               style={{ marginTop: '0.4rem', padding: '0.3rem 0.6rem', background: '#313244', color: '#cdd6f4', border: '1px solid #45475a', borderRadius: '4px', fontSize: '0.75rem', cursor: 'pointer' }}
             >
               Grant host_bash: allow to this session
@@ -1801,15 +1857,25 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
           <div style={{ marginBottom: '1rem' }}>
             <label style={labelStyle}><strong>CI</strong></label>
             <select
-              value={permsRaw.ci ?? CANONICAL_PERMISSION_DEFAULTS.ci}
+              value={grainLevel(permsRaw.ci) ?? CANONICAL_PERMISSION_DEFAULTS.ci}
               onChange={(e) => handlePermissionChange('ci', e.target.value)}
-              disabled={!permissionDefaultsHydrated}
+              disabled={!permissionDefaultsHydrated || isDeniedValue(permsRaw.ci)}
               style={inputStyle}
             >
               {SESSION_PERMISSION_OPTION_ORDER.ci.map((value) => (
                 <option key={value} value={value} style={permissionOptionStyle}>{permissionOptionLabel(value)}</option>
               ))}
             </select>
+            <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', marginTop: '0.3rem', color: '#cdd6f4', fontSize: '0.8rem' }}>
+              <input
+                type="checkbox"
+                data-testid="perm-deny-ci"
+                checked={isDeniedValue(permsRaw.ci)}
+                onChange={(e) => handlePermissionChange('ci', serializeGrain(grainLevel(permsRaw.ci) ?? CANONICAL_PERMISSION_DEFAULTS.ci, e.target.checked))}
+                disabled={!permissionDefaultsHydrated}
+              />
+              Deny CI
+            </label>
             <small style={{ color: '#6c7086', fontSize: '0.75rem', marginTop: '0.25rem', display: 'block' }}>
               Allow the agent to read CI run results. "Read" permits listing workflow runs; "Banned" refuses every CI lookup.
             </small>
@@ -1820,15 +1886,25 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
           <div style={{ marginBottom: '1rem' }}>
             <label style={labelStyle}><strong>Credential</strong></label>
             <select
-              value={permsRaw.credential ?? CANONICAL_PERMISSION_DEFAULTS.credential}
+              value={grainLevel(permsRaw.credential) ?? CANONICAL_PERMISSION_DEFAULTS.credential}
               onChange={(e) => handlePermissionChange('credential', e.target.value)}
-              disabled={!permissionDefaultsHydrated}
+              disabled={!permissionDefaultsHydrated || isDeniedValue(permsRaw.credential)}
               style={inputStyle}
             >
               {SESSION_PERMISSION_OPTION_ORDER.credential.map((value) => (
                 <option key={value} value={value} style={permissionOptionStyle}>{permissionOptionLabel(value)}</option>
               ))}
             </select>
+            <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', marginTop: '0.3rem', color: '#cdd6f4', fontSize: '0.8rem' }}>
+              <input
+                type="checkbox"
+                data-testid="perm-deny-credential"
+                checked={isDeniedValue(permsRaw.credential)}
+                onChange={(e) => handlePermissionChange('credential', serializeGrain(grainLevel(permsRaw.credential) ?? CANONICAL_PERMISSION_DEFAULTS.credential, e.target.checked))}
+                disabled={!permissionDefaultsHydrated}
+              />
+              Deny Credential
+            </label>
             <small style={{ color: '#6c7086', fontSize: '0.75rem', marginTop: '0.25rem', display: 'block' }}>
               {'Allow the agent to use vault credentials. "Use" permits resolving {{credential:...}} placeholders in tool arguments; "Banned" refuses credential injection.'}
             </small>
@@ -1837,15 +1913,25 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
           <div style={{ marginBottom: '1rem' }}>
             <label style={labelStyle}><strong>Visual</strong></label>
             <select
-              value={permsRaw.visual ?? CANONICAL_PERMISSION_DEFAULTS.visual}
+              value={grainLevel(permsRaw.visual) ?? CANONICAL_PERMISSION_DEFAULTS.visual}
               onChange={(e) => handlePermissionChange('visual', e.target.value)}
-              disabled={!permissionDefaultsHydrated}
+              disabled={!permissionDefaultsHydrated || isDeniedValue(permsRaw.visual)}
               style={inputStyle}
             >
               {SESSION_PERMISSION_OPTION_ORDER.visual.map((value) => (
                 <option key={value} value={value} style={permissionOptionStyle}>{permissionOptionLabel(value)}</option>
               ))}
             </select>
+            <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', marginTop: '0.3rem', color: '#cdd6f4', fontSize: '0.8rem' }}>
+              <input
+                type="checkbox"
+                data-testid="perm-deny-visual"
+                checked={isDeniedValue(permsRaw.visual)}
+                onChange={(e) => handlePermissionChange('visual', serializeGrain(grainLevel(permsRaw.visual) ?? CANONICAL_PERMISSION_DEFAULTS.visual, e.target.checked))}
+                disabled={!permissionDefaultsHydrated}
+              />
+              Deny Visual
+            </label>
             <small style={{ color: '#6c7086', fontSize: '0.75rem', marginTop: '0.25rem', display: 'block' }}>
               Allow the agent to render an image of a workspace file. "View" permits the render (it also needs filesystem write and container access); "Ask" prompts before each render.
             </small>
@@ -1884,8 +1970,7 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
               style={{ margin: '0.15rem 0 0.35rem 0', fontSize: '0.72rem', color: '#6c7086', fontStyle: 'italic' }}
             >
               Appended to the end of the system prompt, after the base prompt.
-              It never replaces the factory prompt, and unlike the base prompt it
-              is not locked to Custom mode. Takes effect on Apply.
+              It never replaces the base prompt. Takes effect on Apply.
             </div>
             <textarea
               rows={5}
@@ -1897,85 +1982,36 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
             />
           </div>
 
-          {isModeLocked ? (
-            /* ── Locked modes: factory prompt preview (read-only) ── */
-            <>
-              {/* Factory prompt badge */}
-              <div style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '0.3rem',
-                marginBottom: '0.5rem',
-                padding: '0.2rem 0.5rem',
-                borderRadius: '4px',
-                background: effectiveMode === 'agent' ? 'rgba(137,180,250,0.15)' : 'rgba(166,227,161,0.15)',
-                border: `1px solid ${effectiveMode === 'agent' ? '#89b4fa' : '#a6e3a1'}`,
-                color: effectiveMode === 'agent' ? '#89b4fa' : '#a6e3a1',
-                fontSize: '0.75rem',
-                fontWeight: 600,
-              }}>
-                {effectiveMode === 'agent' ? 'Agent' : 'Engineer'} Factory Prompt
-                <span style={{ marginLeft: '0.15rem', opacity: 0.6, fontSize: '0.7rem' }}>(locked)</span>
-              </div>
-              {/* Read-only preview */}
-              <div style={{ marginBottom: '1rem' }}>
-                <label style={labelStyle}>
-                  <strong>System Prompt</strong>{' '}
-                  <span style={{ color: '#6c7086', fontSize: '0.7rem' }}>(read-only — factory default for this mode)</span>
-                  <ConfigTierBadge field="system_prompt" tiers={configTiers} />
-                </label>
-                <div style={{
-                  ...inputStyle,
-                  fontFamily: 'monospace',
-                  fontSize: '0.8rem',
-                  lineHeight: '1.4',
-                  whiteSpace: 'pre-wrap',
-                  wordBreak: 'break-word',
-                  maxHeight: '300px',
-                  overflowY: 'auto',
-                  padding: '0.5rem',
-                  cursor: 'default',
-                  opacity: 0.75,
-                }}>
-                  {draft.system_prompt || <span style={{ color: '#6c7086', fontStyle: 'italic' }}>No factory prompt loaded</span>}
-                </div>
-              </div>
-              {/* Prompt Library — visible but marked read-only */}
-              <div style={{ borderTop: '1px solid #45475a', paddingTop: '0.75rem', marginTop: '0.75rem' }}>
-                <label style={labelStyle}><strong>Prompt Library</strong></label>
-                <p style={{ color: '#6c7086', fontSize: '0.75rem', fontStyle: 'italic', marginTop: '0.25rem', marginBottom: '0.5rem' }}>
-                  Browse prompts — switch to Custom mode to apply them.
-                </p>
-                <div style={{ marginTop: '0.35rem', opacity: 0.6, pointerEvents: 'none' }}>
-                  <PromptLibrary onSelectPrompt={handleLoadPromptFromLibrary} />
-                </div>
-              </div>
-            </>
-          ) : (
-            /* ── Custom mode: editable textarea + library ── */
-            <>
-              <div style={{ marginBottom: '1rem' }}>
-                <label style={labelStyle}>
-                  <strong>System Prompt</strong>
-                  <ConfigTierBadge field="system_prompt" tiers={configTiers} />
-                </label>
-                <textarea
-                  rows={6}
-                  style={{ ...inputStyle, fontFamily: 'monospace', resize: 'vertical' }}
-                  value={draft.system_prompt || ''}
-                  onChange={(e) => updateDraft({ ...draft, system_prompt: e.target.value })}
-                  placeholder="Optional system-level instructions for the agent..."
-                />
-              </div>
-              {/* Prompt Library section — editable in Custom mode */}
-              <div style={{ borderTop: '1px solid #45475a', paddingTop: '0.75rem', marginTop: '0.75rem' }}>
-                <label style={labelStyle}><strong>Prompt Library</strong></label>
-                <div style={{ marginTop: '0.35rem' }}>
-                  <PromptLibrary onSelectPrompt={handleLoadPromptFromLibrary} />
-                </div>
-              </div>
-            </>
+          {effectiveMode && effectiveMode !== 'custom' && (
+            <div
+              data-testid="mode-default-hint-prompt"
+              style={{ color: '#6c7086', fontSize: '0.75rem', fontStyle: 'italic', marginBottom: '0.5rem' }}
+            >
+              This is the {effectiveMode === 'agent' ? 'Agent' : 'Engineer'} mode default prompt.
+              Edit it any time — it is saved with this session.
+            </div>
           )}
+          <div style={{ marginBottom: '1rem' }}>
+            <label style={labelStyle}>
+              <strong>System Prompt</strong>
+              <ConfigTierBadge field="system_prompt" tiers={configTiers} />
+            </label>
+            <textarea
+              rows={6}
+              data-testid="system-prompt-textarea"
+              style={{ ...inputStyle, fontFamily: 'monospace', resize: 'vertical' }}
+              value={draft.system_prompt || ''}
+              onChange={(e) => updateDraft({ ...draft, system_prompt: e.target.value })}
+              placeholder="Optional system-level instructions for the agent..."
+            />
+          </div>
+          {/* Prompt Library section — always enabled */}
+          <div style={{ borderTop: '1px solid #45475a', paddingTop: '0.75rem', marginTop: '0.75rem' }}>
+            <label style={labelStyle}><strong>Prompt Library</strong></label>
+            <div style={{ marginTop: '0.35rem' }}>
+              <PromptLibrary onSelectPrompt={handleLoadPromptFromLibrary} />
+            </div>
+          </div>
         </div>
       )}
 
