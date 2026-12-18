@@ -233,3 +233,29 @@ def test_manually_paused_query_without_context_envelope_unchanged(harness):
         "session_id": "",
     }
     assert "context_ignored" not in envelope
+
+
+# ── the query envelope's ONE clock ────────────────────────────────
+
+def test_query_envelope_reports_the_threads_own_timeout(harness):
+    """A query envelope reports the clock that GOVERNS, not a 300 s default.
+
+    The envelope of an early query return (here: the manual-pause refusal,
+    which comes back before ``_action_query`` re-resolves the budget through
+    ``budget_for_thread``) carries only the OUTER dispatch resolve from
+    ``Worker.execute``.  That resolve defaulted to
+    ``DEFAULT_REQUEST_SECONDS`` (300) while the worker's agent loop runs against
+    the thread's own ``WORKER_TIMEOUT_SECONDS`` (600) -- two clocks for one
+    deadline.  The outer default is now the thread's own timeout, so the
+    number reported is the number that governs.
+    """
+    thread = harness(_FakeThread(status="paused", manual_only=True))
+    thread._timeout_seconds = wt.WORKER_TIMEOUT_SECONDS
+
+    envelope = _run("query", worker_query=STATUS_QUERY)
+
+    assert envelope["effective_timeout_seconds"] == wt.WORKER_TIMEOUT_SECONDS
+    assert envelope["effective_timeout_seconds"] == thread._timeout_seconds
+    # The two clocks really were different before the fix (300 vs 600):
+    assert wt.WORKER_TIMEOUT_SECONDS != wt.DEFAULT_REQUEST_SECONDS
+    assert envelope["requested_timeout_seconds"] is None
