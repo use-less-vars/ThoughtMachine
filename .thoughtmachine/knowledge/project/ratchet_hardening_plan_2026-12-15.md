@@ -23,8 +23,10 @@ filtered it out by path. The scanner does size the ledger -
 MEASURED_SUFFIXES = (".md", ".jsonl") at tools/kb_size_ratchet.py:47-49, suffix
 test :138 - so the exemption, not a bigger number, is what keeps it green. Now
 the entry is gone, APPEND_ONLY_JOURNALS = frozenset({"friction.jsonl"}) sits at
-tests/test_kb_size_ratchet.py:805-807, and the undeclared filter excludes both
-maps (:862-863). Four declared paths remain; DECLARED_KB_OVERAGE_UNTIL (:809)
+tests/test_kb_size_ratchet.py:805-807 [re-measured 2026-12-18: the constant now
+lives at tools/kb_size_ratchet.py:102-104 and the test file only imports it
+(:44)], and the undeclared filter excludes both maps (:862-863). Four declared
+paths remain; DECLARED_KB_OVERAGE_UNTIL (:809)
 is unchanged.
 
 ## 2026-12-15 - load_baseline reports duplicate keys
@@ -81,3 +83,37 @@ file the decision is one of three - commit it (a negation line in .gitignore plu
 commit, in the same change), archive it out of the measured corpus, or delete it -
 and nothing else closes the gap, because a ceiling on a file no one else can read
 bounds nothing. Open until every such path is decided.
+
+## 2026-12-18 - personal/lessons_learned.md hit its ceiling again (open)
+
+<!-- kb id=2026-12-18T0100-ceil class=plan source=project/ratchet_hardening_plan_2026-12-15.md -->
+
+[MEASURED] personal/lessons_learned.md carries a ceiling of 90050 bytes
+(scripts/kb_size_baseline.json:39, the "personal/lessons_learned.md" entry) and
+measured 90960 bytes on disk after the 2026-12-18 session append. The class
+exemption that rescued friction.jsonl (section above) does not cover it:
+APPEND_ONLY_JOURNALS is frozenset({"friction.jsonl"}) at
+tools/kb_size_ratchet.py:102-104, imported at tests/test_kb_size_ratchet.py:44
+and applied to the undeclared filter there (:975). tools/knowledge_base.py does
+not consult the ceiling on write, so the append succeeds and only the size test
+goes red afterwards.
+
+[MEASURED] A ceiling never rises by itself: the ratchet refuses growth and
+reports that a recorded ceiling is never changed by --ratchet-record, so every
+journal that grows past its number needs a hand edit of the baseline.
+
+[PLAN] Two candidate fixes, neither designed:
+(a) class exemption plus the rotation that replaces the bound - add
+personal/lessons_learned.md to APPEND_ONLY_JOURNALS and land the rotation in the
+same change. Archive segments already exist and are themselves baselined:
+_archive/personal/lessons_learned.md 46602,
+_archive/personal/lessons_learned_2026-12-08.md 237118,
+personal/lessons_learned_archive_2026-10-29.md 569256. The open questions are the
+same three as the friction rotation above: where the boundary sits, where the
+tail moves, and who triggers it.
+(b) a pre-write ceiling check in the append path, so an append that would cross
+the ceiling is reported at write time - current bytes and the ceiling named -
+instead of surfacing afterwards as a red test.
+
+Expires when either of the two lands; until then the ceiling is a number someone
+has to remember to raise, and the append succeeds while the file is over it.
