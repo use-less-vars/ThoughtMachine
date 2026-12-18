@@ -13,6 +13,7 @@ import inspect
 import pathlib
 import threading
 import time
+import types
 
 import pytest
 
@@ -68,6 +69,54 @@ class _WaiterRegistry:
             record["result"] = envelope
             self._cond.notify_all()
             return dict(record)
+
+
+class _FakeClock:
+    """A monotonic clock that only advances when the waiter spends a slice."""
+
+    def __init__(self, now=1000.0):
+        self.now = now
+
+    def monotonic(self):
+        return self.now
+
+
+class _SlicedWakeRegistry(_WaiterRegistry):
+    """A registry whose slice wait ADVANCES the fake clock by the slice.
+
+    Every ``wait_for_change(timeout)`` spends exactly ``timeout`` of fake
+    clock, so the waiter's budget arithmetic runs deterministically and the
+    exact number of slices in a budget is pinned instead of measured.
+    """
+
+    def __init__(self, clock, **kwargs):
+        super().__init__(**kwargs)
+        self.clock = clock
+
+    def wait_for_change(self, timeout):
+        with self._cond:
+            self.waits += 1
+            self.wait_timeouts.append(timeout)
+            self.clock.now += timeout
+            self.wake_results.append(False)
+            return False
+
+
+class _OverrunningWaitRegistry(_WaiterRegistry):
+    """A wait that is descheduled past the whole budget (the macOS CI shape)."""
+
+    def __init__(self, clock, overrun, **kwargs):
+        super().__init__(**kwargs)
+        self.clock = clock
+        self.overrun = overrun
+
+    def wait_for_change(self, timeout):
+        with self._cond:
+            self.waits += 1
+            self.wait_timeouts.append(timeout)
+            self.clock.now += self.overrun
+            self.wake_results.append(False)
+            return False
 
 
 class _ReadyAfterReads(_WaiterRegistry):
@@ -197,9 +246,52 @@ class TestTimeout:
         elapsed = time.monotonic() - started
         assert record["status"] == "running"  # non-terminal: the caller checks
         assert elapsed >= 0.14
-        assert registry.waits >= 2
+        # A slice wait can be descheduled past the whole budget (measured on
+        # macOS CI: waits == 1 with elapsed >= 0.14), so the COUNT of slice-waits
+        # inside a real-clock budget is scheduling-dependent and is NOT asserted
+        # here.  The exact slicing is pinned deterministically by the new
+        # fake-clock test below and by the scripted-wake tests in TestPredicateDecides.
+        assert registry.waits >= 1
+        # Schedule-independent invariant of the loop: a read precedes and
+        # follows every wait, in every single-threaded run.
+        assert registry.job_reads == registry.waits + 1
         # No single wake outlives the slice OR the remaining budget.
         assert max(registry.wait_timeouts) <= 0.03 + 1e-6
+
+    def test_the_slice_loop_re_waits_until_the_budget_is_spent(self, monkeypatch):
+        clock = _FakeClock()
+        registry = _SlicedWakeRegistry(clock, records={WAIT_JOB: _running(WAIT_JOB)})
+        monkeypatch.setattr(
+            solver_mod, "time", types.SimpleNamespace(monotonic=clock.monotonic)
+        )
+        # 0.25 = 4 x 0.0625: the waiter spends the budget in slices and only the
+        # deadline ends the wait.
+        record = wait_for_solver_job(
+            WAIT_JOB, registry=registry, timeout=0.25, slice_seconds=0.0625
+        )
+        assert record["status"] == "running"
+        assert registry.waits == 4
+        assert registry.job_reads == 5
+        assert registry.wait_timeouts == [0.0625] * 4
+
+    def test_one_wait_that_overruns_the_budget_still_ends_the_wait(self, monkeypatch):
+        clock = _FakeClock()
+        registry = _OverrunningWaitRegistry(
+            clock, overrun=0.15, records={WAIT_JOB: _running(WAIT_JOB)}
+        )
+        monkeypatch.setattr(
+            solver_mod, "time", types.SimpleNamespace(monotonic=clock.monotonic)
+        )
+        record = wait_for_solver_job(
+            WAIT_JOB, registry=registry, timeout=0.15, slice_seconds=0.03
+        )
+        # The macOS CI shape: ONE slice wait was descheduled past the whole
+        # budget.  The waiter returns the last record and never asks for a
+        # second wait past the deadline.
+        assert record["status"] == "running"
+        assert registry.waits == 1
+        assert registry.job_reads == 2
+        assert registry.wait_timeouts == [0.03]
 
     def test_an_unknown_job_times_out_to_none(self):
         registry = _WaiterRegistry()
