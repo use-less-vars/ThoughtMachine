@@ -633,3 +633,11 @@ git_read traps re-confirmed: `show` ignores `max_count`; `format` is fed to `--p
 ## 2026-12-17 — [MEASURED] Asserting "component never fetches X" fails when ...
 
 [MEASURED] Asserting "component never fetches X" fails when a SHARED store loader fetches X: useWorkspaceStore.fetchWorkspaceConfig(id) loads /api/health/containers AND /api/workspace/{id}/containers in its Promise.all for every workspace load. A "never fetched" assertion must be written as a COUNT (exactly one call, from the shared loader) or scoped to a repeated-poll check, not as "no URL contains /containers" (also false-positives on /api/health/containers). Also: `2>&1 | tail -N` makes EXIT_PIPE report tail's status, so read the vitest summary lines, not the exit code.
+
+## 2026-12-17 — [MEASURED] jsdom never loads styles.css, so inline-style→CSS moves break toHaveStyle tests (UI slice 2 @39ef31a6)
+
+[MEASURED] Moving an inline style into CSS breaks jsdom tests: vitest+jsdom never loads styles.css, so `getComputedStyle(el).X` / `toHaveStyle({...})` on a relocated declaration becomes '' or fails. Grep the WHOLE test tree for `getComputedStyle|toHaveStyle` before any inline-style→class/CSS move (UI slice 2 @39ef31a6; WorkerManagementPanelHierarchy.test.jsx:223 was missed by targeted greps).
+[MEASURED] The honest replacement is a class assertion (`toHaveClass('container-row--worker')`), including NEGATIVE ones (`not.toHaveClass`); keep the intent, don't delete the test.
+[MEASURED] DockerCodeRunner containers are ephemeral per call: /tmp written in one worker call is gone in the next -> write log, capture exit, tail in ONE shell sequence. `git` is absent inside the container (use host-side git_read).
+[MEASURED] `| tail` masks exit status in dash -> `cmd > /tmp/x 2>&1 ; echo EXIT=$? ; tail /tmp/x`.
+[MEASURED] Worktree frontend tests need `ln -sfn /workspace/web_ui/frontend/node_modules node_modules`; remove the symlink before committing or it shows as a dirty path.
