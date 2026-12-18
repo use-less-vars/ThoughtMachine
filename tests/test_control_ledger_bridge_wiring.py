@@ -12,6 +12,7 @@ import pytest
 
 import agent.control_ledger as control_ledger
 from agent.core.agent import Agent
+from agent.core.state import AgentState
 from web_ui.backend import bridge
 
 
@@ -51,7 +52,13 @@ class _State:
             return True
         return False
 
-    def clear_restriction(self, reason):
+    def clear_restriction(self, reason, *, workspace_id=None, session_id=None,
+                          actor=None):
+        # Mirrors AgentState.clear_restriction's signature: the reading-mode
+        # verbs now pass the ledger ids EXPLICITLY (state.py), so a double
+        # that refuses them would fail a call production makes.
+        self.release_ids = {"workspace_id": workspace_id,
+                            "session_id": session_id, "actor": actor}
         if self.restriction_reason is None:
             return False
         if reason is not None and self.restriction_reason != reason:
@@ -234,3 +241,84 @@ def test_b4_missing_workspace_drops_and_reports(monkeypatch):
     assert len(errors) == 1
     assert "no workspace_id" in errors[0].getMessage()
     assert "pause" in errors[0].getMessage()
+
+
+# ── B5-B7: the reading-mode verbs name their ledger ids EXPLICITLY ───────────
+#
+# Defect #2, read off the ledger: the reading_mode_leave / restriction_release
+# pair carried NO actor, and the release line was DROPPED outright (fail-closed
+# "no workspace_id supplied") whenever the caller was not inside an ambient
+# scope -- which is the normal case, because ``bridge.resume()``'s scope is a
+# per-thread ContextVar and ``Controller.resume()`` also runs on the
+# controller's OWN thread, where no scope exists.
+
+def _agent_stub_ids(session_id, workspace_id):
+    """The reading-mode stub, plus the session object the ids come from."""
+    stub = _agent_stub(session_id)
+    stub._session = types.SimpleNamespace(workspace_id=workspace_id)
+    return stub
+
+
+def test_b5_reading_mode_records_ids_without_any_scope():
+    stub = _agent_stub_ids("s-b5", "ws-b5")
+
+    assert Agent.enter_reading_mode(stub, "pause") is True
+    assert Agent.leave_reading_mode(stub, "pause") is True
+
+    recs = _records("ws-b5")
+    assert [r["kind"] for r in recs] == [
+        "reading_mode_enter", "reading_mode_leave",
+    ]
+    assert [r["outcome"] for r in recs] == ["applied", "applied"]
+    assert [r["workspace_id"] for r in recs] == ["ws-b5"] * 2
+    assert [r["session_id"] for r in recs] == ["s-b5"] * 2
+    # No ambient actor anywhere: the verb attributes itself rather than
+    # writing an unattributed control decision.
+    assert [r["actor"] for r in recs] == ["system:reading_mode"] * 2
+    # The release was handed the same ids explicitly (signature mirror in
+    # _State.clear_restriction), which is what makes the ledger line
+    # independent of the calling thread's scope.
+    assert stub.state.release_ids == {"workspace_id": "ws-b5",
+                                      "session_id": "s-b5",
+                                      "actor": "system:reading_mode"}
+
+
+def test_b6_reading_mode_inherits_the_operator_actor_from_the_scope():
+    stub = _agent_stub_ids("s-b6", "ws-b6")
+
+    with control_ledger.scope(workspace_id="ws-b6", session_id="s-b6",
+                              actor="operator"):
+        assert Agent.enter_reading_mode(stub, "pause") is True
+        assert Agent.leave_reading_mode(stub, "pause") is True
+
+    recs = _records("ws-b6")
+    assert [r["kind"] for r in recs] == [
+        "reading_mode_enter", "reading_mode_leave",
+    ]
+    # Inside a scope the operator attribution still wins: the system default
+    # is a FALLBACK, never an override.
+    assert [r["actor"] for r in recs] == ["operator"] * 2
+    assert stub.state.release_ids["actor"] == "operator"
+
+
+def test_b7_real_state_release_receipt_with_no_scope():
+    """Defect #2 end to end: a REAL AgentState, no ambient scope at all."""
+    stub = _agent_stub_ids("s-b7", "ws-b7")
+    stub.state = AgentState(None)
+
+    assert Agent.enter_reading_mode(stub, "pause") is True
+    assert Agent.leave_reading_mode(stub, "pause") is True
+
+    recs = _records("ws-b7")
+    # NOTE: no ``restriction_set`` line here -- ``restrict()`` still takes its
+    # ids from the ambient scope (a symmetric gap, not part of this fix), so
+    # that one is dropped fail-closed while the three lines below are written.
+    assert [r["kind"] for r in recs] == [
+        "reading_mode_enter", "restriction_release", "reading_mode_leave",
+    ]
+    assert [r["outcome"] for r in recs] == ["applied"] * 3
+    for rec in recs:
+        assert rec["workspace_id"] == "ws-b7"
+        assert rec["session_id"] == "s-b7"
+        assert rec["actor"] == "system:reading_mode"
+    assert stub.state.restriction_reason is None

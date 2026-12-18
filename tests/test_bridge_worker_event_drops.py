@@ -23,6 +23,18 @@ buffer is bounded, so a permanently unresolvable key cannot grow it without limi
 The log call is captured by replacing the module attribute ``bridge.log`` (the
 same technique ``tests/test_config_architecture.py`` uses) rather than with
 ``caplog``: ``agent.logging.log`` is the facility actually used by the module.
+
+Two things the defect fix pinned here add:
+
+* the ring is filled ONLY while no callback is registered -- every handler now
+  calls ``_buffer_worker_event`` *inside* its ``not self._forwarder._callbacks``
+  drop gate, so a live connection's events are delivered directly instead of
+  evicting the genuine reconnect-gap events (and logging overflow WARNINGs for
+  events nobody lost);
+* a drop inside a gap is reported to the client that finally reconnects:
+  ``_flush_worker_event_buffer`` prepends a ``status_message`` notice naming the
+  number of lost events and saying the replayed stream is incomplete, so the UI
+  can tell the operator to reload instead of silently rendering a partial turn.
 """
 
 import sys
@@ -32,6 +44,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import pytest
 
+from agent.events import EventType, create_event
 import web_ui.backend.bridge as bridge_module
 from web_ui.backend.bridge import WebAgentBridge
 
@@ -160,3 +173,133 @@ def test_a_second_flush_does_not_replay_the_same_events_again(monkeypatch):
     )
     assert bridge._worker_event_buffer == []
     assert records == [], f"a double flush logged something: {records!r}"
+
+
+# ── a live connection must not fill the ring ─────────────────────────────────────
+
+def test_a_live_connection_never_fills_the_reconnect_ring(monkeypatch):
+    """With a callback registered, worker events bypass the ring entirely.
+
+    WHY: every handler used to buffer BEFORE its ``not _callbacks`` drop gate,
+    so a busy turn pushed its own live events into the reconnect ring.  The
+    ring then evicted the events that were actually published during an F5 gap
+    and logged ``Worker event buffer overflow`` WARNINGs for events nobody had
+    lost -- the operator-visible symptom was "the stream is dropping events" on
+    a connection that was never disconnected.
+    """
+    bridge, records, received = _make_bridge(monkeypatch)
+    session_id = 'sess-live'
+    bridge._session_id = session_id
+
+    total = bridge._worker_event_buffer_max * 2 + 50
+    for seq in range(total):
+        bridge._forward_worker_event(create_event(
+            EventType.WORKER_STATUS,
+            data={
+                'worker_name': 'w1',
+                'instance_id': 1,
+                'status': 'running',
+                'session_id': session_id,
+                'seq': seq,
+            },
+            source='worker:w1',
+            session_id=session_id,
+        ))
+
+    assert len(received) == total, (
+        f"a live connection received {len(received)} of {total} forwarded events"
+    )
+    assert bridge._worker_event_buffer == [], (
+        f"a live connection filled the reconnect ring: "
+        f"{len(bridge._worker_event_buffer)} buffered event(s)"
+    )
+    assert bridge._worker_event_buffer_dropped == 0, (
+        f"live events were counted as dropped: {bridge._worker_event_buffer_dropped}"
+    )
+    assert [r for r in records if 'overflow' in r[2].lower()] == [], (
+        f"a live connection logged an overflow WARNING: {records!r}"
+    )
+
+
+# ── the state stream stays live while history is being dropped ───────────────────
+
+def test_execution_state_change_still_reaches_the_client_after_an_overflow(monkeypatch):
+    """A saturated ring must not delay or swallow ``state_changed``.
+
+    The overflow defect was reported as "the UI stops updating", so this pins
+    the frame that must keep flowing regardless of worker history: an
+    ``execution_state_change`` is emitted by ``_map_and_emit`` straight through
+    ``EventForwarder.broadcast`` and never enters the ring, so 250 buffered
+    worker events (150 of them dropped) cannot cost the client its run state.
+    """
+    bridge, records, received = _make_bridge(monkeypatch)
+    session_id = 'sess-pin'
+    bridge._session_id = session_id
+
+    for seq in range(250):
+        bridge._buffer_worker_event({'seq': seq})
+    assert bridge._worker_event_buffer_dropped == 150, (
+        f"expected 150 dropped of 250 buffered, got "
+        f"{bridge._worker_event_buffer_dropped}"
+    )
+    assert len(bridge._worker_event_buffer) == bridge._worker_event_buffer_max
+
+    bridge._map_and_emit({'type': 'execution_state_change', 'new_state': 'thinking'})
+
+    state_frames = [
+        frame for frame in received
+        if isinstance(frame, dict) and frame.get('type') == 'state_changed'
+    ]
+    assert len(state_frames) == 1, (
+        f"the state stream was starved by the worker-event overflow: {received!r}"
+    )
+    assert state_frames[0].get('state'), f"state_changed carried no state: {state_frames[0]!r}"
+    assert state_frames[0].get('is_running') is False, (
+        f"unexpected is_running in {state_frames[0]!r}"
+    )
+
+
+# ── a drop inside the gap is reported to the reconnecting client ───────────────────
+
+def test_dropped_events_are_reported_to_the_reconnecting_client(monkeypatch):
+    """The reconnect replay opens with a notice that events were lost.
+
+    A count in the backend log does not reach the operator looking at the UI:
+    the replayed stream is a partial turn and renders as if it were complete.
+    The flush therefore prepends an existing session-level ``status_message``
+    (rendered as a client-only system notification) naming the number of lost
+    events, ONCE -- a later flush must not repeat it.
+    """
+    bridge, _records, _ = _make_bridge(monkeypatch)
+    bridge._session_id = 'sess-notice'
+    dropped, surviving = _overflow_drop(bridge)
+
+    replayed = []
+    bridge._forwarder._callbacks[7] = replayed.append
+    bridge._flush_worker_event_buffer(key=7)
+
+    assert replayed, "the reconnect replay delivered nothing"
+    notice = replayed[0]
+    assert isinstance(notice, dict) and notice.get('type') == 'status_message', (
+        f"the replay did not open with a status_message notice: {notice!r}"
+    )
+    text = notice.get('text', '')
+    assert f'{dropped} worker event(s) were dropped' in text, (
+        f"the notice does not name the {dropped} dropped event(s): {text!r}"
+    )
+    assert 'incomplete' in text, (
+        f"the notice does not say the replayed stream is incomplete: {text!r}"
+    )
+    assert notice.get('session_id') == 'sess-notice', (
+        f"the notice is not scoped to the session: {notice!r}"
+    )
+    assert replayed[1:] == surviving, (
+        f"the surviving events did not follow the notice: {replayed!r}"
+    )
+
+    # Reported once: the loss belongs to the gap that was just replayed.
+    bridge._flush_worker_event_buffer(key=7)
+
+    assert sum(1 for f in replayed if f.get('type') == 'status_message') == 1, (
+        f"a second flush repeated the notice: {replayed!r}"
+    )

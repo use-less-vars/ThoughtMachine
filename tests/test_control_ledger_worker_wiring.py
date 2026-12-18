@@ -36,7 +36,12 @@ class _State:
             return True
         return False
 
-    def clear_restriction(self, reason):
+    def clear_restriction(self, reason, *, workspace_id=None, session_id=None,
+                          actor=None):
+        # Mirrors AgentState.clear_restriction's signature: the reading-mode
+        # verbs pass the ledger ids EXPLICITLY (agent/core/state.py).
+        self.release_ids = {"workspace_id": workspace_id,
+                            "session_id": session_id, "actor": actor}
         if self.restriction_reason is None:
             return False
         if reason is not None and self.restriction_reason != reason:
@@ -158,3 +163,32 @@ def test_k4_one_line_per_call_across_both_paths(_no_channel):
     recs = _records("ws-k")
     assert len(recs) == calls
     assert [r["outcome"] for r in recs] == ["applied", "refused", "applied", "refused"]
+
+
+# ── K5: the dead-worker pause refusal records on a scope-less thread ─────────
+#
+# The refusal below sits ABOVE the ``scope(...)`` that pause() opens for its
+# main path, so it took its ids from the ambient scope alone: called from a
+# thread that had opened none, the line was DROPPED fail-closed for want of a
+# workspace_id and the refused pause left no witness.
+def test_k5_dead_worker_pause_refusal_records_without_any_scope(_no_channel):
+    job = _Job()
+    job.status = "killed"
+    job._stop_event.set()
+
+    assert WorkerThread.pause(job) is False
+
+    recs = _records("ws-k")
+    assert len(recs) == 1, f"the refusal left no line in the ledger: {recs!r}"
+    rec = recs[0]
+    assert rec["kind"] == "worker_pause"
+    assert rec["target"] == "w-k"
+    assert rec["outcome"] == "refused"
+    assert rec["workspace_id"] == "ws-k"
+    assert rec["session_id"] == "s-k"
+    # An operator-owned pause (the job carries the manual flag) that is refused
+    # still attributes to the operator, not to the system.
+    assert rec["actor"] == "operator"
+    assert rec["root"].rsplit(":", 1)[0] == "tools/workspace/worker_thread.py"
+    assert rec["extra"]["reason"] == "dead"
+    assert rec["extra"]["status"] == "killed"
