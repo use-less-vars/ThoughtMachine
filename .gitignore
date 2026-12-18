@@ -766,3 +766,11 @@ web_ui/frontend/.dist-build-stamp
 # committed, and vanishes on the next clone -- while every pointer to it survives. This
 # line must stay AFTER the `docs/*` rule.
 !docs/w11-resource-scope-and-two-axis-plan-2026-12-18.md
+
+# Signal and wait design page (branch docs/signal-wait-design-2026-12-18): the design
+# page that reduces the repo's seven hand-rolled wait loops to one wait shape, with
+# channels, a monotonic seq and a cursor. `docs/*` above is a catch-all, so this
+# negation is required or the file is never versioned, never committed, and vanishes
+# on the next clone -- while every pointer to it survives. This line must stay AFTER
+# the `docs/*` rule.
+!docs/signal-wait-design-2026-12-18.md
