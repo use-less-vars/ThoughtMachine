@@ -159,7 +159,7 @@ describe('WorkerManagementPanel — Detach vs Kill', () => {
 
     // Only the unrecoverable action carries the solid danger colour; stop is an
     // outline so the two are not confusable at a glance.
-    expect(kill).toHaveStyle({ background: '#f38ba8' })
+    expect(kill).toHaveClass('btn-danger')
     expect(detach).not.toHaveStyle({ background: '#f38ba8' })
   })
 

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react'
+import ConfirmDialog from '../ConfirmDialog'
 
 // ── Copy pinned by the C.1 contract ──────────────────────────────────────
 const SHARED_TITLE = 'Stopping affects other sessions in this workspace.'
@@ -783,21 +784,17 @@ export default function ContainerListPanel({ workspaceId }) {
       {renderGroup('resource', 'container-group-resource', 'Resource containers', resource, RESOURCE_EMPTY)}
 
       {pending ? (
-        <div className="container-confirm-overlay">
-          <div className="container-confirm-dialog" data-testid="confirm-dialog" role="dialog" aria-modal="true">
-            <div className="container-confirm-message" data-testid="confirm-message">
-              {confirmMessage()}
-            </div>
-            <div className="container-confirm-actions">
-              <button type="button" className="btn btn-cancel" data-testid="confirm-cancel" onClick={confirmCancel}>
-                Cancel
-              </button>
-              <button type="button" className="btn btn-run" data-testid="confirm-ok" onClick={confirmOk}>
-                Confirm
-              </button>
-            </div>
-          </div>
-        </div>
+        <ConfirmDialog
+          overlayClassName="container-confirm-overlay"
+          className="container-confirm-dialog"
+          dismissOnOverlayClick={false}
+          message={confirmMessage()}
+          confirmLabel="Confirm"
+          cancelLabel="Cancel"
+          destructive={pending.action === 'remove'}
+          onConfirm={confirmOk}
+          onCancel={confirmCancel}
+        />
       ) : null}
     </div>
   )
