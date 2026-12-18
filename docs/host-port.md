@@ -172,9 +172,9 @@ Everything before step 10 is a refusal or a raise, never a silent widening.
    so it writes no audit line.
 7c. **A declared `credential_ref` needs the `credential` grain's `use` level.** With a
    `credential_ref` supplied, the port reads a vault entry and hands it to the child, which
-   is the `credential` grain's `use` tier and nothing else: an effective grant of `banned`,
-   `read` or `ask` refuses, and an absent grant reads as `banned`. The port cannot prompt,
-   so `ask` has nowhere to go; `read` may see a credential, never inject one. `credential`
+   is the `credential` grain's `use` tier and nothing else: any effective grant other than
+   `use` refuses (the retired `credential: read` level no longer exists; a stored one folds
+   to `banned` on load) and `ask` has nowhere to go -- the port cannot prompt. `credential`
    is deliberately **not** a row of `AUTHORIZED_VALUES` -- it is spent through a port
    *parameter*, never through a caller-named `grain`.
 8. **cwd must be inside the workspace root.** `_resolve_cwd` returns the workspace root

@@ -1085,8 +1085,8 @@ def _preflight(
     # (7c) a credential_ref needs the credential grain's 'use' level ----
     # ``credential_ref`` makes the port read a vault entry and hand it to the
     # child: that is the ``credential`` grain's ``use`` tier and nothing else.
-    # ``banned`` and ``read`` both refuse (``read`` may see a credential, never
-    # inject one) and an ``ask`` policy has nowhere to go -- this port cannot
+    # anything else refuses (the retired ``read`` level folds to ``banned``
+    # on load) and an ``ask`` policy has nowhere to go -- this port cannot
     # prompt.  ``credential`` is deliberately NOT a row of AUTHORIZED_VALUES:
     # it is spent through a port PARAMETER, never through a caller-named
     # ``grain``.
@@ -1240,8 +1240,8 @@ def host_run(
     7b. every supplied ``env`` value is a plain ``str`` when
        ``credential_inject=True`` (``TypeError``, not a refusal);
     7c. a supplied ``credential_ref`` requires the effective grant for the
-       ``credential`` grain to be ``use`` (``banned`` and ``read`` refuse; an
-       ``ask`` policy has nowhere to go -- this port cannot prompt);
+       ``credential`` grain to be ``use`` (anything else refuses; the retired
+       ``read`` level folds to ``banned`` -- this port cannot prompt ``ask``);
     8. ``cwd`` (default: the workspace root) resolves inside the workspace root;
     9. ``shell``/``command`` are a sane pair (``TypeError``, not a refusal);
     10. ``network_allowlist`` is empty -- a host child's network is the host's
