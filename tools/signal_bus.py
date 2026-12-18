@@ -253,6 +253,7 @@ def channel_scope_refusal(
     session_id: Optional[str],
     publish: bool = False,
     owns_job: Optional[Callable[[str], bool]] = None,
+    owns_worker: Optional[Callable[[str], bool]] = None,
 ) -> Optional[str]:
     """The layer *channel* is refused at, or ``None`` when the caller may use it.
 
@@ -264,8 +265,12 @@ def channel_scope_refusal(
     * ``job:<id>:done`` -- a resource job's wake.  Published by that job's
       watcher thread, never by a tool; awaited only by a caller that can show
       it owns the job (``owns_job(id)``).
+    * ``worker:<name>:done`` -- a worker's terminal state, the channel a
+      ``join``/``wait_for_job`` waits on.  Published by that worker's own
+      terminal state, never by a tool; awaited only by a caller that can show
+      it owns work on the worker (``owns_worker(name)``).
 
-    Anything else -- a bare name, a ``worker:`` or ``timer`` channel, any other
+    Anything else -- a bare name, a ``timer`` channel, any other
     ``:`` shape, a cross-session scope -- is refused naming the layer rather
     than opened: this bus cannot order two sessions' or two processes' signals
     (D-b3), and a channel a caller invented is not a scope.  A refusal names
@@ -322,8 +327,31 @@ def channel_scope_refusal(
                 "(layer: job ownership)"
             )
         return None
+    if len(parts) == 3 and parts[0] == "worker" and parts[2] == "done":
+        worker_name = parts[1]
+        if publish:
+            return (
+                f"signal_bus: channel {channel!r} is published by the worker's "
+                "own terminal state, not by a tool (layer: publish authority)"
+            )
+        if not worker_name:
+            return (
+                f"signal_bus: channel {channel!r} names no worker "
+                "(layer: worker scope)"
+            )
+        try:
+            owned = bool(owns_worker(worker_name)) if callable(owns_worker) else False
+        except Exception:  # noqa: BLE001 - an ownership probe that raises is not an owner
+            owned = False
+        if not owned:
+            return (
+                f"signal_bus: session {session_id!r} may not await channel "
+                f"{channel!r}: it holds no work on worker {worker_name!r} "
+                "(layer: worker ownership)"
+            )
+        return None
     return (
-        f"signal_bus: channel {channel!r} is not a session:<sid>:<name> or "
-        "job:<id>:done channel; the in-process bus does not open a "
-        "cross-session or cross-process scope (layer: channel scope)"
+        f"signal_bus: channel {channel!r} is not a session:<sid>:<name>, "
+        "job:<id>:done or worker:<name>:done channel; the in-process bus does "
+        "not open a cross-session or cross-process scope (layer: channel scope)"
     )

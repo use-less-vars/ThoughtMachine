@@ -543,7 +543,52 @@ class WorkerJobRegistry:
         # one place a completion waiter has to be woken -- complete(),
         # terminalize() and the event-fed terminal path all land here.
         self._cond.notify_all()
+        # ...and the BUS doorbell too, so a waiter that waits on the channel (a
+        # ``join``) is woken by the same transition.  AFTER the fields are
+        # terminal and AFTER notify_all: a waiter the bus wakes re-reads the
+        # RECORD, which is already terminal, and the registry record stays the
+        # only source of the result.
+        self._publish_bus_wake_locked(job, status)
         return self._completion_seq
+
+    def _publish_bus_wake_locked(self, job: dict, status: str) -> None:
+        """Publish the bus wake for one terminal transition (best effort).
+
+        ADDITIVE to the registry's own condition variable: ``wait_for_change``
+        is still notified above, and this only advances the channel a blocking
+        ``join`` waits on (``job:<id>:done``, and ``worker:<name>:done`` when
+        the record carries a worker).  A second publish on the same channel
+        (the host-solver watcher publishes ``job:<id>:done`` itself) is just
+        another ``seq`` -- harmless, a wait never consumes an advance.  A bus
+        failure is swallowed: a doorbell must never break a record write.
+
+        Caller must hold ``self._lock``.
+        """
+        try:
+            from tools.signal_bus import SIGNAL_BUS as signal_bus
+        except Exception:  # pragma: no cover - defensive
+            return
+        job_id = job.get("job_id")
+        worker_name = job.get("worker_name")
+        channels = []
+        if job_id:
+            channels.append(f"job:{job_id}:done")
+        if worker_name:
+            channels.append(f"worker:{worker_name}:done")
+        if not channels:
+            return
+        payload = {
+            "job_id": job_id,
+            "worker_name": worker_name,
+            "status": status,
+            "session_id": job.get("session_id") or "",
+            "completed_at": job.get("completed_at"),
+        }
+        for channel in channels:
+            try:
+                signal_bus.publish(channel, dict(payload))
+            except Exception:  # pragma: no cover - defensive
+                logger.debug("signal_bus publish failed for %s", channel)
 
     def _evict_if_needed_locked(self) -> None:
         """Evict oldest jobs (by created_at) when the store is at capacity."""

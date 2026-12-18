@@ -320,6 +320,50 @@ class TestChannelScopeRefusal:
         assert refusal is not None
         assert "layer: job ownership" in refusal
 
+    # ── worker:<name>:done -- the join/wait_for_job channel (slice 2) ──────
+    def test_publishing_a_worker_channel_is_refused_at_the_publish_authority_layer(self):
+        refusal = channel_scope_refusal(
+            "worker:w1:done",
+            session_id=SESSION,
+            publish=True,
+            owns_worker=lambda name: True,
+        )
+        assert refusal is not None
+        assert "terminal state" in refusal
+        assert "layer: publish authority" in refusal
+
+    def test_waiting_on_a_worker_channel_is_allowed_only_when_owns_worker_says_so(self):
+        owned = channel_scope_refusal(
+            "worker:w1:done", session_id=SESSION, owns_worker=lambda name: name == "w1"
+        )
+        assert owned is None
+
+        not_owned = channel_scope_refusal(
+            "worker:w1:done", session_id=SESSION, owns_worker=lambda name: False
+        )
+        assert not_owned is not None
+        assert "w1" in not_owned and SESSION in not_owned
+        assert "layer: worker ownership" in not_owned
+
+    def test_a_worker_channel_wait_with_no_ownership_probe_is_refused(self):
+        refusal = channel_scope_refusal("worker:w1:done", session_id=SESSION)
+        assert refusal is not None
+        assert "layer: worker ownership" in refusal
+
+    def test_a_worker_channel_that_names_no_worker_is_refused_at_the_worker_scope(self):
+        refusal = channel_scope_refusal(
+            "worker::done", session_id=SESSION, owns_worker=lambda name: True
+        )
+        assert refusal is not None
+        assert "layer: worker scope" in refusal
+
+    def test_a_worker_channel_of_another_shape_is_still_refused_at_the_scope_layer(self):
+        refusal = channel_scope_refusal(
+            "worker:w1:failed", session_id=SESSION, owns_worker=lambda name: True
+        )
+        assert refusal is not None
+        assert "layer: channel scope" in refusal
+
     @pytest.mark.parametrize(
         "channel",
         [

@@ -41,6 +41,7 @@ from typing import ClassVar, List, Literal, Optional
 from pydantic import Field
 
 from .base import ToolBase
+from .signal_bus import SIGNAL_BUS as signal_bus
 
 # Hard cap. Over-cap requests are REFUSED, never silently clamped: a clamped
 # sleep makes the caller believe it waited longer than it actually did.
@@ -55,6 +56,7 @@ SLICE_SECONDS: float = 0.1
 from .cancellation import (  # noqa: F401  (re-exported public API)
     _active_event,
     _tls,
+    active_stop_event,
     bind_pause_event,
     bind_stop_event,
     bind_turn_cancel,
@@ -182,6 +184,14 @@ class Sleep(ToolBase):
         # and this whole branch is inert.
         pause_event = getattr(_tls, "pause_event", None)
 
+        # The STOP half of the same bus vocabulary.  On a worker tool thread
+        # this is the very same ``_turn_cancel`` token bound as ``stop_event``
+        # at turn start (worker_thread), so the sleep's stop and its turn
+        # cancel are ONE signal; a thread with no stop binding falls back to
+        # the thread's own cancel token, which is what the legacy
+        # ``cancel_event.wait()`` slice used to observe.
+        stop_event = active_stop_event() or cancel_event
+
         deadline = started + requested
         while True:
             remaining = deadline - time.monotonic()
@@ -193,9 +203,29 @@ class Sleep(ToolBase):
                 return self._envelope(
                     False, True, time.monotonic() - started, requested, "paused",
                 )
-            # Event.wait() -- not time.sleep() -- so a cancel wakes the slice
-            # immediately instead of finishing it.
-            if cancel_event.wait(min(SLICE_SECONDS, remaining)):
+            if cancel_event.is_set():
+                return self._envelope(
+                    False, True, time.monotonic() - started, requested,
+                    getattr(_tls, "reason", None) or "turn_cancelled",
+                )
+            # The SLICE is a bus wait, not a bare ``Event.wait()``: sleep owns
+            # no channel to await (its deadline IS the timer, ``timer`` is
+            # "nothing" in the design), so the wait names no channel and the
+            # only bound is the slice.  What it buys is that pause and stop are
+            # observed by the SAME primitive every other waiter uses, instead
+            # of a private ``Event.wait()`` shape.
+            woke = signal_bus.wait(
+                [],
+                {},
+                min(SLICE_SECONDS, remaining),
+                pause_event=pause_event,
+                stop_event=stop_event,
+            )
+            if woke["interrupted"] == "paused":
+                return self._envelope(
+                    False, True, time.monotonic() - started, requested, "paused",
+                )
+            if woke["interrupted"]:
                 return self._envelope(
                     False, True, time.monotonic() - started, requested,
                     getattr(_tls, "reason", None) or "turn_cancelled",

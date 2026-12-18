@@ -21,6 +21,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from tools.cancellation import bind_pause_event, bind_stop_event  # noqa: E402
 from tools.sleep_tool import bind_turn_cancel, unbind  # noqa: E402
 from tools.workspace import worker_thread as wt  # noqa: E402
 from tools.workspace.job_registry import WorkerJobRegistry  # noqa: E402
@@ -181,4 +182,82 @@ def test_stop_check_probe_interrupts_the_wait(monkeypatch):
     assert res["status"] == "interrupted"
     assert res["reason"] == "stop_check"
     assert elapsed < 3.0
+    assert registry.job("job-wait")["status"] == "submitted"
+
+
+def _run_with_binding(fn, bind):
+    """Run *fn* on a fresh thread with *bind()* applied to THAT thread first."""
+    out = []
+
+    def _target():
+        bind()
+        try:
+            out.append(fn())
+        finally:
+            unbind()
+
+    t = threading.Thread(target=_target, daemon=True)
+    t.start()
+    return t, out
+
+
+def test_pause_hook_pauses_the_wait_without_cancelling_the_job(monkeypatch):
+    """The bus pause hook (``session:<sid>:pause``'s mid-call face) ends the
+    wait as ``paused`` -- pause never kills (I3), the job stays in the registry."""
+    registry = WorkerJobRegistry(event_bus=_NullBus())
+    registry.register("job-wait", WORKER, session_id=SESSION, instance_id=IID)
+    thread, latch = _live_fake_thread()
+    _patch(monkeypatch, registry, thread)
+
+    pause_event = threading.Event()
+    tool = _make_tool("job-wait", timeout=20)
+    started = time.monotonic()
+    runner, out = _run_with_binding(
+        lambda: tool._action_join([]), lambda: bind_pause_event(pause_event)
+    )
+    time.sleep(0.35)  # let the poll loop enter its wait
+    pause_event.set()
+    runner.join(timeout=5)
+    elapsed = time.monotonic() - started
+    latch.set()
+
+    assert out, "paused join never returned"
+    res = out[0]
+    assert res["status"] == "paused"
+    assert res["interrupted"] is True
+    assert res["reason"] == "paused"
+    assert res["job_id"] == "job-wait"
+    assert elapsed < 3.0, f"paused join took {elapsed:.2f}s (timeout was 20s)"
+    assert registry.job("job-wait")["status"] == "submitted"
+
+
+def test_stop_hook_interrupts_the_wait_and_leaves_the_job_pending(monkeypatch):
+    """The bus STOP hook interrupts the wait as ``interrupted``/``stop``.
+
+    On a worker tool thread the stop token IS the turn-cancel token (bound
+    together at turn start), which the turn-token branch reports as
+    ``turn_cancelled``; a bare stop binding is the case pinned here.
+    """
+    registry = WorkerJobRegistry(event_bus=_NullBus())
+    registry.register("job-wait", WORKER, session_id=SESSION, instance_id=IID)
+    thread, latch = _live_fake_thread()
+    _patch(monkeypatch, registry, thread)
+
+    stop_event = threading.Event()
+    tool = _make_tool("job-wait", timeout=20)
+    started = time.monotonic()
+    runner, out = _run_with_binding(
+        lambda: tool._action_join([]), lambda: bind_stop_event(stop_event)
+    )
+    time.sleep(0.35)
+    stop_event.set()
+    runner.join(timeout=5)
+    elapsed = time.monotonic() - started
+    latch.set()
+
+    assert out, "stopped join never returned"
+    res = out[0]
+    assert res["status"] == "interrupted"
+    assert res["reason"] == "stop"
+    assert elapsed < 3.0, f"stopped join took {elapsed:.2f}s (timeout was 20s)"
     assert registry.job("job-wait")["status"] == "submitted"

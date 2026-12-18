@@ -95,6 +95,19 @@ class _FakeJobRegistry:
             return None
         return record
 
+    def jobs(self, worker_name=None, status=None, instance_id=None, *, session_id=None):
+        """The worker-ownership probe's read, filtered like the real registry."""
+        out = []
+        for record in self._records.values():
+            if worker_name is not None and record.get("worker_name") != worker_name:
+                continue
+            if session_id is not None:
+                rec_session = record.get("session_id") or ""
+                if rec_session and rec_session != session_id:
+                    continue
+            out.append(record)
+        return out
+
 
 class TestRegistration:
     def test_both_signal_tools_are_in_the_tool_classes(self):
@@ -435,6 +448,28 @@ class TestWaitRefusals:
         assert env["outcome"] == "advanced"
         assert env["channel"] == "job:j1:done"
         assert env["payload"] == {"job_id": "j1", "outcome": "completed"}
+
+    def test_waiting_on_another_sessions_worker_done_channel_is_refused(
+        self, monkeypatch
+    ):
+        """A worker channel is scoped to the session that holds work on it."""
+        from tools.workspace import job_registry as registry_mod
+
+        fake = _FakeJobRegistry(
+            {
+                "j1": {
+                    "job_id": "j1",
+                    "worker_name": "w1",
+                    "session_id": "sess-2",
+                    "status": "running",
+                }
+            }
+        )
+        monkeypatch.setattr(registry_mod, "_get_worker_job_registry", lambda: fake)
+        env = _wait(["worker:w1:done"], timeout_seconds=0.1)
+        assert env["success"] is False
+        assert env["outcome"] == "refused"
+        assert "layer: worker ownership" in env["error"]
 
     def test_a_refused_channel_names_no_cursor_it_did_not_read(self, monkeypatch):
         from tools.workspace import job_registry as registry_mod
