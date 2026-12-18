@@ -46,7 +46,7 @@ the same thing in either place.  Session-grant values per canonical key::
     mcp          banned | connect | full
     host_bash    banned | ask | allow     (host shell; ceiling-capped by the gate)
     ci           banned | read
-    credential   banned | read | use
+    credential   banned | use
     visual       banned | ask | view      (visual/render artifacts)
 
 Workspace-ceiling values, validated by the workspace-permission loader
@@ -58,7 +58,7 @@ Workspace-ceiling values, validated by the workspace-permission loader
     mcp          banned | connect | full
     host_bash    banned | ask | allow
     ci           banned | read
-    credential   banned | read | use
+    credential   banned | use
     visual       banned | ask | view
     container    True | False   (boolean ceiling; no string vocabulary)
 
@@ -147,7 +147,7 @@ RESOURCE_CATALOG = {
     "mcp": ["banned", "connect", "full"],
     "host_bash": ["banned", "ask", "allow"],
     "ci": ["banned", "read"],
-    "credential": ["banned", "read", "use"],
+    "credential": ["banned", "use"],
     "visual": ["banned", "ask", "view"],
 }
 
@@ -245,7 +245,7 @@ WORKSPACE_CEILING_VOCAB: Dict[str, tuple] = {
     "mcp": ("banned", "connect", "full"),
     "host_bash": ("banned", "ask", "allow"),
     "ci": ("banned", "read"),
-    "credential": ("banned", "read", "use"),
+    "credential": ("banned", "use"),
     "visual": ("banned", "ask", "view"),
 }
 
@@ -285,12 +285,33 @@ def _value_is_valid(key: str, value: Any) -> bool:
     return value in RESOURCE_CATALOG[key]
 
 
+#: Retired session-grant spellings folded onto their canonical level, per
+#: resource key.  ``credential: read`` (list credential NAMES) was a DEAD
+#: level: no tool gated on it and it granted strictly less than ``use``, so
+#: it was removed from the catalog.  A stored value is folded onto the
+#: grain's deny token (``banned``) rather than dropped, so a legacy record
+#: keeps its key and fails closed.
+_LEGACY_GRANT_ALIASES: Dict[str, Dict[str, str]] = {
+    "credential": {"read": "banned"},
+}
+
+
+def _fold_legacy_grant_level(key: str, value: Any) -> Any:
+    """Fold a retired session-grant spelling onto its canonical level."""
+    aliases = _LEGACY_GRANT_ALIASES.get(key)
+    if aliases and isinstance(value, str):
+        return aliases.get(value, value)
+    return value
+
+
 def coerce_resource_permissions(raw: dict) -> dict:
     """Return a clean copy of *raw* holding only valid catalog entries.
 
     Unknown keys are dropped (one warning each); keys whose value is not a
     valid level for that resource are dropped too (``container`` accepts only
-    real booleans).  Valid entries are preserved in input order.
+    real booleans).  A retired grant spelling listed in
+    ``_LEGACY_GRANT_ALIASES`` is folded onto its canonical level first.
+    Valid entries are preserved in input order.
     """
     clean: Dict[str, Any] = {}
     # Lazy import: ``security.permission_axis`` imports this module's
@@ -325,6 +346,7 @@ def coerce_resource_permissions(raw: dict) -> dict:
                     exc,
                 )
                 continue
+            level = _fold_legacy_grant_level(key, level)
             if not _value_is_valid(key, level):
                 logger.warning(
                     "dropping invalid value %r for session permission key %r "
@@ -336,6 +358,7 @@ def coerce_resource_permissions(raw: dict) -> dict:
                 continue
             clean[key] = permission_axis.to_wire(level, policy)
             continue
+        value = _fold_legacy_grant_level(key, value)
         if not _value_is_valid(key, value):
             logger.warning(
                 "dropping invalid value %r for session permission key %r "

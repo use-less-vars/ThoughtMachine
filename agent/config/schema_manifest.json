@@ -240,10 +240,9 @@
         {
           "name": "credential",
           "display_name": "Credential",
-          "description": "Stored credentials: list names (read) and inject values (use).",
+          "description": "Stored credentials: inject values (use).",
           "permission_grain_set": [
             "banned",
-            "read",
             "use"
           ],
           "execution_mode": "host",
@@ -324,7 +323,7 @@
         "session_permissions": {
           "type": "dict",
           "required": false,
-          "description": "Session permission profile: one level per grain, for all nine grains of security/resource_catalog.py:141 RESOURCE_CATALOG (identical key set to thoughtmachine/security.py:107 SessionPermissions). Grains and levels: git (banned|ask|read|write|write_on_feature_branch), filesystem (banned|ask|read|write), container (true|false), network (banned|ask|write|outbound), mcp (banned|connect|full), host_bash (banned|ask|allow), ci (banned|read), credential (banned|read|use), visual (banned|ask|view).",
+          "description": "Session permission profile: one level per grain, for all nine grains of security/resource_catalog.py:141 RESOURCE_CATALOG (identical key set to thoughtmachine/security.py:107 SessionPermissions). Grains and levels: git (banned|ask|read|write|write_on_feature_branch), filesystem (banned|ask|read|write), container (true|false), network (banned|ask|write|outbound), mcp (banned|connect|full), host_bash (banned|ask|allow), ci (banned|read), credential (banned|use), visual (banned|ask|view).",
           "fields": {
             "git": {
               "type": "string",
@@ -356,7 +355,7 @@
             },
             "credential": {
               "type": "string",
-              "description": "Credential vault grain: banned|read|use."
+              "description": "Credential vault grain: banned|use."
             },
             "visual": {
               "type": "string",
@@ -1080,7 +1079,7 @@
         "session_permissions": {
           "type": "dict",
           "required": false,
-          "description": "Session-level permission overrides: one level per grain, for all nine grains of security/resource_catalog.py:141 RESOURCE_CATALOG (identical key set to thoughtmachine/security.py:107 SessionPermissions). Grains and levels: git (banned|ask|read|write|write_on_feature_branch), filesystem (banned|ask|read|write), container (true|false), network (banned|ask|write|outbound), mcp (banned|connect|full), host_bash (banned|ask|allow), ci (banned|read), credential (banned|read|use), visual (banned|ask|view).",
+          "description": "Session-level permission overrides: one level per grain, for all nine grains of security/resource_catalog.py:141 RESOURCE_CATALOG (identical key set to thoughtmachine/security.py:107 SessionPermissions). Grains and levels: git (banned|ask|read|write|write_on_feature_branch), filesystem (banned|ask|read|write), container (true|false), network (banned|ask|write|outbound), mcp (banned|connect|full), host_bash (banned|ask|allow), ci (banned|read), credential (banned|use), visual (banned|ask|view).",
           "fields": {
             "git": {
               "type": "string",
@@ -1112,7 +1111,7 @@
             },
             "credential": {
               "type": "string",
-              "description": "Credential vault grain override: banned|read|use."
+              "description": "Credential vault grain override: banned|use."
             },
             "visual": {
               "type": "string",

@@ -123,8 +123,8 @@ class SessionPermissions(BaseModel):
     - **git**:        ``'banned' | 'read' | 'write' | 'ask' | 'write_on_feature_branch'``
     - **mcp**:        ``'banned' | 'connect' | 'full'``
     - **host_bash**:  ``'banned' | 'ask' | 'allow'`` (supervised host shell access level; the security gate caps the session value by the workspace ceiling)
-    - **credential**: ``'banned' | 'read' | 'use'`` (``read`` lists credential
-      names only; ``use`` injects credential values)
+    - **credential**: ``'banned' | 'use'`` (``use`` injects credential values;
+      the retired ``'read'`` level is coerced to ``'banned'``)
     - **visual**:     ``'banned' | 'ask' | 'view'`` (``view`` may invoke the
       visual-render tool; the security gate caps the session value by the
       workspace ceiling)
@@ -165,9 +165,9 @@ class SessionPermissions(BaseModel):
         default='banned',
         description='CI monitoring (read-only) access level.',
     )
-    credential: Literal['banned', 'read', 'use'] = Field(
+    credential: Literal['banned', 'use'] = Field(
         default='banned',
-        description='Credential access level (read = names only, use = values).',
+        description='Credential access level (use = inject values).',
     )
     visual: Literal['banned', 'ask', 'view'] = Field(
         default='banned',
@@ -185,6 +185,20 @@ class SessionPermissions(BaseModel):
         """
         if isinstance(value, bool):
             return 'write' if value else 'banned'
+        return value
+
+    @field_validator('credential', mode='before')
+    @classmethod
+    def coerce_retired_credential_read(cls, value: Any) -> Any:
+        """Fold the retired ``credential: 'read'`` level onto ``'banned'``.
+
+        ``read`` listed credential NAMES only and no tool ever gated on it, so
+        the level was removed from the catalog.  A stored ``'read'`` must load
+        as the deny token instead of failing ``SessionPermissions`` validation
+        (which would kill the session), and it never widens to ``'use'``.
+        """
+        if value == 'read':
+            return 'banned'
         return value
 
     def to_dict(self) -> Dict[str, Any]:

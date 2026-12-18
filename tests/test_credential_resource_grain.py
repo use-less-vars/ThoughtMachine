@@ -11,9 +11,9 @@ The contract:
 1. ``credential`` is a canonical session resource on ``SessionPermissions``,
    defaulting to ``banned`` (deny-by-default, like every other grain).
 2. ``credential: use`` permits a tool that injects credential *values*.
-3. ``credential: read`` permits *metadata* (listing credential names) but NOT
-   retrieval/use of an actual secret value -- the read/use split is the whole
-   point of a non-boolean grain.  The denial must use the standard
+3. The retired ``credential: read`` level (list credential NAMES) is FOLDED to
+   ``banned``, never refused and never widened: no tool ever gated on it, so
+   the level was deleted from the catalog.  The denial uses the standard
    ``check_required_categories`` wording so operators see ONE message format.
 4. An unreadable on-disk permission store fails CLOSED to ``banned`` for
    ``credential``, exactly like the other resources (both sentinels:
@@ -98,35 +98,39 @@ def test_credential_use_allows_injection():
     assert (ok, msg) == (True, "")
 
 
-def test_credential_read_allows_metadata_but_not_value():
-    """``credential: read`` lists NAMES but cannot use the VALUE.
+def test_retired_credential_read_level_is_folded_to_banned():
+    """``credential: read`` is gone from the catalog and coerces to ``banned``.
 
-    Metadata (``credential:read``) is allowed; value retrieval/use
-    (``credential:use``) must be denied with the standard denial string.
+    ``read`` (list credential NAMES) was a DEAD level: no tool ever gated on
+    it and it granted strictly less than ``use``.  Deleting it must not break
+    a stored record -- both hydration seams (``coerce_resource_permissions``
+    and the ``SessionPermissions`` field validator) fold it onto the deny
+    token, and it never widens to ``use``.
     """
     from thoughtmachine.security import SessionPermissions
     from thoughtmachine.workspace_capabilities import WorkspaceCapabilities
+    from security.resource_catalog import (
+        RESOURCE_CATALOG,
+        WORKSPACE_CEILING_VOCAB,
+        coerce_resource_permissions,
+    )
     from security.security_gate import (
         check_required_categories,
         get_effective_permissions,
     )
 
-    assert "credential" in SessionPermissions.model_fields
+    assert RESOURCE_CATALOG["credential"] == ["banned", "use"]
+    assert WORKSPACE_CEILING_VOCAB["credential"] == ("banned", "use")
+
+    assert SessionPermissions(credential="read").credential == "banned"
+    assert coerce_resource_permissions({"credential": "read"}) == {
+        "credential": "banned"
+    }
 
     eff = get_effective_permissions(
         SessionPermissions(credential="read"), WorkspaceCapabilities()
     )
-    assert eff["credential"] == "read"
-
-    ok, msg = check_required_categories(
-        ["credential:read"],
-        eff,
-        "DummyCredentialListTool",
-        {},
-        "list credential names",
-        event_bus=None,
-    )
-    assert (ok, msg) == (True, "")
+    assert eff["credential"] == "banned"
 
     ok, msg = check_required_categories(
         ["credential:use"],
@@ -137,10 +141,31 @@ def test_credential_read_allows_metadata_but_not_value():
         event_bus=None,
     )
     assert ok is False
-    assert msg == (
-        "Permission denied: Tool requires credential:use, "
-        "but session allows credential:read"
+    assert "Tool requires credential:use" in msg
+
+
+def test_stored_credential_read_is_folded_to_banned_by_the_loader(tmp_path):
+    """The REAL session-grant loader folds a stored ``credential: read``.
+
+    A legacy ``permissions.json`` sidecar still carrying the retired level
+    must read back as ``banned`` (not raise, not be dropped, not widen), so a
+    pre-existing session keeps working with its access denied.
+    """
+    from thoughtmachine.permission_store import (
+        read_session_permissions,
+        session_grants_path,
     )
+
+    vault = tmp_path / "vault"
+    sidecar = session_grants_path(vault, "ws-legacy", "sess-legacy")
+    sidecar.parent.mkdir(parents=True, exist_ok=True)
+    sidecar.write_text(
+        json.dumps({"credential": "read", "git": "read"}), encoding="utf-8"
+    )
+
+    grants = read_session_permissions(vault, "ws-legacy", "sess-legacy")
+    assert grants["credential"] == "banned"
+    assert grants["git"] == "read"
 
 
 # ---------------------------------------------------------------------------
@@ -396,14 +421,19 @@ def test_credential_workspace_ceiling_is_not_inert():
 
     # Ceiling BELOW the session grant: the cap must bite (an unregistered
     # resource would leave ``use`` untouched here -- that is the regression).
-    capped = apply_workspace_ceiling({"credential": "read"}, {"credential": "use"})
-    assert capped["credential"] == "read"
+    capped = apply_workspace_ceiling({"credential": "banned"}, {"credential": "use"})
+    assert capped["credential"] == "banned"
 
     # Ceiling ABOVE the session grant: a ceiling may never widen a grant.
     not_widened = apply_workspace_ceiling(
-        {"credential": "use"}, {"credential": "read"}
+        {"credential": "use"}, {"credential": "banned"}
     )
-    assert not_widened["credential"] == "read"
+    assert not_widened["credential"] == "banned"
+
+    # A stale ``credential: read`` ceiling is no longer a level at all, so it
+    # fails CLOSED (banned) -- never translated into a wider grant.
+    stale = apply_workspace_ceiling({"credential": "read"}, {"credential": "use"})
+    assert stale["credential"] == "banned"
 
 
 # ---------------------------------------------------------------------------
