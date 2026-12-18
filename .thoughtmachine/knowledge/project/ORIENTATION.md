@@ -87,7 +87,7 @@ in this worktree are linked here, so that every link above resolves.
 - [development_guides.md](development_guides.md) - Development guides
 - [hall_of_fame.md](hall_of_fame.md) - The Hall of Fame
 - [ideas_and_brainstorming.md](ideas_and_brainstorming.md) - Ideas and brainstorming
-- [lessons_learned.md](lessons_learned.md) - What cost us time
+- [lessons_learned.md](../personal/lessons_learned.md) - What cost us time
 - [machine_history_and_vision.md](machine_history_and_vision.md) - How the boundary was found
 - [MACHINERY_NOTES.md](MACHINERY_NOTES.md) - Measured faults in the substrate
 - [operator-dashboard.md](operator-dashboard.md) - Operator dashboard
