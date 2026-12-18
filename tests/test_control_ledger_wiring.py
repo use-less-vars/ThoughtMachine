@@ -209,6 +209,57 @@ def test_restrict_takes_actor_from_scope_then_warns_once_without_it(
     assert len(_records("ws-b", "noop_kind")) == 2, "the second line was not written"
 
 
+# W4b: THE RESUME PATH -- a release that runs where NO ambient scope exists.
+#
+# This is the operator's defect read off the log: ``refusing to record
+# kind='restriction_release' -- no workspace_id supplied (missing scope=None)``.
+# The three release sites used to take their ids from the ambient scope ALONE,
+# so a release on a thread that had opened none (Controller.resume() on its own
+# thread, a worker's implicit unpause) dropped the line and left only an ERROR.
+# The ids are now explicit arguments, which no thread boundary can take away.
+
+
+def test_w8_release_records_explicit_ids_with_no_ambient_scope(
+        _isolated_ledger, caplog):
+    caplog.set_level(logging.ERROR, logger="agent.control_ledger")
+    state = _state()
+
+    # 1. idle -> noop, with no scope anywhere.
+    assert state.clear_restriction("pause", workspace_id="ws-w8",
+                                   session_id="s-w8",
+                                   actor="system:reading_mode") is False
+    # 2. non-owner -> refused.  The restriction is taken INSIDE a scope (as the
+    #    pause side does) and released OUTSIDE it, as a resume on another
+    #    thread does.
+    with control_ledger.scope(workspace_id="ws-w8", actor="operator"):
+        assert state.restrict("token") is True
+    assert state.clear_restriction("pause", workspace_id="ws-w8",
+                                   session_id="s-w8",
+                                   actor="system:reading_mode") is False
+    # 3. owner -> applied.
+    assert state.clear_restriction("token", workspace_id="ws-w8",
+                                   session_id="s-w8",
+                                   actor="system:reading_mode") is True
+
+    releases = _records("ws-w8", "restriction_release")
+    count = len(releases)
+    assert count > 0, "the scope-less releases left no witness in the ledger"
+    assert count == 3, f"expected three release lines, got {count}: {releases!r}"
+    assert [r["outcome"] for r in releases] == ["noop", "refused", "applied"]
+    assert [r["workspace_id"] for r in releases] == ["ws-w8"] * 3
+    assert [r["session_id"] for r in releases] == ["s-w8"] * 3
+    assert [r["actor"] for r in releases] == ["system:reading_mode"] * 3
+    for line in releases:
+        _assert_root_is_the_live_call_site(line, "clear_restriction",
+                                           "restriction_release", line["outcome"])
+
+    # Nothing was dropped: the fail-closed ERROR is for a record that HAS no
+    # workspace anywhere, and these three all named one.
+    errors = [r for r in caplog.records
+              if r.name == "agent.control_ledger" and r.levelno == logging.ERROR]
+    assert errors == [], f"a release that named its workspace still logged ERROR: {errors!r}"
+
+
 # W5: the fail-closed workspace rule is UNCHANGED -- no workspace, no line.
 
 
