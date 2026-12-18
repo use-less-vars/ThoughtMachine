@@ -280,10 +280,14 @@ def _watch_solver_job(
     One watcher thread per job: ``handle.wait()`` blocks on the child and
     enforces the definition's deadline (killing the process group on expiry)
     or honours the caller's pause/stop events.  A normal result is published
-    through ``registry.complete()`` (outcome ``completed`` / ``stopped`` /
-    ``timeout`` / ``error``); a PAUSED result is published through
+    through ``registry.complete()`` (outcome ``completed`` / ``timeout`` /
+    ``error``); a PAUSED result is published through
     ``registry.terminalize(status="paused", work_may_still_be_running=True)``
-    because the abandoned child may still be alive on the host.  The bus wake
+    because the abandoned child may still be alive on the host, and a STOPPED
+    result through ``registry.terminalize(status="stopped",
+    work_may_still_be_running=False)`` because the stop KILLED the child's
+    process group and reaped it (``exit_code`` is the child's real status, so
+    nothing of that run is left running).  The bus wake
     on ``job:<id>:done`` (and on the definition's ``wake_channel``, when it
     declares one) is published AFTER that, so a waiter it wakes can never
     read a non-terminal record for a job that has in fact finished.  The
@@ -292,6 +296,7 @@ def _watch_solver_job(
     handle whose result is cached.
     """
     paused = False
+    stopped = False
     try:
         result = handle.wait()
     except Exception as exc:  # pragma: no cover - defensive
@@ -349,6 +354,16 @@ def _watch_solver_job(
                 status="paused",
                 envelope=envelope,
                 work_may_still_be_running=True,
+                worker_name=SOLVER_WORKER_NAME,
+                session_id=session_id,
+                instance_id=None,
+            )
+        elif stopped:
+            registry.terminalize(
+                job_id,
+                status="stopped",
+                envelope=envelope,
+                work_may_still_be_running=False,
                 worker_name=SOLVER_WORKER_NAME,
                 session_id=session_id,
                 instance_id=None,

@@ -617,7 +617,8 @@ class TestPausedAndStoppedSolverRecords:
     def test_a_stopped_solver_record_reports_the_stopped_outcome(
         self, sandbox, registry, monkeypatch
     ):
-        """PIN of today's behaviour: a stopped run completes with outcome ``stopped``."""
+        """A stopped run is terminalised ``stopped``: the stop KILLED and reaped
+        the child's process group, so nothing of that run is still running."""
         stop = threading.Event()
         bind_stop_event(stop)
         handles = self._capture_spawns(sandbox, monkeypatch, registry)
@@ -633,7 +634,8 @@ class TestPausedAndStoppedSolverRecords:
             for handle in handles:
                 handle.kill()
 
-        assert record["status"] == "completed"
+        assert record["status"] == "stopped"
+        assert record["work_may_still_be_running"] is False
         envelope = record["result"]
         assert envelope["success"] is False
         assert envelope["outcome"] == "stopped"
