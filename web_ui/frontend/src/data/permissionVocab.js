@@ -5,9 +5,11 @@
 //  and security/security_gate.py _LEVEL_MAP).
 // Consumers: SessionSidebar (effective-permission words), SessionWorkspaceTab and
 // WorkerManagementPanel (effective-permission pills), and the transcript's
-// permissions-changed notice (chat/PermissionsNotice.jsx). ConfigPanel does NOT
-// import this module: it keeps its own <option> sets and its own
-// normalizeSessionPermissions() copy.
+// permissions-changed notice (chat/PermissionsNotice.jsx). ConfigPanel imports
+// ONLY the deny-axis helpers from this module (isDeniedValue, grainLevel,
+// serializeGrain - imported at ConfigPanel.jsx:9): it still keeps its OWN
+// <option> sets (SESSION_PERMISSION_OPTION_ORDER) and its own
+// normalizeSessionPermissions() copy, which are not read from here.
 
 // Session resources are the ONLY keys a session may store / the ConfigPanel may
 // PUT: git, filesystem, container, network, mcp, host_bash, ci, credential, visual
@@ -25,7 +27,12 @@ export const SESSION_RESOURCE_VOCAB = {
   // security/resource_catalog.py RESOURCE_CATALOG['ci'] == ['banned', 'read']
   // (and the ceiling whitelist WORKSPACE_CEILING_VOCAB['ci']).
   ci: ['banned', 'read'],
-  credential: ['banned', 'read', 'use'],
+  // credential:'read' is in the backend catalog
+  // (security/resource_catalog.py RESOURCE_CATALOG['credential']) but is
+  // consulted NOWHERE: only credential:use is, at
+  // agent/core/tool_executor.py:1024. The frontend mirror therefore does NOT
+  // advertise it; Main Agent's backend catalog deletion makes the two agree.
+  credential: ['banned', 'use'],
   visual: ['banned', 'ask', 'view'],
 };
 

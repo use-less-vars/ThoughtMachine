@@ -50,6 +50,26 @@ const permissionOptionLabel = (value) => value === 'write_on_feature_branch'
   ? 'Write on feature branches'
   : String(value).charAt(0).toUpperCase() + String(value).slice(1)
 
+// A stored level this panel does not offer must still be NAMEABLE. A <select>
+// whose value matches no <option> renders blank, hiding what the session really
+// holds -- a legacy credential:'read' (consulted nowhere: only credential:use
+// is, at agent/core/tool_executor.py:1024) or a level the backend catalog
+// carries that this panel does not offer, e.g. filesystem:'ask'
+// (security/resource_catalog.py RESOURCE_CATALOG['filesystem']). So the option
+// list gains ONE extra, DISABLED option naming the stored value, appended LAST
+// so the offered ordering is untouched. Rendering never rewrites the value:
+// the stored level stays on the wire exactly as it arrived.
+const permissionOptionsFor = (grain, storedValue) => {
+  const offered = SESSION_PERMISSION_OPTION_ORDER[grain] || []
+  const stored = grainLevel(storedValue)
+  const notOffered =
+    stored !== undefined && stored !== null && stored !== '' && !offered.includes(stored)
+  return [
+    ...offered.map((value) => ({ value, notOffered: false })),
+    ...(notOffered ? [{ value: stored, notOffered: true }] : []),
+  ]
+}
+
 //: What "applied" means for the addendum. There is no deferred-apply path here:
 //: a write is saved immediately and composed into the request built for the next
 //: message, so the config form's "applied after Apply" vocabulary (and the greyed
@@ -1691,8 +1711,10 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
               disabled={!permissionDefaultsHydrated || isDeniedValue(permsRaw.git)}
               style={inputStyle}
             >
-              {SESSION_PERMISSION_OPTION_ORDER.git.map((value) => (
-                <option key={value} value={value} style={permissionOptionStyle}>{permissionOptionLabel(value)}</option>
+              {permissionOptionsFor('git', permsRaw.git).map(({ value, notOffered }) => (
+                <option key={value} value={value} disabled={notOffered} style={permissionOptionStyle}>
+                  {permissionOptionLabel(value)}{notOffered ? ' (not offered)' : ''}
+                </option>
               ))}
             </select>
             <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', marginTop: '0.3rem', color: '#cdd6f4', fontSize: '0.8rem' }}>
@@ -1718,8 +1740,10 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
               disabled={!permissionDefaultsHydrated || isDeniedValue(permsRaw.filesystem)}
               style={inputStyle}
             >
-              {SESSION_PERMISSION_OPTION_ORDER.filesystem.map((value) => (
-                <option key={value} value={value} style={permissionOptionStyle}>{permissionOptionLabel(value)}</option>
+              {permissionOptionsFor('filesystem', permsRaw.filesystem).map(({ value, notOffered }) => (
+                <option key={value} value={value} disabled={notOffered} style={permissionOptionStyle}>
+                  {permissionOptionLabel(value)}{notOffered ? ' (not offered)' : ''}
+                </option>
               ))}
             </select>
             <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', marginTop: '0.3rem', color: '#cdd6f4', fontSize: '0.8rem' }}>
@@ -1766,8 +1790,10 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
               disabled={!permissionDefaultsHydrated || isDeniedValue(permsRaw.network)}
               style={inputStyle}
             >
-              {SESSION_PERMISSION_OPTION_ORDER.network.map((value) => (
-                <option key={value} value={value} style={permissionOptionStyle}>{permissionOptionLabel(value)}</option>
+              {permissionOptionsFor('network', permsRaw.network).map(({ value, notOffered }) => (
+                <option key={value} value={value} disabled={notOffered} style={permissionOptionStyle}>
+                  {permissionOptionLabel(value)}{notOffered ? ' (not offered)' : ''}
+                </option>
               ))}
             </select>
             <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', marginTop: '0.3rem', color: '#cdd6f4', fontSize: '0.8rem' }}>
@@ -1793,8 +1819,10 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
               disabled={!permissionDefaultsHydrated || isDeniedValue(permsRaw.mcp)}
               style={inputStyle}
             >
-              {SESSION_PERMISSION_OPTION_ORDER.mcp.map((value) => (
-                <option key={value} value={value} style={permissionOptionStyle}>{permissionOptionLabel(value)}</option>
+              {permissionOptionsFor('mcp', permsRaw.mcp).map(({ value, notOffered }) => (
+                <option key={value} value={value} disabled={notOffered} style={permissionOptionStyle}>
+                  {permissionOptionLabel(value)}{notOffered ? ' (not offered)' : ''}
+                </option>
               ))}
             </select>
             <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', marginTop: '0.3rem', color: '#cdd6f4', fontSize: '0.8rem' }}>
@@ -1820,8 +1848,10 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
               disabled={!permissionDefaultsHydrated || isDeniedValue(permsRaw.host_bash)}
               style={inputStyle}
             >
-              {SESSION_PERMISSION_OPTION_ORDER.host_bash.map((value) => (
-                <option key={value} value={value} style={permissionOptionStyle}>{permissionOptionLabel(value)}</option>
+              {permissionOptionsFor('host_bash', permsRaw.host_bash).map(({ value, notOffered }) => (
+                <option key={value} value={value} disabled={notOffered} style={permissionOptionStyle}>
+                  {permissionOptionLabel(value)}{notOffered ? ' (not offered)' : ''}
+                </option>
               ))}
             </select>
             <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', marginTop: '0.3rem', color: '#cdd6f4', fontSize: '0.8rem' }}>
@@ -1862,8 +1892,10 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
               disabled={!permissionDefaultsHydrated || isDeniedValue(permsRaw.ci)}
               style={inputStyle}
             >
-              {SESSION_PERMISSION_OPTION_ORDER.ci.map((value) => (
-                <option key={value} value={value} style={permissionOptionStyle}>{permissionOptionLabel(value)}</option>
+              {permissionOptionsFor('ci', permsRaw.ci).map(({ value, notOffered }) => (
+                <option key={value} value={value} disabled={notOffered} style={permissionOptionStyle}>
+                  {permissionOptionLabel(value)}{notOffered ? ' (not offered)' : ''}
+                </option>
               ))}
             </select>
             <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', marginTop: '0.3rem', color: '#cdd6f4', fontSize: '0.8rem' }}>
@@ -1891,8 +1923,10 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
               disabled={!permissionDefaultsHydrated || isDeniedValue(permsRaw.credential)}
               style={inputStyle}
             >
-              {SESSION_PERMISSION_OPTION_ORDER.credential.map((value) => (
-                <option key={value} value={value} style={permissionOptionStyle}>{permissionOptionLabel(value)}</option>
+              {permissionOptionsFor('credential', permsRaw.credential).map(({ value, notOffered }) => (
+                <option key={value} value={value} disabled={notOffered} style={permissionOptionStyle}>
+                  {permissionOptionLabel(value)}{notOffered ? ' (not offered)' : ''}
+                </option>
               ))}
             </select>
             <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', marginTop: '0.3rem', color: '#cdd6f4', fontSize: '0.8rem' }}>
@@ -1918,8 +1952,10 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
               disabled={!permissionDefaultsHydrated || isDeniedValue(permsRaw.visual)}
               style={inputStyle}
             >
-              {SESSION_PERMISSION_OPTION_ORDER.visual.map((value) => (
-                <option key={value} value={value} style={permissionOptionStyle}>{permissionOptionLabel(value)}</option>
+              {permissionOptionsFor('visual', permsRaw.visual).map(({ value, notOffered }) => (
+                <option key={value} value={value} disabled={notOffered} style={permissionOptionStyle}>
+                  {permissionOptionLabel(value)}{notOffered ? ' (not offered)' : ''}
+                </option>
               ))}
             </select>
             <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', marginTop: '0.3rem', color: '#cdd6f4', fontSize: '0.8rem' }}>
