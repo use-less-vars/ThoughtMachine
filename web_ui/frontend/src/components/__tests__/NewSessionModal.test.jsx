@@ -101,7 +101,7 @@ describe('NewSessionModal — structure and modes', () => {
     expect(screen.getByText('Agent')).toBeInTheDocument()
     expect(screen.getByText('Full tools, no worker')).toBeInTheDocument()
     expect(screen.getByText('Engineer')).toBeInTheDocument()
-    expect(screen.getByText('Delegation only')).toBeInTheDocument()
+    expect(screen.getByText('Delegates work to workers by default')).toBeInTheDocument()
     expect(screen.getByText('Custom')).toBeInTheDocument()
     expect(screen.getByText('Your tools, your prompt')).toBeInTheDocument()
 

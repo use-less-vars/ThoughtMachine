@@ -14,8 +14,9 @@
  *     false → 'banned')
  *   - set_default_config flow + pending/saved button states
  *   - apply_config flow + disabled state when ws is disconnected
- *   - mode badge with (locked) hint
+ *   - mode badge (a mode is a default, not a lock: no "(locked)" hint anywhere)
  *   - Tools tab: tool count, checkbox checked state, empty list placeholder
+ *     and tool checkboxes that stay ENABLED in agent/engineer mode
  *
  * Note: ConfigPanel has no `test` config in vite.config.js, so the jsdom
  * environment is declared per-file via the docblock above; RTL cleanup and
@@ -421,10 +422,16 @@ describe('Apply button', () => {
 // Mode badge
 // ==========================================================================
 describe('mode badge', () => {
-  it('shows the mode badge with the locked hint for agent mode', () => {
+  it('shows the mode badge without a locked hint in agent mode', () => {
     renderPanel({ mode: 'agent', config: { ...baseConfig, mode: 'agent' } });
     expect(screen.getByText('Agent')).toBeInTheDocument();
-    expect(screen.getByText('(locked)')).toBeInTheDocument();
+    expect(screen.queryByText('(locked)')).not.toBeInTheDocument();
+  });
+
+  it('shows the mode badge without a locked hint in engineer mode', () => {
+    renderPanel({ mode: 'engineer', config: { ...baseConfig, mode: 'engineer' } });
+    expect(screen.getAllByText('Engineer')[0]).toBeInTheDocument();
+    expect(screen.queryByText('(locked)')).not.toBeInTheDocument();
   });
 
   it('shows the mode badge without the locked hint for custom mode', () => {
@@ -450,6 +457,35 @@ describe('Tools tab', () => {
     renderPanel({ availableTools: [] });
     fireEvent.click(screen.getByRole('button', { name: 'Tools' }));
     expect(screen.getByText('Loading tool list...')).toBeInTheDocument();
+  });
+
+  it('keeps every tool checkbox enabled in a non-custom mode (mode is a default)', () => {
+    renderPanel({
+      mode: 'agent',
+      config: { ...baseConfig, mode: 'agent', tools: [{ name: 'read_file', enabled: true }] },
+      availableTools: ['read_file', 'write_file'],
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Tools' }));
+
+    expect(screen.getByText('Tools (2 total)')).toBeInTheDocument();
+    const readBox = screen.getByRole('checkbox', { name: 'read_file' });
+    const writeBox = screen.getByRole('checkbox', { name: 'write_file' });
+    expect(readBox).toBeEnabled();
+    expect(writeBox).toBeEnabled();
+    expect(readBox).toBeChecked();
+    expect(screen.getByTestId('mode-default-hint-tools')).toBeInTheDocument();
+    expect(screen.queryByText(/Tools are locked/)).toBeNull();
+
+    // the draft actually edits: clicking the checkbox toggles it on
+    fireEvent.click(writeBox);
+    expect(screen.getByRole('checkbox', { name: 'write_file' })).toBeChecked();
+  });
+
+  it('shows no mode hint in custom mode', () => {
+    renderPanel({ availableTools: ['read_file', 'write_file'] });
+    fireEvent.click(screen.getByRole('button', { name: 'Tools' }));
+    expect(screen.queryByTestId('mode-default-hint-tools')).toBeNull();
+    expect(screen.getByRole('checkbox', { name: 'read_file' })).toBeEnabled();
   });
 });
 
@@ -683,12 +719,11 @@ describe('live workspace binding', () => {
 // System Prompt Addendum (the one prompt field editable in EVERY mode)
 // ==========================================================================
 //
-// Regression guard for the operator-facing defect "the system prompt does not
-// work at all": in `agent` / `engineer` mode the base System Prompt is a
-// read-only factory preview, so text typed there is discarded by the backend.
-// The ADDENDUM is the additive channel that stays editable in every mode, is
-// appended AFTER the base prompt by LLMClient.ensure_system_prompt, and must
-// therefore reach Apply in the payload.
+// The ADDENDUM is the ADDITIVE channel: it is appended AFTER the base prompt by
+// LLMClient.ensure_system_prompt, stays editable in every mode, and must
+// therefore reach Apply in the payload.  (The base System Prompt is now a real
+// editable textarea in every mode as well - a session mode is a default, not a
+// lock - so these tests guard the addendum's own path to Apply.)
 describe('System Prompt Addendum', () => {
   const lockedAgentConfig = {
     ...baseConfig,
@@ -696,7 +731,7 @@ describe('System Prompt Addendum', () => {
     system_prompt_addendum: 'Always answer in British English.',
   };
 
-  it('is editable in a mode-locked session (agent), unlike the base prompt', () => {
+  it('is editable in agent mode, alongside the now-editable base prompt', () => {
     renderPanel({ config: lockedAgentConfig });
     fireEvent.click(screen.getByRole('button', { name: 'Prompt' }));
 
@@ -705,12 +740,12 @@ describe('System Prompt Addendum', () => {
     expect(addendum).not.toBeDisabled();
     expect(addendum.value).toBe('Always answer in British English.');
 
-    // The base prompt is a read-only preview in this mode: no textarea carries it.
+    // The base prompt is now a real editable textarea in agent mode too.
     const textareas = Array.from(document.querySelectorAll('textarea'));
-    expect(textareas.some((t) => t.value === baseConfig.system_prompt)).toBe(false);
+    expect(textareas.some((t) => t.value === baseConfig.system_prompt)).toBe(true);
   });
 
-  it('sends the edited addendum to apply_config in a locked mode', () => {
+  it('sends the edited addendum to apply_config in agent mode', () => {
     const { sendCommand } = renderPanel({ config: lockedAgentConfig });
     fireEvent.click(screen.getByRole('button', { name: 'Prompt' }));
 
@@ -731,6 +766,37 @@ describe('System Prompt Addendum', () => {
     expect(addendum.value).toBe('');
     const textareas = Array.from(document.querySelectorAll('textarea'));
     expect(textareas.some((t) => t.value === baseConfig.system_prompt)).toBe(true);
+  });
+});
+
+// ==========================================================================
+// System Prompt tab in a non-custom mode
+// ==========================================================================
+describe('System Prompt tab in a non-custom mode', () => {
+  it('renders the base prompt as an editable textarea in agent mode', () => {
+    renderPanel({ mode: 'agent', config: { ...baseConfig, mode: 'agent' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Prompt' }));
+
+    const base = screen.getByTestId('system-prompt-textarea');
+    expect(base.value).toBe(baseConfig.system_prompt);
+    expect(base).not.toBeDisabled();
+    expect(base).not.toHaveAttribute('readonly');
+    expect(screen.getByTestId('mode-default-hint-prompt')).toBeInTheDocument();
+    expect(screen.queryByText(/Factory Prompt/)).toBeNull();
+    expect(screen.getAllByText('Prompt Library').length).toBeGreaterThan(0);
+  });
+
+  it('sends the edited base prompt to apply_config in agent mode', () => {
+    const { sendCommand } = renderPanel({ mode: 'agent', config: { ...baseConfig, mode: 'agent' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Prompt' }));
+
+    fireEvent.change(screen.getByTestId('system-prompt-textarea'), {
+      target: { value: 'You are a careful reviewer.' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
+
+    const [, payload] = sendCommand.mock.calls.find(([cmd]) => cmd === 'apply_config');
+    expect(payload.config.system_prompt).toBe('You are a careful reviewer.');
   });
 });
 

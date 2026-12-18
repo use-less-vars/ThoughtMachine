@@ -19,7 +19,7 @@ function isAbsolutePath(p) {
 
 const MODES = [
   { id: 'agent', label: 'Agent', desc: 'Full tools, no worker' },
-  { id: 'engineer', label: 'Engineer', desc: 'Delegation only' },
+  { id: 'engineer', label: 'Engineer', desc: 'Delegates work to workers by default' },
   { id: 'custom', label: 'Custom', desc: 'Your tools, your prompt' },
 ]
 

@@ -1036,7 +1036,6 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
 
   // Fallback: use config?.mode when the mode prop is null (e.g. on session load)
   const effectiveMode = mode || config?.mode || null;
-  const isModeLocked = effectiveMode && effectiveMode !== 'custom'
 
   const TAB_KEYS = ['live_view', 'permissions', 'system_prompt', 'general', 'model', 'tools', 'container', 'advanced'];
   const TAB_LABELS = { live_view: 'Live View', permissions: 'Permissions', system_prompt: 'Prompt', general: 'General', model: 'Model', tools: 'Tools', container: 'Container', advanced: 'Advanced' };
@@ -1062,7 +1061,6 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
           fontWeight: 600,
         }}>
           {modeBadge}
-          {isModeLocked && <span style={{ marginLeft: '0.15rem', opacity: 0.7, fontSize: '0.7rem' }}>(locked)</span>}
         </div>
       )}
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.75rem' }}>
@@ -1543,18 +1541,13 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
       {/* ── Tools Tab ────────────────────────────────────────────────── */}
       {activeTab === 'tools' && (
         <div>
-          {isModeLocked && (
-            <div style={{
-              background: 'rgba(249,226,175,0.1)',
-              border: '1px solid rgba(249,226,175,0.3)',
-              borderRadius: '4px',
-              padding: '0.5rem 0.6rem',
-              marginBottom: '0.75rem',
-              color: '#f9e2af',
-              fontSize: '0.8rem',
-            }}>
-              Tools are locked in {effectiveMode === 'agent' ? 'Agent' : 'Engineer'} mode.
-              Switch to Custom mode to enable tool configuration.
+          {effectiveMode && effectiveMode !== 'custom' && (
+            <div
+              data-testid="mode-default-hint-tools"
+              style={{ color: '#6c7086', fontSize: '0.75rem', fontStyle: 'italic', marginBottom: '0.75rem' }}
+            >
+              These are the {effectiveMode === 'agent' ? 'Agent' : 'Engineer'} mode defaults.
+              Change them any time — they are saved with this session.
             </div>
           )}
           {/* ── Tool Output Token Limit (above tool checkboxes) ───── */}
@@ -1568,12 +1561,10 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
               type="number"
               min="0"
               step="100"
-              disabled={isModeLocked}
               style={{
                 ...inputStyle,
                 width: '100%',
                 marginTop: '0.3rem',
-                opacity: isModeLocked ? 0.5 : 1,
               }}
               value={draft.tool_output_token_limit ?? 10000}
               onChange={(e) => {
@@ -1588,8 +1579,7 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
           </div>
           <div style={{ borderTop: '1px solid #45475a', paddingTop: '0.75rem' }}>
             {(() => {
-              /* Locked modes show allTools (mode presets); custom shows availableTools */
-              const displayTools = isModeLocked ? allTools : availableTools;
+              const displayTools = availableTools?.length ? availableTools : allTools;
               return (
                 <>
                   <label style={labelStyle}>
@@ -1603,11 +1593,10 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
                       const enabled = toolConfig ? toolConfig.enabled : false;
                 return (
                   <div key={toolName} style={{ marginBottom: '0.35rem' }}>
-                    <label style={{ cursor: isModeLocked ? 'default' : 'pointer', display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.85rem', opacity: isModeLocked ? 0.6 : 1 }}>
+                    <label style={{ cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.85rem' }}>
                       <input
                         type="checkbox"
                         checked={enabled}
-                        disabled={isModeLocked}
                         onChange={(e) => {
                           const updatedTools = draft.tools?.map(t =>
                             t.name === toolName ? { ...t, enabled: e.target.checked } : t
@@ -1619,7 +1608,6 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
                         }}
                       />
                       {toolName}
-                      {isModeLocked && <span style={{ color: '#6c7086', fontSize: '0.7rem', marginLeft: '0.25rem' }}>(read-only)</span>}
                     </label>
                   </div>
                 );
@@ -1884,8 +1872,7 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
               style={{ margin: '0.15rem 0 0.35rem 0', fontSize: '0.72rem', color: '#6c7086', fontStyle: 'italic' }}
             >
               Appended to the end of the system prompt, after the base prompt.
-              It never replaces the factory prompt, and unlike the base prompt it
-              is not locked to Custom mode. Takes effect on Apply.
+              It never replaces the base prompt. Takes effect on Apply.
             </div>
             <textarea
               rows={5}
@@ -1897,85 +1884,36 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
             />
           </div>
 
-          {isModeLocked ? (
-            /* ── Locked modes: factory prompt preview (read-only) ── */
-            <>
-              {/* Factory prompt badge */}
-              <div style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '0.3rem',
-                marginBottom: '0.5rem',
-                padding: '0.2rem 0.5rem',
-                borderRadius: '4px',
-                background: effectiveMode === 'agent' ? 'rgba(137,180,250,0.15)' : 'rgba(166,227,161,0.15)',
-                border: `1px solid ${effectiveMode === 'agent' ? '#89b4fa' : '#a6e3a1'}`,
-                color: effectiveMode === 'agent' ? '#89b4fa' : '#a6e3a1',
-                fontSize: '0.75rem',
-                fontWeight: 600,
-              }}>
-                {effectiveMode === 'agent' ? 'Agent' : 'Engineer'} Factory Prompt
-                <span style={{ marginLeft: '0.15rem', opacity: 0.6, fontSize: '0.7rem' }}>(locked)</span>
-              </div>
-              {/* Read-only preview */}
-              <div style={{ marginBottom: '1rem' }}>
-                <label style={labelStyle}>
-                  <strong>System Prompt</strong>{' '}
-                  <span style={{ color: '#6c7086', fontSize: '0.7rem' }}>(read-only — factory default for this mode)</span>
-                  <ConfigTierBadge field="system_prompt" tiers={configTiers} />
-                </label>
-                <div style={{
-                  ...inputStyle,
-                  fontFamily: 'monospace',
-                  fontSize: '0.8rem',
-                  lineHeight: '1.4',
-                  whiteSpace: 'pre-wrap',
-                  wordBreak: 'break-word',
-                  maxHeight: '300px',
-                  overflowY: 'auto',
-                  padding: '0.5rem',
-                  cursor: 'default',
-                  opacity: 0.75,
-                }}>
-                  {draft.system_prompt || <span style={{ color: '#6c7086', fontStyle: 'italic' }}>No factory prompt loaded</span>}
-                </div>
-              </div>
-              {/* Prompt Library — visible but marked read-only */}
-              <div style={{ borderTop: '1px solid #45475a', paddingTop: '0.75rem', marginTop: '0.75rem' }}>
-                <label style={labelStyle}><strong>Prompt Library</strong></label>
-                <p style={{ color: '#6c7086', fontSize: '0.75rem', fontStyle: 'italic', marginTop: '0.25rem', marginBottom: '0.5rem' }}>
-                  Browse prompts — switch to Custom mode to apply them.
-                </p>
-                <div style={{ marginTop: '0.35rem', opacity: 0.6, pointerEvents: 'none' }}>
-                  <PromptLibrary onSelectPrompt={handleLoadPromptFromLibrary} />
-                </div>
-              </div>
-            </>
-          ) : (
-            /* ── Custom mode: editable textarea + library ── */
-            <>
-              <div style={{ marginBottom: '1rem' }}>
-                <label style={labelStyle}>
-                  <strong>System Prompt</strong>
-                  <ConfigTierBadge field="system_prompt" tiers={configTiers} />
-                </label>
-                <textarea
-                  rows={6}
-                  style={{ ...inputStyle, fontFamily: 'monospace', resize: 'vertical' }}
-                  value={draft.system_prompt || ''}
-                  onChange={(e) => updateDraft({ ...draft, system_prompt: e.target.value })}
-                  placeholder="Optional system-level instructions for the agent..."
-                />
-              </div>
-              {/* Prompt Library section — editable in Custom mode */}
-              <div style={{ borderTop: '1px solid #45475a', paddingTop: '0.75rem', marginTop: '0.75rem' }}>
-                <label style={labelStyle}><strong>Prompt Library</strong></label>
-                <div style={{ marginTop: '0.35rem' }}>
-                  <PromptLibrary onSelectPrompt={handleLoadPromptFromLibrary} />
-                </div>
-              </div>
-            </>
+          {effectiveMode && effectiveMode !== 'custom' && (
+            <div
+              data-testid="mode-default-hint-prompt"
+              style={{ color: '#6c7086', fontSize: '0.75rem', fontStyle: 'italic', marginBottom: '0.5rem' }}
+            >
+              This is the {effectiveMode === 'agent' ? 'Agent' : 'Engineer'} mode default prompt.
+              Edit it any time — it is saved with this session.
+            </div>
           )}
+          <div style={{ marginBottom: '1rem' }}>
+            <label style={labelStyle}>
+              <strong>System Prompt</strong>
+              <ConfigTierBadge field="system_prompt" tiers={configTiers} />
+            </label>
+            <textarea
+              rows={6}
+              data-testid="system-prompt-textarea"
+              style={{ ...inputStyle, fontFamily: 'monospace', resize: 'vertical' }}
+              value={draft.system_prompt || ''}
+              onChange={(e) => updateDraft({ ...draft, system_prompt: e.target.value })}
+              placeholder="Optional system-level instructions for the agent..."
+            />
+          </div>
+          {/* Prompt Library section — always enabled */}
+          <div style={{ borderTop: '1px solid #45475a', paddingTop: '0.75rem', marginTop: '0.75rem' }}>
+            <label style={labelStyle}><strong>Prompt Library</strong></label>
+            <div style={{ marginTop: '0.35rem' }}>
+              <PromptLibrary onSelectPrompt={handleLoadPromptFromLibrary} />
+            </div>
+          </div>
         </div>
       )}
 
