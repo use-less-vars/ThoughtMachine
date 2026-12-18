@@ -102,6 +102,23 @@ class _SlicedWakeRegistry(_WaiterRegistry):
             return False
 
 
+class _OverrunningWaitRegistry(_WaiterRegistry):
+    """A wait that is descheduled past the whole budget (the macOS CI shape)."""
+
+    def __init__(self, clock, overrun, **kwargs):
+        super().__init__(**kwargs)
+        self.clock = clock
+        self.overrun = overrun
+
+    def wait_for_change(self, timeout):
+        with self._cond:
+            self.waits += 1
+            self.wait_timeouts.append(timeout)
+            self.clock.now += self.overrun
+            self.wake_results.append(False)
+            return False
+
+
 class _ReadyAfterReads(_WaiterRegistry):
     """Reports the job as running until ``ready_after`` reads have happened."""
 
@@ -256,6 +273,25 @@ class TestTimeout:
         assert registry.waits == 4
         assert registry.job_reads == 5
         assert registry.wait_timeouts == [0.0625] * 4
+
+    def test_one_wait_that_overruns_the_budget_still_ends_the_wait(self, monkeypatch):
+        clock = _FakeClock()
+        registry = _OverrunningWaitRegistry(
+            clock, overrun=0.15, records={WAIT_JOB: _running(WAIT_JOB)}
+        )
+        monkeypatch.setattr(
+            solver_mod, "time", types.SimpleNamespace(monotonic=clock.monotonic)
+        )
+        record = wait_for_solver_job(
+            WAIT_JOB, registry=registry, timeout=0.15, slice_seconds=0.03
+        )
+        # The macOS CI shape: ONE slice wait was descheduled past the whole
+        # budget.  The waiter returns the last record and never asks for a
+        # second wait past the deadline.
+        assert record["status"] == "running"
+        assert registry.waits == 1
+        assert registry.job_reads == 2
+        assert registry.wait_timeouts == [0.03]
 
     def test_an_unknown_job_times_out_to_none(self):
         registry = _WaiterRegistry()
