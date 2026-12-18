@@ -720,6 +720,11 @@ class WebAgentBridge:
         #: incremented in ``_buffer_worker_event`` and nowhere else.  A drop
         #: must be countable, never silent.
         self._worker_event_buffer_dropped = 0
+        #: Drops that have not yet been announced to a client.  Bumped with
+        #: the counter above and reset by the next flush that resolves a
+        #: callback, which replays a ``status_message`` notice so the
+        #: reconnecting UI knows the replayed stream is incomplete.
+        self._worker_event_buffer_dropped_unreported = 0
         self._worker_event_buffer_lock = threading.Lock()
 
         # Spawns parked while this bridge has no session bound yet.  On the
@@ -948,10 +953,12 @@ class WebAgentBridge:
                     'timestamp': event.metadata.timestamp.isoformat(),
                     'data': data,
                 }
-                # Buffer before the drop gate so lifecycle events (worker_status,
-                # worker_message) published during the F5 reconnect gap are replayed.
-                self._buffer_worker_event(event_dict)
+                # Buffer ONLY inside the drop gate.  With a callback registered
+                # the event is delivered live, so buffering it would let the
+                # reconnect ring evict genuine reconnect-gap events (and report
+                # phantom overflow drops) for events nobody lost.
                 if not self._forwarder._callbacks:
+                    self._buffer_worker_event(event_dict)
                     log('DEBUG', 'pipeline.bridge',
                         f"Global bus handler: no event_callbacks registered, "
                         f"buffered worker:{event.type.value} (replay on next connect)")
@@ -1495,8 +1502,9 @@ class WebAgentBridge:
                         worker_name, instance_id, worker_label, session_id
                     )
 
-        # Build the event dict and buffer it BEFORE the no-callback drop gate so
-        # a worker spawned during the F5 reconnect gap is replayed on next connect.
+        # Build the event dict; it is buffered inside the no-callback drop gate
+        # below, so a worker spawned during the F5 reconnect gap is replayed on
+        # next connect while a live connection never fills the reconnect ring.
         event_dict = {
             'type': f'worker:{event.type.value}',
             'worker_name': worker_name,
@@ -1505,9 +1513,9 @@ class WebAgentBridge:
             'timestamp': event.metadata.timestamp.isoformat(),
             'data': data,
         }
-        self._buffer_worker_event(event_dict)
         # Forward the event to frontend callbacks (if any)
         if not self._forwarder._callbacks:
+            self._buffer_worker_event(event_dict)
             log('DEBUG', 'pipeline.bridge',
                 f"_on_worker_spawned: no event_callbacks, buffered worker_spawned "
                 f"(worker_bus subscription still happened if bus was found)")
@@ -1638,14 +1646,16 @@ class WebAgentBridge:
                         ),
                         'data': data,
                     }
-                # Buffer the event BEFORE the drop gate so events published while
-                # no WebSocket callback is registered (F5 reconnect gap) are
-                # replayed to the next connection instead of being lost.
+                # Buffer ONLY inside the drop gate: events published while no
+                # WebSocket callback is registered (F5 reconnect gap) are
+                # replayed to the next connection instead of being lost, and a
+                # live connection's events are delivered directly instead of
+                # being pushed into the reconnect ring.
                 # Heartbeat events (tokens_updated / context_updated) are NOT
                 # buffered — they are transient token/context snapshots.
-                if event_dict.get('type') not in ('worker:tokens_updated', 'worker:context_updated'):
-                    self._buffer_worker_event(event_dict)
                 if not self._forwarder._callbacks:
+                    if event_dict.get('type') not in ('worker:tokens_updated', 'worker:context_updated'):
+                        self._buffer_worker_event(event_dict)
                     log('DEBUG', 'pipeline.bridge',
                         f"Per-worker bus handler for {worker_label}/{original_type}: "
                         f"NO event_callbacks registered, buffered event (replay on next connect)")
@@ -1829,8 +1839,8 @@ class WebAgentBridge:
                 ),
             },
         }
-        self._buffer_worker_event(event_dict)
         if not self._forwarder._callbacks:
+            self._buffer_worker_event(event_dict)
             log('DEBUG', 'pipeline.bridge',
                 f"_notify_worker_events_unavailable: no event_callbacks, buffered "
                 f"notification for {worker_label}")
@@ -1933,10 +1943,11 @@ class WebAgentBridge:
             'timestamp': event.metadata.timestamp.isoformat(),
             'data': data,
         }
-        # Buffer before the drop gate so worker_completed / worker_error events
-        # published during the F5 reconnect gap are replayed on next connect.
-        self._buffer_worker_event(event_dict)
+        # Buffered inside the drop gate: worker_completed / worker_error events
+        # published during the F5 reconnect gap are replayed on next connect,
+        # while a live connection's events are delivered directly.
         if not self._forwarder._callbacks:
+            self._buffer_worker_event(event_dict)
             log('DEBUG', 'pipeline.bridge',
                 f"_forward_worker_event: no callbacks, buffered "
                 f"type={event.type.value if hasattr(event, 'type') else '?'}")
@@ -2025,9 +2036,14 @@ class WebAgentBridge:
     def _buffer_worker_event(self, event_dict: Dict[str, Any]) -> None:
         """Append a worker event to the reconnect ring buffer (max 100).
 
-        Called from per-worker event handlers *before* the no-callback drop gate
-        so events published while no WebSocket callback is registered (e.g. F5
-        reconnect gap) are replayed to the next connection instead of being lost.
+        Called from the event handlers *inside* the no-callback drop gate, so
+        only events published while no WebSocket callback is registered (e.g.
+        F5 reconnect gap) enter the ring: with a live callback the event is
+        delivered directly and buffering it would only let the ring evict
+        genuine gap events.  Each overflow drop is counted twice: in
+        ``_worker_event_buffer_dropped`` (lifetime total) and in
+        ``_worker_event_buffer_dropped_unreported`` (losses not yet announced
+        to a client, reported by the next flush that resolves a callback).
         """
         with self._worker_event_buffer_lock:
             self._worker_event_buffer.append(event_dict)
@@ -2040,6 +2056,10 @@ class WebAgentBridge:
                 # read-modify-write and undercount.
                 self._worker_event_buffer_dropped += dropped
                 total_dropped = self._worker_event_buffer_dropped
+                self._worker_event_buffer_dropped_unreported = (
+                    getattr(self, '_worker_event_buffer_dropped_unreported', 0)
+                    + dropped
+                )
         if dropped:
             log('WARNING', 'server.bridge',
                 f'Worker event buffer overflow: dropped {dropped} oldest event(s) '
@@ -2057,6 +2077,14 @@ class WebAgentBridge:
         resolves for *key* the flush returns with the buffer intact, because
         replaying to the next connection instead of losing these events is the
         entire reason the buffer exists.
+
+        If the gap that is being replayed was long enough for the ring to
+        overflow, the replay is preceded by a session-level ``status_message``
+        notice telling the client that N worker events were dropped and that
+        the stream it is receiving is incomplete (reload to refetch).  The
+        notice is an existing event type the frontend already renders as a
+        client-only system notification; a worker-scoped notification would be
+        routed by ``worker_name`` and these drops span several workers.
         """
         with self._worker_event_buffer_lock:
             if not self._worker_event_buffer:
@@ -2074,6 +2102,23 @@ class WebAgentBridge:
                 # unresolvable key cannot grow it without limit.
                 return
             buffered, self._worker_event_buffer = self._worker_event_buffer[:], []
+            unreported = getattr(
+                self, '_worker_event_buffer_dropped_unreported', 0
+            )
+            self._worker_event_buffer_dropped_unreported = 0
+        if unreported:
+            # Prepended, not appended: the dropped events are the OLDEST of the
+            # gap, so the notice reads before the surviving tail of it.
+            buffered.insert(0, {
+                'type': 'status_message',
+                'session_id': self._session_id or '',
+                'text': (
+                    f'\u26a0 {unreported} worker event(s) were dropped from the '
+                    f'reconnect buffer while the UI was disconnected '
+                    f'(max={self._worker_event_buffer_max}); worker activity from '
+                    f'that gap is incomplete \u2014 reload the session to refetch.'
+                ),
+            })
         for event_dict in buffered:
             for cb in cbs:
                 try:
