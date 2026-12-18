@@ -178,6 +178,22 @@ class WaitSignalTool(ToolBase):
         except Exception:
             return False
 
+    def _owns_worker(self, worker_name: str) -> bool:
+        """True when this session holds any registry record on *worker_name*.
+
+        The ownership probe ``channel_scope_refusal`` asks before a wait may
+        name a ``worker:<name>:done`` channel.  A registry that cannot be read,
+        or records that all belong to another session, is NOT ownership
+        (fail-closed).
+        """
+        try:
+            from .workspace.job_registry import _get_worker_job_registry
+
+            registry = _get_worker_job_registry()
+            return bool(registry.jobs(worker_name=worker_name, session_id=self.session_id))
+        except Exception:
+            return False
+
     def _envelope(
         self,
         ok: bool,
@@ -279,6 +295,7 @@ class WaitSignalTool(ToolBase):
                 session_id=self.session_id,
                 publish=False,
                 owns_job=self._owns_job,
+                owns_worker=self._owns_worker,
             )
             if refusal is not None:
                 return self._envelope(False, "refused", error=refusal)

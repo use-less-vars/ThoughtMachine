@@ -181,6 +181,28 @@ def test_wait_without_a_mutation_times_out_and_leaves_no_waiter():
 # ── JOIN-level receipt: the waiter is WOKEN, not polled ────────────────────
 
 
+class _SpyBus:
+    """Wraps the real bus and records the channel lists handed to ``wait()``.
+
+    Pins WHICH channels the join blocks on, which the latency receipt alone
+    cannot show: it only shows the join came back quickly.
+    """
+
+    def __init__(self, inner):
+        self._inner = inner
+        self.waits = []
+
+    def publish(self, channel, payload=None):
+        return self._inner.publish(channel, payload)
+
+    def cursor(self, channel):
+        return self._inner.cursor(channel)
+
+    def wait(self, channels, cursors, timeout=None, **kwargs):
+        self.waits.append(list(channels))
+        return self._inner.wait(channels, cursors, timeout, **kwargs)
+
+
 def _live_fake_thread():
     """A live thread object shaped like a WorkerThread (running, not stopped)."""
     latch = threading.Event()
@@ -204,8 +226,17 @@ def _make_tool(job_id, timeout=20):
 
 
 def test_join_is_woken_by_the_registry_not_by_a_30s_poll_slice(monkeypatch):
-    """THE RECEIPT: with a 30 s poll slice, a completion still returns at once."""
+    """THE RECEIPT: with a 30 s poll slice, a completion still returns at once.
+
+    The join BLOCKS ON THE BUS CHANNEL (pinned via the spy: ``job:<id>:done``
+    and ``worker:<name>:done``), and the wake is the advance the registry
+    publishes from the ONE terminal-transition site -- not the 30 s slice.
+    """
+    from tools import signal_bus as signal_bus_mod
+
     monkeypatch.setattr(wt, "JOIN_POLL_SLICE_SECONDS", 30)
+    spy = _SpyBus(signal_bus_mod.SIGNAL_BUS)
+    monkeypatch.setattr(signal_bus_mod, "SIGNAL_BUS", spy)
     registry = WorkerJobRegistry(event_bus=_NullBus())
     registry.register("job-wait", WORKER, session_id=SESSION, instance_id=IID)
     thread, latch = _live_fake_thread()
@@ -221,13 +252,17 @@ def test_join_is_woken_by_the_registry_not_by_a_30s_poll_slice(monkeypatch):
     )
     runner.start()
     try:
-        assert _wait_until(lambda: registry.waiting() >= 1, 5), (
-            "the join loop never blocked on the registry's condition variable"
+        assert _wait_until(lambda: spy.waits, 5), (
+            "the join loop never blocked on the bus channel"
         )
+        assert "job:job-wait:done" in spy.waits[0], spy.waits[0]
+        assert f"worker:{WORKER}:done" in spy.waits[0], spy.waits[0]
+        before = spy.cursor("job:job-wait:done")
         started = time.monotonic()
         registry.complete("job-wait", {"content": "done"})
         runner.join(timeout=10)
         elapsed = time.monotonic() - started
+        after = spy.cursor("job:job-wait:done")
     finally:
         latch.set()
 
@@ -236,9 +271,96 @@ def test_join_is_woken_by_the_registry_not_by_a_30s_poll_slice(monkeypatch):
     assert result["status"] == "completed"
     assert result["has_result"] is True
     assert result["result"] == {"content": "done"}
+    assert after > before, (
+        "the registry's terminal transition did not publish the channel the "
+        "join waits on"
+    )
     assert elapsed < 2.0, (
         f"the join took {elapsed:.2f}s: it slept out the 30s poll slice instead "
-        "of being woken by the registry"
+        "of being woken by the registry's publish on the channel"
     )
     record = registry.job("job-wait")
     assert record["status"] == "completed"
+
+
+def test_worker_finish_advances_the_channel_and_wakes_a_join_with_the_record(
+    monkeypatch,
+):
+    """(a) The worker's terminal publish wakes a join on BOTH channels at once.
+
+    The join returns the REGISTRY RECORD (the bus payload is only a doorbell),
+    and it does so with the slice pushed out to 30 s.
+    """
+    from tools import signal_bus as signal_bus_mod
+
+    monkeypatch.setattr(wt, "JOIN_POLL_SLICE_SECONDS", 30)
+    spy = _SpyBus(signal_bus_mod.SIGNAL_BUS)
+    monkeypatch.setattr(signal_bus_mod, "SIGNAL_BUS", spy)
+    registry = WorkerJobRegistry(event_bus=_NullBus())
+    registry.register("job-fin", WORKER, session_id=SESSION, instance_id=IID)
+    thread, latch = _live_fake_thread()
+    monkeypatch.setattr(wt, "_get_worker_job_registry", lambda: registry)
+    monkeypatch.setattr(
+        wt, "_resolve_worker_thread", lambda *a, **k: (thread, SESSION, IID)
+    )
+
+    out = []
+    tool = _make_tool("job-fin")
+    runner = threading.Thread(
+        target=lambda: out.append(tool._action_join([])), daemon=True
+    )
+    runner.start()
+    try:
+        assert _wait_until(lambda: spy.waits, 5), (
+            "the join loop never blocked on the bus channel"
+        )
+        job_before = spy.cursor("job:job-fin:done")
+        worker_before = spy.cursor(f"worker:{WORKER}:done")
+        started = time.monotonic()
+        registry.complete("job-fin", {"content": "finished"})
+        runner.join(timeout=10)
+        elapsed = time.monotonic() - started
+    finally:
+        latch.set()
+
+    assert out, "the join never returned"
+    assert out[0]["status"] == "completed"
+    assert out[0]["result"] == {"content": "finished"}
+    assert spy.cursor("job:job-fin:done") > job_before
+    assert spy.cursor(f"worker:{WORKER}:done") > worker_before
+    assert elapsed < 2.0, f"the join took {elapsed:.2f}s instead of being woken"
+
+
+def test_the_registry_publish_wakes_a_direct_channel_waiter():
+    """(b) ``registry.complete`` advances ``job:<id>:done`` and wakes a waiter."""
+    from tools import signal_bus as signal_bus_mod
+
+    bus = signal_bus_mod.SIGNAL_BUS
+    registry = WorkerJobRegistry(event_bus=_NullBus())
+    registry.register("job-pub", WORKER, session_id=SESSION, instance_id=IID)
+    channel = "job:job-pub:done"
+    worker_channel = f"worker:{WORKER}:done"
+    before = bus.cursor(channel)
+    worker_before = bus.cursor(worker_channel)
+    out = []
+
+    def _waiter():
+        out.append(bus.wait([channel], {channel: before}, 5))
+
+    waiter = threading.Thread(target=_waiter, daemon=True)
+    waiter.start()
+    time.sleep(0.05)
+    started = time.monotonic()
+    registry.complete("job-pub", {"content": "done"})
+    waiter.join(timeout=5)
+    elapsed = time.monotonic() - started
+
+    assert out, "the channel waiter never returned"
+    receipt = out[0]
+    assert receipt["timed_out"] is False, "the waiter timed out: no publish"
+    assert receipt["channel"] == channel
+    assert receipt["payload"]["job_id"] == "job-pub"
+    assert receipt["payload"]["status"] == "completed"
+    assert bus.cursor(channel) > before
+    assert bus.cursor(worker_channel) > worker_before
+    assert elapsed < WAKE_SECONDS, f"the channel wake took {elapsed:.2f}s"

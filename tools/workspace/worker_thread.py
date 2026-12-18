@@ -11479,8 +11479,10 @@ class Worker(ToolBase):
 
         Shared handler for both the ``join`` and ``wait_for_job`` actions.
         ``worker_query`` carries the job_id (same convention as ``job_status``).
-        WAITS on the job registry's own change notification
-        (``WorkerJobRegistry.wait_for_change``) for a total of the RESOLVED
+        WAITS on the signal bus channel the registry publishes when a job
+        reaches a terminal state (``job:<id>:done`` / ``worker:<name>:done``;
+        the registry's own ``wait_for_change`` is the fallback) for a total of
+        the RESOLVED
         budget -- the per-call request if given, else the budget pinned on the
         thread at spawn (default 60, bounded only by DECLARED_CEILING). The
         wait is taken one ``JOIN_POLL_SLICE_SECONDS`` slice at a time, and that
@@ -11544,6 +11546,36 @@ class Worker(ToolBase):
         total = int(budget.effective)
         deadline = time.monotonic() + total
         last_status = rec.get("status")
+        # The BUS's pause hook -- the mid-call face of ``session:<sid>:pause``
+        # (design section 5: the mid-call hook does not change; a loop that
+        # owns its slicing reads the pause Event).  Resolved ONCE for this
+        # thread; ``None`` when nothing bound one (direct/test use), so the
+        # whole branch is inert there.
+        from tools.cancellation import active_pause_event, active_stop_event
+
+        join_pause_event = active_pause_event()
+        join_stop_event = active_stop_event()
+        # The BUS channel this join WAITS on.  The cursors are read BEFORE the
+        # first record read of the loop below, so a terminal transition landing
+        # between that read and the block is not lost -- its advance is still
+        # ahead of these cursors.  ``job:<id>:done`` is the channel the registry
+        # publishes for EVERY terminal transition (the record's worker, when it
+        # has one, publishes ``worker:<name>:done`` as well); the registry's own
+        # record stays the ONLY source of the result -- the payload is a
+        # doorbell, never read as the answer.
+        try:
+            from tools.signal_bus import SIGNAL_BUS as signal_bus
+        except Exception:  # pragma: no cover - defensive
+            signal_bus = None
+        join_channels = [f"job:{job_id}:done"]
+        if self.worker_name:
+            join_channels.append(f"worker:{self.worker_name}:done")
+        join_cursors = {}
+        if signal_bus is not None:
+            try:
+                join_cursors = {ch: signal_bus.cursor(ch) for ch in join_channels}
+            except Exception:  # pragma: no cover - defensive
+                signal_bus = None
         while True:
             rec = registry.job(job_id, session_id=self.session_id)
             status = rec.get("status") if rec is not None else None
@@ -11603,6 +11635,25 @@ class Worker(ToolBase):
                     "job_id": job_id,
                     "status": "paused",
                     "note": "Session main agent is paused; job remains pending.",
+                }
+            # The bus pause hook: a pause ENDS this wait and nothing else --
+            # the job is NOT cancelled and stays in the registry (I3: pause
+            # never kills).  It is the same verdict the session main-pause
+            # above reports, for the per-thread face of the same signal.
+            if join_pause_event is not None and join_pause_event.is_set():
+                return {
+                    "worker_name": self.worker_name,
+                    "instance_id": iid,
+                    "instance_label": _WorkerRegistry.instance_label(self.worker_name, iid),
+                    "job_id": job_id,
+                    "status": "paused",
+                    "interrupted": True,
+                    "reason": "paused",
+                    "last_status": last_status,
+                    "note": (
+                        "Wait paused; the job was NOT cancelled and remains in "
+                        f"the registry (last known status: {last_status})."
+                    ),
                 }
             # Worker-side wake conditions.
             if getattr(thread, "status", None) in ("paused", "detached"):
@@ -11665,17 +11716,46 @@ class Worker(ToolBase):
                         f"the registry (last known status: {last_status})."
                     ),
                 }
-            # Not a sleep-poll: the registry notifies every mutation, so a
-            # terminal transition wakes this loop immediately. The slice only
-            # bounds the re-check of the non-registry wake conditions above.
-            registry.wait_for_change(timeout=JOIN_POLL_SLICE_SECONDS)
+            # Not a sleep-poll: the WAIT is the BUS channel doorbell, so a
+            # terminal transition wakes this loop at once, whatever the slice is
+            # (invariant I2; pinned by ``tests/test_job_registry_wake.py``, which
+            # sets the slice to 30 s and still demands the wake).  The slice only
+            # bounds the re-check of the non-channel wake conditions above
+            # (turn cancel, pause, thread death, deadline).
+            #
+            # The one place that records a terminal transition
+            # (``WorkerJobRegistry._record_completion_locked``) publishes the
+            # advance on ``job:<id>:done`` / ``worker:<name>:done`` (see
+            # ``signal_bus.channel_scope_refusal``), so the bus is the doorbell
+            # and the registry RECORD remains the only source of the result.
+            # The registry's own condition variable stays as the fallback: no
+            # bus, or a bus call that fails, still wakes on any registry
+            # mutation rather than sleeping out the slice.
+            if signal_bus is None:
+                registry.wait_for_change(timeout=JOIN_POLL_SLICE_SECONDS)
+                continue
+            try:
+                signal_bus.wait(
+                    join_channels,
+                    join_cursors,
+                    JOIN_POLL_SLICE_SECONDS,
+                    pause_event=join_pause_event,
+                    stop_event=join_stop_event,
+                )
+            except Exception:  # pragma: no cover - defensive
+                registry.wait_for_change(timeout=JOIN_POLL_SLICE_SECONDS)
 
     def _join_cancel_check(self) -> tuple:
         """``(cancelled, reason)`` for the join poll loop.
 
         Primary signal: the thread-local turn-cancel token bound by the
         executing worker (``tools.sleep_tool.bind_turn_cancel``) -- the very
-        token that interrupts ``sleep``.  Secondary: an injected
+        token that interrupts ``sleep``.  Then the BUS's stop hook
+        (``session:<sid>:stop``'s mid-call face, ``active_stop_event()``): on a
+        worker tool thread that is the SAME token bound as ``stop_event`` at
+        turn start, so the turn-token branch above already reports it as
+        ``turn_cancelled``; on any other thread with a stop binding it is
+        reported as ``stop``.  Last: an injected
         ``agent_config['stop_check']`` probe, mirroring
         ``Sleep._external_stop`` (normally absent: ``AgentConfig`` strips it).
         """
@@ -11683,6 +11763,14 @@ class Worker(ToolBase):
         try:
             if is_interrupted():
                 return True, cancel_reason() or "turn_cancelled"
+        except Exception:  # pragma: no cover - defensive
+            pass
+        try:
+            from tools.cancellation import active_stop_event
+
+            stop_token = active_stop_event()
+            if stop_token is not None and stop_token.is_set():
+                return True, "stop"
         except Exception:  # pragma: no cover - defensive
             pass
         cfg = self.agent_config or {}
