@@ -27,6 +27,7 @@ from thoughtmachine.host_port import host_run_async
 
 import tools.host_solver_tool as solver_mod
 from tools.host_solver_tool import SOLVER_DEFINITION, HostSolverTool, wait_for_solver_job
+from tools.resource_registry import definition_revision
 
 SOLVER_PATH = pathlib.Path(__file__).resolve().parent.parent / "tools" / "host_solver_tool.py"
 AUDIT_FILENAME = "host_port_audit.jsonl"
@@ -114,7 +115,20 @@ class Sandbox:
         config_path = self.vault / "workspaces" / WS_ID / "config.json"
         config_path.parent.mkdir(parents=True, exist_ok=True)
         config_path.write_text(
-            json.dumps({"allow_host_resources": True, "root": str(self.ws_root)}),
+            json.dumps(
+                {
+                    "allow_host_resources": True,
+                    "root": str(self.ws_root),
+                    # The workspace imports the default solver, pinned to its revision.
+                    "resources": [
+                        {
+                            "kind": SOLVER_DEFINITION.kind,
+                            "name": SOLVER_DEFINITION.name,
+                            "revision": definition_revision(SOLVER_DEFINITION),
+                        }
+                    ],
+                }
+            ),
             encoding="utf-8",
         )
 
