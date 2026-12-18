@@ -48,6 +48,7 @@ from thoughtmachine.security import (
     SessionPermissions,
     coerce_session_permissions,
 )
+from security import permission_axis
 from thoughtmachine.vault import vault_root
 from thoughtmachine.workspace_registry import WorkspaceRegistry
 # ``WorkspaceCapabilities`` / ``load_workspace_capabilities`` are no longer
@@ -649,8 +650,38 @@ async def put_session_permissions(
                     ]
                 },
             )
+        # (2b) The two-axis (policy) parse.  A NESTED value is read by
+        # ``security.permission_axis`` -- the SINGLE parser: an unknown
+        # policy token, an unknown key or an unknown level token fails closed
+        # naming the layer, and the policy axis 'ask' is refused BY NAME (no
+        # prompt machinery exists, so an 'ask' policy would be an
+        # unenforceable grant).  A scalar never enters this branch: it keeps
+        # the legacy pydantic path below byte-for-byte.
+        parsed: Dict[str, Any] = {}
+        policy_errors: List[str] = []
+        for key, raw_value in body.items():
+            if not isinstance(raw_value, dict):
+                continue
+            try:
+                level, policy = permission_axis.parse_permission(raw_value)
+                permission_axis.refuse_ask_policy(
+                    policy, "the session permission route"
+                )
+            except permission_axis.InvalidPermissionError as exc:
+                policy_errors.append(f"{key}: {exc}")
+                continue
+            parsed[key] = (level, policy)
+        if policy_errors:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail={"errors": policy_errors},
+            )
+        levels_body = {
+            key: (parsed[key][0] if key in parsed else value)
+            for key, value in body.items()
+        }
         try:
-            SessionPermissions(**body)
+            SessionPermissions(**levels_body)
         except ValidationError as exc:
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -661,7 +692,24 @@ async def put_session_permissions(
                     ]
                 },
             ) from None
-        normalized = coerce_session_permissions(body)
+        normalized = dict(coerce_session_permissions(levels_body))
+        # Storage: the canonical wire form.  ``to_wire`` keeps a policy of
+        # ``allow`` FLAT (byte-identical to a legacy scalar, which is what
+        # the coercion above already produced), so ONLY a policy ``deny`` is
+        # stored nested as ``{"level": L, "policy": "deny"}``.
+        # L is the ORIGINAL level the caller chose, NOT its deny collapse: the
+        # stored record must round-trip LOSSLESSLY (``from_wire(to_wire(level,
+        # policy)) == (level, policy)``), otherwise "deny off" could not
+        # restore the level the user picked.  The collapse belongs to the
+        # EFFECTIVE value only -- ``_collapse_policy_axis`` /
+        # ``apply_workspace_ceiling`` / ``coerce_session_permissions`` each
+        # collapse a ``deny`` to the grain's deny token (``banned``, or
+        # ``False`` for ``container``) when they compute it, so a stored
+        # ``{"level": "write", "policy": "deny"}`` is still ENFORCED as
+        # ``banned``.
+        for key, (level, policy) in parsed.items():
+            if policy == permission_axis.POLICY_DENY:
+                normalized[key] = permission_axis.to_wire(level, policy)
         write_session_permissions(vault, ws_id, session_id, normalized)
         effective = _compute_effective_session_permissions(ws_id, session_id)
         resolved_at = datetime.now(timezone.utc).isoformat()

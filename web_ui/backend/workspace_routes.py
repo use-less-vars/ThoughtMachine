@@ -3262,10 +3262,14 @@ class WorkspacePermissionsBody(BaseModel):
     ``permissions`` values are level strings (banned|ask|read|write, or
     banned|ask|allow for host_bash) except ``container`` which the validator
     accepts as a real boolean (True == write-level enabled) - so the map
-    carries ``Union[str, bool]`` values.
+    carries ``Union[str, bool]`` values.  The nested two-axis form
+    (``{"level": ..., "policy": ...}``) is accepted by the TYPE so pydantic
+    does not 422 first; the workspace ceiling is BINARY, so the validator
+    refuses a nested value by name ("the workspace ceiling is binary; the
+    policy axis is session-level").
     """
 
-    permissions: Dict[str, Union[str, bool]]
+    permissions: Dict[str, Union[str, bool, Dict[str, Any]]]
     allow_host_resources: Optional[bool] = None
 
 

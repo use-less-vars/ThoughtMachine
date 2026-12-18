@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from security.resource_catalog import WORKSPACE_CEILING_VOCAB
+from security import permission_axis
 
 _CATALOG_PATH = Path(__file__).resolve().parent / "resource_catalog.json"
 
@@ -288,6 +289,16 @@ def validate_workspace_permissions(
     valid_levels = set(catalog_permission_levels())
     known = set(catalog_resource_names())
     for name, level in permissions.items():
+        if isinstance(level, dict):
+            # The workspace ceiling is BINARY: the policy axis is session-level
+            # only.  A nested (policy-bearing) ceiling value is refused BY NAME
+            # -- ``to_wire`` keeps a policy of ``allow`` flat, so a nested
+            # value can only be carrying a policy the ceiling cannot honour.
+            errors.append(
+                f"resource '{name}': "
+                + permission_axis.CEILING_BINARY_REFUSAL.format(value=level)
+            )
+            continue
         if name == "docker":
             if isinstance(level, str) and level.strip().lower() in _CONTAINER_LEGACY_STRINGS:
                 normalized["container"] = level.strip().lower() in _CONTAINER_GRANT_STRINGS

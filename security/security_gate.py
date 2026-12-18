@@ -41,6 +41,7 @@ from security.resource_catalog import (
     WORKSPACE_CEILING_LEVELS_RANKS,
     WORKSPACE_CEILING_VOCAB,
 )
+from security import permission_axis
 
 logger = logging.getLogger(__name__)
 
@@ -363,6 +364,15 @@ def apply_workspace_ceiling(
           so a workspace ceiling of ``banned``/``connect``/``full`` caps a
           more permissive session mcp grant to the ceiling level.
         * Unknown session keys are passed through untouched.
+        * The workspace ceiling is BINARY: the policy axis is session-level
+          only.  A nested (policy-bearing) ceiling value is REFUSED BY NAME
+          (``the workspace ceiling is binary; the policy axis is
+          session-level``) and fails closed -- the grain is denied.  A nested
+          SESSION value is read through :mod:`security.permission_axis` and
+          collapsed to the level that actually applies (a stored ``deny``
+          collapses to the grain's deny token) before it is capped; a nested
+          ``ask`` policy is refused BY NAME (no prompt machinery exists here)
+          and likewise fails closed.
     """
     if not workspace_permissions:
         return dict(session_permissions)
@@ -403,6 +413,49 @@ def apply_workspace_ceiling(
         if key not in result:
             continue  # session carries no grant for this grain: nothing to cap
         session_val = result[key]
+
+        # The workspace ceiling is BINARY: the policy axis is session-level
+        # only.  A nested (policy-bearing) ceiling value is refused BY NAME and
+        # fails CLOSED (the grain is denied) -- never silently ignored.
+        if isinstance(ceiling, dict):
+            logger.warning(
+                "workspace ceiling for resource %r: %s; failing closed: %r",
+                resource,
+                permission_axis.CEILING_BINARY_REFUSAL.format(value=ceiling),
+                _ceiling_fail_closed_value(key),
+            )
+            result[key] = _ceiling_fail_closed_value(key)
+            continue
+
+        # A stored SESSION value may arrive in the nested two-axis form (the
+        # only nested form is a ``deny``).  Read it through
+        # :mod:`security.permission_axis` -- the SINGLE parser -- and collapse
+        # it to the level that ACTUALLY applies, so the cap below ranks a flat
+        # scalar.  An ``ask`` policy (or an unreadable nested value) is refused
+        # BY NAME and fails CLOSED.
+        if isinstance(session_val, dict):
+            try:
+                stored_level, stored_policy = permission_axis.parse_permission(
+                    session_val
+                )
+                permission_axis.refuse_ask_policy(
+                    stored_policy, "the workspace ceiling layer"
+                )
+            except permission_axis.InvalidPermissionError as exc:
+                logger.warning(
+                    "session permission %r for resource %r: %s; failing "
+                    "closed: %r",
+                    session_val,
+                    resource,
+                    exc,
+                    _ceiling_fail_closed_value(key),
+                )
+                result[key] = _ceiling_fail_closed_value(key)
+                continue
+            result[key] = permission_axis.effective_level(
+                stored_level, stored_policy
+            )
+            session_val = result[key]
 
         # host_bash ranks on its own scale -- banned < ask < allow -- which
         # is NOT part of _WORKSPACE_CEILING_LEVELS ('allow' is not a generic
@@ -1116,6 +1169,50 @@ def _read_disk_permission_sources(
     return grants, ceiling
 
 
+def _collapse_policy_axis(grants: Dict[str, Any], *, layer: str) -> Dict[str, Any]:
+    """Collapse the session-policy axis of *grants* onto FLAT LEVELS.
+
+    Every NESTED (two-axis) stored value is read through
+    :mod:`security.permission_axis` -- the SINGLE parser -- and replaced by the
+    level that actually applies: a ``policy: deny`` collapses to the grain's
+    deny token (``banned``, or ``False`` for ``container``).  The effective
+    profile stays the flat ``{grain: scalar}`` shape it has always been.
+
+    A nested ``ask`` policy (or a nested value that cannot be read at all) is
+    refused BY NAME at *layer* -- there is no prompt machinery here -- and the
+    grain fails CLOSED to its deny token.
+
+    LEGACY SCALARS ARE PASSED THROUGH UNTOUCHED (byte-identical): they carry
+    no policy, and every existing coercion/drop path downstream still governs
+    them exactly as before.
+    """
+    collapsed: Dict[str, Any] = {}
+    for key, value in grants.items():
+        if not isinstance(value, dict):
+            collapsed[key] = value
+            continue
+        try:
+            level, policy = permission_axis.parse_permission(value)
+            permission_axis.refuse_ask_policy(policy, layer)
+        except permission_axis.InvalidPermissionError as exc:
+            logger.warning(
+                "%s: session permission %r for %r: %s; failing CLOSED to the "
+                "deny token",
+                layer,
+                value,
+                key,
+                exc,
+            )
+            collapsed[key] = (
+                permission_axis.DENY_LEVEL_BOOLEAN
+                if key == "container"
+                else permission_axis.DENY_LEVEL
+            )
+            continue
+        collapsed[key] = permission_axis.effective_level(level, policy)
+    return collapsed
+
+
 def get_effective_permissions(
     session: SessionPermissions,
     workspace: WorkspaceCapabilities,
@@ -1236,7 +1333,11 @@ def get_effective_permissions(
                 # coerce_resource_permissions never raises; the except below
                 # still guards the constructor.
                 session = SessionPermissions(
-                    **coerce_resource_permissions(disk_grants)
+                    **coerce_resource_permissions(
+                        _collapse_policy_axis(
+                            disk_grants, layer="the permission gate (disk read)"
+                        )
+                    )
                 )
             except Exception as exc:
                 # Unreadable grant record -> deny-all session; the disk
@@ -1555,7 +1656,12 @@ def resolve_container_config(
                     workspace_id, session_id
                 )
                 loaded = SessionPermissions(
-                    **coerce_resource_permissions(disk_grants)
+                    **coerce_resource_permissions(
+                        _collapse_policy_axis(
+                            disk_grants,
+                            layer="the permission gate (container config)",
+                        )
+                    )
                 )
             except Exception as exc:
                 logger.warning(
