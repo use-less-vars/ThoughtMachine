@@ -466,8 +466,8 @@ fact in a standup.
    are measured, recorded, and now quoted verbatim in `docs/BRANCH_PROTECTION.md` — which is what
    makes this a measurement rather than an attribution. Still open: whether the ruleset blocks the
    *merge button* (a bypassable direct push is a different rule). **Section 10.**
-5. **RESOLVED — adjudicated site by site, and the absolute is withdrawn.** The eight doors in three
-   kinds are enumerated in `thoughtmachine/host_port.py:16-23` and enforced in both directions by
+5. **RESOLVED — adjudicated site by site, and the absolute is withdrawn.** The seven doors in three
+   kinds are enumerated in `thoughtmachine/host_port.py:16-22` and enforced in both directions by
    `tests/test_host_execution_door_inventory.py`; the census in `tests/test_host_port_kill_switch.py`
    (`SCAN_ROOTS` `:62-70`, `SANCTIONED_MODULES` `:78`, `ALLOWED_OFFENDERS` `:91`) accounts for every other
    spawn in the scanned trees. Exactly one door is ungated at spawn, and it says so

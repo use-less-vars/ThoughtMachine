@@ -21,7 +21,7 @@ Both layers are read at the MOMENT OF USE, every call, never cached:
 
 A changed or removed global definition REFUSES at use; it is never re-resolved
 silently to a different definition.  Every refusal names the layer that refused
-(the same discipline as ``security/security_gate.py:748``):
+(the same discipline as ``security/security_gate.py:802-814``):
 
 * ``global definition``          -- no such definition is declared;
 * ``workspace import``           -- the workspace does not import this resource;

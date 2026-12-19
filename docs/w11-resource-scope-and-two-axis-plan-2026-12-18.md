@@ -167,7 +167,7 @@ Decisions:
 - **I2 the two-axis seam is lossless**: legacy scalars round-trip, and a prompt is offered only where
   the call could proceed -- `tests/test_permission_axis.py`.
 - **I3 residual defaults have one owner** -- `tests/test_safe_defaults_single_owner.py`.
-- **I4 solver work cannot be dressed up as pausable or stoppable**: the async door has no pause or stop event and an abandoned run writes no POST row -- `tests/test_host_solver_async_no_pause.py`, `tests/test_host_solver_session_release.py` (KB:72).
+- **I4 pause and stop stay distinct on the async door**: the door carries the thread's own `pause_event`/`stop_event` by identity and invents nothing, a pause abandons the wait and leaves the child alive while a stop kills it and returns the stop receipt, and an abandoned run writes no POST row -- `tests/test_host_solver_async_no_pause.py` (13 tests), `tests/test_host_solver_session_release.py` (KB:72). Rescoped 2026-12-19: the earlier wording ("no pause or stop event") described the async door until #783 `1a77c238` gave it both.
 - **I5 credentials never leak by inheritance** -- `tests/test_host_solver_credentials.py`.
 - **I6 the workspace host-resource switch is the last gate** -- `tests/test_host_resource_policy.py`
   (`docs/design_permission_bins_shape.md:83`).
