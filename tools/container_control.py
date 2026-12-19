@@ -1079,7 +1079,8 @@ class ContainerBuildTool(_ContainerControlBase):
     failed, so it must not be dropped with the success fields.
 
     An INTERRUPTED build (``status == "interrupted"``) means the client
-    stopped READING the build stream because the turn was paused/cancelled.
+    stopped READING the build stream because the turn was stopped/paused/
+    cancelled.
     There is no kill handle for a build in flight: the daemon was never told to
     stop and may still be building that image. ``build_log`` then carries the
     partial log tail and ``note`` says exactly that.
@@ -1102,11 +1103,22 @@ class ContainerBuildTool(_ContainerControlBase):
     def _build_interrupt_reason(self):
         """Reason this turn must stop reading a build stream (else ``None``).
 
-        Mirrors ``WorkerThread._wait_interrupt_reason``: the PAUSE is checked
-        first, then only a BOUND turn token (an unbound fallback token is not a
-        reason to abandon work). Built here, at the tool boundary, and threaded
-        down as a predicate -- ``infra/`` never imports ``tools/``.
+        Mirrors ``WorkerThread._wait_interrupt_reason``: the STOP is checked
+        first, then the PAUSE, then only a BOUND turn token (an unbound fallback
+        token is not a reason to abandon work). A stop preempts everything, so
+        it is reported as ``stop`` even when a pause or a turn cancel is also
+        set -- the same precedence as ``signal_bus.wait`` and the host port.
+        Built here, at the tool boundary, and threaded down as a predicate --
+        ``infra/`` never imports ``tools/``.
         """
+        try:
+            from tools.cancellation import active_stop_event
+
+            stop_token = active_stop_event()
+            if stop_token is not None and stop_token.is_set():
+                return "stop"
+        except Exception:  # pragma: no cover - cancellation plumbing absent
+            pass
         try:
             from tools.sleep_tool import (
                 _tls, cancel_reason, is_interrupted, pause_requested,
