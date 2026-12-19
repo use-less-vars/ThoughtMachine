@@ -313,3 +313,43 @@ def test_timeout_still_raises_and_still_does_not_remove(monkeypatch):
 
     assert ctr.killed != []          # timeout path still kills the container
     assert ctr.removed == []         # ...and still never removes it
+
+
+# ---------------------------------------------------------------------------
+# 5. A bound STOP is reported as "stop", not "turn_cancelled"
+# ---------------------------------------------------------------------------
+def test_a_bound_stop_is_reported_as_stop_not_turn_cancelled(monkeypatch):
+    """A worker Stop names the signal truthfully, and still touches nothing.
+
+    At turn start the worker binds its OWN ``_turn_cancel`` as BOTH the turn
+    cancel and the stop, so a Stop arrives on the ``_is_interrupted()`` branch of
+    the poll loop.  Only the NAME changes here: the persistent git sandbox is
+    left completely alone, exactly as on the cancel path.
+    """
+    mgr, ctr, release = _make_mgr(monkeypatch)
+    token = threading.Event()
+    cancellation.bind_turn_cancel(token)
+    cancellation.bind_stop_event(token)
+    # No ``reason`` is written on the token: "stop" can only come from the stop
+    # BINDING, never from the cancel reason.
+    timer = threading.Timer(0.2, token.set)
+    timer.start()
+    try:
+        result = mgr.exec(["git", "gc", "--aggressive"], timeout=30)
+    finally:
+        timer.cancel()
+        release.set()
+        cancellation.unbind()
+
+    assert result["status"] == "interrupted"
+    assert result["interrupted"] is True
+    assert result["reason"] == "stop"
+    assert result["exit_code"] is None
+    assert result["container_killed"] is False
+    assert result["container_removed"] is False
+    assert result["elapsed"] < 5.0
+
+    # The persistent sandbox survived the Stop untouched.
+    assert ctr.killed == []
+    assert ctr.removed == []
+    assert ctr.stopped == []

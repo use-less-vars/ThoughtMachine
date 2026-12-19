@@ -11601,6 +11601,27 @@ class Worker(ToolBase):
 
         join_pause_event = active_pause_event()
         join_stop_event = active_stop_event()
+
+        def _interrupted_wait(reason: str) -> dict:
+            """The interrupted-return envelope, shared by the STOP-first branch
+            below and the poll loop's own cancel branch (``_join_cancel_check``)
+            -- one construction, so the two can never drift."""
+            return {
+                "worker_name": self.worker_name,
+                "instance_id": iid,
+                "instance_label": _WorkerRegistry.instance_label(self.worker_name, iid),
+                "job_id": job_id,
+                "status": "interrupted",
+                "interrupted": True,
+                "reason": reason,
+                "last_status": last_status,
+                "completed_jobs": self._join_completed_jobs(registry),
+                "note": (
+                    "Wait interrupted; the job was NOT cancelled and remains in "
+                    f"the registry (last known status: {last_status})."
+                ),
+            }
+
         # The BUS channel this join WAITS on.  The cursors are read BEFORE the
         # first record read of the loop below, so a terminal transition landing
         # between that read and the block is not lost -- its advance is still
@@ -11682,6 +11703,16 @@ class Worker(ToolBase):
                     "status": "paused",
                     "note": "Session main agent is paused; job remains pending.",
                 }
+            # STOP-FIRST: the wait family's precedence (``signal_bus.wait``,
+            # ``_wait_interrupt_reason``, ``Sleep.execute``, both infra
+            # ``_interrupt_reason`` closures).  A STOP preempts everything, so
+            # a join with BOTH pause and stop bound-and-set is named ``stop``
+            # -- never the pause hook's ``paused``.  ONLY stop moves ahead of
+            # the pause hook below; the session main-pause / pause hook /
+            # turn-cancel ordering is otherwise unchanged.
+            cancelled, reason = self._join_cancel_check()
+            if cancelled and reason == "stop":
+                return _interrupted_wait(reason)
             # The bus pause hook: a pause ENDS this wait and nothing else --
             # the job is NOT cancelled and stays in the registry (I3: pause
             # never kills).  It is the same verdict the session main-pause
@@ -11747,21 +11778,7 @@ class Worker(ToolBase):
             # full-timeout wait is unchanged.
             cancelled, reason = self._join_cancel_check()
             if cancelled:
-                return {
-                    "worker_name": self.worker_name,
-                    "instance_id": iid,
-                    "instance_label": _WorkerRegistry.instance_label(self.worker_name, iid),
-                    "job_id": job_id,
-                    "status": "interrupted",
-                    "interrupted": True,
-                    "reason": reason,
-                    "last_status": last_status,
-                    "completed_jobs": self._join_completed_jobs(registry),
-                    "note": (
-                        "Wait interrupted; the job was NOT cancelled and remains in "
-                        f"the registry (last known status: {last_status})."
-                    ),
-                }
+                return _interrupted_wait(reason)
             # Not a sleep-poll: the WAIT is the BUS channel doorbell, so a
             # terminal transition wakes this loop at once, whatever the slice is
             # (invariant I2; pinned by ``tests/test_job_registry_wake.py``, which
@@ -11794,29 +11811,37 @@ class Worker(ToolBase):
     def _join_cancel_check(self) -> tuple:
         """``(cancelled, reason)`` for the join poll loop.
 
-        Primary signal: the thread-local turn-cancel token bound by the
-        executing worker (``tools.sleep_tool.bind_turn_cancel``) -- the very
-        token that interrupts ``sleep``.  Then the BUS's stop hook
-        (``session:<sid>:stop``'s mid-call face, ``active_stop_event()``): on a
-        worker tool thread that is the SAME token bound as ``stop_event`` at
-        turn start, so the turn-token branch above already reports it as
-        ``turn_cancelled``; on any other thread with a stop binding it is
-        reported as ``stop``.  Last: an injected
+        PRIMARY signal: the BUS's stop hook (``session:<sid>:stop``'s mid-call
+        face, ``active_stop_event()``).  Checked FIRST, the same precedence as
+        ``signal_bus.wait``, ``WorkerThread._wait_interrupt_reason`` and
+        ``ContainerBuildTool._build_interrupt_reason``: a STOP preempts
+        everything, so it is reported as ``stop`` even when a turn cancel is
+        also set.  At turn start the worker binds its OWN ``_turn_cancel`` as
+        both turn cancel and stop (``_bind_stop_event(self._turn_cancel)``), so
+        a join on a worker tool thread interrupted by a Stop/detach/kill is a
+        STOP and must be named one -- the turn-token branch below reads the
+        SAME event, and naming it ``turn_cancelled`` is what kept a Stop
+        indistinguishable from a turn cancel.
+
+        Then the thread-local turn-cancel token bound by the executing worker
+        (``tools.sleep_tool.bind_turn_cancel``) -- the very token that
+        interrupts ``sleep``; an UNBOUND thread (no stop binding, no turn
+        token) keeps the full-timeout wait.  Last: an injected
         ``agent_config['stop_check']`` probe, mirroring
         ``Sleep._external_stop`` (normally absent: ``AgentConfig`` strips it).
         """
-        from tools.sleep_tool import cancel_reason, is_interrupted
-        try:
-            if is_interrupted():
-                return True, cancel_reason() or "turn_cancelled"
-        except Exception:  # pragma: no cover - defensive
-            pass
         try:
             from tools.cancellation import active_stop_event
 
             stop_token = active_stop_event()
             if stop_token is not None and stop_token.is_set():
                 return True, "stop"
+        except Exception:  # pragma: no cover - defensive
+            pass
+        from tools.sleep_tool import cancel_reason, is_interrupted
+        try:
+            if is_interrupted():
+                return True, cancel_reason() or "turn_cancelled"
         except Exception:  # pragma: no cover - defensive
             pass
         cfg = self.agent_config or {}
