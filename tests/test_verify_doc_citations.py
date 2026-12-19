@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import importlib.util
 import sys
+import types
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -315,7 +316,6 @@ def test_the_real_ledger_cites_source_by_symbol():
     assert not broken, broken
 
 
-
 def test_a_dot_directory_full_citation_passes(tmp_path):
     # `.github/workflows/ci.yml` has a hidden FIRST component; before the
     # leading-dot fix the whole citation was invisible to the parser.
@@ -386,3 +386,175 @@ def test_a_dot_directory_full_citation_sets_the_short_baseline(tmp_path):
     assert not result.failures, [(c.raw, c.note) for c in result.failures]
     assert [c.target for c in shorts(result)] == [".github/workflows/ci.yml"] * 2
     assert all(c.in_bounds for c in shorts(result))
+
+
+# --- the changed-doc gate (--gate-changed) ----------------------------------
+#
+# The gate is a SHRINKING REGISTER, and every rule below is one a softer version
+# gets wrong: a register that never shrinks turns into advice, and a gate that
+# fails on a document the diff did NOT touch punishes a PR for a debt somebody
+# else owes. The rules are exercised through the pure function, so no git is
+# needed to test them; the fail-open path is exercised with the git runner
+# monkeypatched, which is exactly what a container with no git binary looks
+# like.
+
+CONTRACTS = CHECKER.GATE_ALWAYS
+
+
+def _verdicts(changed, measured_by_doc, register):
+    """``gate_verdicts`` over a fixture: measure(doc) looks ``measured_by_doc`` up."""
+    def measure(doc):
+        return measured_by_doc.get(doc, 0)
+
+    return CHECKER.gate_verdicts(changed, measure, register)
+
+
+def _by_doc(verdicts):
+    return {v.doc: v for v in verdicts}
+
+
+def test_gate_passes_a_clean_unregistered_changed_doc():
+    # Rule 1, the ordinary case: the PR touched a document that is clean and has
+    # no register entry. It passes, silently -- no reason, no advisory.
+    vs = _by_doc(_verdicts(["docs/new.md"], {"docs/new.md": 0}, {}))
+    assert not vs["docs/new.md"].failed
+    assert vs["docs/new.md"].reason == ""
+    assert vs["docs/new.md"].advisory == ""
+
+
+def test_gate_fails_an_unregistered_red_changed_doc():
+    # Rule 2: a red document with no entry in the register is a FAILURE. The
+    # remedy is named: fix the citations, or declare the debt.
+    vs = _by_doc(_verdicts(["docs/new.md"], {"docs/new.md": 3}, {}))
+    assert vs["docs/new.md"].failed
+    assert "UNREGISTERED" in vs["docs/new.md"].reason
+    assert "3" in vs["docs/new.md"].reason
+    assert "LEGACY_RED_DOCS" in vs["docs/new.md"].reason
+
+
+def test_gate_fails_a_registered_doc_that_reached_zero():
+    # Rule 3: the debt is paid, so the entry is a lie -- it must be DELETED, and
+    # the gate says exactly that instead of quietly passing.
+    vs = _by_doc(_verdicts(["docs/red.md"], {"docs/red.md": 0}, {"docs/red.md": 4}))
+    assert vs["docs/red.md"].failed
+    assert "DELETE the entry" in vs["docs/red.md"].reason
+
+
+def test_gate_fails_a_registered_doc_whose_debt_grew():
+    # Rule 4: the register may only go DOWN, and both numbers are named so the
+    # reader does not have to open the register to see what happened.
+    vs = _by_doc(_verdicts(["docs/red.md"], {"docs/red.md": 6}, {"docs/red.md": 4}))
+    assert vs["docs/red.md"].failed
+    assert "6" in vs["docs/red.md"].reason and "4" in vs["docs/red.md"].reason
+    assert "GREW" in vs["docs/red.md"].reason
+
+
+def test_gate_passes_a_registered_doc_at_its_recorded_number():
+    # Exactly on the recorded number is the tolerated state: no failure, and no
+    # advisory either -- there is nothing to record that is not already recorded.
+    vs = _by_doc(_verdicts(["docs/red.md"], {"docs/red.md": 4}, {"docs/red.md": 4}))
+    assert not vs["docs/red.md"].failed
+    assert vs["docs/red.md"].advisory == ""
+
+
+def test_gate_passes_and_advises_a_registered_doc_that_shrank():
+    # Rule 5: the doc got better but is not clean. The gate passes (nobody should
+    # be blocked for paying debt down) and the advisory names the number to
+    # record -- re-recording stays a deliberate act, never a silent one.
+    vs = _by_doc(_verdicts(["docs/red.md"], {"docs/red.md": 2}, {"docs/red.md": 5}))
+    assert not vs["docs/red.md"].failed
+    assert "2" in vs["docs/red.md"].advisory
+    assert "LEGACY_RED_DOCS" in vs["docs/red.md"].advisory
+
+
+def test_gate_advises_on_a_registered_doc_the_diff_did_not_touch():
+    # A register entry the PR did not touch is measured anyway, but it may NEVER
+    # fail the gate: an untouched debt is not this PR's debt. At 0 the advisory
+    # says the entry is paid and should be deleted.
+    clean = _by_doc(_verdicts([], {"docs/red.md": 0}, {"docs/red.md": 4}))
+    assert not clean["docs/red.md"].failed
+    assert not clean["docs/red.md"].gated
+    assert "delete it" in clean["docs/red.md"].advisory
+
+    worse = _by_doc(_verdicts([], {"docs/red.md": 9}, {"docs/red.md": 4}))
+    assert not worse["docs/red.md"].failed
+    assert "advisory only" in worse["docs/red.md"].advisory
+
+
+def test_gate_always_gates_contracts_and_ignores_non_docs_paths():
+    # docs/CONTRACTS.md is gated on EVERY run -- an empty diff still gates it --
+    # and a changed path that is not an `*.md` under docs/ is never gated.
+    seen = []
+
+    def measure(doc):
+        seen.append(doc)
+        return 0
+
+    verdicts = CHECKER.gate_verdicts(
+        ["scripts/verify_doc_citations.py", "docs/notes.txt", "other/x.md", "docs/a.md"],
+        measure,
+        {},
+    )
+    assert sorted(seen) == [CONTRACTS, "docs/a.md"]
+    assert {v.doc for v in verdicts} == {CONTRACTS, "docs/a.md"}
+    assert not any(v.failed for v in verdicts)
+
+
+def test_the_cli_gate_fails_open_when_the_diff_cannot_be_computed(monkeypatch, capsys):
+    # No git binary, or a BASE that is not in the clone: the gate must NOT turn
+    # into a silent no-op. It gates docs/CONTRACTS.md alone, says so in a banner
+    # nobody can mistake for normal output, and still exits 0 when that is clean.
+    monkeypatch.setattr(CHECKER, "LEGACY_RED_DOCS", {})
+    monkeypatch.setattr(CHECKER, "_git_diff_names", lambda base, root=None: None)
+    monkeypatch.setattr(CHECKER, "check_doc", lambda d, root=None: types.SimpleNamespace(failures=[]))
+    assert CHECKER.main(["--gate-changed", "deadbeef"]) == 0
+    out = capsys.readouterr().out
+    assert "the changed-doc gate did NOT apply" in out
+    assert "FAIL-OPEN" in out
+    assert CONTRACTS in out
+    assert "RESULT: PASS" in out
+
+
+def test_the_cli_gate_fails_open_when_the_git_runner_raises(monkeypatch, capsys):
+    # Same path, other cause: a runner that blows up is an uncomputable diff, not
+    # a crash of the gate.
+    def boom(base, root=None):
+        raise OSError("git: not found")
+
+    monkeypatch.setattr(CHECKER, "LEGACY_RED_DOCS", {})
+    monkeypatch.setattr(CHECKER, "_git_diff_names", boom)
+    monkeypatch.setattr(CHECKER, "check_doc", lambda d, root=None: types.SimpleNamespace(failures=[]))
+    assert CHECKER.main(["--gate-changed", "deadbeef"]) == 0
+    out = capsys.readouterr().out
+    assert "the changed-doc gate did NOT apply" in out
+    assert "RESULT: PASS" in out
+
+
+def test_the_cli_gate_fails_a_touched_doc_that_outgrew_its_entry(monkeypatch, capsys):
+    # The end-to-end FAIL: the diff touched a registered doc and it measures one
+    # failure MORE than its entry records. Both numbers appear in the output and
+    # the exit code is 1.
+    touched = "docs/design-worker-lifecycle.md"
+    recorded = CHECKER.LEGACY_RED_DOCS[touched]
+    grown = recorded + 1
+
+    def measure_this_doc(d, root=None):
+        return types.SimpleNamespace(
+            failures=[object()] * (grown if d.name == "design-worker-lifecycle.md" else 0)
+        )
+
+    monkeypatch.setattr(CHECKER, "_git_diff_names", lambda base, root=None: [touched])
+    monkeypatch.setattr(CHECKER, "check_doc", measure_this_doc)
+    assert CHECKER.main(["--gate-changed", "deadbeef"]) == 1
+    out = capsys.readouterr().out
+    assert "RESULT: FAIL" in out
+    assert f"recorded {recorded}" in out
+    assert f"measured {grown}" in out
+
+
+def test_gate_changed_cannot_be_combined_with_doc(capsys):
+    # Two modes, two answers: silently ignoring one of them is how a gate gets
+    # run in the mode nobody meant.
+    assert CHECKER.main(["--doc", "docs/CONTRACTS.md", "--gate-changed", "deadbeef"]) == 2
+    assert "cannot be combined" in capsys.readouterr().out
+

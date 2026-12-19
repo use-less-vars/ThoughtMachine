@@ -112,11 +112,26 @@ Per-worker runtime artefacts written under the vault worker dir (``command.json`
 are never repo files, so the existence check does not apply to them.
 
 Usage:  python3 scripts/verify_doc_citations.py [-v] [--doc PATH]...
+        python3 scripts/verify_doc_citations.py --gate-changed BASE
         ``--doc`` is repeatable and accepts both ``--doc PATH`` and
         ``--doc=PATH``; with no ``--doc`` the script checks
         ``docs/design-worker-lifecycle.md``. Every named document is reported
         separately and the exit code is 1 if ANY of them fails, 0 only when all
         of them are clean.
+
+        ``--gate-changed BASE`` is the pull-request gate, not a report. It gates
+        ``docs/CONTRACTS.md`` on every run, plus every ``*.md`` under ``docs/``
+        that ``git diff --name-only BASE...HEAD -- docs/`` touched, and judges
+        each of them against ``LEGACY_RED_DOCS`` -- the register of documents
+        that were already red when the gate was turned on and whose recorded
+        numbers may only go DOWN. An unregistered document that is red at all, a
+        registered document that got redder than its recorded number, and a
+        registered document that has reached 0 failures (its entry must be
+        DELETED) each FAIL. A registered document the diff did not touch is
+        measured for an ADVISORY only and never fails the gate. When the diff
+        cannot be computed (no git, BASE not in the clone, blank BASE) the gate
+        FAILS OPEN: it gates ``docs/CONTRACTS.md`` alone and says so LOUDLY.
+        ``--gate-changed`` cannot be combined with ``--doc``.
 Exit code 0 when every citation resolves, 1 otherwise, 2 on a usage error.
 """
 
@@ -125,17 +140,59 @@ from __future__ import annotations
 import ast
 import re
 import sys
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 DOC = ROOT / "docs" / "design-worker-lifecycle.md"
 
+#: This checkout's root on ``sys.path`` so ``scripts.git_read`` imports whether this
+#: file is run as ``python scripts/verify_doc_citations.py`` (``sys.path[0]`` is
+#: ``scripts/``, not the root) or loaded by path from a test.  ``scripts.git_read``
+#: is the ONE place a repository tooling script may spawn ``git``, read-only; this
+#: file imports no ``subprocess`` of its own.
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from scripts import git_read  # noqa: E402 - the sys.path shim above runs first
+
 SKIP_DIRS = {".git", "node_modules", ".worktrees", "__pycache__", ".mypy_cache", ".pytest_cache", "venv", ".venv"}
 
 # Per-worker runtime artefacts written under the vault worker dir -- named in the
 # prose but never repo files, so a repo-existence check does not apply to them.
 RUNTIME_ARTEFACTS = {"command.json", "context.json", "status.json", "heartbeat.json"}
+
+# --- the known-red register ---------------------------------------------------
+#
+# Documents under docs/ that are ALREADY red today, with the failure count they
+# are red at. These entries are IOUs, not a licence:
+#
+# * the number recorded here may only go DOWN. A document that gets redder than
+#   its own entry fails the gate and the message names both numbers, because
+#   growth on borrowed time is still growth;
+# * an entry must be DELETED the moment its document reaches 0 failures: a paid
+#   debt that stays declared is how a ratchet turns into advice;
+# * adding an entry is a debt you are asked to EXPLAIN in the pull request that
+#   adds it -- the gate cannot judge whether a new red document is acceptable,
+#   so the register is where a human answer gets written down.
+#
+# Only the changed-doc gate (``--gate-changed``) reads this map; a whole-tree run
+# reports what it finds and consults nothing. docs/BRANCH_PROTECTION.md is
+# deliberately absent: it was clean when the gate was turned on, and an
+# unregistered document needs no entry to be gated -- touching it gates it.
+# MEASURED ON A TRACKED-ONLY checkout (a worktree of tracked files = what CI
+# sees), NOT the local working checkout: a doc's number can move between them.
+LEGACY_RED_DOCS: dict[str, int] = {
+    "docs/design-worker-lifecycle.md": 9,
+    "docs/MACHINE_INVARIANTS_AND_LORE.md": 32,
+    "docs/ARCHITECTURE_SPINE.md": 3,
+    "docs/engineer-plan-2026-12-18-resource-arc.md": 2,
+}
+
+#: The document the changed-doc gate checks on EVERY run, touched or not: the
+#: ledger of contracts is never allowed to go unchecked.
+GATE_ALWAYS = "docs/CONTRACTS.md"
 
 # path.ext:LINE or path.ext:LINE-LINE
 FULL_RE = re.compile(r"(?<![\w./-])((?:\.(?=[A-Za-z0-9_.-]*/))?[A-Za-z0-9_][A-Za-z0-9_./-]*\.[A-Za-z0-9]{1,6}):(\d+)(?:-(\d+))?")
@@ -593,10 +650,218 @@ def _report_doc(result: DocResult, verbose: bool) -> None:
               f"file with in-bounds lines, and every SYMBOL to a symbol that file defines")
 
 
+@dataclass
+class GateVerdict:
+    """One document's outcome under the changed-doc gate."""
+
+    doc: str               # repo-relative posix path
+    measured: int          # failures check_doc finds right now
+    recorded: int | None   # the LEGACY_RED_DOCS entry, None when unregistered
+    failed: bool = False
+    reason: str = ""       # why it failed (empty when it passed)
+    advisory: str = ""     # a note that never fails the gate
+    gated: bool = True     # False: a register entry the diff did not touch
+
+
+def gate_verdicts(
+    changed: Iterable[str],
+    measure: Callable[[str], int],
+    register: Mapping[str, int],
+    always: Iterable[str] = (GATE_ALWAYS,),
+) -> list[GateVerdict]:
+    """Apply the shrinking-register rules to the documents a PR touched.
+
+    Pure: ``changed`` is the list of repo-relative paths the diff touched,
+    ``measure`` maps one such path to its failure count, ``register`` is the map
+    of tolerated (already red) documents. No git and no filesystem -- the caller
+    supplies both, and ``gate_changed`` is that caller.
+
+    The rules, in the order they are tested:
+
+    * measured == 0 and NOT registered -> pass (the ordinary case);
+    * measured == 0 and registered -> FAIL: the debt is paid, DELETE the entry;
+    * NOT registered and measured > 0 -> FAIL (an unregistered red document);
+    * registered and measured > recorded -> FAIL: the debt GREW, and the message
+      names BOTH numbers;
+    * registered and 0 < measured < recorded -> pass plus an advisory naming the
+      number to record: the ratchet only turns one way, and re-recording is a
+      deliberate act, not something a green run may do silently.
+
+    A register entry the diff did NOT touch is measured too, but only to say
+    something useful -- it is never a failure, and when the document is now
+    clean the advisory says to delete the entry.
+    """
+    gated = sorted(
+        set(always) | {d for d in changed if d.startswith("docs/") and d.endswith(".md")}
+    )
+    verdicts: list[GateVerdict] = []
+    for doc in gated:
+        measured = measure(doc)
+        recorded = register.get(doc)
+        verdict = GateVerdict(doc=doc, measured=measured, recorded=recorded)
+        if measured == 0:
+            if recorded is not None:
+                verdict.failed = True
+                verdict.reason = (
+                    f"recorded in LEGACY_RED_DOCS at {recorded} failure(s) but measures 0 "
+                    f"now -- DELETE the entry: a paid debt that stays declared is how a "
+                    f"ratchet turns into advice"
+                )
+        elif recorded is None:
+            verdict.failed = True
+            verdict.reason = (
+                f"UNREGISTERED red document: {measured} failing citation(s) -- fix them, "
+                f"or add an entry to LEGACY_RED_DOCS and explain the debt in the PR"
+            )
+        elif measured > recorded:
+            verdict.failed = True
+            verdict.reason = (
+                f"the debt GREW: recorded {recorded}, measured {measured} failure(s) -- "
+                f"LEGACY_RED_DOCS may only go down"
+            )
+        elif measured < recorded:
+            verdict.advisory = (
+                f"down from {recorded} to {measured} -- record {measured} in "
+                f"LEGACY_RED_DOCS (or delete the entry once it is 0)"
+            )
+        verdicts.append(verdict)
+
+    for doc in sorted(register):
+        if doc in gated:
+            continue
+        measured = measure(doc)
+        recorded = register[doc]
+        verdict = GateVerdict(doc=doc, measured=measured, recorded=recorded, gated=False)
+        if measured == 0:
+            verdict.advisory = ("entry is now clean (0 failures) -- delete it from "
+                                "LEGACY_RED_DOCS")
+        elif measured < recorded:
+            verdict.advisory = (f"down from {recorded} to {measured} -- record {measured} "
+                                f"in LEGACY_RED_DOCS")
+        elif measured > recorded:
+            verdict.advisory = (f"measured {measured} > recorded {recorded} -- the diff did "
+                                f"not touch this document, so this is advisory only")
+        verdicts.append(verdict)
+    return verdicts
+
+
+def _git_diff_names(base: str, root: Path = ROOT) -> list | None:
+    """``git diff --name-only BASE...HEAD -- docs/`` at *root*; ``None`` if unusable.
+
+    THREE dots: the diff against the MERGE BASE, so commits that landed on the
+    base branch after the PR opened are not charged to the pull request.
+
+    ``None`` is the fail-open signal: git is missing, *root* is not a repository,
+    or the base commit is not in this clone (a shallow checkout does not have it).
+    The caller decides what to say about it -- this function never guesses that the
+    diff was empty, because an uncomputable diff and an empty diff look nothing
+    alike to a reader and must not look alike here.
+
+    The spawn itself belongs to ``scripts.git_read`` -- the one place repository
+    tooling is permitted to run ``git``, read-only -- so this module imports no
+    ``subprocess`` at all.
+    """
+    try:
+        # ``run()`` owns the ``git`` token; only the argv is ours.
+        proc = git_read.run(
+            ("diff", "--name-only", f"{base}...HEAD", "--", "docs/"),
+            cwd=str(root),
+        )
+    except git_read.GitArgRefused:
+        # A refused argv is OUR bug, never a degraded environment: *base* is the
+        # only caller-supplied token here, and a value like ``--output=/x`` must be
+        # loud rather than quietly reported as "git is unavailable".
+        raise
+    except (OSError, RuntimeError):
+        # GitUnavailableError (no git binary) and GitCwdError (*root* is gone) are
+        # RuntimeErrors; any other spawn failure is an OSError.
+        return None
+    if proc.returncode != 0:
+        return None
+    return [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+
+
+def _measure_failures(root: Path = ROOT) -> Callable[[str], int]:
+    """The ``measure`` callable the gate uses against a real tree."""
+    def measure(rel: str) -> int:
+        return len(check_doc(root / rel, root).failures)
+    return measure
+
+
+def gate_changed(
+    base: str,
+    root: Path = ROOT,
+    register: Mapping[str, int] | None = None,
+    measure: Callable[[str], int] | None = None,
+) -> int:
+    """The ``--gate-changed`` mode: 0 when the gate passes, 1 when it fails.
+
+    The changed-document list comes from git; when THAT cannot be computed the
+    gate FAILS OPEN and says so in a banner nobody can mistake for normal output.
+    ``docs/CONTRACTS.md`` is gated either way, so failing open never turns the
+    step into a no-op.
+    """
+    register = LEGACY_RED_DOCS if register is None else register
+    measure = _measure_failures(root) if measure is None else measure
+
+    changed: list | None = None
+    reason = ""
+    if not base or not base.strip():
+        reason = "BASE is empty (this event carries no base commit)"
+    else:
+        try:
+            names = _git_diff_names(base, root)
+        except git_read.GitArgRefused:
+            raise
+        except (OSError, RuntimeError, ValueError):
+            names = None  # a runner that blows up IS an uncomputable diff
+        if names is None:
+            reason = (f"`git diff --name-only {base}...HEAD -- docs/` could not be run here "
+                      f"(no git binary, BASE is not in this clone, or not a git repo)")
+        else:
+            changed = [n for n in names
+                       if n.startswith("docs/") and n.endswith(".md") and (root / n).is_file()]
+
+    mode = "diff"
+    if changed is None:
+        mode = "FAIL-OPEN (docs/CONTRACTS.md only)"
+        print("!" * 100)
+        print("WARNING: the changed-doc gate did NOT apply -- the PR diff could not be computed.")
+        print(f"  reason: {reason}")
+        print("  FAILING OPEN: only docs/CONTRACTS.md is gated on this run. Any OTHER document")
+        print("  this change touches is NOT checked here -- run the checker on it by hand:")
+        print("  python3 scripts/verify_doc_citations.py --doc <the doc you changed>")
+        print("!" * 100)
+        changed = []
+
+    print(f"gate: base={base!r} mode={mode}")
+    verdicts = gate_verdicts(changed, measure, register)
+    for v in verdicts:
+        state = "FAIL" if v.failed else ("PASS" if v.gated else "note")
+        recorded = "-" if v.recorded is None else str(v.recorded)
+        print(f"{state:4}  {v.doc:<48} measured={v.measured:<4} recorded={recorded:<4}"
+              + (f"  {v.reason}" if v.reason else ""))
+        if v.advisory:
+            print(f"      {'':<48} ADVISORY: {v.advisory}")
+
+    failed = [v for v in verdicts if v.failed]
+    gated = [v for v in verdicts if v.gated]
+    print("-" * 100)
+    print(f"AGGREGATE: gated={len(gated)} changed={len(changed)} "
+          f"entries_measured={len(verdicts) - len(gated)} failures={len(failed)}")
+    if failed:
+        print("RESULT: FAIL")
+        return 1
+    print("RESULT: PASS")
+    return 0
+
+
 def _parse_args(args: list) -> tuple:
-    """Hand-rolled parsing: repeatable ``--doc PATH`` / ``--doc=PATH`` plus ``-v``."""
+    """Hand-rolled parsing: repeatable ``--doc PATH`` / ``--doc=PATH``, ``-v``,
+    and ``--gate-changed BASE`` / ``--gate-changed=BASE``."""
     verbose = False
     docs: list = []
+    gate_base: str | None = None
     unknown: list = []
     i = 0
     while i < len(args):
@@ -615,20 +880,34 @@ def _parse_args(args: list) -> tuple:
                 unknown.append("--doc= requires a PATH argument")
             else:
                 docs.append(Path(value))
+        elif arg == "--gate-changed":
+            if i + 1 >= len(args):
+                unknown.append("--gate-changed requires a BASE commit argument")
+            else:
+                gate_base = args[i + 1]
+                i += 1
+        elif arg.startswith("--gate-changed="):
+            gate_base = arg.split("=", 1)[1]
         else:
             unknown.append(f"unknown argument: {arg}")
         i += 1
-    return verbose, docs, unknown
+    return verbose, docs, gate_base, unknown
 
 
 def main(argv: list | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
-    verbose, docs, unknown = _parse_args(args)
+    verbose, docs, gate_base, unknown = _parse_args(args)
     if unknown:
         for message in unknown:
             print(message)
-        print("usage: verify_doc_citations.py [-v] [--doc PATH]...")
+        print("usage: verify_doc_citations.py [-v] [--doc PATH]... [--gate-changed BASE]")
         return 2
+    if gate_base is not None:
+        if docs:
+            print("--gate-changed gates the PR diff and cannot be combined with --doc")
+            print("usage: verify_doc_citations.py [-v] [--doc PATH]... [--gate-changed BASE]")
+            return 2
+        return gate_changed(gate_base)
     if not docs:
         docs = [DOC]
 
