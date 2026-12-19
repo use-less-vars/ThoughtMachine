@@ -3281,6 +3281,12 @@ class WorkspaceCreateBody(BaseModel):
     settings: Optional[Dict[str, Any]] = {}
 
 
+class WorkspaceLabelBody(BaseModel):
+    """Body for PUT /api/workspace/{ws_id}/label (rename the display label)."""
+
+    label: str
+
+
 def _load_workspace_config(ws_id: str) -> Dict[str, Any]:
     """Load vault ``workspaces/<id>/config.json`` (``{}`` if missing/unparsable)."""
     return load_workspace_config(ws_id)
@@ -3580,6 +3586,49 @@ async def create_workspace(
     }
 
 
+# ── PUT /api/workspace/{ws_id}/label (rename the LABEL) ───────────────────────────
+
+
+@router.put("/{ws_id}/label")
+async def put_workspace_label(
+    request: Request,
+    ws_id: str,
+    body: WorkspaceLabelBody,
+) -> Dict[str, Any]:
+    """Rename a workspace's display LABEL through the registry.
+
+    LABEL ONLY: the workspace's ``root_path`` is never rewritten, so a rename
+    can never relocate (or orphan) the directory the workspace's sessions,
+    containers and host execution are anchored on.  The write goes through the
+    registry's own ``update_workspace(ws_id, label=...)`` primitive.
+
+    A blank or whitespace-only label is refused (422, the module's
+    ``{"errors": [...]}`` shape); an unregistered workspace is the module's
+    standard 404 wording.
+    """
+    label = (body.label or "").strip()
+    if not label:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={"errors": ["label must not be empty"]},
+        )
+
+    registry = WorkspaceRegistry.get_default()
+    # ``update_workspace`` returns None when the workspace is not registered;
+    # the label is the ONLY field passed, so root_path is untouched.
+    entry = registry.update_workspace(ws_id, label=label)
+    if entry is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Workspace '{ws_id}' not found",
+        )
+    return {
+        "workspace_id": ws_id,
+        "label": entry.label,
+        "root_path": entry.root_path,
+    }
+
+
 # ── GET /api/workspace/{ws_id}/summary ────────────────────────────────────────
 
 
@@ -3682,6 +3731,102 @@ def _containers_listed_for_workspace(entry) -> int:
     return len(live or [])
 
 
+# ── Workspace file statistics (bounded, fail-soft) ────────────────────────────────
+
+# The overview's file tile walks the workspace ROOT.  Both bounds are checked
+# per entry and either one ends the walk: this is a dashboard statistic, so a
+# huge tree must cost a bounded amount of work instead of stalling the request.
+_FILE_STATS_MAX_ENTRIES = 10000
+_FILE_STATS_MAX_SECONDS = 1.0
+# Vendor/state directories pruned whole: never descended into, never counted.
+_FILE_STATS_PRUNED_DIRS = frozenset({".git", ".venv", "node_modules"})
+
+
+def _workspace_file_stats(root_path: Optional[str]) -> Dict[str, Any]:
+    """Count files and their bytes under *root_path* (bounded, fail-soft).
+
+    ``_FILE_STATS_PRUNED_DIRS`` are PRUNED — the walk never descends into
+    them, so ``.git``/``.venv``/``node_modules`` contribute nothing and cost
+    nothing.  Symlinks are never followed (a link loop or a link into a huge
+    tree is neither counted nor traversed).  The walk stops at
+    ``_FILE_STATS_MAX_ENTRIES`` entries or ``_FILE_STATS_MAX_SECONDS``
+    seconds; a missing root or an unreadable path ends it too.  Any of those
+    sets ``partial=True`` and returns what was counted so far — it never
+    raises, because the overview must not 500 over a statistic.  ``limit``
+    is the entry cap that applied.
+    """
+    stats: Dict[str, Any] = {
+        "count": 0,
+        "bytes": 0,
+        "partial": False,
+        "limit": _FILE_STATS_MAX_ENTRIES,
+    }
+    if not root_path:
+        stats["partial"] = True
+        return stats
+    deadline = time.monotonic() + _FILE_STATS_MAX_SECONDS
+    visited = 0
+    try:
+        stack = [Path(root_path)]
+        while stack:
+            current = stack.pop()
+            try:
+                with os.scandir(current) as it:
+                    entries = list(it)
+            except OSError:
+                stats["partial"] = True
+                continue
+            for item in entries:
+                visited += 1
+                if visited > _FILE_STATS_MAX_ENTRIES or time.monotonic() > deadline:
+                    stats["partial"] = True
+                    return stats
+                try:
+                    if item.is_dir(follow_symlinks=False):
+                        if item.name in _FILE_STATS_PRUNED_DIRS:
+                            continue
+                        stack.append(Path(item.path))
+                    elif item.is_file(follow_symlinks=False):
+                        stats["count"] += 1
+                        stats["bytes"] += item.stat(follow_symlinks=False).st_size
+                except OSError:
+                    stats["partial"] = True
+    except Exception as exc:  # noqa: BLE001 - a statistic never 500s the overview
+        logger.warning("_workspace_file_stats failed for %s: %s", root_path, exc)
+        stats["partial"] = True
+    return stats
+
+
+def _workspace_kb_status(ws_id: str) -> Dict[str, Any]:
+    """Existence check for the workspace knowledge dir (no size walk).
+
+    The path is ``<vault_root>/workspaces/<ws_id>/knowledge`` — the
+    per-workspace config directory's ``knowledge`` folder.  A missing or
+    unreadable path reports ``present=False`` with a note, never an exception.
+    """
+    try:
+        path = _workspace_dir(ws_id) / "knowledge"
+    except Exception:  # noqa: BLE001 - an invalid id has no knowledge dir
+        return {
+            "present": False,
+            "path": None,
+            "note": "workspace config dir unavailable; knowledge not checked",
+        }
+    try:
+        present = path.is_dir()
+    except OSError:
+        present = False
+    return {
+        "present": present,
+        "path": str(path),
+        "note": (
+            "knowledge directory present"
+            if present
+            else "no knowledge directory in the workspace config dir"
+        ),
+    }
+
+
 @router.get("/{ws_id}/summary")
 async def get_workspace_overview(ws_id: str) -> Dict[str, Any]:
     """Return a full read-only overview of a workspace for the UI dashboard.
@@ -3750,6 +3895,9 @@ async def get_workspace_overview(ws_id: str) -> Dict[str, Any]:
     # Sessions for this workspace: ``active_sessions`` is the open-only view,
     # ``total_sessions_count`` counts every registered session (open or closed).
     active_sessions: List[Dict[str, Any]] = []
+    # Every session of this workspace (open AND closed), each carrying the live
+    # workers that name it — populated below once ``active_workers`` is known.
+    sessions_overview: List[Dict[str, Any]] = []
     total_sessions_count = 0
     try:
         from session.session_registry import SessionRegistry
@@ -3762,11 +3910,23 @@ async def get_workspace_overview(ws_id: str) -> Dict[str, Any]:
                 if s.get("workspace_id") != ws_id:
                     continue
                 total_sessions_count += 1
+                sid = str(s.get("session_id") or "")
+                sessions_overview.append(
+                    {
+                        "session_id": sid,
+                        "workspace_id": ws_id,
+                        "name": s.get("name") or "",
+                        "mode": s.get("mode") or "",
+                        "is_open": bool(s.get("is_open")),
+                        "started_at": s.get("created_at") or "",
+                        "workers": [],
+                    }
+                )
                 if not s.get("is_open"):
                     continue
                 active_sessions.append(
                     {
-                        "session_id": str(s.get("session_id") or ""),
+                        "session_id": sid,
                         "workspace_id": ws_id,
                         "name": s.get("name") or "",
                         "mode": s.get("mode") or "",
@@ -3774,9 +3934,28 @@ async def get_workspace_overview(ws_id: str) -> Dict[str, Any]:
                     }
                 )
             active_sessions.sort(key=lambda s: s["session_id"])
+            sessions_overview.sort(key=lambda s: s["session_id"])
     except Exception:
         active_sessions = []
+        sessions_overview = []
         total_sessions_count = 0
+
+    # Attach each session's live workers.  The link lives on the WORKER side: a
+    # worker thread carries ``session_id`` (surfaced as
+    # ``active_workers[i]["session_id"]``), while the session registry record
+    # stores no worker reference at all.  So the join is worker→session on
+    # ``session_id`` and nothing is invented: a session with no live worker
+    # reports ``workers: []``, and a worker that names no session attaches to
+    # none.
+    workers_by_session: Dict[str, List[Dict[str, Any]]] = {}
+    for worker in active_workers or []:
+        worker_sid = str(worker.get("session_id") or "")
+        if worker_sid:
+            workers_by_session.setdefault(worker_sid, []).append(worker)
+    for session_row in sessions_overview:
+        session_row["workers"] = workers_by_session.get(
+            session_row["session_id"], []
+        )
 
     # Provisioned (agent-facing) containers for this workspace.  The agent
     # enumeration excludes resource containers (list_containers hides them).
@@ -3826,6 +4005,12 @@ async def get_workspace_overview(ws_id: str) -> Dict[str, Any]:
         "containers_listed": containers_listed,
         "tools": tools,
         "resource_catalog": resource_catalog,
+        # Additive dashboard statistics.  Every key above is unchanged; these
+        # are the new ones, each fail-soft (never a 500).
+        "files": _workspace_file_stats(entry.root_path),
+        "containers_count": containers_listed,
+        "sessions": sessions_overview,
+        "kb": _workspace_kb_status(ws_id),
     }
 
 

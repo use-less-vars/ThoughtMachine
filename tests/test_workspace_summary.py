@@ -155,6 +155,9 @@ def test_summary_full_payload(tmp_path, monkeypatch):
         "active_workers", "active_sessions", "total_sessions_count",
         "containers_in_use", "containers_listed",
         "tools", "resource_catalog",
+        # Additive dashboard statistics: the pre-existing keys above are
+        # unchanged (regression pin), these four are the new ones.
+        "files", "containers_count", "sessions", "kb",
     }, result.keys()
 
     assert result["workspace_id"] == "ws-1"
@@ -275,6 +278,140 @@ def test_summary_capabilities_track_the_saved_file(tmp_path, monkeypatch):
     assert corrupt["capabilities"] == get_workspace_capabilities("ws-1").to_dict()
     assert corrupt["capabilities"]["git_available"] is False
     assert corrupt["capabilities"]["allow_network"] is False
+
+
+def _patch_registry_at(monkeypatch, root_path, ws_id="ws-1"):
+    """Patch WorkspaceRegistry.get_default with an entry whose ``root_path``
+    is a real directory (so the file statistics walk something real)."""
+    entry = SimpleNamespace(id=ws_id, label="L", root_path=str(root_path))
+    fake = SimpleNamespace(get_workspace=lambda wid: entry if wid == ws_id else None)
+    monkeypatch.setattr(
+        workspace_routes.WorkspaceRegistry,
+        "get_default",
+        classmethod(lambda cls: fake),
+    )
+    return entry
+
+
+def test_summary_files_stats_prune_vendor_dirs(tmp_path, monkeypatch):
+    """``files`` counts the workspace ROOT but never descends into .git /
+    .venv / node_modules, and reports the walk cap that applied."""
+    root = tmp_path / "ws-root"
+    root.mkdir()
+    (root / "keep.txt").write_text("0123456789", encoding="utf-8")  # 10 bytes
+    (root / "sub").mkdir()
+    (root / "sub" / "nested.bin").write_bytes(b"x" * 4)  # 4 bytes
+    for heavy in (".git", ".venv", "node_modules"):
+        deep = root / heavy / "packages" / "deep"
+        deep.mkdir(parents=True)
+        (deep / "junk.dat").write_bytes(b"y" * 4096)
+
+    _patch_registry_at(monkeypatch, root)
+    _patch_summary_deps(monkeypatch, tmp_path)
+
+    result = asyncio.run(workspace_routes.get_workspace_overview("ws-1"))
+
+    files = result["files"]
+    assert set(files) == {"count", "bytes", "partial", "limit"}
+    # Only the two real workspace files: nothing under the pruned dirs.
+    assert files["count"] == 2, files
+    assert files["bytes"] == 14, files
+    assert files["partial"] is False
+    assert files["limit"] == workspace_routes._FILE_STATS_MAX_ENTRIES
+
+
+def test_summary_files_stats_stop_at_the_cap(tmp_path, monkeypatch):
+    """The walk is bounded: hitting the entry cap stops it and says so
+    (``partial=True``) instead of walking an arbitrarily large tree."""
+    root = tmp_path / "ws-root"
+    root.mkdir()
+    for i in range(10):
+        (root / f"f{i}.txt").write_bytes(b"z")
+
+    _patch_registry_at(monkeypatch, root)
+    _patch_summary_deps(monkeypatch, tmp_path)
+    monkeypatch.setattr(workspace_routes, "_FILE_STATS_MAX_ENTRIES", 3)
+
+    result = asyncio.run(workspace_routes.get_workspace_overview("ws-1"))
+
+    files = result["files"]
+    assert files["partial"] is True
+    assert files["limit"] == 3
+    assert files["count"] == 3, files
+
+
+def test_summary_files_stats_fail_soft_on_missing_root(tmp_path, monkeypatch):
+    """A missing/unreadable workspace root degrades to a partial zero count —
+    the overview never 500s over a statistic."""
+    _patch_registry(monkeypatch)  # root_path=/tmp/ws-root, which is not created
+    _patch_summary_deps(monkeypatch, tmp_path)
+
+    stats = workspace_routes._workspace_file_stats(str(tmp_path / "does-not-exist"))
+    assert stats["count"] == 0
+    assert stats["bytes"] == 0
+    assert stats["partial"] is True
+
+    result = asyncio.run(workspace_routes.get_workspace_overview("ws-1"))
+    assert set(result["files"]) == {"count", "bytes", "partial", "limit"}
+
+
+def test_summary_sessions_carry_their_workers_honestly(tmp_path, monkeypatch):
+    """``sessions`` lists every session of the workspace (open and closed) and
+    attaches each session's live workers.  The link is the WORKER's own
+    ``session_id`` (the session record carries no worker reference), so a
+    session with no live worker honestly reports ``workers: []`` and a worker
+    naming no session is attached to none."""
+    _patch_registry(monkeypatch)
+    _patch_summary_deps(monkeypatch, tmp_path)
+    monkeypatch.setattr(
+        workspace_routes,
+        "_collect_active_workers",
+        lambda ws_id: [
+            {"worker_name": "w1", "instance_id": 1, "status": "ready",
+             "elapsed": 1.5, "session_id": "s1"},
+            {"worker_name": "orphan", "instance_id": 1, "status": "ready",
+             "elapsed": 0.1, "session_id": ""},
+        ],
+    )
+
+    result = asyncio.run(workspace_routes.get_workspace_overview("ws-1"))
+
+    by_id = {s["session_id"]: s for s in result["sessions"]}
+    # ws-1 owns s1 (open) and s2 (closed); s3 belongs to another workspace.
+    assert set(by_id) == {"s1", "s2"}
+    assert by_id["s1"]["is_open"] is True
+    assert [w["worker_name"] for w in by_id["s1"]["workers"]] == ["w1"]
+    assert by_id["s2"]["workers"] == []
+    assert by_id["s2"]["is_open"] is False
+    # The unattributed worker is attached to no session, never guessed onto one.
+    assert all(
+        w["worker_name"] != "orphan"
+        for s in result["sessions"]
+        for w in s["workers"]
+    )
+
+    # containers_count is the count the overview already gathered.
+    assert result["containers_count"] == result["containers_listed"]
+    assert result["containers_count"] == len(UI_CONTAINERS)
+
+
+def test_summary_kb_is_an_existence_check(tmp_path, monkeypatch):
+    """``kb`` reports whether <vault>/workspaces/<id>/knowledge exists, with a
+    note; nothing is walked and nothing is invented."""
+    _patch_registry(monkeypatch)
+    _patch_summary_deps(monkeypatch, tmp_path)
+
+    kb_path = tmp_path / "workspaces" / "ws-1" / "knowledge"
+
+    result = asyncio.run(workspace_routes.get_workspace_overview("ws-1"))
+    assert set(result["kb"]) == {"present", "path", "note"}
+    assert result["kb"]["present"] is False
+    assert result["kb"]["path"] == str(kb_path)
+    assert isinstance(result["kb"]["note"], str) and result["kb"]["note"]
+
+    kb_path.mkdir(parents=True, exist_ok=True)
+    again = asyncio.run(workspace_routes.get_workspace_overview("ws-1"))
+    assert again["kb"]["present"] is True
 
 
 def test_summary_unknown_workspace_404(monkeypatch):
