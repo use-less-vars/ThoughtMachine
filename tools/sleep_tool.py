@@ -187,17 +187,34 @@ class Sleep(ToolBase):
         # The STOP half of the same bus vocabulary.  On a worker tool thread
         # this is the very same ``_turn_cancel`` token bound as ``stop_event``
         # at turn start (worker_thread), so the sleep's stop and its turn
-        # cancel are ONE signal; a thread with no stop binding falls back to
-        # the thread's own cancel token, which is what the legacy
-        # ``cancel_event.wait()`` slice used to observe.
-        stop_event = active_stop_event() or cancel_event
+        # cancel are ONE signal.
+        #
+        # ``bound_stop_event`` is the BINDING itself (``None`` when nothing
+        # bound one) and it decides the REASON: a bound-and-set stop is reported
+        # as ``stop``.  ``wait_stop_event`` is what the BUS is handed -- the stop
+        # binding, or the turn token standing in for it (a thread with no stop
+        # binding falls back to the thread's own cancel token, which is what the
+        # legacy ``cancel_event.wait()`` slice used to observe).  A stand-in
+        # keeps the legacy ``turn_cancelled`` name: a turn cancel must never be
+        # mislabelled as a Stop.
+        bound_stop_event = active_stop_event()
+        wait_stop_event = bound_stop_event or cancel_event
 
         deadline = started + requested
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
-            # Pause first: it is a request to wind down, not a cancel, and the
+            # STOP first: it outranks pause and turn-cancel, the same precedence
+            # as ``signal_bus.wait``, ``WorkerThread._wait_interrupt_reason`` and
+            # ``ContainerBuildTool._build_interrupt_reason``.  A stop preempts
+            # everything, so it is reported as ``stop`` even when a pause or a
+            # turn cancel is also set -- and a Stop is never named ``paused``.
+            if bound_stop_event is not None and bound_stop_event.is_set():
+                return self._envelope(
+                    False, True, time.monotonic() - started, requested, "stop",
+                )
+            # Then pause: it is a request to wind down, not a cancel, and the
             # UI distinguishes them by ``reason``.
             if pause_event is not None and pause_event.is_set():
                 return self._envelope(
@@ -219,16 +236,25 @@ class Sleep(ToolBase):
                 {},
                 min(SLICE_SECONDS, remaining),
                 pause_event=pause_event,
-                stop_event=stop_event,
+                stop_event=wait_stop_event,
             )
             if woke["interrupted"] == "paused":
                 return self._envelope(
                     False, True, time.monotonic() - started, requested, "paused",
                 )
             if woke["interrupted"]:
+                # The bus reports "stop" for whatever it was handed as its stop
+                # token, which includes the turn token standing in for an absent
+                # stop binding -- so the NAME comes from the binding, not from
+                # the bus: a bound stop is ``stop``, a stand-in keeps the legacy
+                # ``turn_cancelled``.
+                reason = (
+                    "stop"
+                    if (bound_stop_event is not None and bound_stop_event.is_set())
+                    else (getattr(_tls, "reason", None) or "turn_cancelled")
+                )
                 return self._envelope(
-                    False, True, time.monotonic() - started, requested,
-                    getattr(_tls, "reason", None) or "turn_cancelled",
+                    False, True, time.monotonic() - started, requested, reason,
                 )
             if self._external_stop():
                 return self._envelope(

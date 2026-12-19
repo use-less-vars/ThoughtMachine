@@ -9,8 +9,10 @@ channels and the slice as its timeout::
                     pause_event=..., stop_event=...)
 
 and turns the bus's ``interrupted`` verdict into the sleep's ``reason``:
-``"paused"`` stays ``paused``; a stop is the turn-cancel token and reports
-``turn_cancelled`` exactly as the private ``Event.wait()`` slice did before.
+``"paused"`` stays ``paused``; a BOUND stop event reports ``stop``, which
+outranks a simultaneous pause and the turn-cancel token; the turn-cancel
+token alone reports ``turn_cancelled`` exactly as the private
+``Event.wait()`` slice did before.
 
 The wait with no channels and a timeout is legal (a deadline, D-b4); a wait
 with no channels and NO timeout raises.  Hermetic: no worker thread, no LLM.
@@ -87,6 +89,7 @@ def test_the_stop_hook_ends_the_sleep_within_one_slice():
         unbind()
 
     assert payload["interrupted"] is True
+    assert payload["reason"] == "stop"
     assert elapsed < 0.5, f"stop took {elapsed:.3f}s to interrupt a sleep"
 
 
@@ -136,3 +139,61 @@ def test_an_over_cap_sleep_is_still_refused_before_any_wait(monkeypatch):
     assert payload["ok"] is False
     assert payload["interrupted"] is False
     assert "exceeds" in payload["error"]
+
+
+def test_a_stop_outranks_a_simultaneous_pause_and_the_turn_token():
+    """One precedence, everywhere: a stop is never reported as ``paused``.
+
+    All three signals are bound AND set BEFORE the sleep starts, so the verdict
+    is deterministic -- no timers, no race with the slice.
+    """
+    pause_event = threading.Event()
+    stop_event = threading.Event()
+    token = threading.Event()
+    pause_event.set()
+    stop_event.set()
+    token.set()
+    bind_pause_event(pause_event)
+    bind_stop_event(stop_event)
+    bind_turn_cancel(token)
+    try:
+        payload = _payload(30)
+    finally:
+        unbind()
+
+    assert payload["interrupted"] is True
+    assert payload["reason"] == "stop"
+
+
+def test_the_worker_shaped_binding_reports_stop():
+    """On a worker tool thread the turn token IS bound as the stop event."""
+    token = threading.Event()
+    bind_turn_cancel(token)
+    bind_stop_event(token)
+    timer = threading.Timer(0.05, token.set)
+    try:
+        timer.start()
+        payload = _payload(30)
+    finally:
+        timer.cancel()
+        unbind()
+
+    assert payload["interrupted"] is True
+    assert payload["reason"] == "stop"
+
+
+def test_an_unset_stop_binding_does_not_rename_a_turn_cancel():
+    """A stand-in stop token keeps the legacy ``turn_cancelled`` name."""
+    token = threading.Event()
+    bind_stop_event(threading.Event())
+    bind_turn_cancel(token)
+    timer = threading.Timer(0.05, token.set)
+    try:
+        timer.start()
+        payload = _payload(30)
+    finally:
+        timer.cancel()
+        unbind()
+
+    assert payload["interrupted"] is True
+    assert payload["reason"] == "turn_cancelled"

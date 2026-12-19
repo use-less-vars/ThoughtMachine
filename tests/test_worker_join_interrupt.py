@@ -234,9 +234,10 @@ def test_pause_hook_pauses_the_wait_without_cancelling_the_job(monkeypatch):
 def test_stop_hook_interrupts_the_wait_and_leaves_the_job_pending(monkeypatch):
     """The bus STOP hook interrupts the wait as ``interrupted``/``stop``.
 
-    On a worker tool thread the stop token IS the turn-cancel token (bound
-    together at turn start), which the turn-token branch reports as
-    ``turn_cancelled``; a bare stop binding is the case pinned here.
+    A BARE stop binding (no turn token) is the case pinned here.  The
+    worker-shaped binding -- ONE event bound as BOTH the turn token and the
+    stop -- is pinned by the test below, and it must report ``stop`` too: a
+    Stop is never named ``turn_cancelled``.
     """
     registry = WorkerJobRegistry(event_bus=_NullBus())
     registry.register("job-wait", WORKER, session_id=SESSION, instance_id=IID)
@@ -260,4 +261,146 @@ def test_stop_hook_interrupts_the_wait_and_leaves_the_job_pending(monkeypatch):
     assert res["status"] == "interrupted"
     assert res["reason"] == "stop"
     assert elapsed < 3.0, f"stopped join took {elapsed:.2f}s (timeout was 20s)"
+    assert registry.job("job-wait")["status"] == "submitted"
+
+
+def test_a_stop_bound_as_both_signals_reports_stop(monkeypatch):
+    """The WORKER binding: a Stop must not be named ``turn_cancelled``.
+
+    At turn start the worker binds its OWN ``_turn_cancel`` as the turn token
+    AND as the stop (``_bind_stop_event(self._turn_cancel)``), so a Stop,
+    ``detach()`` or ``kill()`` sets ONE event that is both signals.  STOP
+    outranks the turn token (the precedence ``signal_bus.wait`` uses), so the
+    reason names the signal the operator actually raised: ``stop``.
+    """
+    registry = WorkerJobRegistry(event_bus=_NullBus())
+    registry.register("job-wait", WORKER, session_id=SESSION, instance_id=IID)
+    thread, latch = _live_fake_thread()
+    _patch(monkeypatch, registry, thread)
+
+    token = threading.Event()
+    tool = _make_tool("job-wait", timeout=20)
+    started = time.monotonic()
+    runner, out = _run_with_binding(
+        lambda: tool._action_join([]),
+        lambda: (bind_turn_cancel(token), bind_stop_event(token)),
+    )
+    time.sleep(0.35)
+    token.set()
+    runner.join(timeout=5)
+    elapsed = time.monotonic() - started
+    latch.set()
+
+    assert out, "stopped join never returned"
+    res = out[0]
+    assert res["status"] == "interrupted"
+    assert res["interrupted"] is True
+    assert res["reason"] == "stop"
+    assert elapsed < 3.0, f"stopped join took {elapsed:.2f}s (timeout was 20s)"
+    assert registry.job("job-wait")["status"] == "submitted"
+
+
+def test_join_cancel_check_reports_stop_over_a_simultaneous_pause():
+    """STOP outranks pause in the predicate itself (``signal_bus.wait``'s rule).
+
+    Driven directly, with every signal bound and set: this pins the
+    predicate's own precedence.  The poll loop's STOP-first branch (before
+    its pause hook) is pinned end-to-end by
+    ``test_stop_outranks_a_simultaneous_pause_in_the_join_wait`` below.
+    """
+    pause_event = threading.Event()
+    stop_event = threading.Event()
+    token = threading.Event()
+    pause_event.set()
+    stop_event.set()
+    token.set()
+    tool = _make_tool("job-wait", timeout=20)
+
+    def _bind_all():
+        bind_pause_event(pause_event)
+        bind_stop_event(stop_event)
+        bind_turn_cancel(token)
+
+    runner, out = _run_with_binding(lambda: tool._join_cancel_check(), _bind_all)
+    runner.join(timeout=5)
+
+    assert out, "_join_cancel_check never returned"
+    assert out[0] == (True, "stop")
+
+
+def test_stop_outranks_a_simultaneous_pause_in_the_join_wait(monkeypatch):
+    """STOP-first in the LOOP, not just in the predicate.
+
+    With pause AND stop both bound and both set, the wait must report
+    ``interrupted``/``stop`` -- the same verdict ``_join_cancel_check``
+    returns and the one every other wait in the family reports
+    (``signal_bus.wait``, ``_wait_interrupt_reason``, ``Sleep.execute``).
+    Before the STOP-first branch the pause hook returned first and the wait
+    was named ``paused``.
+    """
+    registry = WorkerJobRegistry(event_bus=_NullBus())
+    registry.register("job-wait", WORKER, session_id=SESSION, instance_id=IID)
+    thread, latch = _live_fake_thread()
+    _patch(monkeypatch, registry, thread)
+
+    pause_event = threading.Event()
+    stop_event = threading.Event()
+    tool = _make_tool("job-wait", timeout=20)
+    started = time.monotonic()
+    runner, out = _run_with_binding(
+        lambda: tool._action_join([]),
+        lambda: (bind_pause_event(pause_event), bind_stop_event(stop_event)),
+    )
+    time.sleep(0.35)  # let the poll loop enter its wait
+    pause_event.set()
+    stop_event.set()
+    runner.join(timeout=5)
+    elapsed = time.monotonic() - started
+    latch.set()
+
+    assert out, "join never returned"
+    res = out[0]
+    assert res["status"] == "interrupted"
+    assert res["interrupted"] is True
+    assert res["reason"] == "stop", f"expected 'stop', got {res.get('reason')!r}"
+    assert res["job_id"] == "job-wait"
+    assert res["last_status"] == "submitted"
+    assert res["completed_jobs"] == []
+    assert elapsed < 3.0, f"stopped join took {elapsed:.2f}s (timeout was 20s)"
+    # pause never kills and neither does the interrupted WAIT: the job stays.
+    assert registry.job("job-wait")["status"] == "submitted"
+
+
+def test_a_bound_but_unset_stop_leaves_the_pause_verdict_unchanged(monkeypatch):
+    """Both signals BOUND, only the pause SET => the pause hook still wins.
+
+    The STOP-first branch is a precedence rule for a stop that is actually
+    raised; merely binding a stop event must not turn a pause into anything
+    else.
+    """
+    registry = WorkerJobRegistry(event_bus=_NullBus())
+    registry.register("job-wait", WORKER, session_id=SESSION, instance_id=IID)
+    thread, latch = _live_fake_thread()
+    _patch(monkeypatch, registry, thread)
+
+    pause_event = threading.Event()
+    stop_event = threading.Event()  # bound but NEVER set
+    tool = _make_tool("job-wait", timeout=20)
+    started = time.monotonic()
+    runner, out = _run_with_binding(
+        lambda: tool._action_join([]),
+        lambda: (bind_pause_event(pause_event), bind_stop_event(stop_event)),
+    )
+    time.sleep(0.35)
+    pause_event.set()
+    runner.join(timeout=5)
+    elapsed = time.monotonic() - started
+    latch.set()
+
+    assert out, "paused join never returned"
+    res = out[0]
+    assert res["status"] == "paused"
+    assert res["interrupted"] is True
+    assert res["reason"] == "paused"
+    assert elapsed < 3.0, f"paused join took {elapsed:.2f}s (timeout was 20s)"
     assert registry.job("job-wait")["status"] == "submitted"
