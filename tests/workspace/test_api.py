@@ -173,3 +173,78 @@ class TestEffectivePermissions:
         # different naming scheme (friendly name).  This test validates
         # that the endpoint returns *something* in all cases.
         assert resp.status_code == 200
+
+
+class TestPutWorkspaceLabel:
+    """PUT /api/workspace/{ws_id}/label — rename the LABEL only.
+
+    Hermetic: the router's registry seam is patched to a REAL WorkspaceRegistry
+    backed by a temp file, so the route exercises the registry's own
+    ``update_workspace`` primitive end to end (including persistence).
+    """
+
+    @pytest.fixture
+    def registry(self, tmp_path, monkeypatch):
+        from thoughtmachine.workspace_registry import WorkspaceRegistry
+        from web_ui.backend import workspace_routes
+
+        root = tmp_path / "proj"
+        root.mkdir()
+        reg = WorkspaceRegistry(tmp_path / "workspaces.json")
+        reg.register_workspace("ws-1", str(root), label="Old Label")
+        monkeypatch.setattr(
+            workspace_routes.WorkspaceRegistry,
+            "get_default",
+            classmethod(lambda cls: reg),
+        )
+        return reg
+
+    def test_rename_sets_label_and_keeps_root_path(self, client, registry, tmp_path):
+        before = registry.get_workspace("ws-1")
+        assert before.label == "Old Label"
+
+        resp = client.put("/api/workspace/ws-1/label", json={"label": "New Label"})
+
+        assert resp.status_code == 200
+        assert resp.json() == {
+            "workspace_id": "ws-1",
+            "label": "New Label",
+            "root_path": before.root_path,
+        }
+        after = registry.get_workspace("ws-1")
+        assert after.label == "New Label"
+        # root_path is byte-identical before and after: a rename never relocates.
+        assert after.root_path == before.root_path == str(tmp_path / "proj")
+
+    def test_rename_persists_to_the_registry_file(self, client, registry, tmp_path):
+        from thoughtmachine.workspace_registry import WorkspaceRegistry
+
+        client.put("/api/workspace/ws-1/label", json={"label": "  Padded  "})
+
+        reloaded = WorkspaceRegistry(tmp_path / "workspaces.json").get_workspace("ws-1")
+        assert reloaded is not None
+        assert reloaded.label == "Padded"
+        assert reloaded.root_path == str(tmp_path / "proj")
+
+    def test_rename_missing_workspace_uses_neighbouring_404_wording(
+        self, client, registry
+    ):
+        resp = client.put("/api/workspace/nope/label", json={"label": "New Label"})
+
+        assert resp.status_code == 404
+        assert resp.json()["detail"] == "Workspace 'nope' not found"
+
+    def test_empty_or_whitespace_label_is_refused(self, client, registry):
+        for bad in ("", "   ", "\t\n"):
+            resp = client.put("/api/workspace/ws-1/label", json={"label": bad})
+            assert resp.status_code == 422, (bad, resp.text)
+            assert "label must not be empty" in str(resp.json()["detail"])
+        # The refused renames changed nothing.
+        assert registry.get_workspace("ws-1").label == "Old Label"
+
+    def test_rename_unknown_workspace_with_blank_label_refuses_the_label_first(
+        self, client, registry
+    ):
+        """An empty label is invalid regardless of the workspace: 422, not 404."""
+        resp = client.put("/api/workspace/nope/label", json={"label": "  "})
+        assert resp.status_code == 422
