@@ -166,6 +166,10 @@ describe('Permissions tab', () => {
     expect(selects[7].value).toBe(TEST_PERMISSION_DEFAULTS.visual);     // 'banned'
     const checkbox = container.querySelector('.toggle-switch input[type="checkbox"]');
     expect(checkbox).not.toBeChecked();
+
+    // slice 4: the list-only session resource block is mounted on the
+    // Permissions tab beside the editable grain controls.
+    expect(screen.getByText('Session resources (list-only)', { selector: 'strong' })).toBeInTheDocument();
   });
 
   it('keeps explicit session_permissions values (filesystem write)', () => {

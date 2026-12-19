@@ -127,6 +127,18 @@ export const API_ENDPOINTS = {
       status: 'implemented',
       notes: 'backend source: web_ui/backend/session_routes.py (404 if session not found)',
     },
+    {
+      method: 'GET',
+      path: '/api/session/:session_id/resources',
+      status: 'implemented',
+      notes: 'backend source: web_ui/backend/session_routes.py (LIST-ONLY, no write path; response { resources: [{ name, session_level, session_policy, workspace_ceiling, effective_level, source }], resolved_at, fail_closed_reason }). source is exactly one of "session grant" | "workspace ceiling (<level>)" | "workspace host-resource policy"; effective_level may be "banned" (or the boolean false for container); workspace_ceiling is the raw ceiling value or null; 404 unknown session or no stored permission source, 500 permission store unreadable.',
+    },
+    {
+      method: 'GET',
+      path: '/api/resource-catalog',
+      status: 'implemented',
+      notes: 'backend source: web_ui/backend/server.py (bare JSON array from agent/config/resource_catalog.json, the same file seeded into <vault>/system/resource_catalog.json). READ-ONLY: no route exists to create or edit a catalog entry.',
+    },
 
     // --- Vault repair -------------------------------------------------------
     {
@@ -150,14 +162,6 @@ export const API_ENDPOINTS = {
       path: '/api/workspace/:workspace_id/config',
       status: 'pending',
       notes: 'No backend route. UI fallback: updateWorkspaceConfig persists resources / tools / credentials / sessionDefaults / purposeId / risk to localStorage under `tm.workspace.local.<id>`.',
-    },
-
-    // --- Resource catalog ---------------------------------------------------
-    {
-      method: 'GET',
-      path: '/api/resource-catalog',
-      status: 'pending',
-      notes: 'No backend route. UI fallback: store.fetchResourceCatalog returns the bundled placeholder catalog (workspace_files, shared_memory, npm_cache, dataset_store, llm_keys, sandbox_volume) when tryGet fails.',
     },
 
     // --- Vault credentials --------------------------------------------------

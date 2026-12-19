@@ -2721,6 +2721,39 @@ body {
   border-radius: var(--radius);
 }
 
+/* Session resource rows (SessionResourceList): the container-row shell reused
+   for the READ-ONLY session resource list (GET /api/session/{id}/resources).
+   No state chip and no controls -- this list has no write path, so the only
+   new rules are the compact modifier and the field/text helpers. */
+.container-row--resource {
+  gap: 0.25rem;
+  padding: 0.45rem 0.5rem;
+}
+
+.session-resource-list,
+.session-resource-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.session-resource-field {
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.session-resource-fail-closed {
+  color: var(--danger);
+  font-size: 0.8rem;
+}
+
+.session-resource-resolved {
+  color: var(--text-secondary);
+  font-size: 0.7rem;
+  font-style: italic;
+}
+
 /* Worker instance rows reuse the container-row vocabulary as a compact
    HORIZONTAL line under their definition row: indented one step and
    rule-marked so the nesting stays visible. Hover and selection are CSS
