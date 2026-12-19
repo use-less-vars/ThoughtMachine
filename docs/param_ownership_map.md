@@ -40,7 +40,7 @@ never overwrites the profile's timeout/retry policy.
 
 | Parameter | Owner layer / model | Notes |
 |---|---|---|
-| `provider_type` | `provider_profile` | resolved by `ProviderManager().resolve_config` |
+| `provider_type` | `provider_profile` | resolved by `ProviderManager().resolve_config`; worker-scoped copy on `WorkerDefinition` (`provider`) |
 | `api_key` | `provider_profile` | never persisted to session JSON |
 | `base_url` | `provider_profile` (or `GLOBAL_DEFAULT_KEYS` fallback) | |
 | `provider_config.timeout` | `provider_profile` | session layer cannot override |

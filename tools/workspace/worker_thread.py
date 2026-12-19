@@ -5191,7 +5191,11 @@ class WorkerThread(threading.Thread):
             return None
 
         cfg = self._agent_config_dict or {}
-        provider_type = cfg.get("provider", "")
+        # A provider declared on the worker definition is this worker's own
+        # provider: it satisfies the requirement below and overrides the
+        # inherited one.
+        _def_provider = self.definition.get("provider")
+        provider_type = _def_provider or cfg.get("provider", "")
         model = cfg.get("model", "")
         if not provider_type or not model:
             logger.warning(
@@ -5204,7 +5208,12 @@ class WorkerThread(threading.Thread):
         worker_cfg = dict(cfg)
         # The ToolExecutor injects the key as ``provider``, but AgentConfig
         # expects the Pydantic field name ``provider_type``.
-        worker_cfg["provider_type"] = worker_cfg.pop("provider")
+        worker_cfg["provider_type"] = worker_cfg.pop("provider", None)
+        # The definition's provider wins over the inherited one; an undeclared
+        # provider is a strict no-op, so inheritance stays an exact
+        # pass-through.
+        if _def_provider is not None:
+            worker_cfg["provider_type"] = _def_provider
 
         # ── Worker-specific overrides ──────────────────────────────────
         # The worker NEVER inherits the main agent's system_prompt or sampling

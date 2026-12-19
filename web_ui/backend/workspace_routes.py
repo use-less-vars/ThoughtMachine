@@ -1953,9 +1953,9 @@ class WorkerConfigUpdateBody(BaseModel):
 
     The worker PANEL is not an authority for every field this body accepts: it
     sends only what a ``WorkerDefinition`` carries (``system_prompt``,
-    ``temperature``, ``max_turns``, ...), and a ``WorkerDefinition`` has no
-    provider field at all.  ``provider_type`` / ``model`` are set in the
-    SESSION ``ConfigPanel`` and nowhere else; a worker inherits them at spawn.
+    ``temperature``, ``max_turns``, ``provider``, ...).  ``model`` has no
+    definition field at all, so it is set in the SESSION ``ConfigPanel`` and
+    nowhere else; a worker inherits it at spawn.
     """
 
     config: Dict[str, Any] = {}
@@ -2106,11 +2106,12 @@ def _persist_config_patch(
     """Write the definition-comparable part of a config *patch* to ``workers.json``.
 
     A config patch and a worker definition are not the same vocabulary: the
-    definition carries the eight fields ``DEFINITION_CONFIG_FIELD_MAP`` folds
-    into a spawned agent, and nothing else.  ``provider_type``/``model``/
-    ``api_key`` have no definition field at all, so they CANNOT be persisted
-    here -- they are session-owned -- and the report says so instead of
-    implying a durability the store did not get.
+    definition carries only the fields ``DEFINITION_CONFIG_FIELD_MAP`` folds
+    into a spawned agent (``system_prompt``, ``temperature``, ``max_turns``,
+    ``provider``/``provider_type``, ...).  ``model``/``api_key`` have no
+    definition field at all, so they CANNOT be persisted here -- they are
+    session-owned -- and the report says so instead of implying a durability
+    the store did not get.
 
     Returns the ``persist_report`` the push response carries:
 
