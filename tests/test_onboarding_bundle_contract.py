@@ -298,7 +298,8 @@ def test_router_recent_block_starts_at_the_recorded_dev_head():
 # present -- and only then asks it. It takes the runner as a parameter, so the
 # whole decision flow is testable with no git binary and no network.
 _DEEPEN_STEPS = 200
-_GIT_TIMEOUT = 120
+_GIT_TIMEOUT = 120  # local object-database probes: disk only, so 120s is a hang detector
+_FETCH_TIMEOUT = 300  # the ONE network command: a cold CI fetch at 130s is slow, not hung
 # Fetch the branch BY NAME. `dev` is not abbreviated, and it is the very ref the
 # ancestry question is about, so making it exist is part of establishing the
 # fact. `git fetch origin <sha>` cannot do this job: the pinned sha is stored
@@ -346,7 +347,7 @@ def pin_dev_ancestry(sha, *, run=subprocess.run, repo_root=REPO_ROOT, diagnostic
     unanswerable and not just the conclusion.
     """
 
-    def git(*args):
+    def git(*args, timeout=_GIT_TIMEOUT):
         command = " ".join(("git", *args))
         try:
             result = run(
@@ -354,10 +355,14 @@ def pin_dev_ancestry(sha, *, run=subprocess.run, repo_root=REPO_ROOT, diagnostic
                 cwd=str(repo_root),
                 capture_output=True,
                 text=True,
-                timeout=_GIT_TIMEOUT,
+                timeout=timeout,
                 check=False,
             )
-        except OSError as exc:  # no git binary, or it could not be spawned
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            # No git binary, it could not be spawned, or it outran its budget.
+            # TimeoutExpired is NOT an OSError: letting it through took the whole
+            # test down with a traceback instead of the 'unresolvable' answer the
+            # docstring promises -- an unanswered question FAILS, it never skips.
             if diagnostics is not None:
                 diagnostics.append(f"{command} -> {type(exc).__name__}: {exc}")
             return None
@@ -384,7 +389,11 @@ def pin_dev_ancestry(sha, *, run=subprocess.run, repo_root=REPO_ROOT, diagnostic
             ("fetch", "origin", _DEV_REFSPEC),
             ("fetch", "--deepen", str(_DEEPEN_STEPS), "origin"),
         ):
-            git(*fetch)
+            if git(*fetch, timeout=_FETCH_TIMEOUT) is None:
+                # A timeout (or an unspawnable git) is not a refusal: trying the
+                # next, larger strategy would spend the budget a second and third
+                # time to learn the same thing. Stop and report it unanswered.
+                break
             have_pin = present(sha)
             if have_pin:
                 break
@@ -398,7 +407,7 @@ def pin_dev_ancestry(sha, *, run=subprocess.run, repo_root=REPO_ROOT, diagnostic
 
     have_origin_dev = has_origin_dev()
     if not have_origin_dev:
-        git("fetch", "origin", _DEV_REFSPEC)
+        git("fetch", "origin", _DEV_REFSPEC, timeout=_FETCH_TIMEOUT)
         have_origin_dev = has_origin_dev()
     ref = "origin/dev" if have_origin_dev else "dev"
 
@@ -625,6 +634,56 @@ def test_pin_dev_ancestry_fetches_dev_when_the_pr_checkout_lacks_it():
         ["rev-parse", "--verify", "--quiet", "origin/dev"],
         ["merge-base", "--is-ancestor", PINNED_DEV_SHA, "origin/dev"],
     ]
+
+
+class _TimingOutRun(_FakeRun):
+    """``_FakeRun`` whose named commands time out instead of answering.
+
+    ``subprocess.run(timeout=...)`` raises ``subprocess.TimeoutExpired``, which is a
+    ``SubprocessError`` and NOT an ``OSError``: the helper's original
+    ``except OSError`` let it straight through, so a fetch that outran its budget
+    took the whole test down with a bare traceback and no command trail.
+    """
+
+    def __init__(self, answers, timeouts):
+        super().__init__(answers)
+        self._timeouts = {tuple(command) for command in timeouts}
+        self.timeouts_seen = []
+
+    def __call__(self, argv, **kwargs):
+        if tuple(argv[1:]) in self._timeouts:
+            self.calls.append(list(argv))
+            self.timeouts_seen.append(kwargs.get("timeout"))
+            raise subprocess.TimeoutExpired(argv, kwargs.get("timeout"))
+        return super().__call__(argv, **kwargs)
+
+
+def test_pin_dev_ancestry_answers_unresolvable_when_a_fetch_times_out():
+    """A timed-out fetch is 'unresolvable' -- never an uncaught TimeoutExpired.
+
+    The CI failure this pins: a depth-1 checkout deepens with
+    `git fetch --unshallow origin`, that fetch blew its budget, TimeoutExpired
+    escaped the helper and the test errored with a stack trace. The timeout is
+    now folded into the same 'could not establish' answer, so the test still
+    FAILS (it never skips) and names the command that timed out. The fetch also
+    gets the larger _FETCH_TIMEOUT budget, and the ladder stops at the timeout
+    instead of spending it again on the next two strategies.
+    """
+    pin = f"{PINNED_DEV_SHA}^{{commit}}"
+    fake = _TimingOutRun(
+        {("rev-parse", "--is-shallow-repository"): [(0, "true\n")]},
+        timeouts=[["fetch", "--unshallow", "origin"]],
+    )
+    diagnostics = []
+
+    state = pin_dev_ancestry(PINNED_DEV_SHA, run=fake, diagnostics=diagnostics)
+
+    assert state == "unresolvable"
+    assert fake.timeouts_seen == [_FETCH_TIMEOUT]
+    assert any("TimeoutExpired" in line for line in diagnostics)
+    assert ["fetch", "--unshallow", "origin"] in fake.git_calls()
+    assert ["fetch", "--deepen", str(_DEEPEN_STEPS), "origin"] not in fake.git_calls()
+    assert "merge-base" not in [call[0] for call in fake.git_calls()]
 
 
 def test_priorities_carries_no_recorded_digest():
