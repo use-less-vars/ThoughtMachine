@@ -363,9 +363,13 @@ class TestCheckRequiredCategoriesAsk:
         assert ok is False
         assert "denied" in msg.lower()
 
-    def test_ask_timeout(self):
+    def test_ask_timeout(self, monkeypatch):
         """When queue.get raises queue.Empty, gate returns timeout denial."""
         eff = {"network": "ask"}
+
+        # A sliced wait treats queue.Empty as "nothing in this slice", not as a
+        # timeout, so the deadline must be small to reach the timeout path.
+        monkeypatch.setattr("security.security_gate.PROMPT_TIMEOUT", 0.05)
 
         with patch("security.security_gate.queue.Queue") as mock_queue_cls:
             mock_q = MagicMock()
