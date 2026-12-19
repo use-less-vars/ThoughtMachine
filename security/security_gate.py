@@ -21,6 +21,7 @@ from __future__ import annotations
 import dataclasses
 import logging
 import queue
+import time
 import uuid
 from collections.abc import Mapping
 from pathlib import Path
@@ -1965,8 +1966,48 @@ def check_required_categories(
         event_bus.publish(event)
 
     # Wait for response
+    # The wait is SLICED so the turn's STOP reaches this prompt: a 120-second
+    # prompt wait must never sit behind a Stop press.  Only STOP is observed
+    # here -- PAUSE is deliberately NOT, because a security prompt is a
+    # user-facing question and pausing the turn does not answer it.
+    # Slice order is the tree idiom (the host port's slice loop): STOP first,
+    # then the deadline, then one bounded wait; ``queue.Empty`` only means
+    # "nothing arrived inside this slice", so the loop goes round again.
+    # Imported lazily: ``tools`` -> ``tools.git_info_tool`` ->
+    # ``security.sandboxed_execution`` reaches this module, so a module-level
+    # import here would re-open that cycle.
+    from tools.cancellation import active_stop_event
+
+    stop = None
+    response = None
+    deadline = time.monotonic() + PROMPT_TIMEOUT
     try:
-        response = response_queue.get(timeout=PROMPT_TIMEOUT)
+        while True:
+            stop = active_stop_event()
+            if stop is not None and stop.is_set():
+                break
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            try:
+                response = response_queue.get(timeout=min(0.5, remaining))
+            except queue.Empty:
+                continue
+            break
+        if stop is not None and stop.is_set():
+            # STOP WINS over a pending answer: the turn is gone, so this
+            # prompt is no longer a live question.  Same DENY shape -- and the
+            # same pending-registry cleanup in the ``finally`` below -- as the
+            # timeout path; only the named cause differs.
+            return False, (
+                f"Permission denied: {', '.join(ask_categories)} required by "
+                f"'{tool_name}' — cancelled (turn stopped)."
+            )
+        if response is None:
+            return False, (
+                f"Permission denied: {', '.join(ask_categories)} required by "
+                f"'{tool_name}' — security prompt timed out."
+            )
         approved = response.get("approved", False)
         if approved:
             return True, ""
@@ -1976,11 +2017,6 @@ def check_required_categories(
                 f"Permission denied: {', '.join(ask_categories)} required by "
                 f"'{tool_name}' — {reason}"
             )
-    except queue.Empty:
-        return False, (
-            f"Permission denied: {', '.join(ask_categories)} required by "
-            f"'{tool_name}' — security prompt timed out."
-        )
     finally:
         if _pending_requests_lock is not None:
             with _pending_requests_lock:

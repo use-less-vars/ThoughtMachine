@@ -46,6 +46,7 @@ Audit mapping (``outcome``, ``reason``):
 import json
 import os
 import queue
+import time
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -241,12 +242,40 @@ class HostBashTool(ToolBase):
                 pass
             return "denied"
         try:
-            response = response_queue.get(
-                timeout=float(os.environ.get("HOST_BASH_APPROVAL_TIMEOUT", str(HOST_BASH_APPROVAL_TIMEOUT)))
+            # The approval wait is SLICED so the turn's STOP reaches it: a
+            # 120-second prompt wait must never sit behind a Stop press.  Only
+            # STOP is observed here -- PAUSE is deliberately NOT, because this
+            # approval is a user-facing question and pausing the turn does not
+            # answer it.  Slice order is the tree idiom (the host port's slice
+            # loop): STOP first, then the deadline, then one bounded wait;
+            # ``queue.Empty`` only means "nothing arrived inside this slice",
+            # so the loop goes round again.
+            timeout = float(
+                os.environ.get("HOST_BASH_APPROVAL_TIMEOUT", str(HOST_BASH_APPROVAL_TIMEOUT))
             )
+            deadline = time.monotonic() + timeout
+            stop = None
+            response = None
+            while True:
+                stop = active_stop_event()
+                if stop is not None and stop.is_set():
+                    break
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                try:
+                    response = response_queue.get(timeout=min(0.5, remaining))
+                except queue.Empty:
+                    continue
+                break
+            if stop is not None and stop.is_set():
+                # STOP WINS over a pending answer: the turn is gone, so this
+                # approval is no longer a live question.  Same one-shot cleanup
+                # in the ``finally`` below as the timeout/answer paths.
+                return "denied"
+            if response is None:
+                return "timeout"
             return "approved" if response.get("approved") else "denied"
-        except queue.Empty:
-            return "timeout"
         finally:
             with _pending_requests_lock:
                 _pending_security_requests.pop(request_id, None)
