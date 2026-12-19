@@ -21,6 +21,12 @@ import time
 from typing import Any, Dict, Optional
 
 from agent.config.defaults import EXEC_KILL_GRACE, QUERY_WAIT_GRACE_SECONDS, WORKER_TIMEOUT_SECONDS
+# Module-level and cycle-free: ``tools.cancellation`` imports only the stdlib
+# (``threading`` + ``typing``), and importing this module has already imported
+# the ``tools`` package, so nothing here re-opens a cycle.  (The security gate
+# had to import it LAZILY for the opposite reason -- ``tools`` reaches the gate
+# through ``tools.git_info_tool`` -- which does not apply in this direction.)
+from tools.cancellation import active_stop_event
 from thoughtmachine.timebudget import (
     DECLARED_CEILING,
     DEFAULT_REQUEST_SECONDS,
@@ -187,6 +193,15 @@ def wait_for_worker_exit(thread: Any, worker_name: str) -> bool:
     thread exited within the budget, False when the budget elapsed with the
     daemon thread still alive (the envelope then reports the degraded outcome
     and the thread is left to terminate on its own).
+
+    The wait OBSERVES THE TURN'S STOP (``tools.cancellation.active_stop_event``)
+    at the top of every slice: a stop ends THIS WAIT promptly and returns False
+    -- the thread is not confirmed exited -- with the cause named in the log,
+    instead of parking the caller behind a wedged worker body for the whole
+    budget.  A ``None`` event (nothing bound: direct/test use) leaves the wait
+    exactly as it was.  PAUSE is deliberately NOT observed: this is a bounded
+    wait being abandoned, not a turn being paused -- a pause never ends a stop
+    wait.
     """
     # The thread may be a test double (or otherwise lack a numeric
     # ``_timeout_seconds``); fall back to the module default so the join
@@ -195,11 +210,29 @@ def wait_for_worker_exit(thread: Any, worker_name: str) -> bool:
     if not isinstance(_timeout_seconds, (int, float)):
         _timeout_seconds = WORKER_TIMEOUT_SECONDS
     _join_budget = max(30, int(_timeout_seconds or WORKER_TIMEOUT_SECONDS))
+    # The turn's kill switch, bound to the thread RUNNING the turn (this one).
+    stop_event = active_stop_event()
+    # Slice order is the tree idiom (the gate's prompt wait, the host port):
+    # STOP first, then the budget, then one bounded join.  The slice is <= 0.5 s
+    # (NOT the old 2 s step) so a stop is seen within half a second instead of
+    # up to two.  Elapsed is accounted per slice, as it always was here: a real
+    # ``Thread.join`` blocks for the slice it was given, so the accounted budget
+    # is the same wall-clock budget the old 2 s loop spent -- and a test double
+    # whose ``join`` returns at once still walks the budget instead of spinning
+    # against a clock that never advances.
+    _join_step = 0.5
     _join_elapsed = 0.0
-    _join_step = 2.0
     while _join_elapsed < _join_budget:
-        thread.join(timeout=_join_step)
-        _join_elapsed += _join_step
+        if stop_event is not None and stop_event.is_set():
+            logger.info(
+                "Leaving the worker-exit wait for '%s' — the turn was "
+                "stopped; the daemon thread is left to terminate on its own",
+                worker_name,
+            )
+            return False
+        _join_slice = min(_join_step, _join_budget - _join_elapsed)
+        thread.join(timeout=_join_slice)
+        _join_elapsed += _join_slice
         if not thread.is_alive():
             return True
         logger.debug(
