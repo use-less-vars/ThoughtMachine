@@ -623,3 +623,126 @@ def test_post_audit_failure_reports_that_the_command_had_already_run(
     assert "HAD ALREADY RUN" in message
     assert "exit_code=0" in message
     assert [line["event"] for line in permitted.audit_lines()] == ["pre"]
+
+
+
+# ---------------------------------------------------------------------------
+# ``stdio=``: which of the child's streams are piped (and which are DEVNULL)
+#
+# A pipe NOBODY reads fills at ~64 KiB and the CHILD blocks in ``write()``
+# forever, so the run hangs to its deadline.  The sizes below exceed even a
+# 1 MiB pipe-max-size, so the ``discard`` test fails (child blocks, wait()
+# times out) on a build that still pipes every stream.
+# ---------------------------------------------------------------------------
+
+#: Well above any Linux pipe buffer (64 KiB default, 1 MiB pipe-max-size).
+_CHATTY_BYTES = 2 * 1024 * 1024
+
+
+def _chatty_child():
+    """A child that floods BOTH output streams, then exits 0."""
+    return [
+        sys.executable or "python3",
+        "-c",
+        "import sys\n"
+        "chunk = 'x' * 65536\n"
+        "for _ in range(32):\n"
+        "    sys.stdout.write(chunk)\n"
+        "    sys.stderr.write(chunk)\n"
+        "sys.stdout.write('done')\n"
+        "sys.stderr.write('done')\n",
+    ]
+
+
+def test_discard_lets_a_chatty_child_finish_instead_of_blocking(permitted):
+    """Both streams DEVNULL: 2 MiB to each cannot fill a pipe that isn't there."""
+    assert _CHATTY_BYTES > 1024 * 1024  # the child below writes 32 x 64 KiB
+    started = time.monotonic()
+    handle = permitted.spawn(_chatty_child(), timeout=5, stdio="discard")
+    result = handle.wait(timeout=5)
+    elapsed = time.monotonic() - started
+
+    assert result.exit_code == 0
+    assert result.timed_out is False
+    assert elapsed < 5, "the child blocked on a full pipe instead of exiting"
+    # Nothing to capture on this door, exactly as before.
+    assert result.stdout == "" and result.stderr == ""
+    # The audit trail is untouched by the stream plumbing.
+    assert [line["event"] for line in permitted.audit_lines()] == ["pre", "post"]
+
+
+def test_a_chatty_child_blocks_when_every_stream_is_piped(permitted):
+    """Negative control: the same child on the default ``stdio="pipe"`` hangs.
+
+    Cheap on purpose: 1 second of "still running" then the group is killed --
+    no test waits for a deadline.
+    """
+    handle = permitted.spawn(_chatty_child(), timeout=30)
+    try:
+        for _ in range(50):
+            if handle.poll() is not None:
+                break
+            time.sleep(0.02)
+        assert handle.poll() is None, (
+            "an UNREAD pipe must fill and block the child -- if this passes, "
+            "the discard test above proves nothing"
+        )
+    finally:
+        handle.kill()
+    assert handle.wait().exit_code is not None
+
+
+def test_discard_pipes_no_stream_at_all(permitted):
+    """``discard``: stdin, stdout and stderr are all absent (``None``)."""
+    handle = permitted.spawn(_sleeper(30), stdio="discard")
+    try:
+        assert handle.stdin is None
+        assert handle.stdout is None
+        assert handle.stderr is None
+    finally:
+        handle.kill()
+
+
+def test_stdout_only_pipes_stdout_and_discards_stderr(permitted):
+    """The MCP shape: stdout is the protocol, stderr is a pipe nobody reads."""
+    child = [
+        sys.executable or "python3",
+        "-u",
+        "-c",
+        "import sys\n"
+        "for line in sys.stdin:\n"
+        "    sys.stdout.write('echo:' + line)\n"
+        "    sys.stdout.flush()\n"
+        "    sys.stderr.write('saw:' + line)\n"
+        "    sys.stderr.flush()\n",
+    ]
+    handle = permitted.spawn(child, timeout=10, stdio="stdout_only")
+
+    assert handle.stdin is not None and handle.stdout is not None
+    assert handle.stderr is None
+
+    handle.stdin.write("ping\n")
+    handle.stdin.flush()
+    assert handle.stdout.readline() == "echo:ping\n"
+
+    handle.stdin.close()  # EOF -> the child's loop ends and it exits 0
+    result = handle.wait(timeout=10)
+    assert result.exit_code == 0
+    assert result.timed_out is False
+    assert result.stdout == "" and result.stderr == ""
+
+
+@pytest.mark.parametrize("bad", ["", "none", "PIPE", "stdout", "devnull", None, 0])
+def test_unknown_stdio_value_is_a_value_error_and_spawns_nothing(
+    permitted, monkeypatch, bad
+):
+    calls = _forbid_spawn(monkeypatch)
+    with pytest.raises(ValueError) as excinfo:
+        permitted.spawn(_noop(), stdio=bad)
+    message = str(excinfo.value)
+    # The error names the argument and the offending value.
+    assert "stdio" in message
+    assert repr(bad) in message
+    assert calls == []
+    assert permitted.audit_lines() == []
+

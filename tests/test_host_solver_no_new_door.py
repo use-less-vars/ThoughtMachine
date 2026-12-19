@@ -140,8 +140,13 @@ class TestTheOneDoor:
             # threaded straight into the port, which owns the slice loop.
             "pause_event",
             "stop_event",
+            # The stdio mode: a solver's output is never read, so no stream is
+            # piped at all (a full ~64 KiB pipe would block the child).
+            "stdio",
         }
         assert isinstance(keywords["shell"], ast.Constant) and keywords["shell"].value is False
+        # A literal, never something the call's arguments could supply.
+        assert isinstance(keywords["stdio"], ast.Constant) and keywords["stdio"].value == "discard"
         for key in ("credential_ref", "network_allowlist"):
             value = keywords[key]
             assert isinstance(value, ast.Attribute), f"{key} must be read off the definition"
