@@ -152,7 +152,7 @@ sourced to a file you can name.
 | R23 | `.thoughtmachine/knowledge/project/structural_debt_register.md` | *Is this debt known?* Read before proposing a refactor. | 5 min |
 | R24 | `.thoughtmachine/knowledge/project/reliability_log.md` | *Is this flake known?* Read when a test failure looks familiar. | 4 min |
 | R25 | `.thoughtmachine/knowledge/project/ideas_and_brainstorming.md` | Deferred ideas. Read before treating a "new" idea as new. | 5 min |
-| R26 | `.thoughtmachine/knowledge/project/operator-dashboard.md` | The operator-facing dashboard notes. Read when a number rendered on screen is disputed and you need where it comes from. | 8 min |
+| R26 | `.thoughtmachine/knowledge/project/operator-dashboard.md` | The operator-facing dashboard **method** — the query, not frozen counts (the snapshot was removed 2026-12-18). Read when a number rendered on screen is disputed and you need to reproduce it. | 8 min |
 | R27 | `.thoughtmachine/knowledge/project/hall_of_fame.md` | What good work looked like here, in short. Read before writing a close-out. | 3 min |
 | R28 | `.thoughtmachine/knowledge/project/gen30_journey.md` | Provenance. Read when a decision's origin is unclear and you are tempted to call it arbitrary. | 8 min |
 | R29 | `.thoughtmachine/knowledge/project/run_design_pass.md` | How a design pass works. Read before drafting one. | 12 min |

@@ -1053,7 +1053,7 @@ looking for a meaty, high-value project that is not security-sensitive, this is 
 This is the item that explains why every instruction in §4 says "one process at a time". The guardrails
 (memory limits, admission control, backpressure) are not there yet.
 
-**C89 — Session autosave — `open`.** Sessions are not autosaved; a crash loses them. Feature-shaped.
+**C89 — Session autosave — `built`.** `_periodic_session_flush_loop` flushes every changed live session every `_SESSION_FLUSH_INTERVAL_S = 30.0` s (`web_ui/backend/server.py:1231`; loop `def` :1292, body :1292–1307). The bound is not a clean interval: the loop sleeps *before* the tick (:1301) and awaits each session's `to_thread` save in turn (loop :1278–1288, save call :1280), so the period is `interval + Σ(save times)` and "at most one interval of loss" holds only while a full sweep is faster than the interval.
 
 **C90 — Exec reaper sends SIGTERM (rc=143) — `open`.** The workaround (`setsid`, detach, redirect) is in §4.3
 and in `logs/5b_sigterm_finding.md`. `ContainerExecTool`/`DockerCodeRunner` kill the **process group** even when
@@ -1489,7 +1489,7 @@ context, which is usually more useful than the definition.
 | **C-item** | A backlog entry in `project/PRIORITIES.md`, numbered `C1`…, status `open`/`blocked`/`landed` (§7). |
 | **Landed** | Merged, with PR and/or SHA recorded in the item (§7.1). |
 | **`Correction:`** | In-place amendment to an item, never a silent rewrite (**C22** is the model, §9.4). |
-| **CDD** | Contract-Driven Development. No claim without a test that can fail. No test without a mutation that proves it bites. No cross-layer claim without a cross-layer test. |
+| **CDD** | Contract-Driven Development. No claim without a test that can fail. No test without a mutation that proves it bites. No cross-layer claim without a cross-layer test. A worked CDD page — seven stations, each with its can-fail test — is `project/resource_arc_contract.md`. |
 | **UNVERIFIED** | Explicit label for a claim nobody has demonstrated (§9.1). |
 | **Dated snapshot** | `verified at dev@<SHA>` — the only acceptable way to make a claim about a moving file (§7.1). |
 | **Parked** | A check kept in the tree with its failing tests intact, rather than fixed or deleted (C75, §9.3). |

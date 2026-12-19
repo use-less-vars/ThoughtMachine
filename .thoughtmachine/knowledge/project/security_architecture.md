@@ -288,6 +288,8 @@ This means if the event bus is not configured or fails to initialize, any tool t
 
 **Attack scenario**: A headless or worker agent (no event bus) with `filesystem: "ask"` will silently allow all write operations without any user consent.
 
+[PLAN] `filesystem: ask` is consulted by the gate but cannot be granted from the permission panel — no panel row offers that value, so a workspace carries it only by editing its config. Reported by Agent 2 on 2026-12-19; not re-measured on this page.
+
 **Recommendation**: The fallback should be `return False` (deny), not `return True` (allow). Default-deny is the safe choice when the user cannot be prompted.
 
 ---
