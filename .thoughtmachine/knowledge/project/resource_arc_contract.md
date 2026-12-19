@@ -30,7 +30,7 @@ expires_when: never
 
 [MEASURED] Seven stations in call order: Definition, Gate, Port (where `credential_ref` is resolved), Audit, Job, Receipt, Residual — Residual is a station of the contract, not a footnote; `w11-resource-scope-and-two-axis-plan-2026-12-18.md` covers three of them: the scope ladder at :35, the two-axis gate at :81, the credential and network fields at :129.
 
-[REFUTED] The design page's `host_port.py:1044` and `:1273` are stale: `def host_run(` is :1304 and `def host_run_async(` is :1549 — drift +260 and +276, after #777 grew host_port.py to 1535 lines and #783 (pause/stop on `host_run_async`) grew it to 1646. Both pages' host_port cites were re-measured against 32fcc2bc.
+[REFUTED] The design page's `host_port.py:1044` and `:1273` are stale: `def host_run(` is :1313 and `def host_run_async(` is :1565 — drift +269 and +292, on dev tip `c0ec9cda`, whose host_port.py is 1693 lines, after #777 grew it to 1535 lines and #783 (pause/stop on `host_run_async`) grew it to 1646.
 
 ## 1. Definition — the record a Resource is declared by
 
@@ -70,9 +70,9 @@ expires_when: never
 
 [REFUTED] The design page's credential cites (:948, :967, :999-1010, :1028-1029) were off; live anchors :1145-1162, :1234-1248, :1270-1288. [MEASURED] W11 §5 D-c1 is built at the port: `credential_ref` is gated by (7c) (:1188-1201) and resolved at :1250-1266 (`_credential_env(` :1258), so the PORT — not the adapter — is the one place a secret becomes environment (:1234-1248 strips, :1258 resolves, :1291 merges).
 
-[MEASURED] Pause/stop belong to `host_run` only: :1320-1321 `pause_event`/`stop_event`; :1443 the both-None branch; :1455-1490 the port-owned slice loop — :1462 STOP wins, :1471-1473 `paused = True; break` without killing, :1486 `min(PAUSE_SLICE_SECONDS, remaining)` with :172 = 0.5, :1495 `_reap_in_background(proc)`, whose nested `_drain_and_reap()` (:861) runs on a daemon thread (:867-871); :162 `TIMEOUT_EXIT_CODE = -9`.
+[MEASURED] Pause/stop belong to `host_run` (:1329-1330 `pause_event`/`stop_event`) and, since #783 `1a77c238`, to `host_run_async` too (:1580-1581); :1452 the both-None branch; :1464-1499 the port-owned slice loop — :1470 STOP wins, :1481-1482 `paused = True; break`, :1495 `min(PAUSE_SLICE_SECONDS, remaining)` with :172 = 0.5, :1504 `_reap_in_background(proc)`, whose `_drain_and_reap()` (:870) runs on a daemon thread (:876-879); :162 `TIMEOUT_EXIT_CODE = -9`.
 
-[REFUTED] The design page's pause loop (:1179-1214) and reaper (:1216-1223) were stale: loop :1455-1490, reaper call :1495, reaper function `_reap_in_background` :847-871. [MEASURED] `host_run_async` (:1549) takes neither event and returns a live `HostRunHandle` (:1635); its POST row is written by `_finalise` (:408-453, `_write_audit_after_run(` :441, `"event": "post"` :424).
+[REFUTED] The design page's pause loop (:1179-1214) and reaper (:1216-1223) were stale: loop :1464-1499, reaper call :1504, reaper function `_reap_in_background` :856. [MEASURED] `host_run_async` (:1565) takes both events (:1580-1581) and returns a live `HostRunHandle` (:1584); its POST row is written by `_finalise` (:417-459, `"event": "post"` :433).
 
 [MEASURED] One path skips the audited port: `tools/mcp_server_connect.py:54` `MCPServerConnect` with `required_categories ["mcp:connect"]` (:57) runs `SandboxedExecution` (:93), `executor.run` (:99-102). [INFERRED] So "the one host door" is a claim about the seven inventory rows only.
 

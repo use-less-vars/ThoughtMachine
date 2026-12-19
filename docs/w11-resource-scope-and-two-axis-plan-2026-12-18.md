@@ -28,7 +28,7 @@
 | A prompt only where the call could proceed (false affordance) | `security/permission_axis.py:243` |
 | Ceiling vocab exists and has NO `container` key | `security/resource_catalog.py:241` |
 | The gate re-reads permissions from disk at the moment of use | `security/security_gate.py:1220-1224` |
-| Refusals already name the layer | `security/security_gate.py:748` |
+| Refusals already name the layer | `security/security_gate.py:802-814` |
 | Rulings R1-R9 govern declarations, gates and records | `docs/DESIGN_RESOURCES.md:84-116` |
 | The credential is the first band of work | `docs/DESIGN_RESOURCES.md:12`, `docs/DESIGN_RESOURCES.md:188` |
 
@@ -114,7 +114,7 @@ power (KB:62). Recommendation: a dedicated `resource` grain with its own vocabul
 one place.
 
 **Refusal text names the layer** (R6; the enforcement form of Inv.5,
-`docs/design_permission_bins_shape.md:28-31`). Precedent exists: `security/security_gate.py:748`
+`docs/design_permission_bins_shape.md:28-31`). Precedent exists: `security/security_gate.py:802-814`
 labels "workspace host-resource policy", "workspace ceiling (<level>)" and "session grant".
 
 Decisions:
