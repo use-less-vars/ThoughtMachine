@@ -630,3 +630,36 @@ def test_worker_tool_loop_binds_the_pause_event(tmp_path):
     # (it belongs to the worker, not to the turn).
     assert thread._pause_event.is_set() is True
     assert cancellation.pause_requested() is False
+
+
+def test_a_bound_stop_is_reported_as_stop_not_turn_cancelled(tmp_path):
+    """A Stop reported here says ``stop``, not ``turn_cancelled``.
+
+    On a worker tool thread the SAME ``_turn_cancel`` event is bound as BOTH the
+    turn cancel and the stop (``bind_turn_cancel(token)`` +
+    ``bind_stop_event(token)``), so the ``_is_interrupted()`` branch of the poll
+    loop carries a Stop.  The ACTION is unchanged -- the wait is abandoned and
+    the payload killed -- but the NAME must be the signal that arrived.
+    """
+    ctr = _BlockingContainer(block_seconds=30.0)
+    cm = _make_manager(ctr, tmp_path)
+    token = threading.Event()
+    cancellation.bind_turn_cancel(token)
+    cancellation.bind_stop_event(token)
+
+    threading.Timer(0.2, token.set).start()
+    started = time.monotonic()
+    result = cm.exec("c1", command="sleep 30", timeout=25)
+    elapsed = time.monotonic() - started
+    ctr.release.set()
+
+    assert result["status"] == "interrupted"
+    assert result["interrupted"] is True
+    assert result["reason"] == "stop"
+    # Same consequence as any other interrupt: the payload is killed ...
+    assert result["kill"]["killed"] is True
+    assert len(ctr.kill_calls) == 1
+    # ... and the CONTAINER is still not killed and not dropped.
+    assert elapsed < 5.0
+    assert ctr.killed is False
+    assert cm.dropped == []

@@ -1622,7 +1622,27 @@ class ResourceContainerManager:
                 return False
 
         def _interrupt_reason():
-            """Why this turn was cancelled: thread-local reason first, then the event's."""
+            """Why this turn was interrupted: a bound STOP first, then the reason.
+
+            STOP is checked FIRST in the LABEL only, the same precedence as
+            ``signal_bus.wait``, ``WorkerThread._wait_interrupt_reason`` and
+            ``ContainerBuildTool._build_interrupt_reason``: at turn start the
+            worker binds its OWN ``_turn_cancel`` as BOTH the turn cancel and
+            the stop (``_bind_stop_event(self._turn_cancel)``), so a Stop
+            arrives on the ``_is_interrupted()`` branch of the poll loop below
+            and used to be reported as ``turn_cancelled`` (the bridge writes the
+            reason on the Event, never into ``_tls.reason``).  The ACTION is
+            unchanged -- this path never kills or touches the persistent
+            sandbox for ANY reason (see ``_interrupted_payload``), so this only
+            names the signal truthfully.
+            """
+            try:
+                from tools.cancellation import active_stop_event
+                stop_token = active_stop_event()
+                if stop_token is not None and stop_token.is_set():
+                    return "stop"
+            except Exception:  # pragma: no cover - defensive
+                pass
             reason = _cancel_reason()
             if reason:
                 return reason
