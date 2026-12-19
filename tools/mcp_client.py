@@ -242,6 +242,9 @@ class StdioMCPClient(MCPClientBase):
             session_id=self.session_id,
             grain="mcp",
             client_type="mcp",
+            # This client speaks JSON-RPC over stdin/stdout and never reads
+            # stderr, so stderr is DEVNULL rather than a pipe nobody drains.
+            stdio="stdout_only",
             env=self.env,
         )
         

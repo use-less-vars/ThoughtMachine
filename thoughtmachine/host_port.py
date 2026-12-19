@@ -236,6 +236,13 @@ class HostRunHandle:
     so ``HostRunResult.stdout`` / ``.stderr`` on an async result are empty
     strings: the streams are the pipes, not a captured buffer.
 
+    A stream the caller asked NOT to be piped (``stdio=`` on
+    :func:`host_run_async`) is ``None`` here, exactly as ``subprocess.Popen``
+    leaves it when that stream was pointed at ``DEVNULL``.  This is how a
+    chatty child is kept from blocking: a pipe nobody reads fills at ~64 KiB
+    and the CHILD blocks in ``write()`` forever, so a stream the caller will
+    not read is not piped at all.
+
     :meth:`poll`, :meth:`wait` and :meth:`kill` all converge on one
     finalisation: whichever of them first observes the child finished writes
     the POST audit row (exactly once) and caches the result, and
@@ -277,7 +284,9 @@ class HostRunHandle:
         self._pause_event = pause_event
         self._stop_event = stop_event
         self._result: Optional[HostRunResult] = None
-        #: The child's live text streams; the caller owns them.
+        #: The child's live text streams; the caller owns them.  Each is
+        #: ``None`` when that stream was not piped (``stdio=`` on
+        #: :func:`host_run_async`).
         self.stdin = proc.stdin
         self.stdout = proc.stdout
         self.stderr = proc.stderr
@@ -1546,6 +1555,13 @@ def host_run(
 
 
 
+#: Legal values of :func:`host_run_async`'s ``stdio`` keyword, i.e. WHICH of the
+#: child's streams are piped back to the caller.  ``"pipe"`` is the historical
+#: behaviour; ``"stdout_only"`` and ``"discard"`` point the streams nobody
+#: reads at ``DEVNULL`` so a chatty child cannot block on a full pipe.
+_ASYNC_STDIO_MODES = ("pipe", "stdout_only", "discard")
+
+
 def host_run_async(
     command: Any,
     *,
@@ -1563,6 +1579,7 @@ def host_run_async(
     effective_permissions: Optional[Mapping] = None,
     pause_event: Optional[threading.Event] = None,
     stop_event: Optional[threading.Event] = None,
+    stdio: str = "pipe",
     audit_dir: Any = None,
 ) -> HostRunHandle:
     """Start *command* on the host and return a live :class:`HostRunHandle`.
@@ -1601,7 +1618,31 @@ def host_run_async(
     ``paused=True`` / ``exit_code=None``.  A stop is checked before a pause, so
     a stop wins when both are set.  With NEITHER event supplied ``wait()`` is the
     historical single ``self._proc.wait(timeout=budget)``.
+
+    ``stdio`` says WHICH of the child's streams are piped back to the caller,
+    and it exists because an UNREAD pipe is a deadlock: the pipe buffer is
+    ~64 KiB, so a chatty child that fills it blocks in ``write()`` forever and
+    the run hangs to its deadline.  Three values, anything else is a
+    ``ValueError`` raised BEFORE any check, audit row or process:
+
+    * ``"pipe"`` (default) -- ``stdin`` / ``stdout`` / ``stderr`` all PIPEs,
+      the caller owns the streams (a stdio MCP client drives them);
+    * ``"stdout_only"`` -- ``stdin`` / ``stdout`` PIPEs, ``stderr`` DEVNULL
+      for a caller that speaks over stdout and never reads stderr;
+    * ``"discard"`` -- all three DEVNULL: no stream is piped, so nothing can
+      fill, and the child's output goes nowhere (a bare solver whose output is
+      never read -- ``HostRunResult.stdout`` / ``.stderr`` are ``""`` either
+      way on this door).
+
+    Only the spawn's stream arguments change; the checks, the PRE/POST audit
+    rows and ``credential_inject`` are identical for every value.
     """
+    if stdio not in _ASYNC_STDIO_MODES:
+        raise ValueError(
+            f"host_run_async: unknown stdio={stdio!r}; expected one of "
+            + ", ".join(repr(mode) for mode in _ASYNC_STDIO_MODES)
+        )
+
     prepared = _preflight(
         command,
         workspace_id=workspace_id,
@@ -1619,12 +1660,18 @@ def host_run_async(
         network_allowlist=network_allowlist,
     )
 
+    # A stream the caller will not read is NOT piped (``stdio``): a pipe with
+    # no reader fills at ~64 KiB and blocks the child in ``write()`` forever.
+    stdin_target = subprocess.DEVNULL if stdio == "discard" else subprocess.PIPE
+    stdout_target = subprocess.DEVNULL if stdio == "discard" else subprocess.PIPE
+    stderr_target = subprocess.PIPE if stdio == "pipe" else subprocess.DEVNULL
+
     proc: "subprocess.Popen[str]" = subprocess.Popen(
         prepared.argv,
         shell=shell,
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
+        stdin=stdin_target,
+        stdout=stdout_target,
+        stderr=stderr_target,
         text=True,
         bufsize=1,
         cwd=prepared.cwd,

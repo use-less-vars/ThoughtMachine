@@ -686,6 +686,10 @@ class HostSolverTool(ToolBase):
                 shell=False,
                 timeout=definition.timeout,
                 effective_permissions=self.effective_permissions,
+                # NO stream is piped: nobody reads a solver's output (the
+                # async result's stdout/stderr are "" either way), and a
+                # chatty solver would block on a full ~64 KiB pipe forever.
+                stdio="discard",
                 audit_dir=self._audit_dir(),
                 credential_ref=definition.credential_ref,
                 network_allowlist=definition.network_allowlist,
