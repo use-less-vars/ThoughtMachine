@@ -102,6 +102,28 @@ class TestBridgePermissionsRoundtrip:
         ), caplog.records
 
     # ------------------------------------------------------------------
+    # 1a') the apply_config result carries host_bash_state as a SIBLING
+    # ------------------------------------------------------------------
+
+    def test_apply_config_result_carries_host_bash_state_sibling(
+        self, temp_store, tmp_path, monkeypatch
+    ):
+        """``config_changed`` payloads carry ``host_bash_state`` top-level.
+
+        The badge state is NOT derivable from the ``permissions`` map it is
+        shipped beside (``armed`` and ``off`` both render ``host_bash`` as
+        ``banned``), so it must ride as a sibling key and never inside the
+        permission dict -- a client would otherwise render the wrong badge.
+        """
+        monkeypatch.setenv("THOUGHTMACHINE_VAULT_ROOT", str(tmp_path / "vault"))
+        bridge = WebAgentBridge(event_callback=lambda e: None, session_store=temp_store)
+
+        result = bridge.apply_config({})
+        assert "permissions" in result, f"apply_config failed: {result}"
+        assert result["host_bash_state"] in {"live", "armed", "off"}, result
+        assert "host_bash_state" not in result["permissions"], result["permissions"]
+
+    # ------------------------------------------------------------------
     # 1b) roundtrip: save → load ⇒ permissions preserved
     # ------------------------------------------------------------------
 

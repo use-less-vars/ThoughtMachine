@@ -1355,3 +1355,146 @@ class TestNoticeCannotBeLost:
         )
         assert notice_delivery.pending_notice_count(self.SID) == 1
 
+
+
+# ── host_bash_state: the sibling key that drives the UI badge ──────────────────────
+
+
+class TestHostBashState:
+    """``host_bash_state`` rides the permission responses as a TOP-LEVEL sibling.
+
+    The badge has three states and NONE of them is derivable from the
+    effective map alone: ``live`` (granted AND the workspace operator's
+    ``allow_host_resources`` policy lets it run), ``armed`` (the grant is
+    intact and is refused ONLY by that operator policy, so one policy flip
+    enables it), ``off`` (no grant).  A client re-deriving the badge from
+    ``effective["host_bash"]`` would render ``banned`` for both ``armed`` and
+    ``off`` and could not tell the user their grant is one policy flip from
+    working.
+
+    Pinned here as a FATE of the wire: the state rides the session GET/PUT
+    bodies and the ``permissions_changed`` broadcast frame, ALWAYS as a
+    sibling of the permission maps -- never as a key inside them.
+    """
+
+    SID = "sess-host-state-001"
+    WS = "ws-host-state"
+
+    #: Ceiling that grants host_bash; ``allow_host_resources`` decides whether
+    #: the operator policy honours the grant (live) or vetoes it (armed).
+    CEILING = {
+        "container": False,
+        "filesystem": "read",
+        "git": "read",
+        "host_bash": "allow",
+        "mcp": "banned",
+        "network": "banned",
+    }
+
+    @pytest.mark.trust_harness
+    def test_put_and_get_report_live_for_an_enabled_grant(self, vault, stub_store):
+        stub_store.register(self.SID, self.WS)
+        _write_ceiling(
+            vault, self.WS, dict(self.CEILING), allow_host_resources=True
+        )
+
+        put = client.put(
+            f"/api/session/{self.SID}/permissions", json={"host_bash": "allow"}
+        )
+        assert put.status_code == 200, put.text
+        put_data = put.json()
+        assert put_data["effective"]["host_bash"] == "allow"
+        assert put_data["host_bash_state"] == "live"
+
+        get = client.get(f"/api/session/{self.SID}/permissions")
+        assert get.status_code == 200, get.text
+        assert get.json()["host_bash_state"] == "live"
+
+    @pytest.mark.trust_harness
+    def test_put_and_get_report_off_for_an_ask_grant(self, vault, stub_store):
+        stub_store.register(self.SID, self.WS)
+        _write_ceiling(
+            vault,
+            self.WS,
+            {**self.CEILING, "host_bash": "ask"},
+            allow_host_resources=True,
+        )
+
+        put = client.put(
+            f"/api/session/{self.SID}/permissions", json={"host_bash": "ask"}
+        )
+        assert put.status_code == 200, put.text
+        put_data = put.json()
+        assert put_data["effective"]["host_bash"] == "ask"
+        assert put_data["host_bash_state"] == "off"
+
+        get = client.get(f"/api/session/{self.SID}/permissions")
+        assert get.status_code == 200, get.text
+        assert get.json()["host_bash_state"] == "off"
+
+    @pytest.mark.trust_harness
+    def test_armed_when_only_the_operator_policy_vetoes_the_grant(
+        self, vault, stub_store
+    ):
+        """A vetoed allow is ``armed``, not ``off``: the grant is intact."""
+        stub_store.register(self.SID, self.WS)
+        # No allow_host_resources key -> the operator policy forces host_bash
+        # to banned WITHOUT the session having asked for a ban.
+        _write_ceiling(vault, self.WS, dict(self.CEILING))
+
+        put = client.put(
+            f"/api/session/{self.SID}/permissions", json={"host_bash": "allow"}
+        )
+        assert put.status_code == 200, put.text
+        put_data = put.json()
+        # Enforced: the veto still bans it.
+        assert put_data["effective"]["host_bash"] == "banned"
+        assert put_data["raw"]["host_bash"] == "allow"
+        # ... but the badge is told the grant is one policy flip away.
+        assert put_data["host_bash_state"] == "armed"
+
+        get = client.get(f"/api/session/{self.SID}/permissions")
+        assert get.status_code == 200, get.text
+        assert get.json()["host_bash_state"] == "armed"
+
+    @pytest.mark.trust_harness
+    def test_state_is_a_sibling_never_a_key_inside_the_permission_maps(
+        self, vault, stub_store
+    ):
+        stub_store.register(self.SID, self.WS)
+        _write_ceiling(
+            vault, self.WS, dict(self.CEILING), allow_host_resources=True
+        )
+
+        put = client.put(
+            f"/api/session/{self.SID}/permissions", json={"host_bash": "allow"}
+        )
+        assert put.status_code == 200, put.text
+        put_data = put.json()
+        assert put_data["host_bash_state"] == "live"
+        assert "host_bash_state" not in put_data["effective"]
+        assert "host_bash_state" not in put_data["raw"]
+
+    @pytest.mark.trust_harness
+    def test_broadcast_frame_carries_the_state_as_a_sibling(
+        self, vault, stub_store, live_bridges
+    ):
+        stub_store.register(self.SID, self.WS)
+        _write_ceiling(
+            vault, self.WS, dict(self.CEILING), allow_host_resources=True
+        )
+        _session, bridge = _live_session(self.SID, self.WS)
+        live_bridges.add(bridge)
+
+        put = client.put(
+            f"/api/session/{self.SID}/permissions", json={"host_bash": "allow"}
+        )
+        assert put.status_code == 200, put.text
+
+        frames = [
+            c for c in bridge._forwarder.calls if c[1] == "permissions_changed"
+        ]
+        assert len(frames) == 1
+        data = frames[0][2]
+        assert data["host_bash_state"] == "live"
+        assert "host_bash_state" not in data["permissions"]

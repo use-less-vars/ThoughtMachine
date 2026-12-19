@@ -674,6 +674,116 @@ describe('Permissions tab — grant host_bash quick action', () => {
 });
 
 // ==========================================================================
+// Permissions tab — host_bash_state from the permissions echo
+// The header badge's FIRST PAINT on a fresh tab is ConfigPanel's GET echo (and
+// the PUT echo after a grant). Both ride as a TOP-LEVEL `host_bash_state`
+// sibling of the effective dict, and the store's single writer patches
+// sessionConfigs[id].hostBashState from it. An ABSENT sibling must keep the
+// state already known.
+// ==========================================================================
+describe('Permissions tab — host_bash_state from the permissions echo', () => {
+  const ARMED_GET = {
+    raw: { host_bash: 'allow' },
+    effective: { host_bash: 'banned' },
+    host_bash_state: 'armed',
+    resolved_at: '2024-01-01T00:00:00Z',
+  };
+
+  function withoutState(body) {
+    const copy = { ...body };
+    delete copy.host_bash_state;
+    return copy;
+  }
+
+  function stubEcho({ getBody, putBody }) {
+    globalThis.fetch.mockImplementation(async (url, init = {}) => {
+      const text = String(url);
+      if (text.includes('/api/session/s1/permissions')) {
+        if (init.method === 'PUT') {
+          const body = init.body ? JSON.parse(init.body) : null;
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ raw: body, effective: { ...body }, ...(putBody ?? {}) }),
+            text: async () => '',
+          };
+        }
+        return { ok: true, status: 200, json: async () => getBody, text: async () => '' };
+      }
+      return { ok: true, status: 200, json: async () => ({ tools: [] }), text: async () => '' };
+    });
+  }
+
+  // The store's single writer is a PATCH: it never CREATES an entry, so the
+  // session must be registered (session_loaded) before the echo can land.
+  function registerSession() {
+    useStore.getState().receiveSessionLoaded('s1', {
+      session_id: 's1',
+      session_name: 'S1',
+      config: { mode: 'custom' },
+    });
+  }
+
+  function hostBashState() {
+    return useStore.getState().sessionConfigs.s1?.hostBashState ?? null;
+  }
+
+  it("seeds hostBashState 'armed' from the GET echo (the badge's first paint)", async () => {
+    registerSession();
+    expect(hostBashState()).toBeNull();
+    stubEcho({ getBody: ARMED_GET });
+    renderPanel({ sessionId: 's1' });
+    await waitFor(() => expect(hostBashState()).toBe('armed'));
+    // Same echo, same single writer: the enforced profile lands too.
+    expect(useStore.getState().sessionConfigs.s1.permissions).toEqual({ host_bash: 'banned' });
+  });
+
+  it('does NOT seed hostBashState when the GET echo omits the sibling', async () => {
+    registerSession();
+    stubEcho({ getBody: withoutState(ARMED_GET) });
+    renderPanel({ sessionId: 's1' });
+    await waitFor(() =>
+      expect(useStore.getState().sessionConfigs.s1.permissions).toEqual({ host_bash: 'banned' })
+    );
+    expect(hostBashState()).toBeNull();
+  });
+
+  it('keeps a KNOWN hostBashState when the GET echo omits the sibling', async () => {
+    registerSession();
+    useStore.getState().receivePermissionsChanged('s1', { host_bash_state: 'live' });
+    expect(hostBashState()).toBe('live');
+    stubEcho({ getBody: withoutState(ARMED_GET) });
+    renderPanel({ sessionId: 's1' });
+    await waitFor(() =>
+      expect(useStore.getState().sessionConfigs.s1.permissions).toEqual({ host_bash: 'banned' })
+    );
+    // An absent sibling is not a revocation: the state we already knew survives.
+    expect(hostBashState()).toBe('live');
+  });
+
+  it('forwards host_bash_state from the PUT echo', async () => {
+    registerSession();
+    stubEcho({
+      getBody: {
+        raw: { host_bash: 'banned' },
+        effective: { host_bash: 'banned' },
+        resolved_at: '2024-01-01T00:00:00Z',
+      },
+      putBody: { host_bash_state: 'live' },
+    });
+    renderPanel({ sessionId: 's1' });
+    fireEvent.click(screen.getByRole('button', { name: 'Permissions' }));
+    const grantButton = await screen.findByRole('button', {
+      name: 'Grant host_bash: allow to this session',
+    });
+    await waitFor(() => expect(grantButton).toBeEnabled());
+    expect(hostBashState()).toBeNull();
+    fireEvent.click(grantButton);
+    await waitFor(() => expect(hostBashState()).toBe('live'));
+  });
+});
+
+// ==========================================================================
 // Live workspace binding (unbound sessions must be rendered as unbound)
 // ==========================================================================
 

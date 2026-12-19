@@ -243,15 +243,35 @@ function SessionTab({ sessionId, tabId, hubReady, staggerMs = 0, loadOnConnect =
   // false / absent) shows NOTHING — an unknown grant is never painted as
   // dangerous.
   //
-  // ONE source, and it is the live WS-sourced EFFECTIVE grant. The fallback to
-  // the config snapshot is deliberately GONE: a config snapshot can be OLDER
-  // than the grant (it is only refreshed by a config apply), so after a revoke
-  // it would keep re-lighting the badge the backend had just taken away — a
-  // revoked host-shell grant kept looking available. The live set is kept
-  // current by the `permissions_changed` frame, patched into the store by
-  // receivePermissionsChanged.
+  // ONE source for the GRANT, and it is the live WS-sourced EFFECTIVE grant.
+  // The fallback to the config snapshot is deliberately GONE: a config snapshot
+  // can be OLDER than the grant (it is only refreshed by a config apply), so
+  // after a revoke it would keep re-lighting the badge the backend had just
+  // taken away — a revoked host-shell grant kept looking available. The live
+  // set is kept current by the `permissions_changed` frame, patched into the
+  // store by receivePermissionsChanged.
+  //
+  // The badge itself, though, is NOT derived from that grant alone: the server
+  // decides it and ships `host_bash_state` as a TOP-LEVEL sibling of the
+  // permission dict ('live' | 'armed' | 'off', security_gate.host_bash_state),
+  // because the EFFECTIVE grant cannot tell "granted, but the workspace
+  // host-execution switch is off" from "not granted" — the veto OVERWRITES
+  // host_bash to 'banned' in exactly both cases. Two states, two meanings:
+  //   'live'  -> RED   chip: granted AND the switch is on (commands may run)
+  //   'armed' -> AMBER chip: granted, switch OFF (refused until it is on)
+  //   'off'   -> nothing: no grant to warn about (ask / banned / absent)
+  // Colour is never the only carrier: text, title and aria-label all say it.
+  // An ABSENT state string (an older producer that never sends the sibling)
+  // falls back to the original grant-only rule, byte-identical to the badge
+  // this replaced, so nothing regresses for such a payload.
   const hostBashGrant = sessionConfig?.permissions?.host_bash
   const hostBashEnabled = hostBashGrant === 'allow' || hostBashGrant === true || hostBashGrant === 'true'
+  const hostBashState = sessionConfig?.hostBashState
+  const hostBashBadge =
+    hostBashState === 'armed' ? 'armed'
+      : hostBashState === 'live' ? 'live'
+        : hostBashState === 'off' ? null
+          : (hostBashEnabled ? 'live' : null)
   const history = sessionMessages ?? EMPTY_MESSAGES
   // Streaming view: history plus (only while a turn is streaming) the in-flight
   // assistant bubble. Kept out of `history` because the store may not hold a
@@ -1551,10 +1571,20 @@ function SessionTab({ sessionId, tabId, hubReady, staggerMs = 0, loadOnConnect =
               >
                 Rename
               </button>
-              {hostBashEnabled ? (
+              {hostBashBadge === 'armed' ? (
+                <span
+                  className="session-header-host-bash-badge session-header-host-bash-badge--armed"
+                  title="Host shell allowed by session grant; workspace host-execution switch is OFF — host calls will be refused until it is on."
+                  aria-label="Host shell allowed by session grant; workspace host-execution switch is OFF — host calls will be refused until it is on."
+                >
+                  host_bash · switch off
+                </span>
+              ) : null}
+              {hostBashBadge === 'live' ? (
                 <span
                   className="session-header-host-bash-badge"
                   title="Host shell (host_bash) is ENABLED for this session: the agent may run commands on the host, outside the sandbox."
+                  aria-label="Host shell (host_bash) is ENABLED for this session: the agent may run commands on the host, outside the sandbox."
                 >
                   host_bash
                 </span>
