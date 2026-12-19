@@ -645,3 +645,14 @@ git_read traps re-confirmed: `show` ignores `max_count`; `format` is fed to `--p
 ## 2026-12-18 — [MEASURED] Closing a wide vitest sweep in the frontend workt...
 
 [MEASURED] Closing a wide vitest sweep in the frontend worktree: `npx vitest run <filters>` takes POSITIONAL FILTERS that are SUBSTRING matches on the test file path, so one filter like `WorkerManagementPanel` or `WorkspaceDetailPage` expands to 3-5 files and a batch you thought was 5 files becomes 12. Keep each run to <=7 real files inside `timeout 90`. Use `--reporter=basic` (NOT `--reporter=dot`): basic prints one line per completed file, so a `timeout` kill (EXIT=124) still tells you which files passed and lets `grep -E '×|✗|FAIL|AssertionError'` prove nothing failed before the kill. `--reporter=dot` emits nothing per file and a killed run teaches you nothing. Measured: 8 sidebar files 76s, 4 files (WorkspaceSelector 25 tests alone took 18s) 58s, 7 files 73s, 5 files 51s; a 12-file batch was killed at 100s.
+
+## 2026-12-19 — UI slice 4 (session resource rows) + container vitest gotchas
+
+[MEASURED] A fresh worktree has no `web_ui/frontend/node_modules`; vitest needs `ln -sfn /workspace/web_ui/frontend/node_modules node_modules` inside the worktree (gitignored in the sibling worktrees; it shows as untracked `??` in `git status` here, so never stage it).
+[MEASURED] Container `TMPDIR` defaults to `/var/tmp`, which sits on the agent-executor read-only rootfs; vitest dies with `ENOENT: mkdir '/var/tmp/<random>/web'`. Run every vitest command as `TMPDIR=/tmp npm test ...`.
+[MEASURED] `pgrep -f vitest` is NOT a completion probe in ContainerExecTool: it self-matches the wrapper `/bin/sh -c` line AND matches an unreaped `<defunct>` vitest zombie, so it prints RUNNING forever. Reliable signal = the presence of the vitest summary block (`Test Files` / `Duration`) at the end of the redirected log, plus a stable `grep -cE '^ *✓ src/'` count.
+[MEASURED] The full frontend suite is serial (`fileParallelism: false`) and takes ~260 s for 93 files — longer than any worker turn cap. Run it with `nohup ... > /tmp/vitest-<slice>.log 2>&1 &` inside the container and poll the log in a separate short spawn.
+[MEASURED] A Host-file-tool blind spot: host Glob/ReadFile cannot see `/workspace/.worktrees/...`; every read/write inside a worktree must go through ContainerExecTool python against the mounted /workspace.
+[MEASURED] WorkingDocument `action=read` returns only a truncated preview of a long section; a worker that needs a full stored script must read `.thoughtmachine/working_docs/<doc_id>.json` directly.
+[MEASURED] JSX text does not interpret `\uXXXX` escapes — use `{'\u2026'}` in JSX text, but plain `\u2026` inside a JS string literal.
+
