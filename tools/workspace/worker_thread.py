@@ -2331,7 +2331,7 @@ def _job_registry_reporter(
     complete a cross-process job by watching events. The reply this side gets
     back is the authoritative signal, and this reporter turns it into the same
     terminal record an in-process job would have got: ``completed`` with the
-    envelope, ``timeout``, ``paused``, or ``error``.
+    envelope, ``timeout``, ``paused``, ``interrupted``, or ``error``.
 
     Every branch is best-effort and idempotent: the registry creates a record on
     demand and refuses to overwrite a terminal one, a missing registry is a
@@ -2363,6 +2363,29 @@ def _job_registry_reporter(
                     job_id,
                     status="paused",
                     envelope=envelope,
+                    worker_name=worker_name,
+                    session_id=session_id or "",
+                    instance_id=instance_id,
+                )
+                return
+            if error is None and (
+                envelope.get("status") == "interrupted"
+                or envelope.get("interrupted") is True
+            ):
+                # The WAIT was interrupted by the operator's STOP
+                # (``_interrupted_reply``). The SYNC half of the same dispatch
+                # files exactly this verdict (``_close_sync_dispatch_job``:
+                # status ``interrupted`` plus ``work_may_still_be_running``),
+                # and the ``error is None`` branch below would file it as an
+                # ERROR -- a verdict about the WORKER, which was not blamed,
+                # not killed and not even told (a stop is turn-scoped). The
+                # reply says only that the WAIT ended, so the record carries
+                # the same may-still-be-running marker the sync half sets.
+                registry.terminalize(
+                    job_id,
+                    status="interrupted",
+                    envelope=envelope,
+                    work_may_still_be_running=True,
                     worker_name=worker_name,
                     session_id=session_id or "",
                     instance_id=instance_id,
