@@ -8,7 +8,7 @@
 - Short form below: `KB:N` is line N of `.thoughtmachine/knowledge/project/resource_model_design_2026-12-17.md`.
 - Sources read: `docs/W11_NORTH_STAR.md`, `docs/DESIGN_RESOURCES.md`, `docs/resource_execution_contract.md`, `docs/design_permission_bins_shape.md`, the KB design note above, `security/permission_axis.py`, `security/resource_catalog.py`, `security/security_gate.py`, `thoughtmachine/host_port.py`, `tools/host_solver_tool.py`, `tools/host_resource_policy.py`, `infra/resource_container_manager.py`.
 - Named but NOT read here: `docs/evidence/resources-ceilings.md` and `docs/evidence/resources-bindings.md` (both required by `docs/DESIGN_RESOURCES.md:4`), and item 19 of the KB ledger (`execution_tooling_limitations.md`). Nothing below rests on them.
-- KB counterparts: `design_permission_bins_shape.md`, `design_resource_contract.md` and `design_credential_resource.md` do live in the workspace KB and the main checkout, but `.thoughtmachine/knowledge` is not tracked in this branch tree, so they are absent from this worktree; this pass read the `docs/` form, not the KB copy, for those three.
+- KB counterparts: `design_permission_bins_shape.md`, `design_resource_contract.md` and `design_credential_resource.md` do live in the workspace KB and the main checkout, but each KB copy is ignored by `.gitignore:286` (`.thoughtmachine/knowledge/project/**/*.md`, with no re-include negation for it), so the KB copy is **absent from any clone and from this worktree**. What is tracked is a page a later negation re-includes — e.g. `resource_arc_contract.md` (`.gitignore:417`) — and, for `design_permission_bins_shape`, the separate docs/ copy at `.gitignore:552` (`!docs/**design_permission_bins_shape**.md`).
 
 ## 2. Today, measured
 

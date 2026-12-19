@@ -50,5 +50,5 @@ this file.
 
 Size is governed by a ceiling in scripts/kb_size_baseline.json: this file is
 deliberately NOT in APPEND_ONLY_JOURNALS (`frozenset({"friction.jsonl"})`,
-tests/test_kb_size_ratchet.py:804-806) - a distilled ledger, not a raw journal, so
+tools/kb_size_ratchet.py:102-104) - a distilled ledger, not a raw journal, so
 it must be capped.

@@ -415,6 +415,10 @@ web_ui/frontend/.npmrc
 # negation the contract lives only on the seat that wrote it while scripts/kb_size_baseline.json
 # carries a ceiling for a file a clone does not have.
 !.thoughtmachine/knowledge/project/resource_arc_contract.md
+# 2026-12-19 — the scope and import model (referenced vs copied, presets, the list-only slice).
+# `.thoughtmachine/knowledge/project/**/*.md` (:286) is ignored wholesale, so without this
+# negation the decision record exists only on the seat that wrote it.
+!.thoughtmachine/knowledge/project/scope_and_import_model.md
 
 # Gen 50 design pass: auth layer — re-included because docs/* is a catch-all.
 !docs/design-auth-layer.md
