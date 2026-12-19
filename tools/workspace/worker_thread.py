@@ -30,6 +30,12 @@ from pydantic.json_schema import SkipJsonSchema
 
 from agent.control_ledger import record, root_here, scope
 from tools.base import ToolBase
+# Module-level and cycle-free: ``tools.cancellation`` imports only the stdlib
+# (``threading`` + ``typing``), so it cannot re-open a cycle the way the
+# security gate's LAZY import avoids one (``tools`` reaches the gate through
+# ``tools.git_info_tool``).  Verified by importing this module alone and with
+# ``tools`` fully loaded, plus the worker suites.
+from tools.cancellation import active_stop_event
 from tools.workspace.command_channel import (
     CommandFence,
     claim_command,
@@ -10718,6 +10724,15 @@ class Worker(ToolBase):
         when the thread exited within the budget, False when the budget
         elapsed with the daemon thread still alive (the envelope then reports
         the degraded outcome and the thread is left to terminate on its own).
+
+        The wait OBSERVES THE TURN'S STOP (``tools.cancellation.active_stop_event``)
+        at the top of every slice: a stop ends THIS WAIT promptly and returns
+        False -- the thread is not confirmed exited -- with the cause named in
+        the log, instead of parking the caller behind a wedged worker body for
+        the whole budget.  A ``None`` event (nothing bound: direct/test use)
+        leaves the wait exactly as it was.  PAUSE is deliberately NOT observed:
+        this is a bounded wait being abandoned, not a turn being paused -- a
+        pause never ends a stop wait.
         """
         # The thread may be a test double (or otherwise lack a numeric
         # ``_timeout_seconds``); fall back to the module default so the join
@@ -10734,11 +10749,32 @@ class Worker(ToolBase):
         _can_join = not _join_would_raise(
             thread, worker_label=self.worker_name, context="query-timeout-wait"
         )
+        # The turn's kill switch, bound to the thread RUNNING the turn (this
+        # one).  With no slice to wait (``_can_join`` False) there is no wait to
+        # leave, so the stop check has nothing to preempt and the is_alive()
+        # verdict below stays in charge.
+        stop_event = active_stop_event()
+        # Slice order is the tree idiom (the gate's prompt wait, the host port):
+        # STOP first, then the budget, then one bounded join.  The slice is
+        # <= 0.5 s (NOT the old 2 s step) so a stop is seen within half a second
+        # instead of up to two.  Elapsed is accounted per slice, as it always was
+        # here: a real ``Thread.join`` blocks for the slice it was given, so the
+        # accounted budget is the same wall-clock budget the old 2 s loop spent
+        # -- and a test double whose ``join`` returns at once still walks the
+        # budget instead of spinning against a clock that never advances.
+        _join_step = 0.5
         _join_elapsed = 0.0
-        _join_step = 2.0
         while _can_join and _join_elapsed < _join_budget:
-            thread.join(timeout=_join_step)
-            _join_elapsed += _join_step
+            if stop_event is not None and stop_event.is_set():
+                logger.info(
+                    "Leaving the worker-exit wait for '%s' — the turn was "
+                    "stopped; the daemon thread is left to terminate on its own",
+                    self.worker_name,
+                )
+                return False
+            _join_slice = min(_join_step, _join_budget - _join_elapsed)
+            thread.join(timeout=_join_slice)
+            _join_elapsed += _join_slice
             if not thread.is_alive():
                 return True
             logger.debug(
