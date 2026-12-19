@@ -8,6 +8,7 @@ Provides:
 - DELETE /api/session/{session_id}    — delete a session
 - GET    /api/session/{session_id}/permissions  — stored raw + computed effective session permissions
 - PUT    /api/session/{session_id}/permissions  — atomically replace the stored raw session permissions
+- GET    /api/session/{session_id}/resources    — session-scoped resource list (LIST-ONLY)
 - GET    /api/session/{session_id}/image/{image_id}  — bytes of one pasted image this session owns
 """
 
@@ -41,6 +42,7 @@ from thoughtmachine.permission_store import (
     read_session_permissions,
     seed_session_permissions_if_absent,
     session_grants_path,
+    workspace_ceiling,
     write_session_permissions,
 )
 from thoughtmachine.security import (
@@ -49,6 +51,7 @@ from thoughtmachine.security import (
     coerce_session_permissions,
 )
 from security import permission_axis
+from security.resource_catalog import RESOURCE_CATALOG
 from thoughtmachine.vault import vault_root
 from thoughtmachine.workspace_registry import WorkspaceRegistry
 # ``WorkspaceCapabilities`` / ``load_workspace_capabilities`` are no longer
@@ -499,6 +502,164 @@ async def get_session_permissions(session_id: str) -> Dict[str, Any]:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to get session permissions: {exc}",
+        )
+
+
+# ── session-scoped resource list (LIST-ONLY) ─────────────────────────────────
+
+#: The layer labels used for a row's ``source``.  These are the EXACT strings of
+#: ``security.security_gate._denial_layer_label`` -- the vocabulary the gate's
+#: own denial texts use, so an operator reads one vocabulary everywhere:
+#: ``[workspace host-resource policy, workspace ceiling (<level>), session grant]``.
+_SOURCE_SESSION_GRANT = "session grant"
+_SOURCE_HOST_RESOURCE_POLICY = "workspace host-resource policy"
+
+
+def _ceiling_source_label(level_label: str) -> str:
+    """Return the gate's workspace-ceiling layer label for *level_label*."""
+    return f"workspace ceiling ({level_label})"
+
+
+def _session_resource_rows(
+    grants: Dict[str, Any],
+    ceiling: Dict[str, Any],
+    effective: Dict[str, Any],
+) -> List[Dict[str, Any]]:
+    """Build the session-scoped resource rows from the two maps + the profile.
+
+    Row-set rule: the union of (a) the catalog resources present in the session
+    grant map -- ``read_session_permissions``, i.e. the vault permission-store
+    sidecar, already catalog-coerced -- and (b) the catalog resources present in
+    the workspace ceiling map -- ``workspace_ceiling``, i.e.
+    ``<vault>/workspaces/<ws>/config.json['permissions']``, with the legacy
+    ``docker`` ceiling key folded onto ``container`` by the gate's own
+    ``_WORKSPACE_RESOURCE_MAP``.  A key that is not a ``RESOURCE_CATALOG``
+    resource -- and any resource present in NEITHER map -- is ABSENT.
+
+    ``session_level`` / ``session_policy`` are the two axes of the STORED grant
+    (``security.permission_axis.parse_permission``); a resource with no stored
+    grant reports the ``SessionPermissions`` default the gate fills the absent
+    key with, read as a legacy scalar (policy ``allow``).  A stored value the
+    axis parser cannot read reports the deny-token collapse the gate applies to
+    it (``banned`` / ``False`` on ``container``, policy ``deny``).
+
+    ``workspace_ceiling`` is the RAW ceiling value for that resource (``None``
+    when the ceiling has no entry for it) and ``effective_level`` is the
+    gate's own resolved value, so the row never advertises more than the
+    runtime gate grants.  An unusable row (a deny token) is LISTED, not
+    filtered out.
+
+    ``source`` names the layer that decided ``effective_level``, in the gate's
+    refusal vocabulary: the host-resource policy veto (``host_bash`` only),
+    the workspace ceiling when the gate's own ceiling annotation attributes the
+    change to it (``workspace ceiling (<level>)``), else the session grant.
+    """
+    # Lazy gate import (precedent: _compute_effective_session_permissions).
+    from security.security_gate import (
+        _WORKSPACE_RESOURCE_MAP,
+        _host_resource_veto_of,
+        ceiling_levels,
+    )
+
+    # Ceiling values keyed by the SESSION key they cap (the gate's own map).
+    ceiling_by_key: Dict[str, Any] = {}
+    for resource, value in ceiling.items():
+        session_key = _WORKSPACE_RESOURCE_MAP.get(resource)
+        if session_key in RESOURCE_CATALOG:
+            ceiling_by_key[session_key] = value
+
+    # The gate's own ceiling attribution: {session key: ceiling level label}
+    # for the resources the ceiling actually restricted (a capability-driven
+    # cap is never attributed to the ceiling).
+    ceiling_labels = ceiling_levels(effective)
+    vetoed = _host_resource_veto_of(effective)
+    defaults = SessionPermissions().model_dump()
+
+    rows: List[Dict[str, Any]] = []
+    for name in sorted((set(grants) | set(ceiling_by_key)) & set(RESOURCE_CATALOG)):
+        if name in grants:
+            try:
+                session_level, session_policy = permission_axis.parse_permission(
+                    grants[name]
+                )
+            except permission_axis.InvalidPermissionError:
+                session_level = (
+                    permission_axis.DENY_LEVEL_BOOLEAN
+                    if name == "container"
+                    else permission_axis.DENY_LEVEL
+                )
+                session_policy = permission_axis.POLICY_DENY
+        else:
+            session_level = defaults.get(name)
+            session_policy = permission_axis.POLICY_ALLOW
+
+        if name == "host_bash" and vetoed:
+            source = _SOURCE_HOST_RESOURCE_POLICY
+        elif name in ceiling_labels:
+            source = _ceiling_source_label(str(ceiling_labels[name]))
+        else:
+            source = _SOURCE_SESSION_GRANT
+
+        rows.append(
+            {
+                "name": name,
+                "session_level": session_level,
+                "session_policy": session_policy,
+                "workspace_ceiling": ceiling_by_key.get(name),
+                "effective_level": effective.get(name),
+                "source": source,
+            }
+        )
+    return rows
+
+
+@router.get("/{session_id}/resources")
+async def get_session_resources(session_id: str) -> Dict[str, Any]:
+    """Return the session-scoped resource list (LIST-ONLY -- no write path).
+
+    One row per resource of the union of the session grant map and the
+    workspace ceiling map (see :func:`_session_resource_rows` for the exact
+    rule and the field semantics), plus ``resolved_at`` and the gate's
+    fail-closed cause (``""`` when the effective profile came from a clean
+    read).
+
+    Error contract mirrors GET /{session_id}/permissions: 404 when the session
+    is unknown, 404 when it has no stored permission source at all, 500 when a
+    present store entry is unreadable.
+    """
+    try:
+        _store, session = _load_permission_session(session_id)
+        ws_id = session.workspace_id or ""
+        vault = vault_root()
+
+        sidecar = session_grants_path(vault, ws_id, session_id)
+        if not sidecar.exists() and not _session_record_exists(vault, ws_id, session_id):
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"no session permissions stored for session {session_id}",
+            )
+        try:
+            grants = read_session_permissions(vault, ws_id, session_id)
+            ceiling = workspace_ceiling(vault, ws_id)
+        except PermissionStoreError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"permission store read failed: {exc}",
+            )
+        effective = _compute_effective_session_permissions(ws_id, session_id)
+        from security.security_gate import _fail_closed_reason_of
+
+        return {
+            "resources": _session_resource_rows(grants, ceiling, effective),
+            "resolved_at": datetime.now(timezone.utc).isoformat(),
+            "fail_closed_reason": _fail_closed_reason_of(effective),
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to get session resources: {exc}",
         )
 
 
