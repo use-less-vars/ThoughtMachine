@@ -194,6 +194,7 @@ DEFINITION_CONFIG_FIELD_MAP: Dict[str, str] = {
     'temperature': 'temperature',
     'max_turns': 'max_turns',
     'timeout_seconds': 'timeout_seconds',
+    'provider': 'provider_type',
     'token_limit': 'token_limit',
     'tool_output_token_limit': 'tool_output_token_limit',
     'reasoning_effort': 'reasoning_effort',

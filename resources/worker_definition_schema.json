@@ -24,6 +24,19 @@
       "title": "Tools",
       "type": "array"
     },
+    "provider": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "LLM provider protocol for this worker, e.g. \"openai_compatible\" or \"anthropic\". Used as ``provider_type`` in this worker's AgentConfig. None (the default) means the value is inherited from the spawning session.",
+      "title": "Provider"
+    },
     "timeout_seconds": {
       "anyOf": [
         {

@@ -85,6 +85,15 @@ class WorkerDefinition(BaseModel):
     tools: list[str] = Field(
         description="List of tool names this worker is allowed to call."
     )
+    provider: Optional[str] = Field(
+        default=None,
+        description=(
+            'LLM provider protocol for this worker, e.g. "openai_compatible" '
+            'or "anthropic". Used as ``provider_type`` in this worker\'s '
+            'AgentConfig. None (the default) means the value is inherited '
+            'from the spawning session.'
+        )
+    )
     timeout_seconds: Optional[int] = Field(
         default=None,
         description="Maximum wall-clock time for a single worker turn."
