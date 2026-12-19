@@ -130,6 +130,18 @@ PAUSE_WHILE_IN_FLIGHT_QUERY = PAUSE_HOLD
 #: worker (:func:`_paused_report`).
 PAUSE_REPLY_STATUSES = ("pause", "paused")
 
+#: The ``status`` a reply carries when its WAIT was interrupted by the bound
+#: STOP kill switch (F3). The same vocabulary thread mode's
+#: ``WorkerThread._interrupted_reply`` uses (``status='interrupted'``,
+#: ``interrupted=True``, ``reason``), so the tool that dispatched the query
+#: cannot tell which transport ended the wait. Tested BEFORE ``ok`` is
+#: consulted in :meth:`ProcessWorkerRuntime._result_or_verdict`: the reply is
+#: SYNTHESISED on this side with ``ok=False``, and ranked on ``ok`` alone it
+#: would become :class:`WorkerRuntimeLost` -- a verdict whose answer is to
+#: respawn or kill a worker that is perfectly healthy, and one nobody asked
+#: for: a stop is turn-scoped and says nothing about the worker.
+INTERRUPTED_REPLY_STATUSES = ("interrupted",)
+
 #: Default bound on :meth:`ProcessWorkerRuntime.ping` (§4.4). Deliberately the
 #: same order as :data:`ACK_TIMEOUT_SECONDS`: a probe only waits for a socket
 #: round-trip, never for work to be done, and a caller with a watchdog deadline
@@ -1084,6 +1096,18 @@ class ProcessWorkerRuntime:
         status = (reply.envelope or {}).get("status")
         if status in PAUSE_REPLY_STATUSES:
             return _paused_report(query_id, reply.envelope or {}, str(status))
+        envelope = reply.envelope or {}
+        if status in INTERRUPTED_REPLY_STATUSES or envelope.get("interrupted") is True:
+            # The bound STOP kill switch (F3) ended the WAIT (:meth:`_await_
+            # reply_or_pause`), so there is no answer and no fault to report.
+            # Handed back as the envelope itself -- the exact vocabulary thread
+            # mode's ``_interrupted_reply`` uses -- so the tool that dispatched
+            # the query reads ``status='interrupted'`` / ``interrupted=True`` /
+            # ``reason`` identically in both modes and the job record lands
+            # interrupted with ``work_may_still_be_running=True``
+            # (``worker_thread._reply_terminal_status``). Nothing is raised: a
+            # stop is not a dead worker, and only a dead worker licenses a kill.
+            return json.dumps(envelope)
         if not reply.ok:
             # The child bounds its own wait by the SAME ``timeout_seconds`` it
             # was given (``worker_runtime_main.pump_query``) and answers its own
@@ -1105,7 +1129,6 @@ class ProcessWorkerRuntime:
                 f"{reply.envelope.get('status')!r} (§4.4)",
                 reply=reply,
             )
-        envelope = reply.envelope or {}
         raw = envelope.get("response")
         if isinstance(raw, str):
             return raw
@@ -1116,6 +1139,8 @@ class ProcessWorkerRuntime:
         future: "futures.Future[Reply]",
         query_id: str,
         timeout: float,
+        *,
+        stop_event: Optional["threading.Event"] = None,
     ) -> "Reply":
         """Wait for *future*, answering a pause the way the policy says.
 
@@ -1143,8 +1168,29 @@ class ProcessWorkerRuntime:
         pause that was observed raises :class:`WorkerQueryPaused`, and only a
         query nobody paused ends in ``futures.TimeoutError`` -- unchanged, for
         the caller's existing handler.
+
+        STOP (F3) PREEMPTS ALL OF IT: the kill switch the session bus binds to
+        the TURN-RUNNING thread (:func:`tools.cancellation.active_stop_event`)
+        is read at the top of every slice, BEFORE the pause frame, the pause
+        flag and the deadline, and it is checked with the precedence
+        ``signal_bus.wait`` and ``WorkerThread._wait_interrupt_reason`` use. It
+        bypasses :data:`PAUSE_WHILE_IN_FLIGHT_QUERY` entirely: the policy is
+        about a pause (a wind-down that waits for the child's own reply) and
+        says nothing about a stop, which must end the wait at the next slice
+        whatever the policy is. What it RETURNS is the INTERRUPTED reply
+        (:func:`_interrupted_reply`), not a verdict, so the dispatcher hands
+        back the same envelope thread mode produces -- the worker is not
+        blamed, not killed and NOT TOLD: a stop is turn-scoped, so no control
+        frame, no cancel, nothing is written to the child.
+
+        *stop_event* is that SAME binding reaching a waiter that runs on another
+        thread (``dispatch_query_async``'s daemon waiter, where nothing is
+        bound because the stop lives on the SUBMITTING thread): the dispatcher
+        snapshots the thread's event and the slice check polls that object, so
+        both halves read one kill switch instead of the async half reading none.
         """
-        deadline = time.monotonic() + float(timeout)
+        started = time.monotonic()
+        deadline = started + float(timeout)
         pause_observed = False
         pause_frame_status = ""
         # The ONE read site for the policy constant (tests/test_pause_in_flight_policy.py
@@ -1162,6 +1208,24 @@ class ProcessWorkerRuntime:
                     # reader both recorded and delivered (D4), which is why the
                     # answer is checked before the observation below.
                     return future.result()
+                _stop_reason = _bound_stop_reason(stop_event=stop_event)
+                if _stop_reason is not None:
+                    # The kill switch, read FIRST and read HERE ONLY: every
+                    # slice passes through this line (the ``continue`` below
+                    # goes back to the top), so one read site covers the whole
+                    # wait and no second branch can disagree with it.
+                    #
+                    # Nothing is sent to the child: a stop is turn-scoped and
+                    # says nothing about the worker, so the query is abandoned
+                    # exactly as a timed-out one is -- forgotten, so a reply
+                    # the body may still produce is dropped rather than handed
+                    # to the next dispatch (§4.8).
+                    self._pending.pop(query_id, None)
+                    return _interrupted_reply(
+                        query_id,
+                        _stop_reason,
+                        elapsed_seconds=time.monotonic() - started,
+                    )
                 _observed = self._pause_observations.get(query_id)
                 if _observed is not None:
                     # A pause FRAME is an observation about the wait, never a
@@ -1239,7 +1303,10 @@ class ProcessWorkerRuntime:
         thread, as ``on_result(query_id, reply, error)``:
 
         * ``error is None`` -- *reply* is the runtime's own frame; read
-          ``reply.ok`` and ``reply.envelope``.
+          ``reply.ok`` and ``reply.envelope``. An envelope reporting
+          ``status="interrupted"`` (``interrupted: true``) means the WAIT was
+          ended by the operator's STOP: the query was NOT cancelled and the
+          worker may still be running it.
         * ``error`` is a :class:`WorkerQueryTimeout` -- no reply inside
           *timeout*; ``error.reply`` is the synthesised terminal frame.
         * ``error`` is a :class:`WorkerQueryPaused` -- a pause was requested
@@ -1275,9 +1342,15 @@ class ProcessWorkerRuntime:
             # rather than leave a future no reply can reach (§4.8).
             self._pending.pop(resolved_id, None)
             raise
+        # Snapshot the CALLING thread's stop binding HERE: the stop lives on
+        # this thread's TLS and the waiter below runs on its own daemon thread,
+        # where no stop is bound -- without the snapshot the async half would
+        # wait out its whole budget after an operator stop. ``None`` (no stop
+        # bound, or no cancellation module) leaves the wait exactly as it was.
+        stop_event = _captured_stop_event()
         threading.Thread(
             target=self._await_async_reply,
-            args=(resolved_id, future, float(timeout), on_result),
+            args=(resolved_id, future, float(timeout), on_result, stop_event),
             name=f"worker-async-{resolved_id[:8]}",
             daemon=True,
         ).start()
@@ -1289,6 +1362,7 @@ class ProcessWorkerRuntime:
         future: "futures.Future[Reply]",
         timeout: float,
         on_result: Optional[Callable[[str, Optional["Reply"], Optional[BaseException]], None]],
+        stop_event: Optional["threading.Event"] = None,
     ) -> None:
         """Wait for an async query's reply and hand it to *on_result* (§4.8).
 
@@ -1298,11 +1372,19 @@ class ProcessWorkerRuntime:
         did so only after the whole budget had run out, long after the operator
         asked the worker to stop *working*. Both halves therefore reach the same
         verdict under the same policy (:data:`PAUSE_WHILE_IN_FLIGHT_QUERY`).
+
+        *stop_event* is the submitting thread's stop binding, snapshotted at
+        dispatch time: this thread has none of its own, and handing it to the
+        wait is what makes the STOP reach the async half too. It arrives as the
+        INTERRUPTED reply (``error is None``), the same envelope the sync half
+        returns.
         """
         reply: Optional["Reply"] = None
         error: Optional[BaseException] = None
         try:
-            reply = self._await_reply_or_pause(future, query_id, timeout)
+            reply = self._await_reply_or_pause(
+                future, query_id, timeout, stop_event=stop_event
+            )
         except WorkerQueryPaused as exc:
             # PAUSED -- neither completed nor timed out: abandoned either at the
             # next slice (``PAUSE_ABANDON``) or at its own deadline
@@ -2007,3 +2089,86 @@ def _terminal_reply(query_id: str, status: str) -> Reply:
         envelope={"status": status, "response": None},
         elapsed_seconds=0.0,
     )
+
+
+def _captured_stop_event() -> Optional["threading.Event"]:
+    """The operator stop event bound to the *calling* thread, or ``None``.
+
+    ``tools.cancellation`` binds the stop on the thread that RUNS the turn, and
+    the async reply waiter runs on a daemon thread of its own -- so the waiter's
+    own TLS binding is always empty and a read there could never see the stop.
+    The submitting thread can see it, so :meth:`dispatch_query_async`
+    snapshots the event object here and the waiter polls that same object for
+    the life of the wait (:func:`_bound_stop_reason` accepts it as
+    ``stop_event``).
+
+    Lazy and failure-silent, exactly like the read it feeds: no cancellation
+    module, or no binding, can only ever mean "no stop" -- never a new way for
+    a dispatch or a reply wait to raise.
+    """
+    try:
+        from tools.cancellation import active_stop_event
+    except Exception:  # pragma: no cover - cancellation module always present
+        return None
+    try:
+        return active_stop_event()
+    except Exception:  # pragma: no cover - defensive, mirror of the import
+        return None
+
+
+def _bound_stop_reason(
+    stop_event: Optional["threading.Event"] = None,
+) -> Optional[str]:
+    """The reason the operator stop should end the wait now, or ``None``.
+
+    Two sources, one verdict. The stop flag lives on the WAITING thread's TLS
+    binding (``tools.cancellation``): the SYNCHRONOUS reply wait runs on the
+    turn thread, the same thread the stop is bound on, so a bound-and-set event
+    is proof the operator asked this wait to get out -- and proof it is *this*
+    wait, not some other thread's. The ASYNC wait runs on a daemon thread where
+    nothing is bound, so it passes the event its dispatcher snapshotted on the
+    submitting thread instead. Both are checked: either being set ends the wait.
+
+    Unbound (``None``) or clear means "no stop": the wait keeps its old
+    behaviour untouched. The import is lazy and failure-silent so a stubbed or
+    partial ``tools.cancellation`` can only ever mean "no stop", never a new
+    way for a reply wait to raise.
+    """
+    for event in (stop_event, _captured_stop_event()):
+        if event is not None and event.is_set():
+            return "stop"
+    return None
+
+
+def _interrupted_reply(
+    query_id: str, reason: str, *, elapsed_seconds: float = 0.0
+) -> Reply:
+    """Build the ``Reply`` that tells the caller its *wait* was interrupted.
+
+    Same shape the thread mode emits (``WorkerThread._interrupted_reply``): the
+    envelope carries ``status="interrupted"`` and ``interrupted=True``, which
+    :meth:`_result_or_verdict` hands to the caller as that envelope's JSON text
+    -- so the existing terminal-status reader (``_reply_terminal_status``)
+    already classifies it as interrupted and the dispatch job records
+    ``work_may_still_be_running``.
+
+    Nothing was sent to the child: the query is NOT cancelled and the worker
+    may still be running it, which the envelope's ``note`` says in words.
+    """
+    return Reply(
+        query_id=query_id,
+        ok=False,
+        envelope={
+            "status": "interrupted",
+            "interrupted": True,
+            "reason": reason,
+            "query_id": query_id,
+            "elapsed_seconds": round(float(elapsed_seconds), 1),
+            "note": (
+                "Wait interrupted; the query was NOT cancelled and the "
+                "worker may still be running it."
+            ),
+        },
+        elapsed_seconds=float(elapsed_seconds),
+    )
+
