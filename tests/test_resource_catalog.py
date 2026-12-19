@@ -6,8 +6,8 @@ The catalog is the single source of truth for the resource keys and levels a
 session permission grant may carry.  ``coerce_resource_permissions`` is
 applied by ``thoughtmachine/permission_store`` on every session-grant write
 and read; these tests pin the catalog contents and the coercion rules
-(unknown-key and invalid-value dropping, the container bool-only rule, and
-warning logging).
+(unknown-key dropping, invalid-value denial onto the grain's deny token, the
+container bool-only rule, and warning logging).
 """
 
 import logging
@@ -79,12 +79,16 @@ def test_coerce_logs_one_warning_per_unknown_key(caplog):
     assert sum("execution" in m for m in messages) == 1
 
 
-def test_coerce_drops_invalid_level_and_logs_warning(caplog):
+def test_coerce_invalid_level_lands_on_the_deny_token(caplog):
+    """An unusable stored grant must deny, never be dropped: a dropped key is
+    refilled from the SessionPermissions default ('read' for filesystem/git),
+    which is WIDER than what the stored deny asked for."""
     raw = {"filesystem": "full", "git": "read"}
     with caplog.at_level(logging.WARNING, logger="security.resource_catalog"):
         clean = coerce_resource_permissions(raw)
-    assert clean == {"git": "read"}
+    assert clean == {"filesystem": "banned", "git": "read"}
     assert any("full" in record.message for record in caplog.records)
+    assert any("deny token" in record.message for record in caplog.records)
 
 
 # ---------------------------------------------------------------------------
@@ -93,12 +97,16 @@ def test_coerce_drops_invalid_level_and_logs_warning(caplog):
 
 
 def test_coerce_container_accepts_only_real_bools():
+    """Only the two real booleans are accepted; every other value is written
+    as the container grain's deny token (``False``) rather than dropped, so an
+    unusable stored grant denies instead of reverting to a model default."""
     assert coerce_resource_permissions({"container": True}) == {"container": True}
     assert coerce_resource_permissions({"container": False}) == {"container": False}
-    # Non-bool ints are invalid (False == 0 / True == 1 membership pitfall).
-    assert coerce_resource_permissions({"container": 1}) == {}
-    assert coerce_resource_permissions({"container": 0}) == {}
-    assert coerce_resource_permissions({"container": "ask"}) == {}
+    # Non-bool ints are invalid (False == 0 / True == 1 membership pitfall);
+    # invalid => the boolean deny token, not an absent key.
+    assert coerce_resource_permissions({"container": 1}) == {"container": False}
+    assert coerce_resource_permissions({"container": 0}) == {"container": False}
+    assert coerce_resource_permissions({"container": "ask"}) == {"container": False}
 
 
 # ---------------------------------------------------------------------------

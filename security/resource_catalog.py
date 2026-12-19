@@ -304,14 +304,42 @@ def _fold_legacy_grant_level(key: str, value: Any) -> Any:
     return value
 
 
-def coerce_resource_permissions(raw: dict) -> dict:
-    """Return a clean copy of *raw* holding only valid catalog entries.
+def _deny_token(key: str) -> Any:
+    """Return the DENY token an unusable value on the KNOWN *key* becomes.
 
-    Unknown keys are dropped (one warning each); keys whose value is not a
-    valid level for that resource are dropped too (``container`` accepts only
-    real booleans).  A retired grant spelling listed in
-    ``_LEGACY_GRANT_ALIASES`` is folded onto its canonical level first.
-    Valid entries are preserved in input order.
+    ``permission_axis.DENY_LEVEL_BOOLEAN`` (``False``) on the boolean
+    ``container`` grain, ``permission_axis.DENY_LEVEL`` (``'banned'``) on
+    every string grain.  A known key whose value cannot be used is WRITTEN
+    AS ITS DENY TOKEN rather than dropped: a dropped key is refilled from the
+    ``SessionPermissions`` pydantic default (``filesystem``/``git`` default to
+    ``'read'``), so an unreadable grant would come back with MORE authority
+    than the deny the stored record asked for.
+    """
+    # Lazy import: ``security.permission_axis`` imports this module's
+    # ``RESOURCE_CATALOG`` at module level, so a top-level import here would
+    # be an import cycle.
+    from security import permission_axis
+
+    if key == "container":
+        return permission_axis.DENY_LEVEL_BOOLEAN
+    return permission_axis.DENY_LEVEL
+
+
+def coerce_resource_permissions(raw: dict) -> dict:
+    """Return a clean copy of *raw* holding one usable value per catalog key.
+
+    Unknown keys are dropped (one warning each) -- they name no grain.  A
+    KNOWN catalog key whose value is unusable (the nested form does not
+    parse, its policy is the refused ``ask``, or the level is not in that
+    grain's vocabulary, ``container`` accepting only real booleans) KEEPS its
+    key and is written as the grain's deny token (:func:`_deny_token`) with a
+    warning: dropping the key would let ``SessionPermissions`` refill it from
+    its pydantic default (``filesystem``/``git`` default to ``'read'``), i.e.
+    an unreadable grant would come back MORE permissive than the stored deny.
+    A retired grant spelling listed in ``_LEGACY_GRANT_ALIASES`` is folded
+    onto its canonical level first, so a fold onto a valid level survives and
+    a fold onto nothing valid lands on the deny token.  Valid entries are
+    preserved in input order.
     """
     clean: Dict[str, Any] = {}
     # Lazy import: ``security.permission_axis`` imports this module's
@@ -332,41 +360,54 @@ def coerce_resource_permissions(raw: dict) -> dict:
             # (the SINGLE parser).  ``to_wire`` keeps a policy of ``allow``
             # FLAT, so the only value that stays nested is a ``deny`` -- and
             # an ``ask`` policy is refused BY NAME here (no prompt machinery
-            # exists) and dropped like any other invalid entry.
+            # exists) and lands on the grain's deny token like every other
+            # unusable value: an ``ask`` must never survive as authority.
             try:
                 level, policy = permission_axis.parse_permission(value)
                 permission_axis.refuse_ask_policy(
                     policy, "the stored session permission record"
                 )
             except permission_axis.InvalidPermissionError as exc:
+                deny = _deny_token(key)
                 logger.warning(
-                    "dropping invalid session permission %r for key %r: %s",
+                    "invalid session permission %r for key %r: %s -- "
+                    "writing the deny token %r instead of dropping the key",
                     value,
                     key,
                     exc,
+                    deny,
                 )
+                clean[key] = deny
                 continue
             level = _fold_legacy_grant_level(key, level)
             if not _value_is_valid(key, level):
+                deny = _deny_token(key)
                 logger.warning(
-                    "dropping invalid value %r for session permission key %r "
-                    "(allowed: %s)",
+                    "invalid value %r for session permission key %r "
+                    "(allowed: %s) -- writing the deny token %r instead of "
+                    "dropping the key",
                     level,
                     key,
                     RESOURCE_CATALOG[key],
+                    deny,
                 )
+                clean[key] = deny
                 continue
             clean[key] = permission_axis.to_wire(level, policy)
             continue
         value = _fold_legacy_grant_level(key, value)
         if not _value_is_valid(key, value):
+            deny = _deny_token(key)
             logger.warning(
-                "dropping invalid value %r for session permission key %r "
-                "(allowed: %s)",
+                "invalid value %r for session permission key %r "
+                "(allowed: %s) -- writing the deny token %r instead of "
+                "dropping the key",
                 value,
                 key,
                 RESOURCE_CATALOG[key],
+                deny,
             )
+            clean[key] = deny
             continue
         clean[key] = value
     return clean
