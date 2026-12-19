@@ -256,19 +256,22 @@ describe('Three-layer navigation: workspaces → workspace → session', () => {
         .some((a) => a.getAttribute('href') === `#/workspace/${ENTRY.id}`)
     ).toBe(true)
     // Browser back: session → workspace.
-    await act(async () => { window.history.back(); await new Promise((r) => setTimeout(r, 30)) })
+    // No timer here: back()/forward() fire the popstate/hashchange the router
+    // re-parses on, and the waitFor below asserts the resulting hash, so a
+    // fixed 30 ms sleep was only ever a guess about machine speed.
+    await act(async () => { window.history.back() })
     await waitFor(() => expect(window.location.hash).toBe(`#/workspace/${ENTRY.id}`))
     expect(await screen.findByRole('tab', { name: 'Permissions & Resources' })).toBeInTheDocument()
     expect(document.querySelector('.tab-wrapper')).toBeNull()
     // Browser back: workspace → selector.
-    await act(async () => { window.history.back(); await new Promise((r) => setTimeout(r, 30)) })
+    await act(async () => { window.history.back() })
     await waitFor(() => expect(window.location.hash).toBe('#/workspaces'))
     expect(await screen.findByText('Global Management')).toBeInTheDocument()
     // Browser forward: selector → workspace → session again.
-    await act(async () => { window.history.forward(); await new Promise((r) => setTimeout(r, 30)) })
+    await act(async () => { window.history.forward() })
     await waitFor(() => expect(window.location.hash).toBe(`#/workspace/${ENTRY.id}`))
     expect(await screen.findByRole('tab', { name: 'Permissions & Resources' })).toBeInTheDocument()
-    await act(async () => { window.history.forward(); await new Promise((r) => setTimeout(r, 30)) })
+    await act(async () => { window.history.forward() })
     await waitFor(() => expect(window.location.hash).toBe(`#/workspace/${ENTRY.id}/session/sess-1`))
     expect(document.querySelector('.tab-wrapper')).toBeTruthy()
   })
