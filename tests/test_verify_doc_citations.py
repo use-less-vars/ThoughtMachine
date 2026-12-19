@@ -14,6 +14,10 @@ rules that are there because the naive implementation got them wrong:
     in running prose is not a citation at all;
   * a code span may straddle a line break, so backtick parity is document-level,
     not per line;
+  * a LEADING DOT is part of a citation only when the token is path-like:
+    a dot-DIR path (`.github/workflows/ci.yml`) is a citation and sets the
+    SHORT baseline, while a dot-prefixed BARE FILENAME (`.pre-commit-config.yaml`)
+    is prose and is not a citation at all;
   * a SYMBOL ``path.py::name`` is checked against that file's AST rather than
     against a line number, so refactoring above the definition cannot break it;
     an optional pinned ``:line`` must fall INSIDE the symbol, because the pin is
@@ -114,6 +118,19 @@ def check(tmp_path: Path, doc_text: str):
 def check_symbols(tmp_path: Path, doc_text: str):
     """As ``check``, plus the Python fixture that SYMBOL citations resolve against."""
     return _check(tmp_path, {**FILES, **SYMBOL_FILES}, doc_text)
+
+
+#: A hidden-directory tree. `FILES` deliberately has none: the leading-dot rule
+#: is about a path whose FIRST component starts with a dot.
+DOT_FILES = {
+    ".github/workflows/ci.yml": "n1\nn2\nn3\n",
+    ".thoughtmachine/notes.md": "t1\nt2\nt3\nt4\n",
+}
+
+
+def check_dots(tmp_path: Path, doc_text: str):
+    """As ``check``, plus the hidden-directory tree a dot-DIR citation needs."""
+    return _check(tmp_path, {**FILES, **DOT_FILES}, doc_text)
 
 
 def shorts(result) -> list:
@@ -296,3 +313,76 @@ def test_the_real_ledger_cites_source_by_symbol():
     assert found, "docs/CONTRACTS.md is supposed to cite source by symbol"
     broken = [(c.raw, c.note) for c in found if not (c.exists and c.in_bounds)]
     assert not broken, broken
+
+
+
+def test_a_dot_directory_full_citation_passes(tmp_path):
+    # `.github/workflows/ci.yml` has a hidden FIRST component; before the
+    # leading-dot fix the whole citation was invisible to the parser.
+    doc = "# Sec\n\nsee `.github/workflows/ci.yml:2` for the job\n"
+    result = check_dots(tmp_path, doc)
+    assert not result.failures, [(c.raw, c.note) for c in result.failures]
+    assert [(c.kind, c.target, c.resolved, c.lines) for c in result.cites] == [
+        ("FULL", ".github/workflows/ci.yml", ".github/workflows/ci.yml", (2,))
+    ]
+
+
+def test_a_dot_directory_bare_citation_passes(tmp_path):
+    doc = "# Sec\n\nthe workflow lives in `.github/workflows/ci.yml`.\n"
+    result = check_dots(tmp_path, doc)
+    assert not result.failures, [(c.raw, c.note) for c in result.failures]
+    assert [(c.kind, c.resolved) for c in result.cites] == [
+        ("BARE", ".github/workflows/ci.yml")
+    ]
+
+
+def test_a_dot_prefixed_bare_filename_is_not_a_citation(tmp_path):
+    # The false-match class the leading-dot narrowing exists to KILL: a
+    # dot-prefixed filename with no directory part is prose, not a citation,
+    # and resolves to nothing that could fail.
+    doc = (
+        "# Sec\n\n"
+        "the repo has no `.pre-commit-config.yaml`, no `.events.jsonl`, no "
+        "`.index_state.json` and no `.test.jsx` anywhere.\n"
+    )
+    result = check_dots(tmp_path, doc)
+    assert result.cites == [], [(c.kind, c.raw) for c in result.cites]
+    assert not result.failures, [(c.raw, c.note) for c in result.failures]
+
+
+def test_a_dot_directory_is_not_matched_as_the_tail_of_a_longer_path(tmp_path):
+    # `x.thoughtmachine/notes.md` is ONE token: the lead group takes all of it,
+    # so neither the dot-dir tail (`.thoughtmachine/notes.md`) nor the bare tail
+    # (`thoughtmachine/notes.md`) may be cited -- both would resolve to a REAL
+    # fixture file and pass. The `(?<![\w./-])` lookbehind has to survive.
+    doc = "# Sec\n\nsee `x.thoughtmachine/notes.md` and `zm.thoughtmachine/notes.md:2`\n"
+    result = check_dots(tmp_path, doc)
+    assert [c.raw for c in result.cites] == [
+        "x.thoughtmachine/notes.md",
+        "zm.thoughtmachine/notes.md:2",
+    ]
+    assert not any(c.exists for c in result.cites)
+
+
+def test_a_dot_run_or_a_sentence_final_period_is_not_a_citation(tmp_path):
+    doc = "# Sec\n\nsee `..` and `a.` in this sentence, nothing more.\n"
+    result = check_dots(tmp_path, doc)
+    assert result.cites == [], [(c.kind, c.raw) for c in result.cites]
+    assert not result.failures, [(c.raw, c.note) for c in result.failures]
+
+
+def test_a_dot_directory_full_citation_sets_the_short_baseline(tmp_path):
+    # The headline win of the leading-dot fix. Before it the dot-dir path was
+    # not extracted at all, so these SHORTs either dangled unresolved or bound
+    # to the STALE `a.py` named earlier in the same section -- and passed, on a
+    # line number that never meant that file.
+    doc = (
+        "# Sec\n\n"
+        "names `a.py:1` first.\n\n"
+        "- Files: `.github/workflows/ci.yml:2` (the job beside `:3`)\n\n"
+        "later, `:2` in the same section.\n"
+    )
+    result = check_dots(tmp_path, doc)
+    assert not result.failures, [(c.raw, c.note) for c in result.failures]
+    assert [c.target for c in shorts(result)] == [".github/workflows/ci.yml"] * 2
+    assert all(c.in_bounds for c in shorts(result))

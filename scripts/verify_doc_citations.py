@@ -65,7 +65,16 @@ Extracted citation forms
           as NON-EXISTENT is written WITHOUT backticks precisely so that a
           parser cannot mistake a negative mention for a citation, and this
           parser honours that convention instead of flagging the negative
-          mention as a broken citation. A bare reference containing ``/`` is
+          mention as a broken citation. A LEADING DOT belongs to a citation
+          only when the token is path-like, i.e. carries a ``/``: a dot-DIR
+          path (``.github/workflows/ci.yml``) is a citation, whereas a
+          dot-prefixed BARE FILENAME inside a code span
+          (``.pre-commit-config.yaml``, ``.events.jsonl``) is prose -- not a
+          citation, and never the antecedent a following SHORT inherits. The
+          narrowing sits in the leading group of every path regex, which
+          admits an optional dot only when a ``/`` follows, so a rejected
+          dot-prefixed token is a NON-match rather than a filtered-out
+          citation. A bare reference containing ``/`` is
           resolved as a worktree-relative path; a bare basename is resolved by
           basename lookup anywhere in the worktree (a spec may say
           ``worker_thread.py`` for ``tools/workspace/worker_thread.py``), and
@@ -129,10 +138,10 @@ SKIP_DIRS = {".git", "node_modules", ".worktrees", "__pycache__", ".mypy_cache",
 RUNTIME_ARTEFACTS = {"command.json", "context.json", "status.json", "heartbeat.json"}
 
 # path.ext:LINE or path.ext:LINE-LINE
-FULL_RE = re.compile(r"(?<![\w./-])([A-Za-z0-9_][A-Za-z0-9_./-]*\.[A-Za-z0-9]{1,6}):(\d+)(?:-(\d+))?")
+FULL_RE = re.compile(r"(?<![\w./-])((?:\.(?=[A-Za-z0-9_.-]*/))?[A-Za-z0-9_][A-Za-z0-9_./-]*\.[A-Za-z0-9]{1,6}):(\d+)(?:-(\d+))?")
 # path.py::symbol, dotted for nesting, optionally pinned to LINE / LINE-LINE
 SYMBOL_RE = re.compile(
-    r"(?<![\w./-])([A-Za-z0-9_][A-Za-z0-9_./-]*\.[A-Za-z0-9]{1,6})"
+    r"(?<![\w./-])((?:\.(?=[A-Za-z0-9_.-]*/))?[A-Za-z0-9_][A-Za-z0-9_./-]*\.[A-Za-z0-9]{1,6})"
     r"::([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)"
     r"(?::(\d+)(?:-(\d+))?)?"
 )
@@ -140,7 +149,7 @@ SYMBOL_RE = re.compile(
 SHORT_RE = re.compile(r"(?<![\w./:]):(\d+)(?:-(\d+))?")
 # bare file reference
 BARE_RE = re.compile(
-    r"(?<![\w./-])([A-Za-z0-9_][A-Za-z0-9_./-]*\."
+    r"(?<![\w./-])((?:\.(?=[A-Za-z0-9_.-]*/))?[A-Za-z0-9_][A-Za-z0-9_./-]*\."
     r"(?:py|pyi|md|json|jsonl|js|jsx|mjs|cjs|ts|tsx|yaml|yml|toml|sh|bat|ps1|txt|cfg|ini|html|css|spec))"
     r"(?![\w/:])"
 )
