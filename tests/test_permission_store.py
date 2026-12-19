@@ -294,9 +294,12 @@ def test_write_stores_cleaned_canonical_payload_keeps_host_bash(tmp_path):
     }
 
 
-def test_write_drops_invalid_host_bash_value(tmp_path):
+def test_write_invalid_host_bash_value_lands_on_the_deny_token(tmp_path):
     """A host_bash value outside the banned/ask/allow vocabulary is not a
-    storable grant: it is dropped while valid grants survive."""
+    storable grant: it is written as the grain's deny token ('banned') while
+    valid grants survive.  An unusable stored grant must deny, never be
+    dropped -- a dropped key is refilled from the SessionPermissions default,
+    which can be WIDER than what was stored."""
     vault = tmp_path / "vault"
     write_session_permissions(
         vault, "ws-a", "sess-1",
@@ -305,16 +308,21 @@ def test_write_drops_invalid_host_bash_value(tmp_path):
     stored = json.loads(
         session_grants_path(vault, "ws-a", "sess-1").read_text(encoding="utf-8")
     )
-    assert stored == {"network": "write"}
-    assert read_session_permissions(vault, "ws-a", "sess-1") == {"network": "write"}
+    assert stored == {"network": "write", "host_bash": "banned"}
+    assert read_session_permissions(vault, "ws-a", "sess-1") == {
+        "network": "write", "host_bash": "banned",
+    }
 
 
-def test_read_never_surfaces_legacy_junk(tmp_path):
-    """Junk keys (legacy git grains, non-bool container) never reach the
-    caller, while network -- now a valid session grant -- survives.  The
-    canonical sidecar is written via write_session_permissions, whose
-    normalisation scrubs the payload; the read returns the clean canonical
-    shape."""
+def test_read_surfaces_legacy_junk_only_as_the_deny_token(tmp_path):
+    """Legacy junk the caller must never see as authority: the retired git_read
+    / git_write grains are dropped (their key names no grain) and the non-bool
+    container value lands on the container deny token (``False``) rather than
+    being dropped -- an unusable stored grant must deny, never revert to the
+    SessionPermissions default, which can be WIDER than what was stored.
+    ``network`` -- now a valid session grant -- survives.  The canonical
+    sidecar is written via write_session_permissions, whose normalisation
+    scrubs the payload; the read returns the clean canonical shape."""
     vault = tmp_path / "vault"
     junk = {
         "git": "read",
@@ -325,7 +333,7 @@ def test_read_never_surfaces_legacy_junk(tmp_path):
     }
     write_session_permissions(vault, "ws-a", "sess-1", junk)
     assert read_session_permissions(vault, "ws-a", "sess-1") == {
-        "git": "read", "network": "write",
+        "git": "read", "network": "write", "container": False,
     }
 
 

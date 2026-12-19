@@ -333,11 +333,15 @@ def test_filesystem_every_documented_level_roundtrips(level, caplog):
     assert "dropping invalid value" not in caplog.text
 
 
-def test_filesystem_junk_value_still_dropped(caplog):
+def test_filesystem_junk_value_lands_on_the_deny_token(caplog):
+    """An unusable stored grant must deny, never be dropped: a dropped key is
+    refilled from the SessionPermissions default (filesystem is ``'read'``),
+    which is WIDER than what the stored grant asked for."""
     with caplog.at_level(logging.WARNING, logger=_CATALOG_LOGGER):
         clean = coerce_resource_permissions({"filesystem": "nonsense"})
-    assert "filesystem" not in clean
-    assert "dropping invalid value" in caplog.text
+    assert clean == {"filesystem": "banned"}
+    assert "dropping invalid value" not in caplog.text  # the key is NOT dropped
+    assert "deny token 'banned'" in caplog.text
 
 
 def test_session_permissions_model_accepts_filesystem_ask():

@@ -50,9 +50,10 @@ Canonical session-grant shape
 -----------------------------
 Grants are stored and returned in the canonical resource-catalog shape
 (``security/resource_catalog.py``): only the session-grant catalog keys
-(``git``, ``filesystem``, ``container``, ``network``, ``mcp`` and
-``host_bash``) survive at the session level.  Every write AND read
-normalises the payload (:func:`_normalize_session_permissions`):
+(``git``, ``filesystem``, ``container``, ``network``, ``mcp``, ``host_bash``,
+``ci``, ``credential``, ``visual``) survive at the session level.  Every
+write AND read normalises the payload
+(:func:`_normalize_session_permissions`):
 
 * legacy explicit grains ``git_read`` / ``git_write`` collapse onto ``git``
   when no ``git`` key is present (``git_read`` -> ``git: 'read'``;
@@ -65,8 +66,13 @@ normalises the payload (:func:`_normalize_session_permissions`):
   caps the session value by the workspace ceiling.  Non-catalog
   ``git_allow_worktree_commits`` is dropped;
 * remaining keys are coerced via ``coerce_resource_permissions``: keys
-  outside the catalog (``system``, ``execution``, ...) and invalid
-  values are dropped with a warning each.
+  outside the catalog (``system``, ``execution``, ...) -- they name no grain
+  -- are dropped with a warning each, while a KNOWN catalog key holding an
+  unusable value keeps its key and is written as that grain's deny token
+  (``'banned'``, or ``False`` on the boolean ``container`` grain) with a
+  warning.  Dropping such a key would let the ``SessionPermissions`` default
+  refill it (``filesystem``/``git`` default to ``'read'``), i.e. an
+  unreadable stored grant would come back WIDER than the stored deny.
 
 The workspace ceiling (``workspace_ceiling``) is deliberately NOT coerced:
 its canonical key for sandboxed execution is ``container`` (boolean); the
@@ -235,13 +241,19 @@ def _normalize_session_permissions(permissions: Dict[str, Any]) -> Dict[str, Any
        result;
     3. ``git_read`` / ``git_write`` are always dropped afterwards (a present
        ``git`` key is never overwritten by the grains);
-    4. ``host_bash`` is kept when its value is a valid catalog level
-       (``banned`` / ``ask`` / ``allow``); ``git_allow_worktree_commits``
-       is dropped;
+    4. ``host_bash`` is a catalog grain (``banned`` / ``ask`` /
+       ``allow``) and is kept -- an unusable value lands on its deny token
+       at step 5; the non-catalog ``git_allow_worktree_commits`` is dropped;
     5. the result is coerced via ``security.resource_catalog.
        coerce_resource_permissions``: keys outside the catalog
-       (``system``, ``execution``, ...) and invalid values are dropped
-       with a warning each.
+       (``system``, ``execution``, ...) are dropped with a warning each,
+       and a KNOWN catalog key whose value is unusable (nested parse
+       failure, refused nested ``ask``, or a level outside that grain's
+       vocabulary) is written as the grain's deny token (``'banned'``, or
+       ``False`` for ``container``) with a warning -- never dropped, since
+       the ``SessionPermissions`` default the drop would fall back to
+       (``filesystem``/``git`` default to ``'read'``) can be WIDER than the
+       stored value.
     """
     result = dict(permissions)
     if "git" not in result:
@@ -273,9 +285,10 @@ def read_session_permissions(
     ``metadata.session_config.session_permissions`` /
     ``metadata.agent_config.session_permissions`` carrier keys are never
     consulted.  Values are normalised on the way out (see
-    :func:`_normalize_session_permissions`): legacy git grains are migrated
-    and unknown/invalid entries are dropped, so callers never see
-    pre-catalog junk.  Fail closed -- see module docstring.
+    :func:`_normalize_session_permissions`): legacy git grains are migrated,
+    unknown keys are dropped, and a known key whose value is unusable is
+    written as its grain's deny token -- so callers never see pre-catalog
+    junk as authority.  Fail closed -- see module docstring.
     """
     sidecar = session_grants_path(vault_root, workspace_id, session_id)
     if sidecar.exists():
@@ -391,9 +404,10 @@ def write_session_permissions(
     before writing (see :func:`_normalize_session_permissions`): legacy
     ``git_read`` / ``git_write`` grains collapse onto ``git``,
     ``git_allow_worktree_commits`` is dropped, and only canonical
-    resource-catalog keys with valid values survive (``host_bash`` is a
+    resource-catalog keys survive -- a known key whose value is unusable is
+    written as its grain's deny token rather than dropped (``host_bash`` is a
     catalog key and is preserved, to be ceiling-capped by the gate at
-    enforcement time) -- the sidecar never stores ``system`` / ``execution``
+    enforcement time).  The sidecar never stores ``system`` / ``execution``
     or keys outside the catalog.  Writes via a temp file in the same directory +
     ``os.replace`` (with optional fsync of file and directory), so a crash or
     failure never leaves a partial ``permissions.json``.  Returns the sidecar
