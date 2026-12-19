@@ -3868,3 +3868,220 @@ async def get_workspace_summary(ws_id: str) -> Dict[str, Any]:
         "risk": risk,
     }
 
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+#  Workspace import-surface references: credential names + provider ids
+#    GET    /api/workspace/{ws_id}/credential-references
+#    POST   /api/workspace/{ws_id}/credential-references
+#    DELETE /api/workspace/{ws_id}/credential-references/{name}
+#    GET    /api/workspace/{ws_id}/provider-references
+#    POST   /api/workspace/{ws_id}/provider-references
+#    DELETE /api/workspace/{ws_id}/provider-references/{provider_id}
+#  A workspace records REFERENCES (a credential NAME in config.json
+#  'credential_references', a provider ID in capabilities.json
+#  'allowed_providers') and copies nothing: no credential value, no api_key, no
+#  new catalog row, no new grain.  All logic lives in
+#  thoughtmachine/workspace_references.py; this block is only the HTTP shell,
+#  appended last so the more specific routes keep precedence.
+#
+#  Status vocabulary: "resolved" (the target exists) or "dangling" (the target
+#  is gone -- listed with a reason, never auto-pruned, never usable).  A
+#  resolved reference is NOT a grant: the workspace ceiling
+#  (PUT /{ws_id}/permissions, validated against the closed catalog) and the
+#  session grants decide usability.
+# ══════════════════════════════════════════════════════════════════════════════
+
+
+def _reference_http_error(
+    code: str, message: str, status_code: int
+) -> HTTPException:
+    """Build a reference refusal in the neighbours' shape.
+
+    ``detail={"errors": [...]}`` mirrors the permission routes' 422 payload;
+    the codes are the proposal's four (credential/provider + not_found/missing).
+    """
+    return HTTPException(
+        status_code=status_code,
+        detail={"errors": [{"code": code, "message": message}]},
+    )
+
+
+async def _reference_body_value(
+    request: Request, allowed_key: str, missing_code: str
+) -> str:
+    """Read a body that must be EXACTLY ``{allowed_key: <non-empty str>}``.
+
+    Any other key -- a credential ``value`` above all -- is a 422 and never
+    silently dropped: this surface records a reference NAME/ID only, so a
+    credential value is not accepted here at all.
+    """
+    try:
+        body = await request.json()
+    except Exception as exc:  # noqa: BLE001 - a malformed body is a 422, not a 500
+        raise _reference_http_error(
+            missing_code,
+            f"body is not valid JSON: {exc}",
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+        ) from exc
+    if not isinstance(body, dict):
+        raise _reference_http_error(
+            missing_code,
+            "body must be a JSON object",
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+        )
+    unexpected = sorted(key for key in body if key != allowed_key)
+    if unexpected:
+        raise _reference_http_error(
+            missing_code,
+            f"body must carry '{allowed_key}' and nothing else; unexpected "
+            f"key(s): {', '.join(unexpected)}",
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+        )
+    value = body.get(allowed_key)
+    if not isinstance(value, str) or not value.strip():
+        raise _reference_http_error(
+            missing_code,
+            f"body must carry a non-empty string '{allowed_key}'",
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+        )
+    return value
+
+
+# ── GET /api/workspace/{ws_id}/credential-references ─────────────────────────
+
+
+@router.get("/{ws_id}/credential-references")
+async def get_workspace_credential_references(ws_id: str) -> Dict[str, Any]:
+    """List the workspace's credential references with their resolution status.
+
+    Rows are ``{name, status, resolved_from, imported_at}`` plus a ``reason``
+    when dangling.  No credential value is accepted, stored or returned by this
+    surface; ``fail_closed_reason`` is set when ``config.json`` is unreadable.
+    """
+    from thoughtmachine import workspace_references as refs
+
+    ensure_workspace_dirs(ws_id)
+    return refs.credential_references_report(ws_id)
+
+
+# ── POST /api/workspace/{ws_id}/credential-references ────────────────────────
+
+
+@router.post("/{ws_id}/credential-references")
+async def post_workspace_credential_reference(
+    request: Request, ws_id: str
+) -> Dict[str, Any]:
+    """Import a credential reference by NAME (body ``{"name": ...}`` only).
+
+    422 ``credential_missing`` when the body is not exactly ``{"name": <str>}``
+    (a ``value`` field included), 422 ``credential_not_found`` when neither the
+    workspace nor the global credential store holds that name.  Idempotent: a
+    name already referenced keeps its original ``imported_at`` and is not
+    duplicated.  Returns the same payload as the GET.
+    """
+    from thoughtmachine import workspace_references as refs
+
+    ensure_workspace_dirs(ws_id)
+    name = await _reference_body_value(request, "name", refs.CODE_CREDENTIAL_MISSING)
+    try:
+        return refs.add_credential_reference(ws_id, name)
+    except refs.WorkspaceReferenceError as exc:
+        raise _reference_http_error(
+            exc.code, exc.message, status.HTTP_422_UNPROCESSABLE_ENTITY
+        ) from exc
+
+
+# ── DELETE /api/workspace/{ws_id}/credential-references/{name} ───────────────
+
+
+@router.delete("/{ws_id}/credential-references/{name}")
+async def delete_workspace_credential_reference(
+    ws_id: str, name: str
+) -> Dict[str, Any]:
+    """Remove one credential reference (the credential itself is untouched).
+
+    404 ``credential_not_found`` when the workspace does not reference *name*.
+    Returns ``{"workspace_id", "removed", "references"}``.
+    """
+    from thoughtmachine import workspace_references as refs
+
+    ensure_workspace_dirs(ws_id)
+    try:
+        return refs.remove_credential_reference(ws_id, name)
+    except refs.WorkspaceReferenceError as exc:
+        raise _reference_http_error(
+            exc.code, exc.message, status.HTTP_404_NOT_FOUND
+        ) from exc
+
+
+# ── GET /api/workspace/{ws_id}/provider-references ───────────────────────────
+
+
+@router.get("/{ws_id}/provider-references")
+async def get_workspace_provider_references(ws_id: str) -> Dict[str, Any]:
+    """List the workspace's provider references (``capabilities.json``
+    ``allowed_providers`` -- the one provider list, reused).
+
+    Rows are ``{provider_id, status, label, imported_at}`` plus a ``reason``
+    when dangling; ``label`` is the profile's public label and no key material
+    ever appears.  ``imported_at`` is ``None`` because the reused list holds
+    ids only.  ``fail_closed_reason`` is set when ``capabilities.json`` is
+    unreadable.
+    """
+    from thoughtmachine import workspace_references as refs
+
+    ensure_workspace_dirs(ws_id)
+    return refs.provider_references_report(ws_id)
+
+
+# ── POST /api/workspace/{ws_id}/provider-references ──────────────────────────
+
+
+@router.post("/{ws_id}/provider-references")
+async def post_workspace_provider_reference(
+    request: Request, ws_id: str
+) -> Dict[str, Any]:
+    """Import a provider reference by ID (body ``{"provider_id": ...}`` only).
+
+    422 ``provider_missing`` when the body is not exactly
+    ``{"provider_id": <str>}``, 422 ``provider_not_found`` when the provider
+    store has no profile of that id.  Idempotent: an id already referenced is
+    not duplicated.  Returns the same payload as the GET.
+    """
+    from thoughtmachine import workspace_references as refs
+
+    ensure_workspace_dirs(ws_id)
+    provider_id = await _reference_body_value(
+        request, "provider_id", refs.CODE_PROVIDER_MISSING
+    )
+    try:
+        return refs.add_provider_reference(ws_id, provider_id)
+    except refs.WorkspaceReferenceError as exc:
+        raise _reference_http_error(
+            exc.code, exc.message, status.HTTP_422_UNPROCESSABLE_ENTITY
+        ) from exc
+
+
+# ── DELETE /api/workspace/{ws_id}/provider-references/{provider_id} ──────────
+
+
+@router.delete("/{ws_id}/provider-references/{provider_id}")
+async def delete_workspace_provider_reference(
+    ws_id: str, provider_id: str
+) -> Dict[str, Any]:
+    """Remove one provider reference (the provider profile is untouched).
+
+    404 ``provider_not_found`` when the workspace does not reference that id.
+    Returns ``{"workspace_id", "removed", "references"}``.
+    """
+    from thoughtmachine import workspace_references as refs
+
+    ensure_workspace_dirs(ws_id)
+    try:
+        return refs.remove_provider_reference(ws_id, provider_id)
+    except refs.WorkspaceReferenceError as exc:
+        raise _reference_http_error(
+            exc.code, exc.message, status.HTTP_404_NOT_FOUND
+        ) from exc
+

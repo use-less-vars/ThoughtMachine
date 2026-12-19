@@ -814,6 +814,11 @@
           "required": false,
           "description": "Workspace capability flags."
         },
+        "credential_references": {
+          "type": "list",
+          "required": false,
+          "description": "Credential REFERENCES imported by this workspace: a list of {name, imported_at} objects naming credential files that stay in <vault>/credentials/<ws_id>/ or <vault>/credentials/global/. Written by the /api/workspace/{ws_id}/credential-references routes (thoughtmachine/workspace_references.py); a credential VALUE is never stored here. A reference is a pointer, not a grant, and is never auto-pruned when its credential is deleted."
+        },
         "domain_allowlist": {
           "type": "list",
           "required": false,
