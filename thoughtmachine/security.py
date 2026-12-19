@@ -10,7 +10,7 @@ import logging
 import time
 import docker
 from pathlib import Path
-from typing import Optional, Dict, List, Any, Literal
+from typing import Optional, Dict, List, Any, Literal, Tuple
 from datetime import datetime
 import threading
 import queue
@@ -49,6 +49,19 @@ _logger: Optional[Any] = None
 _pending_security_requests: Dict[str, queue.Queue] = {}
 _pending_requests_lock = threading.Lock()
 _prompt_cancelled = threading.Event()
+
+# How long _request_security_prompt waits for the user's decision before it
+# denies the request.  Mirrors ``agent.config.defaults.PROMPT_TIMEOUT``, the
+# timeout ``security/security_gate.py`` uses for the same decision.
+#
+# The value is duplicated here on purpose instead of imported: importing
+# ``agent.config.defaults`` executes ``agent/config/__init__.py`` (models,
+# loader, preset, provider_profile), which drags ``tools.*`` into this module's
+# import and breaks the conditional import in ``tools.workspace.worker_thread``
+# (``_load_template_workers`` becomes an ImportError and
+# ``tools.workspace.worker`` fails to import).  Keep this in step with
+# PROMPT_TIMEOUT; tests may monkeypatch the module attribute.
+_SECURITY_PROMPT_TIMEOUT = 120.0
 
 # Vault directories that are forbidden for file tools to access
 VAULT_BLOCKED_SUBDIRS = [
@@ -1005,6 +1018,37 @@ def _ensure_security_response_handler() -> None:
     _ensure_security_response_handler._handler_registered = True
 
 
+def _parse_security_prompt_response(response: Any) -> Optional[Tuple[bool, bool]]:
+    """Read ``(approved, remember)`` out of a security-prompt response.
+
+    Two producers feed the response queue and they disagree on the shape:
+
+    * :func:`resolve_security_prompt` (the live web path) pushes a DICT
+      ``{'approved': bool, 'remember': bool}``;
+    * ``_handle_security_response`` (the event-bus subscriber) pushes a
+      ``(approved, remember)`` TUPLE.
+
+    A dict must never be unpacked by iteration: iterating a dict yields its
+    two KEYS (both truthy), which reads a user DENY as an approval.
+
+    Returns ``None`` for anything else — an unknown shape, or a non-bool
+    ``approved``/``remember`` such as the string ``"false"`` — so the caller
+    denies: an answer that cannot be read is never consent.
+    """
+    if isinstance(response, dict):
+        raw_approved = response.get("approved", False)
+        raw_remember = response.get("remember", False)
+    elif isinstance(response, tuple) and len(response) == 2:
+        raw_approved, raw_remember = response
+    else:
+        return None
+
+    # Strict bool check: a truthy non-bool ("false", 1, [..]) is NOT consent.
+    if not isinstance(raw_approved, bool) or not isinstance(raw_remember, bool):
+        return None
+    return raw_approved, raw_remember
+
+
 def _request_security_prompt(
     agent_id: str,
     tool_name: str,
@@ -1022,16 +1066,17 @@ def _request_security_prompt(
         True if approved, False if denied.
     """
     if not EVENT_SYSTEM_AVAILABLE or global_event_bus is None:
-        # Fallback: allow with warning
+        # A control that cannot prompt must REFUSE.  Degrading to allow would
+        # grant a tool call the policy explicitly left undecided ("ask").
         _log_capability_check(
             agent_id=agent_id,
             tool_name=tool_name,
             required_capabilities=required_capabilities,
-            granted=True,
-            reason=f"{policy_type}_ask_fallback_allow",
+            granted=False,
+            reason=f"{policy_type}_ask_no_event_system",
             data=arguments
         )
-        return True
+        return False
     
     # Reset cancellation flag for this new prompt
     _prompt_cancelled.clear()
@@ -1066,7 +1111,7 @@ def _request_security_prompt(
         )
         global_event_bus.publish(event)
     except Exception as e:
-        # Log error and fallback to allow
+        # No prompt reached the user, so there is no approval to honour: deny.
         logging.getLogger(__name__).error(f"Failed to emit security prompt: {e}")
         with _pending_requests_lock:
             _pending_security_requests.pop(request_id, None)
@@ -1074,36 +1119,35 @@ def _request_security_prompt(
             agent_id=agent_id,
             tool_name=tool_name,
             required_capabilities=required_capabilities,
-            granted=True,
+            granted=False,
             reason=f"{policy_type}_ask_event_failed",
             data=arguments
         )
-        return True
+        return False
     
-    # Wait for response (blocking, but interruptible via _prompt_cancelled)
-    try:
-        approved, remember = None, None
-        while not _prompt_cancelled.is_set():
-            try:
-                approved, remember = response_queue.get(timeout=1.0)
-                break
-            except queue.Empty:
-                continue
+    # Wait for the response, bounded to a deadline and still interruptible via
+    # _prompt_cancelled.  An unanswered prompt is a deny, never an approval.
+    response: Any = None
+    denied_reason: Optional[str] = None
+    deadline = time.monotonic() + _SECURITY_PROMPT_TIMEOUT
+    while True:
         if _prompt_cancelled.is_set():
             # Cancellation requested — treat as deny
-            with _pending_requests_lock:
-                _pending_security_requests.pop(request_id, None)
-            _log_capability_check(
-                agent_id=agent_id,
-                tool_name=tool_name,
-                required_capabilities=required_capabilities,
-                granted=False,
-                reason=f"{policy_type}_ask_cancelled",
-                data=arguments
-            )
-            return False
-    except queue.Empty:
-        # Timeout - fallback to deny for safety
+            denied_reason = f"{policy_type}_ask_cancelled"
+            break
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            # Timeout — treat as deny
+            denied_reason = f"{policy_type}_ask_timeout"
+            break
+        try:
+            # Poll at most 1s at a time so a cancellation is noticed promptly.
+            response = response_queue.get(timeout=min(remaining, 1.0))
+            break
+        except queue.Empty:
+            continue
+
+    if denied_reason is not None:
         with _pending_requests_lock:
             _pending_security_requests.pop(request_id, None)
         _log_capability_check(
@@ -1111,10 +1155,24 @@ def _request_security_prompt(
             tool_name=tool_name,
             required_capabilities=required_capabilities,
             granted=False,
-            reason=f"{policy_type}_ask_timeout",
+            reason=denied_reason,
             data=arguments
         )
         return False
+
+    parsed = _parse_security_prompt_response(response)
+    if parsed is None:
+        # An answer we cannot read is never consent.
+        _log_capability_check(
+            agent_id=agent_id,
+            tool_name=tool_name,
+            required_capabilities=required_capabilities,
+            granted=False,
+            reason=f"{policy_type}_ask_response_invalid",
+            data=arguments
+        )
+        return False
+    approved, remember = parsed
     
     # If remember is True, update security configuration
     if remember and security_config is not None:

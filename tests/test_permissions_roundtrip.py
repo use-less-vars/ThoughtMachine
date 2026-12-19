@@ -682,16 +682,17 @@ class TestCancelPendingPrompts:
         channel). The blocked call must return False (denial).
 
         (The previous version called the private ``_request_security_prompt``
-        directly; that function short-circuits to "allow" whenever the event
-        system is not wired up at module import time, so the test could see
-        approved=True even though the live system denies on cancel.)
+        directly.  That helper no longer fails open: no event system, a failed
+        publish, and an unreadable or timed-out answer all DENY, so the prompt
+        is raised through the public flow with a deterministic isolated bus
+        wired, which makes the block -- and the cancel -- observable.)
         """
         import time
 
         # Wire a deterministic, isolated event bus so the prompt actually
-        # blocks.  (In some environments the ambient module-level bus ends up
-        # None and _request_security_prompt degrades to an instant "allow" —
-        # exactly the drift this test is fixing.)
+        # blocks.  (No event system, a failed publish, or an unreadable /
+        # timed-out answer now DENIES rather than degrading to "allow", so the
+        # bus is what makes the prompt block and the cancel deterministic.)
         monkeypatch.setattr(_security_module, "global_event_bus", EventBus())
         monkeypatch.setattr(_security_module, "EVENT_SYSTEM_AVAILABLE", True)
         monkeypatch.setattr(_security_module, "create_event", _create_event)
