@@ -54,53 +54,53 @@ expires_when: never
 
 [MEASURED] The port's narrower table — `host_port.py:109` `AUTHORIZED_VALUES`: host_bash {allow} :113, mcp {connect, full} :114, network {outbound, write} :115, git {write, write_on_feature_branch} :130 — and :36-45 refuses `ask` by name (:44).
 
-[MEASURED] `host_port.py:1023-1024` refuses an unknown grain, :1115 an unlisted grant; `tools/host_resource_policy.py:1-15` documents workspace `allow_host_resources` (fail-closed; only JSON true enables), :61 `workspace_allows_host_resources()`.
+[MEASURED] `host_port.py:1032-1033` refuses an unknown grain, :1124 an unlisted grant; `tools/host_resource_policy.py:1-15` documents workspace `allow_host_resources` (fail-closed; only JSON true enables), :61 `workspace_allows_host_resources()`.
 
 [PLAN] W11 §4 D-b1 decides a dedicated `resource` grain; `resource_catalog.py:142-152` has no such key — no `resource:<level>` value can be written today.
 
-[INFERRED] A Resource call is gated three times — catalog level (resource_catalog.py:142/241), workspace ceiling (security_gate.py:292), port grant (host_port.py:109/:1115): naming one gate is a cross-layer claim.
+[INFERRED] A Resource call is gated three times — catalog level (resource_catalog.py:142/241), workspace ceiling (security_gate.py:292), port grant (host_port.py:109/:1124): naming one gate is a cross-layer claim.
 
 ## 3. Port — the one host door, and where credential_ref is resolved
 
 [MEASURED] `host_port.py:11-22` is the normative door inventory (seven `INVENTORY |` rows :16-22); the :17 row: sandboxed_execution.py "does NOT call host_run(), so the kill switch, cwd containment and host_port audit trail do not apply on that path".
 
-[MEASURED] The preflight is `def _preflight(` at :996 (body :996-1301; the `_Prepared` NamedTuple it returns is declared at :981, `return _Prepared(` :1296); :1013 "Checks (1)-(10) in the fixed order, then the PRE audit row."; `host_run` (:1304) calls it at :1410; `host_run_async` is :1549.
+[MEASURED] The preflight is `def _preflight(` at :1005 (body :1005-1310; the `_Prepared` NamedTuple it returns is declared at :990, `return _Prepared(` :1305); :1022 "Checks (1)-(10) in the fixed order, then the PRE audit row."; `host_run` (:1313) calls it at :1419; `host_run_async` is :1565.
 
-[MEASURED] Credential gate: `credential_inject: bool` (:1006), `credential_ref` (:1010) and `network_allowlist` (:1011) are `_preflight` params; check (7) :1145-1162 refuses caller-supplied credential-shaped env (:1154); (7b) :1169-1178 plain-str env only then; (7c) :1188-1201 a `credential_ref` needs the `credential` grain's `use` level, and `credential` is deliberately NOT a row of AUTHORIZED_VALUES (:1185-1187); (10) :1222-1232 refuses a non-empty `network_allowlist` by name; :1234-1248 merges `os.environ.copy()` (:1242), strips unless credential_inject (:1244-1247) and sorts `stripped_env_keys` (:1248); the PRE row :1270-1288 carries credential_inject (:1283), credential_ref (:1284), credential_key_names (:1285) and stripped_env_keys (:1286).
+[MEASURED] Credential gate: `credential_inject: bool` (:1015), `credential_ref` (:1019) and `network_allowlist` (:1020) are `_preflight` params; check (7) :1154-1171 refuses caller-supplied credential-shaped env (:1163); (7b) :1178-1187 plain-str env only then; (7c) :1197-1210 a `credential_ref` needs the `credential` grain's `use` level, and `credential` is deliberately NOT a row of AUTHORIZED_VALUES (:1194-1196); (10) :1231-1241 refuses a non-empty `network_allowlist` by name; :1243-1257 merges `os.environ.copy()` (:1251), strips unless credential_inject (:1253-1256) and sorts `stripped_env_keys` (:1257); the PRE row :1279-1297 carries credential_inject (:1292), credential_ref (:1293), credential_key_names (:1294) and stripped_env_keys (:1295).
 
-[REFUTED] The design page's credential cites (:948, :967, :999-1010, :1028-1029) were off; live anchors :1145-1162, :1234-1248, :1270-1288. [MEASURED] W11 §5 D-c1 is built at the port: `credential_ref` is gated by (7c) (:1188-1201) and resolved at :1250-1266 (`_credential_env(` :1258), so the PORT — not the adapter — is the one place a secret becomes environment (:1234-1248 strips, :1258 resolves, :1291 merges).
+[REFUTED] The design page's credential cites (:948, :967, :999-1010, :1028-1029) were off; live anchors :1154-1171, :1243-1257, :1279-1297. [MEASURED] W11 §5 D-c1 is built at the port: `credential_ref` is gated by (7c) (:1197-1210) and resolved at :1259-1275 (`_credential_env(` :1267), so the PORT — not the adapter — is the one place a secret becomes environment (:1243-1257 strips, :1267 resolves, :1300 merges).
 
-[MEASURED] Pause/stop belong to `host_run` (:1329-1330 `pause_event`/`stop_event`) and, since #783 `1a77c238`, to `host_run_async` too (:1580-1581); :1452 the both-None branch; :1464-1499 the port-owned slice loop — :1470 STOP wins, :1481-1482 `paused = True; break`, :1495 `min(PAUSE_SLICE_SECONDS, remaining)` with :172 = 0.5, :1504 `_reap_in_background(proc)`, whose `_drain_and_reap()` (:870) runs on a daemon thread (:876-879); :162 `TIMEOUT_EXIT_CODE = -9`.
+[MEASURED] Pause/stop belong to `host_run` (:1329-1330 `pause_event`/`stop_event`) and, since #783 `1a77c238`, to `host_run_async` too (:1580-1581); :1452 the both-None branch; :1469-1499 the port-owned slice loop — :1470 STOP wins, :1481-1482 `paused = True; break`, :1495 `min(PAUSE_SLICE_SECONDS, remaining)` with :172 = 0.5, :1504 `_reap_in_background(proc)`, whose `_drain_and_reap()` (:870) runs on a daemon thread (:876-879); :162 `TIMEOUT_EXIT_CODE = -9`.
 
-[REFUTED] The design page's pause loop (:1179-1214) and reaper (:1216-1223) were stale: loop :1464-1499, reaper call :1504, reaper function `_reap_in_background` :856. [MEASURED] `host_run_async` (:1565) takes both events (:1580-1581) and returns a live `HostRunHandle` (:1584); its POST row is written by `_finalise` (:417-459, `"event": "post"` :433).
+[REFUTED] The design page's pause loop (:1179-1214) and reaper (:1216-1223) were stale: loop :1469-1499, reaper call :1504, reaper function `_reap_in_background` :856. [MEASURED] `host_run_async` (:1565) takes both events (:1580-1581) and returns a live `HostRunHandle` (:1584); its POST row is written by `_finalise` (:417-462, `"event": "post"` :433).
 
 [MEASURED] One path skips the audited port: `tools/mcp_server_connect.py:54` `MCPServerConnect` with `required_categories ["mcp:connect"]` (:57) runs `SandboxedExecution` (:93), `executor.run` (:99-102). [INFERRED] So "the one host door" is a claim about the seven inventory rows only.
 
 ## 4. Audit — the row that proves the call happened
 
-[MEASURED] `host_port.py:65-72`: "no log, no action" — a missing log is a `PermissionError`; `AUDIT_FILENAME = "host_port_audit.jsonl"` (:153), `AUDIT_DIR_ENV = "HOST_PORT_AUDIT_DIR"` (:156), `_audit_path(` (:503), `return directory / AUDIT_FILENAME` (:526).
+[MEASURED] `host_port.py:65-72`: "no log, no action" — a missing log is a `PermissionError`; `AUDIT_FILENAME = "host_port_audit.jsonl"` (:153), `AUDIT_DIR_ENV = "HOST_PORT_AUDIT_DIR"` (:156), `_audit_path(` (:512), `return directory / AUDIT_FILENAME` (:535).
 
-[MEASURED] Writers `_write_audit(` :529, `_write_audit_or_refuse(` :563 (PRE, failure becomes PermissionError), `_write_audit_after_run(` :571; :1532 is host_run's one POST write (the `post_record` dict built at :1512-1521, `"event": "post"` :1514); the literal `"event": "post"` occurs twice in the module — here and in `_finalise` (:424), the async handle's writer; the PRE record (:1270-1288) carries credential_inject (:1283), credential_ref (:1284), credential_key_names (:1285) and stripped_env_keys (:1286).
+[MEASURED] Writers `_write_audit(` :538, `_write_audit_or_refuse(` :572 (PRE, failure becomes PermissionError), `_write_audit_after_run(` :580; :1541 is host_run's one POST write (the `post_record` dict built at :1521-1530, `"event": "post"` :1523); the literal `"event": "post"` occurs twice in the module — here and in `_finalise` (:433), the async handle's writer; the PRE record (:1279-1297) carries credential_inject (:1292), credential_ref (:1293), credential_key_names (:1294) and stripped_env_keys (:1295).
 
-[MEASURED] The async handle's POST writer (`_finalise` :408-453) writes once and caches. [INFERRED] One call's receipt is two rows — PRE proves intent, POST proves outcome — and a PRE with no POST is the signal of an abandoned run.
+[MEASURED] The async handle's POST writer (`_finalise` :417-462) writes once and caches. [INFERRED] One call's receipt is two rows — PRE proves intent, POST proves outcome — and a PRE with no POST is the signal of an abandoned run.
 
 ## 5. Job — the id a long-lived resource is addressed by
 
 [MEASURED] `tools/workspace/job_registry.py:60` `WorkerJobRegistry`, :62-64 keyed by `query_id` (the job_id from `action='submit_query'`); :471 `wait_for_change(timeout)` is the wake primitive, :477 says never `time.sleep`-poll again; :446-450 the log lives in process memory only.
 
-[INFERRED] A Resource's job id is a `query_id` that dies with the process, so a claim outliving a restart rests on the on-disk container record (models.py:56-65), not the registry; host_port.py:1635 returns a `HostRunHandle`, not an id.
+[INFERRED] A Resource's job id is a `query_id` that dies with the process, so a claim outliving a restart rests on the on-disk container record (models.py:56-65), not the registry; host_port.py:1682 returns a `HostRunHandle`, not an id.
 
 [MEASURED] `tests/test_job_registry_wake.py:1` "The job waiter is WOKEN by the registry, never sleep-polled." and `tests/test_job_registry_event_completions.py:1` "Event-fed terminal transitions must be VISIBLE as completions." pin :471. No test was run here (the container runner is blocked): the receipt is the file plus that docstring/assertion read, not a pass.
 
 ## 6. Receipt — the tests that pin each claim
 
-[MEASURED] `tests/test_host_port_async.py:212` `test_refuses_unknown_grain_before_spawning` and :221 `test_refuses_unauthorized_grant_before_spawning` pin §2's grant refusals (host_port.py:1023-1024, :1115); :251 pins the kill switch.
+[MEASURED] `tests/test_host_port_async.py:212` `test_refuses_unknown_grain_before_spawning` and :221 `test_refuses_unauthorized_grant_before_spawning` pin §2's grant refusals (host_port.py:1032-1033, :1124); :251 pins the kill switch.
 
-[MEASURED] `tests/test_host_port_async.py:329` `test_pre_audit_row_is_written_before_the_child_starts`, :347 `test_refuses_when_no_audit_destination_resolves` pin the PRE row (:563).
+[MEASURED] `tests/test_host_port_async.py:329` `test_pre_audit_row_is_written_before_the_child_starts`, :347 `test_refuses_when_no_audit_destination_resolves` pin the PRE row (:572).
 
-[MEASURED] `tests/test_host_port_pause_signal.py:202` `test_host_run_pause_abandons_the_wait_without_killing_the_child` (:1471-1473), :234 `test_paused_post_audit_row_carries_the_paused_marker` (:188-194), :263 `test_host_run_without_pause_event_waits_to_the_boundary` (:1443).
+[MEASURED] `tests/test_host_port_pause_signal.py:202` `test_host_run_pause_abandons_the_wait_without_killing_the_child` (:1480-1482), :234 `test_paused_post_audit_row_carries_the_paused_marker` (:188-194), :263 `test_host_run_without_pause_event_waits_to_the_boundary` (:1452).
 
-[MEASURED] `tests/test_host_port_stop.py:169` `test_stop_kills_the_child_and_returns_the_stop_receipt`, :306 `test_stop_wins_over_pause` pin :1462; `tests/test_host_port_audit_fail_closed.py:137` `test_no_audit_destination_refuses_before_spawning`, :160 `test_writable_audit_runs_the_command_and_writes_one_pre_and_one_post`, :199 `test_post_audit_failure_reports_that_the_command_had_already_run` pin "no log, no action".
+[MEASURED] `tests/test_host_port_stop.py:169` `test_stop_kills_the_child_and_returns_the_stop_receipt`, :306 `test_stop_wins_over_pause` pin :1471; `tests/test_host_port_audit_fail_closed.py:137` `test_no_audit_destination_refuses_before_spawning`, :160 `test_writable_audit_runs_the_command_and_writes_one_pre_and_one_post`, :199 `test_post_audit_failure_reports_that_the_command_had_already_run` pin "no log, no action".
 
 [MEASURED] `tests/test_host_solver_async_no_pause.py:206` `test_the_async_door_has_no_pause_event_and_no_stop_event`, :211 `test_the_signature_ends_at_audit_dir` pin §3's async signature; :302 `test_an_abandoned_run_writes_no_post_row` pins §4's asymmetry; `tests/test_host_solver_session_release.py:164`, :178 pin the per-session release.
 
@@ -114,8 +114,8 @@ expires_when: never
 
 [MEASURED] The registry is memory-only (job_registry.py:446-450) and an abandoned async run writes only the PRE row (test_host_solver_async_no_pause.py:302): "the call happened" is provable, "the call finished" is not.
 
-[MEASURED] No per-destination network allowlist: `network_mode` defaults to `none` (resource_container_manager.py:33-35), the vocabulary is the four network levels (resource_catalog.py:146), and the port refuses a non-empty `network_allowlist` by name (host_port.py:1222-1232) — honouring one is [PLAN] (W11:131). [MEASURED] `credential_ref` is resolved in the port (:1250-1266) behind check (7c) (:1188-1201); `credential_inject` (:1006) is the port's other credential switch.
+[MEASURED] No per-destination network allowlist: `network_mode` defaults to `none` (resource_container_manager.py:33-35), the vocabulary is the four network levels (resource_catalog.py:146), and the port refuses a non-empty `network_allowlist` by name (host_port.py:1231-1241) — honouring one is [PLAN] (W11:131). [MEASURED] `credential_ref` is resolved in the port (:1259-1275) behind check (7c) (:1197-1210); `credential_inject` (:1015) is the port's other credential switch.
 
-[REFUTED] Text quoting host_port.py:1044/:1273, :1179-1214, :1216-1223, :948/:967/:999-1010/:1028-1029, :848-849, :941, :824, :1067, :1296, :1362 or :1279 is stale; correct anchors :1304, :1549, :1455-1490, :1495, :847-871, :1145-1162, :1234-1248, :1270-1288, :1023-1024, :1115, :996, :1635.
+[REFUTED] Text quoting host_port.py:1044/:1273, :1179-1214, :1216-1223, :948/:967/:999-1010/:1028-1029, :848-849, :941, :824, :1067, :1296, :1362 or :1279 is stale; correct anchors :1313, :1565, :1469-1499, :1504, :856-880, :1154-1171, :1243-1257, :1279-1297, :1032-1033, :1124, :1005, :1682.
 
 [INFERRED] The arc is documented end to end but built only for Definition, Port and Audit; Gate (no grain) and Job (no durable id) are the two open joints — why W11 §7's open questions are still open.
