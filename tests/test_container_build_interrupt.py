@@ -279,10 +279,61 @@ def test_build_image_stored_predicate_seam_is_used(tmp_path):
 
 
 @pytest.fixture(autouse=True)
-def _clear_pause_binding():
+def _clear_signal_bindings():
     cancellation.bind_pause_event(None)
+    cancellation.bind_stop_event(None)
     yield
     cancellation.bind_pause_event(None)
+    cancellation.bind_stop_event(None)
+
+
+# ---------------------------------------------------------------------------
+# ContainerBuildTool._build_interrupt_reason: STOP is the first reason
+# ---------------------------------------------------------------------------
+
+
+def test_build_interrupt_reason_reports_stop_when_stop_event_is_set():
+    """A bound-and-set STOP event abandons the build READ with reason ``stop``."""
+    stop_event = threading.Event()
+    stop_event.set()  # set = stop requested
+    cancellation.bind_stop_event(stop_event)
+
+    tool = ContainerBuildTool(
+        workspace_path="/tmp/test_ws",
+        session_permissions={"container": True},
+    )
+
+    assert tool._build_interrupt_reason() == "stop"
+
+
+def test_build_interrupt_reason_stop_wins_over_pause():
+    """STOP outranks pause (as in ``signal_bus.wait``): the reason is ``stop``."""
+    pause_event = threading.Event()
+    stop_event = threading.Event()
+    pause_event.set()
+    stop_event.set()
+    cancellation.bind_pause_event(pause_event)
+    cancellation.bind_stop_event(stop_event)
+
+    tool = ContainerBuildTool(
+        workspace_path="/tmp/test_ws",
+        session_permissions={"container": True},
+    )
+
+    assert tool._build_interrupt_reason() == "stop"
+
+
+def test_build_interrupt_reason_ignores_bound_but_cleared_stop_event():
+    """Polarity guard: a cleared stop event means "running", so no reason."""
+    stop_event = threading.Event()  # cleared = running
+    cancellation.bind_stop_event(stop_event)
+
+    tool = ContainerBuildTool(
+        workspace_path="/tmp/test_ws",
+        session_permissions={"container": True},
+    )
+
+    assert tool._build_interrupt_reason() is None
 
 
 def test_build_tool_reports_interrupted_when_the_turn_is_paused(tmp_path):

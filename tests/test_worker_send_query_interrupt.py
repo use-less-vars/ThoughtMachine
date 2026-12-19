@@ -1,7 +1,7 @@
 """A ``WorkerThread.send_query`` WAIT is interruptible; the QUERY is not.
 
 ``send_query`` blocks the turn-running thread on the worker's reply, so a pause
-(or a turn cancel) raised while it waits used to sit invisible for the whole
+(or a stop / a turn cancel) raised while it waits used to sit invisible for the whole
 deadline -- 300 s + 60 s grace -- and the turn was finally reported as
 ``timeout`` (audit D16).  The wait is now sliced by
 ``QUERY_WAIT_SLICE_SECONDS`` and each slice re-reads the caller's signals, so it
@@ -29,6 +29,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from tools.sleep_tool import (  # noqa: E402
     bind_pause_event,
+    bind_stop_event,
     bind_turn_cancel,
     unbind,
 )
@@ -110,6 +111,59 @@ def test_pause_interrupts_a_blocked_send_query(tmp_path, monkeypatch):
     assert elapsed < 5.0, f"pause took {elapsed:.2f}s to unblock a 30s wait"
 
 
+def test_stop_interrupts_a_blocked_send_query(tmp_path, monkeypatch):
+    """The F3 kill switch lands within one slice instead of at the deadline."""
+    thread = _thread(tmp_path)
+    sent = _silent_put(monkeypatch, thread)
+    stop_event = threading.Event()  # cleared = running, set = stop requested
+
+    started = time.monotonic()
+    runner, out = _run(
+        lambda: thread.send_query("hi", timeout=30),
+        bindings=[lambda: bind_stop_event(stop_event)],
+    )
+    time.sleep(0.3)  # let the wait enter a slice
+    stop_event.set()
+    runner.join(timeout=10)
+    elapsed = time.monotonic() - started
+
+    assert out and out[0][0] == "ok", out
+    payload = json.loads(out[0][1])
+    assert payload["status"] == "interrupted"
+    assert payload["interrupted"] is True
+    assert payload["reason"] == "stop"
+    assert payload["worker_name"] == WORKER
+    assert sent and payload["query_id"] == sent[0][0]
+    # Only the WAIT ended: the envelope still says the query was NOT cancelled.
+    assert "NOT cancelled" in payload["note"]
+    assert elapsed < 2.0, f"stop took {elapsed:.2f}s to unblock a 30s wait"
+
+
+def test_stop_wins_over_pause_when_both_are_set(tmp_path, monkeypatch):
+    """STOP outranks pause (as in ``signal_bus.wait``): the reason is ``stop``."""
+    thread = _thread(tmp_path)
+    _silent_put(monkeypatch, thread)
+    pause_event = threading.Event()
+    stop_event = threading.Event()
+
+    runner, out = _run(
+        lambda: thread.send_query("hi", timeout=30),
+        bindings=[
+            lambda: bind_pause_event(pause_event),
+            lambda: bind_stop_event(stop_event),
+        ],
+    )
+    time.sleep(0.3)
+    pause_event.set()
+    stop_event.set()  # both set before the next slice re-reads the signals
+    runner.join(timeout=10)
+
+    assert out and out[0][0] == "ok", out
+    payload = json.loads(out[0][1])
+    assert payload["status"] == "interrupted"
+    assert payload["reason"] == "stop"
+
+
 def test_turn_cancel_interrupts_a_blocked_send_query(tmp_path, monkeypatch):
     """detach()/kill() stop the WAIT; the reason says which signal fired."""
     thread = _thread(tmp_path)
@@ -140,12 +194,14 @@ def test_bound_but_unset_signals_do_not_interrupt(tmp_path, monkeypatch):
     thread = _thread(tmp_path)
     _silent_put(monkeypatch, thread)
     pause_event = threading.Event()
+    stop_event = threading.Event()
     token = threading.Event()
 
     runner, out = _run(
         lambda: thread.send_query("hi", timeout=0.3),
         bindings=[
             lambda: bind_pause_event(pause_event),
+            lambda: bind_stop_event(stop_event),
             lambda: bind_turn_cancel(token),
         ],
     )
