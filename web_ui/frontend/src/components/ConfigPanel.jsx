@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import ManageProvidersModal from './ManageProvidersModal';
 import ContainerPanelContent from './ContainerPanel';
 import SessionWorkspaceTab from './SessionWorkspaceTab';
+import SessionResourceList from './SessionResourceList';
 import PromptLibrary from './PromptLibrary';
 import useStore from '../store/useStore';
 import { apiUrl } from '../apiBase';
@@ -1703,6 +1704,15 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
               )}
             </div>
           )}
+
+          {/* Session resources (list-only) -- rows come ONLY from
+              GET /api/session/{id}/resources. Nothing in this block writes:
+              it is a read surface beside the editable grain controls. */}
+          <div style={{ marginBottom: '1rem' }}>
+            <label style={labelStyle}><strong>Session resources (list-only)</strong></label>
+            <SessionResourceList sessionId={sessionId} />
+          </div>
+
           <div style={{ marginBottom: '1rem' }}>
             <label style={labelStyle}><strong>Git</strong></label>
             <select
