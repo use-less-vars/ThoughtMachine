@@ -3508,11 +3508,28 @@ class WorkerThread(threading.Thread):
 
         Returns (used, reply): used=False means the caller should fall back
         to the legacy queue-based path.
+
+        The supervisor's reply wait runs on THIS thread -- the thread running
+        the turn -- so the turn's STOP kill switch is read here, ONCE, at
+        entry and handed to the wait: a Stop press ends the wait within one
+        slice instead of sitting behind the whole query timeout.  What the
+        caller then gets is the SAME interrupted envelope the legacy path
+        returns (only the WAIT ended; the query was NOT cancelled).
         """
         supervisor = self._get_wlm()
         if supervisor is None:
             return (False, None)
-        return (True, supervisor.process_query(query, timeout=timeout))
+        from infra.workspace_lifecycle_manager import QueryWaitStopped
+
+        started = time.monotonic()
+        try:
+            return (True, supervisor.process_query(
+                query, timeout=timeout, stop_event=active_stop_event()
+            ))
+        except QueryWaitStopped:
+            return (True, self._interrupted_reply(
+                supervisor.current_query_id or "", "stop", started
+            ))
 
     def stop(self) -> None:
         """Detach the worker: park it without terminating it (PHASE 2.1a).

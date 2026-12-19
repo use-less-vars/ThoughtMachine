@@ -101,6 +101,17 @@ class StateMachineError(Exception):
     """Raised when a state transition is invalid for the current state."""
 
 
+class QueryWaitStopped(Exception):
+    """The calling turn's STOP ended the reply wait.
+
+    Only the WAIT is over: the query itself is NOT cancelled, and the worker
+    may still be running it (the same distinction ``send_query``'s interrupted
+    envelope draws).  The supervisor performs the same state transition the
+    timeout path does, so the state machine stays usable and the outcome is
+    recorded as abandoned.
+    """
+
+
 def _get_session_config(container_manager: Any) -> dict:
     """Best-effort read of a manager's session config (public or private)."""
     if container_manager is None:
@@ -373,7 +384,13 @@ class WorkerSupervisor:
     # Query processing
     # ------------------------------------------------------------------
 
-    def process_query(self, query: Any, timeout: Optional[float] = None) -> Any:
+    def process_query(
+        self,
+        query: Any,
+        timeout: Optional[float] = None,
+        *,
+        stop_event: Optional[threading.Event] = None,
+    ) -> Any:
         """Run one query through the handler and return the matching reply.
 
         Raises ``StateMachineError`` while BUSY (one query at a time) or
@@ -382,6 +399,14 @@ class WorkerSupervisor:
         ``SOFT_TIMEOUT``) for a reply whose query id matches; on timeout the
         supervisor transitions to TIMED_OUT and ``TimeoutError`` is raised.
         Replies with a different query id are discarded as stale.
+
+        ``stop_event`` is the CALLING turn's STOP kill switch (bound to the
+        thread running the turn, so it is passed in -- ``infra`` never reads
+        ``tools``).  It is checked FIRST in every slice: a set event ends the
+        wait at once with the same TIMED_OUT transition the timeout path
+        performs, and ``QueryWaitStopped`` is raised.  ``None`` (nothing bound)
+        keeps the wait exactly as it was.  PAUSE is NOT observed: a pause does
+        not end a stop wait.
         """
         with self._lock:
             state = self._state
@@ -420,6 +445,13 @@ class WorkerSupervisor:
         wait_bound = timeout if timeout is not None else SOFT_TIMEOUT
         deadline = time.monotonic() + wait_bound
         while True:
+            # STOP first, then the deadline: a stop preempts everything, so it
+            # must be read before the timeout is allowed to blame the worker.
+            if stop_event is not None and stop_event.is_set():
+                self.transition_timeout()
+                raise QueryWaitStopped(
+                    f"query {query_id} wait ended: the turn was stopped"
+                )
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 self.transition_timeout()
