@@ -28,7 +28,7 @@ With those answered, the plan page becomes the implementation map for the resour
 ### Strand A — Resources & the scope ladder (W11) — the next product arc
 *What "attach a resource safely" actually is.*
 - **Definition/registry**: global resource definitions (executable + arg schema, man page/`--help`, placement, credential refs, network policy, grain) → workspace imports by reference → session grant beneath ceiling; effective = min; global revoke propagates; fail-closed on change/remove.
-- **First resource**: solver slice 1 exists (`host_solver_tool`, frozen `SolverDefinition`, `host_run_async`, job-id + waiter, session-close teardown). Next: async **pause/stop** on `host_run_async` (the named residual), pipe draining for chatty solvers, credential refs, detach/join/wait, "sleep = join with user/signal".
+- **First resource**: solver slice 1 exists (`host_solver_tool`, frozen `SolverDefinition`, `host_run_async`, job-id + waiter, session-close teardown). Landed since (measured at dev@6b33ebbd): async **pause/stop** on `host_run_async` (#783 `1a77c238`) and the async pipe drain (#803 `5ffe81d3`). Next: credential refs, detach/join/wait, "sleep = join with user/signal".
 - **Placement tiers**: containerized / host-sandboxed (bubblewrap/seatbelt) / host-trusted — middle tier later; today containerized and host-trusted.
 - **Contract shape per resource**: definition → gate → port → audit → job → receipt → residual, recorded as a KB contract entry.
 
@@ -41,7 +41,7 @@ With those answered, the plan page becomes the implementation map for the resour
 Pause is a signal; sleep is a join with user/signal. Pieces exist:
 - pause/stop on `host_run` (sliced wait; `host_bash` pollable) — done;
 - worker join/wake via registry — done (#731); solver waiter — done; completion cursor — done;
-- **remaining**: pause/stop on `host_run_async`; per-job wait (`wait_for_change` is global, not keyed); a generic "run → job_id → subscribe/wait → wake" primitive so any resource can publish completion and any waiter (agent turn, worker, another resource) can wake on it; notices/expiry.
+- **remaining** (measured at dev@6b33ebbd): per-job wait (`wait_for_change` takes no job id — `tools/workspace/job_registry.py:471` is one condition variable for the whole registry); a generic "run → job_id → subscribe/wait → wake" primitive so any resource can publish completion and any waiter (agent turn, worker, another resource) can wake on it; notices/expiry. **Landed:** pause/stop on `host_run_async` (#783 `1a77c238`) through the in-process bus `tools/signal_bus.py`; sleep and join wait on that bus (#791 `32fcc2bc`); STOP observed by the mirroring waits (#800, #801, #802).
 
 ### Strand D — Credentials & network (W13)
 - Vault injection at use, scoped to the call; `credential_ref` resolved in the port; never exported to worker env; `credential:use` only (read is unconsulted — do not offer fake levels).
@@ -59,7 +59,7 @@ Pause is a signal; sleep is a join with user/signal. Pieces exist:
 - Paused vs Idle UX: after the resume re-announce fix, show draft/turn in Paused, hide Resume in Idle.
 
 ### Strand G — Truthfulness leftovers / tooling
-- `host_run_async` pipe drain; abandoned-handle audit row; worker-lost-spawn note (spawn may have mutated tree — check status before re-dispatch); token-cap auto-checkpoint [PLAN]; worktree_remove guard; worker `query` after completed ("not running") fix or doc; timeouts envelope fix (600 default) merged; check_ignore/worktree_list/branch_delete done.
+- abandoned-handle audit row; worker-lost-spawn note (spawn may have mutated tree — check status before re-dispatch); token-cap auto-checkpoint [PLAN]; worktree_remove guard; worker `query` after completed ("not running") fix or doc; timeouts envelope fix (600 default) merged; `host_run_async` pipe drain done (#803 `5ffe81d3`); check_ignore/worktree_list/branch_delete done.
 
 ## 3. Suggested next-sprint order
 

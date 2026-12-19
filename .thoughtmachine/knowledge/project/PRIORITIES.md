@@ -445,10 +445,10 @@ different file, different name. Never rename one to the other.
   the code, and this file's rule is that a line number is a dated snapshot of something
   read. It is filed when someone reads it.
 
-- **The Gen 62 Correction block contradicts this file.** It states that neither C25 nor a
-  Phase 10 section exists, but an active **C25: Worker State Reattachment** entry does sit
-  in the Active list (its scope: "the first task is to write the scope"). One of the two
-  must go. Not edited here — a ruling decides that, not housekeeping.
+- **The Gen 62 Correction block contradicts this file — resolved: the Active list wins.**
+  It states neither C25 nor a Phase 10 section exists, but C25 does sit in the Active list;
+  the block stays as historical text. Ownership: `v3_roadmap.md` owns waves and their order;
+  this file owns what is live open/closed.
 
 - **C42/C43/C44 are fresh scoped items resurrecting archived and phantom scopes, per the
   Infra 63 ruling; active C35/C36 are untouched.** Each new entry quotes the scope it
