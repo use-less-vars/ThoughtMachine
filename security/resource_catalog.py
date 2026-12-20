@@ -205,11 +205,15 @@ def tier_rank(grain: str, level: Any) -> "int | None":
     ``container`` grain (no ladder), a non-string level, or a token that is
     no tier of that grain.  Callers that compare must treat ``None`` as a
     DENY (fail-closed), never as a default rank.
+
+    Only case is folded -- whitespace is NOT: ``" read"`` is no tier of any
+    grain and returns ``None``, matching the flat rank comparison this
+    replaces (which lower-cased but never stripped).
     """
     tiers = GRANT_LEVEL_TIERS.get(grain) if isinstance(grain, str) else None
     if tiers is None or not isinstance(level, str):
         return None
-    token = level.strip().lower()
+    token = level.lower()
     for idx, tier in enumerate(tiers):
         if token in tier:
             return idx

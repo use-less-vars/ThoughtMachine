@@ -16,11 +16,15 @@ an effective ``ask`` requirement must resolve to a hard worker-context
 denial ("ask requires interactive approval; not available in worker
 context"), never to a blocking interactive prompt inside tests.
 
-NOTE: the gate requirement for a fully-granted ``host_bash`` session value is
-spelled ``host_bash:allow`` (exact match -- the host_bash scale has no
-ranked ladder, so ``host_bash:execute`` has no level and is never satisfied
-by an ``allow`` grant); ``host_bash:execute`` is used only as the display
-spelling that an *ask* grant routes toward the prompt flow.
+NOTE: the requirement must use the spelling the host_bash tool itself
+declares for its category: ``host_bash:allow`` (``HostBashTool.
+required_categories``).  Under per-grain ordering ``host_bash`` has its own
+ladder (banned < ask < allow), so an ``ask`` grant sits BELOW the ``allow``
+requirement and is routed into the prompt flow -- which in worker context is
+a hard denial.  ``host_bash:execute`` is no level of the host_bash ladder at
+all, so it hard-denies as an unknown token BEFORE the ask branch is reached
+(the denial names neither a prompt nor the session grant); it is therefore
+not a spelling that can exercise the ask path.
 
 Full battery (this file + the neighbouring ceiling suites) is green:
 
@@ -143,7 +147,10 @@ class TestGenuineAskPreservedAndWorkerDenied:
             _PERMISSIVE_CAPS,
             {"host_bash": "ask"},
         )
-        ok, msg = _run_gate(["host_bash:execute"], eff)
+        # The requirement is the level the host_bash tool actually declares
+        # (``host_bash:allow``): under per-grain ordering it sits ABOVE the
+        # ``ask`` grant, so the gate routes into the prompt/ask branch.
+        ok, msg = _run_gate(["host_bash:allow"], eff)
         assert ok is False
         assert (
             "ask requires interactive approval; not available in worker context"

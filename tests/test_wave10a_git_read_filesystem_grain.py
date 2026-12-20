@@ -40,10 +40,21 @@ def _git_read_tool(effective):
 # Commit 4 — git read bound to the effective filesystem grain
 # ---------------------------------------------------------------------------
 
-@pytest.mark.parametrize("grain", ["read", "write", "full"])
+@pytest.mark.parametrize("grain", ["read", "write"])
 def test_filesystem_read_allowed_for_read_capable_grains(grain):
     tool = _git_read_tool({"git": "read", "filesystem": grain})
     assert tool._filesystem_read_allowed() is True
+
+
+def test_full_is_not_a_filesystem_level_and_fails_closed():
+    """``full`` is mcp's top tier, NOT a filesystem level.
+
+    Under per-grain ordering a token that is no tier of the ``filesystem``
+    ladder grants nothing, so ``filesystem: full`` fails CLOSED: the git read
+    is refused instead of being ranked on a flat cross-grain ladder.
+    """
+    tool = _git_read_tool({"git": "read", "filesystem": "full"})
+    assert tool._filesystem_read_allowed() is False
 
 
 def test_filesystem_read_allowed_when_key_missing_defers():

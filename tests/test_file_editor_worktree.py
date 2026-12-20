@@ -49,7 +49,7 @@ class TestFileEditorRoot:
             content="bound to the one root\n",
             workspace_path=str(root),
             worktree_root=str(worktree),
-            effective_permissions={"filesystem": "full"},
+            effective_permissions={"filesystem": "write"},
         ).execute()
 
         assert "Error" not in out, out
@@ -67,7 +67,7 @@ class TestFileEditorRoot:
             content="must not be written\n",
             workspace_path=str(root),
             worktree_root=str(worktree),
-            effective_permissions={"filesystem": "full"},
+            effective_permissions={"filesystem": "write"},
         ).execute()
 
         assert "outside workspace" in out, out
@@ -89,7 +89,7 @@ class TestFileEditorRoot:
             content="must not be written\n",
             workspace_path=str(root),
             worktree_root=str(worktree),
-            effective_permissions={"filesystem": "full"},
+            effective_permissions={"filesystem": "write"},
         ).execute()
 
         assert "outside workspace" in out, out
@@ -104,7 +104,7 @@ class TestFileEditorRoot:
             filename="proof.txt",
             content="bound to the workspace\n",
             workspace_path=str(root),
-            effective_permissions={"filesystem": "full"},
+            effective_permissions={"filesystem": "write"},
         ).execute()
 
         assert "Error" not in out, out

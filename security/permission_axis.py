@@ -164,6 +164,12 @@ def level_satisfies(grain: str, required: Any, allowed: Any) -> Any:
     ``"ASK"``.  There is no exact-string-match fallback: two values that
     merely share a spelling grant nothing.
 
+    WHITESPACE IS NOT NORMALISED: only case is folded.  A value such as
+    ``" read"`` is no tier of any grain and therefore fails closed, exactly
+    as the flat rank comparison it replaces did (pinned by
+    ``tests/test_ci_read_tool.py::test_ci_requirement_splits_on_first_colon_only``
+    and ``tests/test_ci_resource_grant.py``).
+
     A real ``bool`` on the allowed side is the boolean grain's own answer and
     short-circuits (``True`` grants, ``False`` denies) whatever *grain* is
     named, exactly as before.
@@ -172,13 +178,13 @@ def level_satisfies(grain: str, required: Any, allowed: Any) -> Any:
     if isinstance(allowed, bool):
         return allowed is True
 
-    required_token = str(required).strip().lower()
+    required_token = str(required).lower()
     required_token = _REQUIRED_TOKEN_ALIASES.get(required_token, required_token)
     required_rank = tier_rank(grain, required_token)
     if required_rank is None:
         return False
 
-    allowed_token = str(allowed).strip().lower()
+    allowed_token = str(allowed).lower()
     allowed_token = _ALLOWED_TOKEN_ALIASES.get(allowed_token, allowed_token)
     allowed_rank = tier_rank(grain, allowed_token)
     if allowed_rank is None:
