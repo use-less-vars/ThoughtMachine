@@ -80,13 +80,14 @@ DENY_ALL = {
 
 # The real, gate-computed, ceiling-capped profile the six sites must be able to
 # report for the loaded-but-id-unset session below: the on-disk session grants
-# (filesystem=write, git=write, network=outbound) capped by the workspace
-# ceiling (filesystem=read, git=read, network=banned, container=False,
-# host_bash=banned).
+# (filesystem=write, git=write, network=outbound) under the BINARY workspace
+# ceiling (filesystem=True, git=True, network=False, container=False,
+# host_bash=False): a permitted grain keeps its session grant, a denied one
+# collapses to its deny token.
 EXPECTED_REAL_PROFILE = {
     "container": False,
-    "filesystem": "read",
-    "git": "read",
+    "filesystem": "write",
+    "git": "write",
     "host_bash": "banned",
     "mcp": "banned",
     "network": "banned",
@@ -338,12 +339,14 @@ def disk_store(monkeypatch, tmp_path):
     _write_workspace(
         tmp_path,
         "ws-x",
+        # the workspace ceiling is BINARY: True permits the whole grain (the
+        # session grant survives untouched), False denies it
         {
-            "filesystem": "read",
+            "filesystem": True,
             "container": False,
-            "git": "read",
-            "network": "banned",
-            "host_bash": "banned",
+            "git": True,
+            "network": False,
+            "host_bash": False,
         },
     )
     return tmp_path
@@ -504,10 +507,11 @@ def test_guarded_fallback_reports_ceiling_capped_profile_not_deny_all(disk_store
     )
     out = cm.ConfigManager.resolve_effective_permissions(sc, guarded_id, "ws-x")
     assert out == EXPECTED_REAL_PROFILE
-    # narrower than a permissive request, not wider: the ceiling caps it
-    assert out["filesystem"] == "read"  # granted "write", capped to "read"
-    assert out["git"] == "read"  # granted "write", capped to "read"
-    assert out["network"] == "banned"  # granted "outbound", capped to "banned"
+    # narrower than a permissive request, not wider: the ceiling permits
+    # filesystem/git (the grant stands) and refuses network outright
+    assert out["filesystem"] == "write"  # granted "write", ceiling permits
+    assert out["git"] == "write"  # granted "write", ceiling permits
+    assert out["network"] == "banned"  # granted "outbound", ceiling DENIES
 
 
 def test_truthing_does_not_allow_any_ceiling_banned_category(disk_store):

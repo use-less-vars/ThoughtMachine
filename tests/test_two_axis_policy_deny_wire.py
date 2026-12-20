@@ -164,11 +164,15 @@ class TestLegacyScalarsUnchanged:
         assert all(not isinstance(value, dict) for value in got.values())
 
     @pytest.mark.trust_harness
-    def test_apply_workspace_ceiling_scalars_unchanged(self):
+    def test_apply_workspace_ceiling_scalars_never_cap_to_a_rung(self):
+        # The ceiling is BINARY: a legacy scalar ceiling value that does not
+        # ALLOW the grain ("read" is not an allow token) is a DENY, so the
+        # ceiling never caps a session down to a "read" rung -- the effective
+        # value is the grain's deny token.  The output stays a FLAT scalar map.
         ceiling = {"container": True, "filesystem": "read", "git": "read", "network": "outbound"}
         session = {"container": False, "filesystem": "write", "git": "write", "network": "banned"}
         got = apply_workspace_ceiling(ceiling, session)
-        assert got == {"container": False, "filesystem": "read", "git": "read", "network": "banned"}
+        assert got == {"container": False, "filesystem": "banned", "git": "banned", "network": "banned"}
         assert all(not isinstance(value, dict) for value in got.values())
 
 
@@ -354,8 +358,12 @@ class TestSessionPermissionsRouteTwoAxis:
         assert "why" in errors[0]
 
     @pytest.mark.trust_harness
-    def test_nested_level_above_the_ceiling_is_still_capped(self, vault, stub_store):
+    def test_nested_level_above_a_non_permitting_ceiling_is_denied(
+        self, vault, stub_store
+    ):
         stub_store.register(self.SID, self.WS)
+        # "read" is not an ALLOW token for a binary ceiling, so the ceiling is
+        # a DENY and the effective value is the grain's deny token.
         _write_ceiling(vault, self.WS, {**PERMISSIVE_CEILING, "git": "read"})
         put = client.put(
             f"/api/session/{self.SID}/permissions",
@@ -363,9 +371,9 @@ class TestSessionPermissionsRouteTwoAxis:
         )
         assert put.status_code == 200, put.text
         data = put.json()
-        # Stored flat at the requested level; the CEILING still caps it.
+        # Stored flat at the requested level; the CEILING still denies.
         assert data["raw"]["git"] == "write"
-        assert data["effective"]["git"] == "read"
+        assert data["effective"]["git"] == "banned"
 
 
 # ---------------------------------------------------------------------------
@@ -409,7 +417,9 @@ class TestWorkspaceCeilingIsBinary:
             json={"permissions": perms},
         )
         assert put.status_code == 200, put.text
-        assert put.json()["permissions"] == perms
+        # The stored ceiling is normalised to the BINARY form: the legacy
+        # allow tokens ("write", "outbound") come back as ``true``.
+        assert put.json()["permissions"] == {"filesystem": True, "network": True}
 
     @pytest.mark.trust_harness
     def test_nested_ceiling_value_fails_closed_to_deny(self):
@@ -419,18 +429,22 @@ class TestWorkspaceCeilingIsBinary:
         assert got["git"] == "banned"
 
     @pytest.mark.trust_harness
-    def test_nested_session_deny_is_capped_by_the_ceiling(self):
+    def test_permitting_ceiling_passes_a_nested_deny_through(self):
+        # A ceiling that PERMITS the grain leaves the session's nested pair
+        # untouched: the policy axis is the session's own, and the stored deny
+        # is what collapses to "banned" at read time.
         got = apply_workspace_ceiling(
             {"git": "write"}, {"git": {"level": "write", "policy": "deny"}}
         )
-        assert got["git"] == "banned"
+        assert got["git"] == {"level": "write", "policy": "deny"}
 
     @pytest.mark.trust_harness
-    def test_nested_session_allow_passes_the_ceiling_at_its_level(self):
+    def test_non_permitting_ceiling_denies_a_nested_session_allow(self):
+        # "read" does not ALLOW git under the binary ceiling -> deny token.
         got = apply_workspace_ceiling(
             {"git": "read"}, {"git": {"level": "write", "policy": "allow"}}
         )
-        assert got["git"] == "read"
+        assert got["git"] == "banned"
 
     @pytest.mark.trust_harness
     def test_nested_session_ask_policy_fails_closed(self):

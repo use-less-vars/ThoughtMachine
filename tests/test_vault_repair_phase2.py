@@ -272,7 +272,9 @@ def test_apply_folds_legacy_git_write_never_downgrades(tmp_path):
 def test_apply_converts_docker_to_container_in_ceiling(tmp_path):
     _clean_vault(tmp_path)
     _write_vault_files(tmp_path, {
-        "workspaces/ws1/config.json": {"permissions": {"docker": "write", "git": "read"}, "allow_host_resources": False},
+        # The workspace ceiling is BINARY (true/false): "docker" is a legacy
+        # ALLOW token that migrates to container=true, and "git" is a deny.
+        "workspaces/ws1/config.json": {"permissions": {"docker": True, "git": False}, "allow_host_resources": False},
     })
     report = run_repair(tmp_path, apply=True)
     assert report["summary"]["total_issues"] == 0
@@ -283,7 +285,7 @@ def test_apply_converts_docker_to_container_in_ceiling(tmp_path):
     assert performed[0]["path_in_file"] == "$.permissions.docker"
     assert performed[0]["action"] == "converted docker to container"
     doc = _vault_json(tmp_path, "workspaces/ws1/config.json")
-    assert doc["permissions"] == {"container": True, "git": "read"}
+    assert doc["permissions"] == {"container": True, "git": False}
 
 
 def test_apply_docker_conflict_records_error_never_raises(tmp_path):
@@ -332,7 +334,7 @@ def test_apply_security_critical_missing_field_not_auto_applied(tmp_path):
     # report and nothing is performed.
     _clean_vault(tmp_path)
     _write_vault_files(tmp_path, {
-        "workspaces/ws1/config.json": {"permissions": {"git": "read"}},
+        "workspaces/ws1/config.json": {"permissions": {"git": False}},
     })
     pre = run_inspection(tmp_path)
     assert len(pre["issues"]) == 1
@@ -361,7 +363,7 @@ def test_apply_backfills_pattern_file_missing_field(tmp_path):
     # sanctioned way to fix a security_critical finding.
     _clean_vault(tmp_path)
     _write_vault_files(tmp_path, {
-        "workspaces/ws1/config.json": {"permissions": {"git": "read"}},
+        "workspaces/ws1/config.json": {"permissions": {"git": False}},
     })
     pre = run_inspection(tmp_path)
     rid = pre["issues"][0]["id"]
@@ -376,7 +378,7 @@ def test_apply_backfills_pattern_file_missing_field(tmp_path):
     assert "backfilled allow_host_resources" in performed[0]["action"]
     doc = _vault_json(tmp_path, "workspaces/ws1/config.json")
     assert doc["allow_host_resources"] is False
-    assert doc["permissions"] == {"git": "read"}
+    assert doc["permissions"] == {"git": False}
     # Backup preserves the pre-backfill file (no allow_host_resources).
     baks = _bak_files(tmp_path)
     assert len(baks) == 1
@@ -390,7 +392,7 @@ def test_apply_security_critical_category_expansion_requires_explicit_ids(tmp_pa
     # the vault stays untouched.
     _clean_vault(tmp_path)
     _write_vault_files(tmp_path, {
-        "workspaces/ws1/config.json": {"permissions": {"git": "read"}},
+        "workspaces/ws1/config.json": {"permissions": {"git": False}},
     })
     report = run_repair(tmp_path, apply=True, categories=["missing_field"])
     performed = report["repair"]["performed"]
@@ -671,7 +673,7 @@ def test_cli_security_critical_only_apply_exits_1(tmp_path, capsys):
     # security_critical >= 1.
     _clean_vault(tmp_path)
     _write_vault_files(tmp_path, {
-        "workspaces/ws1/config.json": {"permissions": {"git": "read"}},
+        "workspaces/ws1/config.json": {"permissions": {"git": False}},
     })
     assert main(["--vault-root", str(tmp_path), "--apply"]) == 1
     out = capsys.readouterr().out

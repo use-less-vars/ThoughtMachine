@@ -63,6 +63,7 @@ from security.resource_catalog import (
     RESOURCE_CATALOG,
     tier_rank,
 )
+from security.permission_axis import normalize_ceiling
 
 __version__ = "0.2.0"
 TOOL_VERSION = "thoughtmachine.vault_repair 0.2.0"
@@ -697,6 +698,23 @@ def _collect_permission_issues(root: Path, sink: _IssueSink,
                                      severity="warning",
                                      message='Unknown permission key "%s" in ceiling permission dict — KEPT for human review' % k,
                                      fix="review (kept)")
+                        # BINARY CEILING (S3): the stored VALUE must be a real
+                        # bool.  A legacy level STRING (or any other non-bool)
+                        # is reported once per value with the migration report
+                        # line from the SINGLE ceiling parser, so the finding
+                        # names what the value migrates to AND why a bound /
+                        # ``ask`` / unknown token DENIES.
+                        value = perm_dict[k]
+                        if not isinstance(value, bool):
+                            _resource = "container" if k == "docker" else k
+                            permitted, report = normalize_ceiling(_resource, value)
+                            sink.add(file=rel, path_in_file=path,
+                                     category="legacy_ceiling_value",
+                                     classification="manual_review",
+                                     severity="warning",
+                                     message=report if report is not None else (
+                                         'Legacy ceiling value %r for "%s" — the workspace ceiling is BINARY (true/false); it migrates to %s' % (value, k, permitted)),
+                                     fix="set to %s" % ("true" if permitted else "false"))
                     else:
                         if k == _GAW_KEY:
                             sink.add(file=rel, path_in_file=path,

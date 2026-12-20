@@ -27,13 +27,17 @@ from agent.config.resource_catalog import validate_workspace_permissions
 
 
 def test_workspace_permissions_validation_rejects_unknown():
-    """Unknown resources and invalid levels are dropped and reported as errors."""
+    """Unknown resources and invalid (non-binary) values are dropped and reported."""
     normalized, errors = validate_workspace_permissions(
-        {"git": "read", "not_a_resource": "write", "filesystem": "banana"}
+        {"git": True, "not_a_resource": "write", "filesystem": "banana"}
     )
-    assert normalized == {"git": "read"}
+    assert normalized == {"git": True}
     assert any("unknown resource 'not_a_resource'" in e for e in errors)
-    assert any("invalid level 'banana' for resource 'filesystem'" in e for e in errors)
+    assert any(
+        "resource 'filesystem': workspace ceiling filesystem = 'banana': "
+        "unknown ceiling token" in e
+        for e in errors
+    )
 
     normalized, errors = validate_workspace_permissions({"git_write": "banana"})
     assert normalized == {}
@@ -43,30 +47,39 @@ def test_workspace_permissions_validation_rejects_unknown():
 
 
 def test_workspace_permissions_validation_docker_alias_write():
-    """docker 'write' (legacy alias of container) normalises to container True
-    with no errors and never survives into the result as a docker key."""
+    """docker 'write' (legacy top token of the container ceiling) normalises to
+    container True with no errors and never survives as a docker key."""
     normalized, errors = validate_workspace_permissions({"docker": "write"})
     assert errors == []
     assert normalized == {"container": True}
     assert "docker" not in normalized
 
 
-def test_workspace_permissions_validation_docker_alias_non_write():
-    """docker banned/read/ask map to container False (never a grant)."""
-    for level in ("banned", "read", "ask"):
+def test_workspace_permissions_validation_docker_alias_banned_and_denied_levels():
+    """docker 'banned' is an honest deny (container False, no error); a legacy
+    docker LEVEL BOUND (read/ask) is refused BY NAME -- the binary ceiling has
+    no level caps, and turning a bound into a permit would widen the grain."""
+    normalized, errors = validate_workspace_permissions({"docker": "banned"})
+    assert errors == []
+    assert normalized == {"container": False}
+
+    for level in ("read", "ask"):
         normalized, errors = validate_workspace_permissions({"docker": level})
-        assert errors == [], level
-        assert normalized == {"container": False}, level
+        assert normalized == {}, level
+        assert len(errors) == 1, (level, errors)
+        assert errors[0].startswith(
+            "resource 'docker' (legacy alias of 'container'): "
+        ), (level, errors)
 
 
 def test_workspace_permissions_validation_docker_alias_invalid_level():
-    """docker with an invalid level errors naming the container alias -- it is
+    """docker with an unknown token errors naming the container alias -- it is
     NEVER reported as 'unknown resource docker'."""
     normalized, errors = validate_workspace_permissions({"docker": "banana"})
     assert normalized == {}
     assert len(errors) == 1
-    assert "for resource 'docker'" in errors[0]
-    assert "legacy alias of 'container'" in errors[0]
+    assert "resource 'docker' (legacy alias of 'container')" in errors[0]
+    assert "unknown ceiling token" in errors[0]
     assert "unknown resource" not in errors[0]
 
 
@@ -87,7 +100,7 @@ def test_workspace_permissions_persist_and_load(tmp_path, monkeypatch):
     ws_dir = vault / "workspaces" / "ws-test"
     ws_dir.mkdir(parents=True)
     (ws_dir / "config.json").write_text(
-        json.dumps({"purpose": "general", "permissions": {"git": "read"}}),
+        json.dumps({"purpose": "general", "permissions": {"git": True}}),
         encoding="utf-8",
     )
 
@@ -95,19 +108,20 @@ def test_workspace_permissions_persist_and_load(tmp_path, monkeypatch):
 
     app = FastAPI()
     app.include_router(router)
+    saved_ceiling = {"git": True, "host_bash": False}
     with TestClient(app) as client:
         put = client.put(
             "/api/workspace/ws-test/permissions",
-            json={"permissions": {"git": "read", "host_bash": "banned"}},
+            json={"permissions": saved_ceiling},
         )
         assert put.status_code == 200
         data = put.json()
-        assert data["permissions"] == {"git": "read", "host_bash": "banned"}
+        assert data["permissions"] == saved_ceiling
         assert data["risk"]["level"] in ("low", "medium", "high")
 
         get = client.get("/api/workspace/ws-test/permissions")
         assert get.status_code == 200
-        assert get.json()["permissions"] == {"git": "read", "host_bash": "banned"}
+        assert get.json()["permissions"] == saved_ceiling
 
         bad = client.put(
             "/api/workspace/ws-test/permissions", json={"permissions": {"nope": "write"}}
@@ -116,57 +130,85 @@ def test_workspace_permissions_persist_and_load(tmp_path, monkeypatch):
         assert bad.json()["detail"]["errors"] == ["unknown resource 'nope'"]
 
     saved = json.loads((ws_dir / "config.json").read_text(encoding="utf-8"))
-    assert saved["permissions"] == {"git": "read", "host_bash": "banned"}
+    assert saved["permissions"] == saved_ceiling
 
 
-def test_workspace_permissions_validation_accepts_canonical_catalog_levels():
-    """Every canonical catalog level is accepted verbatim by the PUT validator."""
-    accepted = [
-        {"git": "write_on_feature_branch"},
-        {"git": "write"},
-        {"git": "read"},
-        {"git": "ask"},
-        {"git": "banned"},
-        {"network": "outbound"},
-        {"network": "write"},
-        {"network": "ask"},
-        {"network": "banned"},
-        {"mcp": "full"},
-        {"mcp": "connect"},
-        {"mcp": "banned"},
-        {"host_bash": "allow"},
-        {"host_bash": "ask"},
-        {"host_bash": "banned"},
+def test_workspace_permissions_validation_accepts_booleans_and_top_tokens():
+    """LITERAL accept table: real booleans are stored verbatim, and the ONLY
+    legacy strings still accepted are each grain's top/unrestricted token
+    (-> True) or an honest deny token (-> False)."""
+    for entry in (
+        {"git": True},
+        {"git": False},
+        {"filesystem": True},
+        {"filesystem": False},
+        {"network": True},
+        {"network": False},
+        {"mcp": True},
+        {"mcp": False},
+        {"host_bash": True},
+        {"host_bash": False},
+        {"ci": True},
+        {"credential": True},
+        {"visual": True},
         {"container": True},
         {"container": False},
-        {"filesystem": "write"},
-    ]
-    for entry in accepted:
-        key, value = next(iter(entry.items()))
+    ):
         normalized, errors = validate_workspace_permissions(entry)
-        assert errors == [], (key, value, errors)
-        assert normalized == entry, (key, value, normalized)
+        assert errors == [], entry
+        assert normalized == entry, entry
+
+    allowed_tokens = [
+        ({"git": "write"}, {"git": True}),
+        ({"filesystem": "write"}, {"filesystem": True}),
+        ({"filesystem": "full"}, {"filesystem": True}),
+        ({"network": "outbound"}, {"network": True}),
+        ({"mcp": "full"}, {"mcp": True}),
+        ({"host_bash": "allow"}, {"host_bash": True}),
+        ({"ci": "read"}, {"ci": True}),
+        ({"credential": "use"}, {"credential": True}),
+        ({"visual": "view"}, {"visual": True}),
+        ({"git": "banned"}, {"git": False}),
+        ({"filesystem": "deny"}, {"filesystem": False}),
+        ({"network": "none"}, {"network": False}),
+        ({"mcp": "false"}, {"mcp": False}),
+    ]
+    for entry, expected in allowed_tokens:
+        normalized, errors = validate_workspace_permissions(entry)
+        assert errors == [], entry
+        assert normalized == expected, entry
 
 
-def test_workspace_permissions_validation_rejects_off_catalog_levels():
-    """Levels outside each resource's canonical scale are rejected (PUT 422)."""
+def test_workspace_permissions_validation_rejects_legacy_bounds_ask_and_unknown():
+    """A level BOUND, an ``ask`` ceiling and an unknown token are all rejected
+    with the named report line (fail closed -- never silently a permit)."""
+    bound = "the binary ceiling has no level caps"
+    ask = "'ask' is a session-level level and never a ceiling"
+    unknown = "unknown ceiling token"
     rejected = [
-        ({"network": "read"}, "invalid level 'read' for resource 'network'"),
-        ({"mcp": "ask"}, "invalid level 'ask' for resource 'mcp'"),
-        ({"mcp": "read"}, "invalid level 'read' for resource 'mcp'"),
-        ({"mcp": "write"}, "invalid level 'write' for resource 'mcp'"),
-        ({"git": "full"}, "invalid level 'full' for resource 'git'"),
-        ({"filesystem": "full"}, "invalid level 'full' for resource 'filesystem'"),
-        ({"host_bash": "read"}, "invalid level 'read' for resource 'host_bash'"),
-        (
-            {"git": "write_feature_branches"},
-            "invalid level 'write_feature_branches' for resource 'git'",
-        ),
+        ({"git": "read"}, bound),
+        ({"git": "write_on_feature_branch"}, bound),
+        ({"git": "write_feature_branches"}, bound),
+        ({"filesystem": "read"}, bound),
+        ({"filesystem": "ask"}, ask),
+        ({"network": "write"}, bound),
+        ({"network": "ask"}, ask),
+        ({"network": "read"}, unknown),
+        ({"mcp": "connect"}, bound),
+        ({"mcp": "ask"}, unknown),
+        ({"host_bash": "ask"}, ask),
+        ({"host_bash": "read"}, unknown),
+        ({"visual": "ask"}, ask),
+        ({"ci": "write"}, unknown),
+        ({"credential": "bannedx"}, unknown),
     ]
     for entry, message in rejected:
+        key = next(iter(entry))
         normalized, errors = validate_workspace_permissions(entry)
         assert normalized == {}, entry
-        assert any(message in e for e in errors), (entry, errors)
+        assert len(errors) == 1, (entry, errors)
+        assert errors[0].startswith(f"resource '{key}': "), (entry, errors)
+        assert message in errors[0], (entry, errors)
 
 
 def test_workspace_permissions_validation_container_rejects_all_string_forms():
@@ -238,113 +280,173 @@ def test_grant_level_tiers_connect_aligns_with_read_tier():
 
 
 class TestApplyWorkspaceCeiling:
-    """Unit tests for apply_workspace_ceiling (pure dict reduction)."""
+    """Unit tests for apply_workspace_ceiling (BINARY dict reduction).
 
-    def test_banned_caps_write(self):
-        result = apply_workspace_ceiling({"filesystem": "banned"}, {"filesystem": "write"})
+    The ceiling is per resource and binary: True permits the grain (the
+    session's own level AND policy survive untouched), False denies it
+    (``banned``, or ``False`` on the boolean ``container`` grain).  A stored
+    legacy level token is read through the single reader
+    (``permission_axis.normalize_ceiling``); the tables below are LITERAL so
+    the verdicts are pinned, not derived from the reader.
+    """
+
+    def test_false_denies_a_write_grant(self):
+        result = apply_workspace_ceiling({"filesystem": False}, {"filesystem": "write"})
         assert result == {"filesystem": "banned"}
 
-    def test_read_caps_write(self):
-        result = apply_workspace_ceiling({"filesystem": "read"}, {"filesystem": "write"})
-        assert result == {"filesystem": "read"}
-
-    def test_ask_ceiling_caps_write_to_ask(self):
-        # An ask ceiling caps a more-permissive session value to the ceiling
-        # level itself -- 'ask' -- by ordering (write rank 3.0 -> ask rank 2.0).
-        result = apply_workspace_ceiling({"filesystem": "ask"}, {"filesystem": "write"})
-        # The cap carries the ask POLICY: an ask ceiling means "usable, but
-        # only behind a prompt" (a bare ``ask`` LEVEL under an ``allow``
-        # policy would hard-deny every write above it instead).
-        assert result == {"filesystem": {"level": "ask", "policy": "ask"}}
-
-    def test_write_keeps_write(self):
-        result = apply_workspace_ceiling({"filesystem": "write"}, {"filesystem": "write"})
+    def test_true_permits_a_write_grant(self):
+        result = apply_workspace_ceiling({"filesystem": True}, {"filesystem": "write"})
         assert result == {"filesystem": "write"}
 
-    def test_more_restrictive_session_stands(self):
-        result = apply_workspace_ceiling({"filesystem": "write"}, {"filesystem": "read"})
-        assert result == {"filesystem": "read"}
+    def test_true_permits_and_keeps_the_ask_policy(self):
+        # A permitting ceiling never flattens a prompt into a silent grant:
+        # the session's own level and policy are kept exactly as granted.
+        session = {"filesystem": {"level": "write", "policy": "ask"}}
+        result = apply_workspace_ceiling({"filesystem": True}, session)
+        assert result == {"filesystem": {"level": "write", "policy": "ask"}}
 
-    def test_legacy_write_feature_branches_translates_on_git_then_fails_closed(self):
-        # A raw legacy 'write_feature_branches' token is not part of any
-        # canonical ceiling vocabulary (git spells it
-        # 'write_on_feature_branch').  When such a token reaches the gate
-        # directly (loader bypassed) it is TRANSLATED onto the canonical
-        # spelling where that level is legal -- the git grain -- so it caps a
-        # session write grant to branch-restricted write (rank 2.5).
+    def test_false_denies_and_collapses_the_ask_policy(self):
+        # ``ask`` cannot survive a ceiling that forbids the grain, and the
+        # policy on top of "no authority at all" collapses to the flat deny.
         result = apply_workspace_ceiling(
-            {"git": "write_feature_branches"}, {"git": "write"}
-        )
-        assert result == {"git": "write_on_feature_branch"}
-        # On any other grain the canonical level is NOT legal, so the token is
-        # an UNKNOWN VALUE for a known resource and fails CLOSED to 'banned'.
-        result = apply_workspace_ceiling(
-            {"filesystem": "write_feature_branches"}, {"filesystem": "write"}
+            {"filesystem": False}, {"filesystem": {"level": "write", "policy": "ask"}}
         )
         assert result == {"filesystem": "banned"}
 
-    def test_git_write_on_feature_branch_ceiling_caps_write_grant(self):
-        # Normative DISPATCH-6 example: ceiling write_on_feature_branch
-        # (rank 2.5) is more restrictive than a session write grant (3.0),
-        # so the ceiling level itself becomes the effective git level.
+    def test_true_does_not_widen_a_banned_session(self):
+        session = {"git": "banned", "filesystem": "banned"}
         result = apply_workspace_ceiling(
-            {"git": "write_on_feature_branch"}, {"git": "write"}
+            {"git": True, "filesystem": True}, session
         )
-        assert result == {"git": "write_on_feature_branch"}
+        assert result == session
 
     def test_missing_resource_not_capped(self):
         # A ceiling for a resource the session has not granted is not injected.
-        result = apply_workspace_ceiling({"network": "read"}, {"filesystem": "write"})
+        result = apply_workspace_ceiling({"network": False}, {"filesystem": "write"})
         assert result == {"filesystem": "write"}
 
-    def test_docker_banned_blocks_container_true(self):
+    def test_allow_token_ceilings_permit_the_session_grant(self):
+        # LITERAL allow table: each grain's top/unrestricted token is the ONLY
+        # legacy ceiling string that still means PERMITTED.
+        cases = [
+            ("git", "write", "write"),
+            ("filesystem", "write", "write"),
+            ("filesystem", "full", "write"),
+            ("network", "outbound", "outbound"),
+            ("mcp", "full", "full"),
+            ("host_bash", "allow", "allow"),
+            ("ci", "read", "read"),
+            ("credential", "use", "use"),
+            ("visual", "view", "view"),
+        ]
+        for resource, ceiling, session_level in cases:
+            result = apply_workspace_ceiling(
+                {resource: ceiling}, {resource: session_level}
+            )
+            assert result == {resource: session_level}, (resource, ceiling)
+
+    def test_honest_deny_tokens_deny(self):
+        for token in ("banned", "deny", "none", "false"):
+            result = apply_workspace_ceiling({"git": token}, {"git": "write"})
+            assert result == {"git": "banned"}, token
+
+    def test_legacy_bounds_ask_and_unknown_tokens_all_deny(self):
+        # LITERAL deny table: a legacy level BOUND, an ``ask`` ceiling and an
+        # unknown token all DENY the grain -- never a silent permit (a bound
+        # turned into a permit would WIDEN a session it was capping).
+        top_session = {
+            "git": "write",
+            "filesystem": "write",
+            "network": "outbound",
+            "mcp": "full",
+            "host_bash": "allow",
+            "visual": "view",
+            "ci": "read",
+            "credential": "use",
+        }
+        cases = [
+            ("git", "read"),
+            ("git", "ask"),
+            ("git", "write_on_feature_branch"),
+            ("git", "write_feature_branches"),
+            ("git", "banana"),
+            ("filesystem", "read"),
+            ("filesystem", "ask"),
+            ("filesystem", "mega"),
+            ("network", "write"),
+            ("network", "ask"),
+            ("network", "read"),
+            ("mcp", "connect"),
+            ("mcp", "ask"),
+            ("host_bash", "ask"),
+            ("host_bash", "read"),
+            ("visual", "ask"),
+            ("ci", "write"),
+            ("credential", "bannedx"),
+        ]
+        for resource, ceiling in cases:
+            result = apply_workspace_ceiling(
+                {resource: ceiling}, {resource: top_session[resource]}
+            )
+            assert result == {resource: "banned"}, (resource, ceiling)
+
+    def test_nested_ceiling_value_denies(self):
+        # The policy axis is session-level only: a nested ceiling is refused
+        # and DENIES the grain.
+        result = apply_workspace_ceiling(
+            {"filesystem": {"level": "write", "policy": "ask"}},
+            {"filesystem": "write"},
+        )
+        assert result == {"filesystem": "banned"}
+
+    def test_unknown_ceiling_level_fails_closed(self):
+        # An unknown ceiling VALUE for a known resource DENIES the resource: a
+        # typo in a security ceiling must never silently mean "no restriction".
+        result = apply_workspace_ceiling({"filesystem": "mega"}, {"filesystem": "write"})
+        assert result == {"filesystem": "banned"}
+
+    def test_container_false_ceiling_caps_true_session(self):
+        result = apply_workspace_ceiling({"container": False}, {"container": True})
+        assert result == {"container": False}
+
+    def test_container_true_ceiling_keeps_true_session(self):
+        result = apply_workspace_ceiling({"container": True}, {"container": True})
+        assert result == {"container": True}
+
+    def test_container_true_ceiling_keeps_false_session(self):
+        # A ceiling can only restrict; a disabled session container stays off
+        # even under an unlimited (True) container ceiling.
+        result = apply_workspace_ceiling({"container": True}, {"container": False})
+        assert result == {"container": False}
+
+    def test_docker_false_blocks_container_true(self):
+        result = apply_workspace_ceiling({"docker": False}, {"container": True})
+        assert result == {"container": False}
+
+    def test_docker_true_permits_container_true(self):
+        result = apply_workspace_ceiling({"docker": True}, {"container": True})
+        assert result == {"container": True}
+
+    def test_docker_banned_blocks_container(self):
         result = apply_workspace_ceiling({"docker": "banned"}, {"container": True})
         assert result == {"container": False}
 
-    def test_docker_write_allows_container_true(self):
+    def test_docker_write_allows_container_write(self):
+        # ``write``/``full`` are the container grain's top tokens.
         result = apply_workspace_ceiling({"docker": "write"}, {"container": True})
         assert result == {"container": True}
 
-    def test_docker_read_blocks_container_true(self):
+    def test_docker_read_blocks_container_write(self):
         result = apply_workspace_ceiling({"docker": "read"}, {"container": True})
         assert result == {"container": False}
-
-    def test_docker_banned_blocks_container_ask(self):
-        result = apply_workspace_ceiling({"docker": "banned"}, {"container": "ask"})
-        assert result == {"container": False}
-
-    def test_docker_write_allows_container_write(self):
-        result = apply_workspace_ceiling({"docker": "write"}, {"container": "write"})
-        assert result == {"container": True}
-
-    def test_host_bash_banned_caps_allow(self):
-        # host_bash session vocabulary is banned/ask/allow (no legacy "write"
-        # grain); a banned ceiling caps the strongest session grant (allow).
-        result = apply_workspace_ceiling({"host_bash": "banned"}, {"host_bash": "allow"})
-        assert result == {"host_bash": "banned"}
-
-    def test_git_read_ceiling_caps_write(self):
-        result = apply_workspace_ceiling({"git": "read"}, {"git": "write"})
-        assert result == {"git": "read"}
-
-    def test_filesystem_read_caps_full(self):
-        result = apply_workspace_ceiling({"filesystem": "read"}, {"filesystem": "full"})
-        assert result == {"filesystem": "read"}
-
-    def test_unknown_ceiling_level_fails_closed(self):
-        # An unknown ceiling VALUE for a known resource now DENIES the
-        # resource: a typo in a security ceiling must never silently mean
-        # "no restriction".
-        result = apply_workspace_ceiling({"filesystem": "mega"}, {"filesystem": "write"})
-        assert result == {"filesystem": "banned"}
 
     def test_unknown_resource_fails_closed_denying_every_grain(self, caplog):
         """An unknown ceiling RESOURCE denies EVERY grain -- not just its own key.
 
-        New policy (resource-KEY direction): the ceiling cannot be evaluated,
-        so the WHOLE effective set is denied -- ``banned`` on every
-        level-string axis and ``False`` on the boolean ``container`` axis --
-        and the refusal is logged at ERROR naming the offending key.
+        The ceiling cannot be evaluated, so the WHOLE effective set is denied
+        -- ``banned`` on every level-string axis and ``False`` on the boolean
+        ``container`` axis -- and the refusal is logged at ERROR naming the
+        offending key.
 
         Previously fail-OPEN for forward compatibility: a ceiling key from a
         newer/older build was logged and ignored so session resolution never
@@ -363,11 +465,9 @@ class TestApplyWorkspaceCeiling:
         ), [r.getMessage() for r in caplog.records]
 
     def test_fail_policy_unknown_ceiling_value_fails_closed(self):
-        # B4 fail-policy, *value* direction -- REVERSED to fail-CLOSED: an
-        # unknown ceiling VALUE for a KNOWN resource (an unknown level token)
-        # now DENIES that resource.  Only the unknown RESOURCE token keeps the
-        # fail-open policy (forward compatibility), so it is neither capped nor
-        # injected and the session value stands for it alone.
+        # Fail-policy, *value* direction: an unknown ceiling VALUE for a KNOWN
+        # resource (a token that is no level of that grain) DENIES the
+        # resource, and the unknown RESOURCE key denies the whole set.
         session = {"filesystem": "write", "git": "write"}
         result = apply_workspace_ceiling(
             {"filesystem": "mega", "git": "banana", "not_a_resource": "banned"},
@@ -377,79 +477,22 @@ class TestApplyWorkspaceCeiling:
         # Fail-closed == "deny the resource", never "inject the bad token".
         assert "mega" not in result.values()
         assert "banana" not in result.values()
-        # The unknown RESOURCE is still ignored (fail-open, forward compat).
         assert "not_a_resource" not in result
         assert result is not session
         assert session == {"filesystem": "write", "git": "write"}
-
-    def test_git_ask_ceiling_caps_write_to_ask(self):
-        result = apply_workspace_ceiling({"git": "ask"}, {"git": "write"})
-        assert result == {"git": {"level": "ask", "policy": "ask"}}
-
-    def test_ask_ceiling_over_session_ask_stands(self):
-        # A genuine session-level ask grant ranks AT the ask ceiling and
-        # passes through unchanged (interactive prompt flow preserved).
-        result = apply_workspace_ceiling({"filesystem": "ask"}, {"filesystem": "ask"})
-        assert result == {"filesystem": "ask"}
-
-    def test_ask_ceiling_over_session_read_stands(self):
-        # A session read grant is already below the ask ceiling: it stands.
-        result = apply_workspace_ceiling({"filesystem": "ask"}, {"filesystem": "read"})
-        assert result == {"filesystem": "read"}
-
-    def test_network_ask_ceiling_caps_write_to_ask(self):
-        # An ask ceiling caps a more-permissive network grant to the ceiling
-        # level itself -- 'ask' -- by ordering (write rank 3.0 -> ask rank 2.0).
-        result = apply_workspace_ceiling({"network": "ask"}, {"network": "write"})
-        assert result == {"network": {"level": "ask", "policy": "ask"}}
-
-    def test_network_ask_ceiling_caps_outbound_to_ask(self):
-        result = apply_workspace_ceiling({"network": "ask"}, {"network": "outbound"})
-        assert result == {"network": {"level": "ask", "policy": "ask"}}
-
-    def test_host_bash_ask_ceiling_caps_allow_to_banned(self):
-        # host_bash has no tier between banned and ask, so an ask ceiling
-        # over an allow grant caps to banned (never a fabricated ask).
-        result = apply_workspace_ceiling({"host_bash": "ask"}, {"host_bash": "allow"})
-        assert result == {"host_bash": "banned"}
-
-    def test_host_bash_ask_ceiling_over_ask_grant_stands(self):
-        result = apply_workspace_ceiling({"host_bash": "ask"}, {"host_bash": "ask"})
-        assert result == {"host_bash": "ask"}
-
-    def test_git_write_ceiling_does_not_cap_write_on_feature_branch_grant(self):
-        # Normative DISPATCH-6 example: a write ceiling (3.0) is NOT more
-        # restrictive than a wofb grant (2.5) -- the feature-branch-restricted
-        # grant stands unchanged.
-        result = apply_workspace_ceiling(
-            {"git": "write"}, {"git": "write_on_feature_branch"}
-        )
-        assert result == {"git": "write_on_feature_branch"}
-
-    def test_write_on_feature_branch_ceiling_does_not_cap_wofb_grant(self):
-        result = apply_workspace_ceiling(
-            {"git": "write_on_feature_branch"}, {"git": "write_on_feature_branch"}
-        )
-        assert result == {"git": "write_on_feature_branch"}
 
     def test_unknown_resource_git_write_grain_denies_the_whole_effective_set(
         self, caplog
     ):
         """The legacy ``git_write`` ceiling key denies the WHOLE effective set.
 
-        New policy (resource-KEY direction): ``git_write`` is no longer a
-        recognised ceiling RESOURCE (the catalog keeps the single ``git``
-        grain), so a ceiling stored under it cannot be evaluated and EVERY
-        grain is denied -- ``banned`` on each level-string axis, ``False`` for
-        ``container`` -- logged at ERROR naming ``git_write``.  Note the
-        session key itself is the same legacy non-catalog spelling, so it is
-        denied like everything else rather than left standing.
-
-        Previously fail-OPEN for forward compatibility: a ceiling key from a
-        newer/older build was logged at WARNING and ignored, and the session
-        entry stood untouched.  Reversed because the price of ignoring was a
-        ceiling that silently stopped applying, and the loader/PUT path
-        already prevents unknown keys from arriving legitimately.
+        ``git_write`` is no longer a recognised ceiling RESOURCE (the catalog
+        keeps the single ``git`` grain), so a ceiling stored under it cannot
+        be evaluated and EVERY grain is denied -- ``banned`` on each
+        level-string axis, ``False`` for ``container`` -- logged at ERROR
+        naming ``git_write``.  Note the session key itself is the same legacy
+        non-catalog spelling, so it is denied like everything else rather than
+        left standing.
         """
         caplog.set_level("ERROR")
         result = apply_workspace_ceiling(
@@ -461,45 +504,6 @@ class TestApplyWorkspaceCeiling:
             for r in caplog.records
         ), [r.getMessage() for r in caplog.records]
 
-    def test_read_ceiling_caps_write_on_feature_branch_grant(self):
-        result = apply_workspace_ceiling({"git": "read"}, {"git": "write_on_feature_branch"})
-        assert result == {"git": "read"}
-
-    def test_network_write_ceiling_caps_outbound_grant(self):
-        # Normative DISPATCH-6 example: outbound (3.5 grant / 4.0 ceiling
-        # rank) sits above write, so a write ceiling pulls an outbound
-        # grant down to the ceiling level 'write'.
-        result = apply_workspace_ceiling({"network": "write"}, {"network": "outbound"})
-        assert result == {"network": "write"}
-
-    def test_network_outbound_ceiling_is_unlimited_for_lower_grants(self):
-        # Normative DISPATCH-6 example: an outbound ceiling ranks 4.0
-        # (unlimited tier) -- a plain write grant stands untouched.
-        result = apply_workspace_ceiling({"network": "outbound"}, {"network": "write"})
-        assert result == {"network": "write"}
-
-    def test_mcp_connect_ceiling_caps_full_grant(self):
-        result = apply_workspace_ceiling({"mcp": "connect"}, {"mcp": "full"})
-        assert result == {"mcp": "connect"}
-
-    def test_mcp_full_ceiling_is_unlimited_for_connect_grant(self):
-        result = apply_workspace_ceiling({"mcp": "full"}, {"mcp": "connect"})
-        assert result == {"mcp": "connect"}
-
-    def test_host_bash_allow_ceiling_keeps_ask_grant(self):
-        result = apply_workspace_ceiling({"host_bash": "allow"}, {"host_bash": "ask"})
-        assert result == {"host_bash": "ask"}
-
-    def test_container_false_ceiling_caps_true_session(self):
-        result = apply_workspace_ceiling({"container": False}, {"container": True})
-        assert result == {"container": False}
-
-    def test_container_true_ceiling_keeps_false_session(self):
-        # A ceiling can only restrict; a disabled session container stays off
-        # even under an unlimited (True) container ceiling.
-        result = apply_workspace_ceiling({"container": True}, {"container": False})
-        assert result == {"container": False}
-
     def test_empty_workspace_permissions_copies_session(self):
         session = {"filesystem": "write", "network": "banned"}
         result = apply_workspace_ceiling({}, session)
@@ -508,12 +512,12 @@ class TestApplyWorkspaceCeiling:
 
     def test_original_session_dict_not_mutated(self):
         session = {"filesystem": "write", "container": True}
-        apply_workspace_ceiling({"filesystem": "read", "docker": "banned"}, session)
+        apply_workspace_ceiling({"filesystem": False, "docker": False}, session)
         assert session == {"filesystem": "write", "container": True}
 
 
 class TestEffectivePermissionsCeilingWiring:
-    """get_effective_permissions applies workspace ceilings on top of session perms."""
+    """get_effective_permissions applies the binary ceiling on session perms."""
 
     @staticmethod
     def _session():
@@ -524,49 +528,52 @@ class TestEffectivePermissionsCeilingWiring:
             git="write",
         )
 
-    def test_filesystem_ceiling_read(self):
+    def test_false_ceiling_denies_each_grain(self):
         workspace = WorkspaceCapabilities()
-        eff = get_effective_permissions(self._session(), workspace, {"filesystem": "read"})
-        assert eff["filesystem"] == "read"
+        for grain in ("filesystem", "network", "git"):
+            eff = get_effective_permissions(self._session(), workspace, {grain: False})
+            assert eff[grain] == "banned", grain
+            for other in ("filesystem", "network", "git"):
+                if other != grain:
+                    assert eff[other] == "write", (grain, other)
+            assert eff["container"] is True, grain
 
-    def test_docker_ceiling_banned_blocks_container(self):
+    def test_true_ceiling_keeps_session_grants(self):
         workspace = WorkspaceCapabilities()
-        eff = get_effective_permissions(self._session(), workspace, {"docker": "banned"})
-        assert eff["container"] is False
+        eff = get_effective_permissions(
+            self._session(), workspace, {"filesystem": True, "network": True, "git": True}
+        )
+        assert eff["filesystem"] == "write"
+        assert eff["network"] == "write"
+        assert eff["git"] == "write"
+        assert eff["container"] is True
 
-    def test_network_ceiling_banned(self):
-        workspace = WorkspaceCapabilities()
-        eff = get_effective_permissions(self._session(), workspace, {"network": "banned"})
-        assert eff["network"] == "banned"
-
-    def test_git_ceiling_read_splits(self):
+    def test_legacy_git_read_ceiling_denies_write_grant(self):
         workspace = WorkspaceCapabilities()
         eff = get_effective_permissions(self._session(), workspace, {"git": "read"})
-        assert eff["git"] == "read"
-        assert "git_read" not in eff and "git_write" not in eff
+        assert eff["git"] == "banned"
 
-    def test_git_ceiling_ask_splits_to_ask(self):
-        # An ask ceiling over a session write grant caps git to the ceiling
-        # level itself -- 'ask'.
+    def test_legacy_git_ask_ceiling_denies_write_grant(self):
         workspace = WorkspaceCapabilities()
         eff = get_effective_permissions(self._session(), workspace, {"git": "ask"})
-        assert eff["git"] == {"level": "ask", "policy": "ask"}
+        assert eff["git"] == "banned"
 
-    def test_filesystem_ceiling_ask_caps_write_to_ask(self):
+    def test_legacy_git_write_ceiling_permits_write_grant(self):
         workspace = WorkspaceCapabilities()
-        eff = get_effective_permissions(self._session(), workspace, {"filesystem": "ask"})
-        assert eff["filesystem"] == {"level": "ask", "policy": "ask"}
+        eff = get_effective_permissions(self._session(), workspace, {"git": "write"})
+        assert eff["git"] == "write"
 
-    def test_network_ceiling_ask_caps_write_to_ask(self):
-        # The ask ceiling over the write grant caps network to the ceiling
-        # level itself -- 'ask'.
+    def test_legacy_filesystem_write_ceiling_permits_write_grant(self):
         workspace = WorkspaceCapabilities()
-        eff = get_effective_permissions(self._session(), workspace, {"network": "ask"})
-        assert eff["network"] == {"level": "ask", "policy": "ask"}
+        eff = get_effective_permissions(
+            self._session(), workspace, {"filesystem": "write"}
+        )
+        assert eff["filesystem"] == "write"
 
-    def test_genuine_session_ask_git_preserved(self):
-        # A session-level git ask grant ranks AT the ask ceiling and passes
-        # through unchanged -- the interactive prompt flow is not regressed.
+    def test_genuine_session_ask_git_preserved_under_permitting_ceiling(self):
+        # A session-level git ask grant (migrated to the grain's lowest usable
+        # level plus the ask POLICY) survives a permitting ceiling: the
+        # interactive prompt flow is not regressed.
         workspace = WorkspaceCapabilities()
         session = SessionPermissions(
             filesystem="write",
@@ -574,113 +581,21 @@ class TestEffectivePermissionsCeilingWiring:
             container=True,
             git="ask",
         )
-        eff = get_effective_permissions(session, workspace, {"git": "ask"})
-        # The stored legacy ``ask`` migrates to the grain's LOWEST usable tier
-        # (``read`` on git) plus the ask POLICY -- never widening, and the ask
-        # ceiling ranks above ``read`` so it does not cap it.
+        eff = get_effective_permissions(session, workspace, {"git": True})
         assert eff["git"] == {"level": "read", "policy": "ask"}
+        # ... and a denying ceiling collapses it to the flat deny scalar.
+        eff = get_effective_permissions(session, workspace, {"git": False})
+        assert eff["git"] == "banned"
 
-    def test_git_write_on_feature_branch_ceiling_wiring(self):
-        # Normative DISPATCH-6 example end-to-end: ceiling wofb over a
-        # session write grant -> effective git is write_on_feature_branch.
+    def test_docker_ceiling_banned_blocks_container(self):
         workspace = WorkspaceCapabilities()
-        eff = get_effective_permissions(
-            self._session(), workspace, {"git": "write_on_feature_branch"}
-        )
-        assert eff["git"] == "write_on_feature_branch"
+        eff = get_effective_permissions(self._session(), workspace, {"docker": "banned"})
+        assert eff["container"] is False
 
-    def test_git_write_ceiling_does_not_cap_wofb_grant_wiring(self):
+    def test_docker_ceiling_write_keeps_container(self):
         workspace = WorkspaceCapabilities()
-        session = SessionPermissions(
-            filesystem="write",
-            network="write",
-            container=True,
-            git="write_on_feature_branch",
-        )
-        eff = get_effective_permissions(session, workspace, {"git": "write"})
-        assert eff["git"] == "write_on_feature_branch"
-
-    def test_git_read_ceiling_caps_wofb_grant_wiring(self):
-        workspace = WorkspaceCapabilities()
-        session = SessionPermissions(
-            filesystem="write",
-            network="write",
-            container=True,
-            git="write_on_feature_branch",
-        )
-        eff = get_effective_permissions(session, workspace, {"git": "read"})
-        assert eff["git"] == "read"
-
-    def test_git_ask_ceiling_caps_wofb_grant_wiring(self):
-        # The ask ceiling (rank 2.0) caps the wofb grant (rank 2.5) to the
-        # ceiling level itself -- 'ask'.
-        workspace = WorkspaceCapabilities()
-        session = SessionPermissions(
-            filesystem="write",
-            network="write",
-            container=True,
-            git="write_on_feature_branch",
-        )
-        eff = get_effective_permissions(session, workspace, {"git": "ask"})
-        assert eff["git"] == {"level": "ask", "policy": "ask"}
-
-    def test_network_write_ceiling_caps_outbound_grant_wiring(self):
-        workspace = WorkspaceCapabilities()
-        session = SessionPermissions(
-            filesystem="write",
-            network="outbound",
-            container=True,
-            git="write",
-            system="read",
-            mcp="banned",
-            execution="banned",
-        )
-        eff = get_effective_permissions(session, workspace, {"network": "write"})
-        assert eff["network"] == "write"
-
-    def test_network_outbound_ceiling_is_unlimited_wiring(self):
-        workspace = WorkspaceCapabilities()
-        eff = get_effective_permissions(self._session(), workspace, {"network": "outbound"})
-        assert eff["network"] == "write"
-        session = SessionPermissions(
-            filesystem="write",
-            network="outbound",
-            container=True,
-            git="write",
-            system="read",
-            mcp="banned",
-            execution="banned",
-        )
-        eff = get_effective_permissions(session, workspace, {"network": "outbound"})
-        assert eff["network"] == "outbound"
-
-    def test_mcp_connect_ceiling_caps_full_grant_wiring(self):
-        workspace = WorkspaceCapabilities()
-        session = SessionPermissions(
-            filesystem="write",
-            network="write",
-            container=True,
-            git="write",
-            system="read",
-            mcp="full",
-            execution="banned",
-        )
-        eff = get_effective_permissions(session, workspace, {"mcp": "connect"})
-        assert eff["mcp"] == "connect"
-
-    def test_mcp_full_ceiling_is_unlimited_wiring(self):
-        workspace = WorkspaceCapabilities()
-        session = SessionPermissions(
-            filesystem="write",
-            network="write",
-            container=True,
-            git="write",
-            system="read",
-            mcp="connect",
-            execution="banned",
-        )
-        eff = get_effective_permissions(session, workspace, {"mcp": "full"})
-        assert eff["mcp"] == "connect"
+        eff = get_effective_permissions(self._session(), workspace, {"docker": "write"})
+        assert eff["container"] is True
 
     def test_container_false_ceiling_blocks_container(self):
         workspace = WorkspaceCapabilities()
@@ -700,6 +615,58 @@ class TestEffectivePermissionsCeilingWiring:
         )
         eff = get_effective_permissions(session, workspace, {"container": True})
         assert eff["container"] is False
+
+    def test_legacy_network_ceiling_wiring(self):
+        # LITERAL wiring table: ``outbound`` (the network top token) permits
+        # the session grant, ``write`` (a bound) denies it.
+        workspace = WorkspaceCapabilities()
+        eff = get_effective_permissions(
+            self._session(), workspace, {"network": "outbound"}
+        )
+        assert eff["network"] == "write"
+        eff = get_effective_permissions(self._session(), workspace, {"network": "write"})
+        assert eff["network"] == "banned"
+
+    def test_legacy_mcp_ceiling_wiring(self):
+        # LITERAL wiring table: ``full`` permits an mcp grant, the legacy
+        # bound ``connect`` denies it.
+        workspace = WorkspaceCapabilities()
+        session = SessionPermissions(
+            filesystem="write",
+            network="write",
+            container=True,
+            git="write",
+            system="read",
+            mcp="full",
+            execution="banned",
+        )
+        eff = get_effective_permissions(session, workspace, {"mcp": "full"})
+        assert eff["mcp"] == "full"
+        eff = get_effective_permissions(session, workspace, {"mcp": "connect"})
+        assert eff["mcp"] == "banned"
+
+    def test_write_on_feature_branch_grant_wiring(self):
+        # A wofb grant is denied by a False ceiling and untouched by True;
+        # a legacy ``read`` bound ceiling denies it too.
+        workspace = WorkspaceCapabilities()
+        session = SessionPermissions(
+            filesystem="write",
+            network="write",
+            container=True,
+            git="write_on_feature_branch",
+        )
+        assert (
+            get_effective_permissions(session, workspace, {"git": True})["git"]
+            == "write_on_feature_branch"
+        )
+        assert (
+            get_effective_permissions(session, workspace, {"git": False})["git"]
+            == "banned"
+        )
+        assert (
+            get_effective_permissions(session, workspace, {"git": "read"})["git"]
+            == "banned"
+        )
 
     def test_no_ceiling_keeps_session_perms(self):
         workspace = WorkspaceCapabilities()
@@ -745,32 +712,32 @@ class TestResolveFullConfigCeiling:
             config_manager,
             "_load_workspace_permission_ceiling",
             lambda ws_id: {
-                "filesystem": "read",
-                "docker": "banned",
-                "network": "banned",
-                "git": "read",
+                "filesystem": True,
+                "docker": False,
+                "network": False,
+                "git": False,
             },
         )
         merged = config_manager.resolve_full_config(workspace_id="ws1")
         assert merged["session_permissions"] == {
-            "filesystem": "read",
+            "filesystem": "write",
             "network": "banned",
             "container": False,
-            "git": "read",
+            "git": "banned",
         }
 
     def test_worker_overrides_still_capped(self, monkeypatch):
         monkeypatch.setattr(
             config_manager,
             "_load_workspace_permission_ceiling",
-            lambda ws_id: {"filesystem": "read"},
+            lambda ws_id: {"filesystem": False},
         )
         merged = config_manager.resolve_full_config(
             workspace_id="ws1",
             worker_overrides={"session_permissions": {"filesystem": "write", "network": "write"}},
         )
         perms = merged["session_permissions"]
-        assert perms["filesystem"] == "read"
+        assert perms["filesystem"] == "banned"
         assert perms["network"] == "write"
         assert perms["container"] is True
 
@@ -792,7 +759,7 @@ class TestResolveFullConfigCeiling:
         monkeypatch.setattr(
             config_manager,
             "_load_workspace_permission_ceiling",
-            lambda ws_id: {"filesystem": "read"},
+            lambda ws_id: {"filesystem": False},
         )
         merged = config_manager.resolve_full_config(workspace_id="ws1")
         assert "session_permissions" not in merged
@@ -806,12 +773,14 @@ class TestResolveFullConfigCeiling:
         ws_dir = tmp_path / "workspaces" / "ws1"
         ws_dir.mkdir(parents=True)
         (ws_dir / "config.json").write_text(
-            json.dumps({"purpose": "general", "permissions": {"filesystem": "read", "docker": "banned"}}),
+            json.dumps(
+                {"purpose": "general", "permissions": {"filesystem": True, "docker": False}}
+            ),
             encoding="utf-8",
         )
         merged = config_manager.resolve_full_config(workspace_id="ws1")
         perms = merged["session_permissions"]
-        assert perms["filesystem"] == "read"
+        assert perms["filesystem"] == "write"
         assert perms["container"] is False
 
     def test_presets_not_applied_at_read_time(self, monkeypatch, tmp_path):
@@ -834,4 +803,3 @@ class TestResolveFullConfigCeiling:
         assert perms["network"] == "write"
         assert perms["filesystem"] == "write"
         assert perms["git"] == "write"
-

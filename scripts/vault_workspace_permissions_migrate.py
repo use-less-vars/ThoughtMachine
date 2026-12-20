@@ -28,8 +28,10 @@ The block written is ``{"permissions": {...}}``.  When the workspace declares a
 ``purpose`` the preset for that purpose supplies the map
 (``agent/config/workspace_purpose.py::apply_purpose_preset``); otherwise -- and
 whenever the preset lookup raises -- the ALL-BANNED block is used: every key in
-``security.resource_catalog.RESOURCE_CATALOG`` is ``"banned"`` except
-``container``, which is the boolean ``False``.
+``security.resource_catalog.RESOURCE_CATALOG`` is the boolean ``False``.  The
+ceiling is BINARY (S3): every value written here is a real bool, and a purpose
+preset's legacy level string is reduced to one through the single ceiling
+parser (a bound / ``ask`` / unknown token DENIES).
 
 PURPOSE SOURCE
 --------------
@@ -79,6 +81,7 @@ if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
 from agent.config.workspace_purpose import apply_purpose_preset
+from security.permission_axis import normalize_ceiling
 from security.resource_catalog import RESOURCE_CATALOG
 from thoughtmachine.vault_repair import DEFAULT_VAULT_ROOT
 
@@ -88,24 +91,44 @@ from thoughtmachine.vault_repair import DEFAULT_VAULT_ROOT
 # ---------------------------------------------------------------------------
 
 
+def _binary_ceiling(perms):
+    """Read a flat permission map as the BINARY workspace ceiling (S3).
+
+    The ceiling is BINARY: every written value is ``True`` (grain allowed) or
+    ``False`` (grain denied).  A legacy level string is resolved by the SINGLE
+    ceiling parser ``permission_axis.normalize_ceiling``; a level BOUND, an
+    ``ask`` ceiling or an unknown token DENIES (it must never be turned into a
+    permit) and its report line is printed here.
+    """
+    out = {}
+    for key, value in perms.items():
+        permitted, report = normalize_ceiling(key, value)
+        if report is not None:
+            print("  ! %s" % report)
+        out[key] = bool(permitted)
+    return out
+
+
 def all_banned_block():
-    """Return ``{"permissions": {...}}``: every catalog key 'banned' except
-    ``container`` (False).  Keys and order are DERIVED from RESOURCE_CATALOG so
-    the block can never drift from the canonical catalog."""
+    """Return ``{"permissions": {...}}``: every catalog key ``False`` (the
+    binary ceiling denies every grain).  Keys and order are DERIVED from
+    RESOURCE_CATALOG so the block can never drift from the canonical catalog."""
     perms = {}
     for key in RESOURCE_CATALOG:
-        perms[key] = False if key == "container" else "banned"
+        perms[key] = False
     return {"permissions": perms}
 
 
 def block_for_purpose(purpose):
-    """Return ``{"permissions": apply_purpose_preset(purpose)}``.
+    """Return ``{"permissions": {...}}``: ``apply_purpose_preset(purpose)``
+    read as the BINARY ceiling.
 
-    The preset resolver returns a FLAT map; it is WRAPPED under the
-    ``permissions`` key here.  May raise for an unhashable ``purpose`` -- the
+    The preset resolver returns a FLAT map of legacy level strings; it is
+    WRAPPED under the ``permissions`` key and every value is reduced to a bool
+    by ``_binary_ceiling``.  May raise for an unhashable ``purpose`` -- the
     caller catches that and falls back to the all-banned block.
     """
-    return {"permissions": apply_purpose_preset(purpose)}
+    return {"permissions": _binary_ceiling(apply_purpose_preset(purpose))}
 
 
 # ---------------------------------------------------------------------------

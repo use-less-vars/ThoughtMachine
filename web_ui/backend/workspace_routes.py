@@ -1579,9 +1579,10 @@ async def get_effective_permissions(
             ),
         )
     # ── Ceiling provenance (additive; existing keys unchanged) ───────────
-    # The gate records, on the returned dict, the workspace-ceiling levels it
-    # actually enforced and flags any resource whose SESSION grant sits above
-    # its ceiling (the "session exceeds workspace ceiling" contradiction).
+    # The gate records, on the returned dict, the workspace-ceiling bools it
+    # actually enforced (BINARY: true = grain allowed, false = denied) and
+    # flags any session grant a `false` ceiling denied (the "session exceeds
+    # workspace ceiling" contradiction).
     # Exposed read-only so the GUI can warn inline; the gate's annotation
     # contract itself is unchanged.  A missing gate degrades to empty/neutral
     # values (never a silent fallback of the permissions themselves).
@@ -3281,14 +3282,15 @@ async def resume_worker(
 class WorkspacePermissionsBody(BaseModel):
     """Body for PUT /api/workspace/{ws_id}/permissions.
 
-    ``permissions`` values are level strings (banned|ask|read|write, or
-    banned|ask|allow for host_bash) except ``container`` which the validator
-    accepts as a real boolean (True == write-level enabled) - so the map
-    carries ``Union[str, bool]`` values.  The nested two-axis form
-    (``{"level": ..., "policy": ...}``) is accepted by the TYPE so pydantic
-    does not 422 first; the workspace ceiling is BINARY, so the validator
-    refuses a nested value by name ("the workspace ceiling is binary; the
-    policy axis is session-level").
+    The workspace ceiling is BINARY (design §4): every value is a real
+    boolean (True = the grain is allowed, False = denied) - no level strings,
+    no ``ask`` at the ceiling.  A legacy level string is still accepted by the
+    TYPE (so pydantic does not 422 first) and is resolved by the validator:
+    the grain's top/unrestricted token or an honest deny token normalises to a
+    bool, while a level BOUND / ``ask`` / unknown token 422s with the named
+    report line.  The nested two-axis form (``{"level": ..., "policy": ...}``)
+    is refused by name ("the workspace ceiling is binary; the policy axis is
+    session-level").
     """
 
     permissions: Dict[str, Union[str, bool, Dict[str, Any]]]

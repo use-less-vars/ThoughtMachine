@@ -230,11 +230,11 @@ class TestSessionPermissionsRoutes:
             self.WS,
             {
                 "container": True,
-                "filesystem": "write",
-                "git": "read",
-                "host_bash": "banned",
-                "mcp": "connect",
-                "network": "write",
+                "filesystem": True,
+                "git": True,
+                "host_bash": False,
+                "mcp": True,
+                "network": True,
             },
         )
         body = {
@@ -281,11 +281,11 @@ class TestSessionPermissionsRoutes:
             self.WS,
             {
                 "container": False,
-                "filesystem": "read",
-                "git": "read",
-                "host_bash": "ask",
-                "mcp": "banned",
-                "network": "banned",
+                "filesystem": True,
+                "git": True,
+                "host_bash": True,
+                "mcp": False,
+                "network": False,
             },
             allow_host_resources=True,
         )
@@ -340,9 +340,9 @@ class TestSessionPermissionsRoutes:
             self.WS,
             {
                 "container": False,
-                "filesystem": "read",
-                "git": "read",
-                "host_bash": "allow",
+                "filesystem": True,
+                "git": True,
+                "host_bash": True,
                 "mcp": "banned",
                 "network": "banned",
             },
@@ -402,11 +402,11 @@ class TestSessionPermissionsRoutes:
             self.WS,
             {
                 "container": False,
-                "filesystem": "read",
-                "git": "read",
-                "host_bash": "ask",
-                "mcp": "banned",
-                "network": "write",
+                "filesystem": True,
+                "git": True,
+                "host_bash": True,
+                "mcp": False,
+                "network": True,
             },
             allow_host_resources=True,
         )
@@ -436,7 +436,18 @@ class TestSessionPermissionsRoutes:
     @pytest.mark.trust_harness
     def test_put_empty_body_resets_to_safe_defaults(self, vault, stub_store):
         self._register(stub_store)
-        _write_ceiling(vault, self.WS, dict(SAFE_DEFAULTS))
+        _write_ceiling(
+            vault,
+            self.WS,
+            {
+                "container": False,
+                "filesystem": True,
+                "git": True,
+                "host_bash": False,
+                "mcp": False,
+                "network": False,
+            },
+        )
         resp = client.put(f"/api/session/{self.SID}/permissions", json={})
         assert resp.status_code == 200, resp.text
         data = resp.json()
@@ -452,8 +463,8 @@ class TestSessionPermissionsRoutes:
         _write_capabilities(vault, self.WS)
         _write_json(
             vault / "workspaces" / self.WS / "config.json",
-            {"permissions": {"filesystem": "read", "network": "banned",
-                             "docker": "banned"}},
+            {"permissions": {"filesystem": False, "network": False,
+                             "container": False}},
         )
         body = {
             "filesystem": "write",
@@ -468,21 +479,23 @@ class TestSessionPermissionsRoutes:
         assert data["raw"]["network"] == "write"
         assert data["raw"]["container"] is True
         # ... while effective permissions are capped by the workspace ceiling.
-        assert data["effective"]["filesystem"] == "read"
+        # The ceiling is BINARY: a denied (False) ceiling grain denies the grant
+        # outright, it never widens or trims it to a lower level.
+        assert data["effective"]["filesystem"] == "banned"
         assert data["effective"]["network"] == "banned"
         assert data["effective"]["container"] is False
         # GET reflects the same capped effective profile.
         get = client.get(f"/api/session/{self.SID}/permissions")
         assert get.status_code == 200, get.text
-        assert get.json()["effective"]["filesystem"] == "read"
+        assert get.json()["effective"]["filesystem"] == "banned"
         # The ceiling config was written (atomic workspace config write).
         config_path = vault / "workspaces" / self.WS / "config.json"
         assert config_path.exists()
         assert json.loads(config_path.read_text(encoding="utf-8")) == {
             "permissions": {
-                "filesystem": "read",
-                "network": "banned",
-                "docker": "banned",
+                "filesystem": False,
+                "network": False,
+                "container": False,
             }
         }
 
@@ -492,7 +505,7 @@ class TestSessionPermissionsRoutes:
         _write_capabilities(vault, self.WS)
         _write_json(
             vault / "workspaces" / self.WS / "config.json",
-            {"permissions": {"git": "read"}},
+            {"permissions": {"git": False}},
         )
         put = client.put(
             f"/api/session/{self.SID}/permissions", json={"git": "write"}
@@ -500,7 +513,7 @@ class TestSessionPermissionsRoutes:
         assert put.status_code == 200, put.text
         data = put.json()
         assert data["raw"]["git"] == "write"
-        assert data["effective"]["git"] == "read"
+        assert data["effective"]["git"] == "banned"
 
     @pytest.mark.trust_harness
     def test_no_ceiling_fails_closed_to_banned(self, vault, stub_store):
@@ -526,11 +539,11 @@ class TestSessionPermissionsRoutes:
             self.WS,
             {
                 "container": False,
-                "filesystem": "read",
-                "git": "write_on_feature_branch",
-                "host_bash": "banned",
-                "mcp": "banned",
-                "network": "banned",
+                "filesystem": True,
+                "git": True,
+                "host_bash": False,
+                "mcp": False,
+                "network": False,
             },
         )
         put = client.put(
@@ -609,9 +622,9 @@ class TestWorkspacePermissionsRoutes:
     @pytest.mark.trust_harness
     def test_put_then_get_roundtrip_persists_config(self, vault):
         perms = {
-            "filesystem": "write",
-            "network": "outbound",
-            "git": "write",
+            "filesystem": True,
+            "network": True,
+            "git": True,
         }
         put = client.put(
             f"/api/workspace/{self.WS}/permissions",
@@ -660,31 +673,39 @@ class TestWorkspacePermissionsRoutes:
         assert errors and "unknown resource 'bogus_resource'" in errors[0]
 
     @pytest.mark.trust_harness
-    def test_put_invalid_level_422(self, vault):
+    def test_put_unknown_ceiling_token_422(self, vault):
+        # The workspace ceiling is BINARY: a level token is no longer a ceiling
+        # value and must be rejected naming the resource and the binary rule.
         resp = client.put(
             f"/api/workspace/{self.WS}/permissions",
             json={"permissions": {"network": "superuser"}},
         )
         assert resp.status_code == 422
         errors = resp.json().get("detail", {}).get("errors", [])
-        assert errors and "invalid level 'superuser' for resource 'network'" in errors[0]
+        assert errors and "unknown ceiling token" in errors[0]
+        assert "network" in errors[0]
 
     @pytest.mark.trust_harness
     def test_put_ceiling_host_bash_levels_accepted(self, vault):
-        # The workspace ceiling stores host_bash as a session-storable grain
-        # with its own banned/ask/allow vocabulary.
-        for level in ("banned", "ask", "allow"):
+        # The workspace ceiling stores host_bash as a BOOLEAN: the legacy
+        # 'allow' / 'banned' spellings normalise to True / False.
+        for token, expected in (
+            (True, True),
+            (False, False),
+            ("allow", True),
+            ("banned", False),
+        ):
             put = client.put(
                 f"/api/workspace/{self.WS}/permissions",
-                json={"permissions": {"host_bash": level}},
+                json={"permissions": {"host_bash": token}},
             )
             assert put.status_code == 200, put.text
             data = put.json()
-            assert data["permissions"] == {"host_bash": level}
-            assert data["raw"] == {"host_bash": level}
+            assert data["permissions"] == {"host_bash": expected}
+            assert data["raw"] == {"host_bash": expected}
             get = client.get(f"/api/workspace/{self.WS}/permissions")
             assert get.status_code == 200, get.text
-            assert get.json()["permissions"] == {"host_bash": level}
+            assert get.json()["permissions"] == {"host_bash": expected}
 
     @pytest.mark.trust_harness
     def test_put_ceiling_host_bash_write_422(self, vault):
@@ -694,7 +715,8 @@ class TestWorkspacePermissionsRoutes:
         )
         assert resp.status_code == 422
         errors = resp.json().get("detail", {}).get("errors", [])
-        assert errors and "invalid level 'write' for resource 'host_bash'" in errors[0]
+        assert errors and "unknown ceiling token" in errors[0]
+        assert "host_bash" in errors[0]
 
     @pytest.mark.trust_harness
     def test_put_empty_permissions_then_get_returns_empty(self, vault):
@@ -1433,11 +1455,11 @@ class TestHostBashState:
     #: the operator policy honours the grant (live) or vetoes it (armed).
     CEILING = {
         "container": False,
-        "filesystem": "read",
-        "git": "read",
-        "host_bash": "allow",
-        "mcp": "banned",
-        "network": "banned",
+        "filesystem": True,
+        "git": True,
+        "host_bash": True,
+        "mcp": False,
+        "network": False,
     }
 
     @pytest.mark.trust_harness
@@ -1460,12 +1482,18 @@ class TestHostBashState:
         assert get.json()["host_bash_state"] == "live"
 
     @pytest.mark.trust_harness
-    def test_put_and_get_report_off_for_an_ask_grant(self, vault, stub_store):
+    def test_put_and_get_report_off_for_a_ceiling_denied_grant(
+        self, vault, stub_store
+    ):
+        # The ceiling is BINARY: a DENIED host_bash ceiling grain revokes the
+        # session's grant outright, so the effective value is ``banned`` and the
+        # badge reports ``off`` (nothing granted -- the session's own ask never
+        # reaches the gate).
         stub_store.register(self.SID, self.WS)
         _write_ceiling(
             vault,
             self.WS,
-            {**self.CEILING, "host_bash": "ask"},
+            {**self.CEILING, "host_bash": False},
             allow_host_resources=True,
         )
 
@@ -1474,7 +1502,7 @@ class TestHostBashState:
         )
         assert put.status_code == 200, put.text
         put_data = put.json()
-        assert put_data["effective"]["host_bash"] == "ask"
+        assert put_data["effective"]["host_bash"] == "banned"
         assert put_data["host_bash_state"] == "off"
 
         get = client.get(f"/api/session/{self.SID}/permissions")

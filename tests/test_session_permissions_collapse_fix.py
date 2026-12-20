@@ -188,28 +188,30 @@ class TestRoundTrip:
         with pytest.raises(PermissionStoreError):
             read_session_permissions(hermetic_vault, "ws-t5", session.session_id)
 
-    def test_ceiling_cap_lowers_keys_without_dropping_them(self):
-        from security.permission_axis import POLICY_ASK, PROMPT_LEVEL, to_wire
+    def test_binary_ceiling_denies_or_permits_without_dropping_keys(self):
         from security.security_gate import apply_workspace_ceiling
 
+        # The workspace ceiling is per resource and BINARY (design §4): True
+        # permits the grain, False denies it.  It cannot express a level bound.
         ceiling = {
             "container": False,
-            "network": "banned",
-            "filesystem": "ask",
-            "git": "read",
-            "mcp": "banned",
-            "host_bash": "banned",
+            "network": False,
+            "filesystem": False,
+            "git": True,
+            "mcp": False,
+            "host_bash": False,
         }
         capped = apply_workspace_ceiling(ceiling, dict(FULL_PERMS))
+        # A DENYING ceiling forces the grain's deny token whatever the session
+        # asked for.
         assert capped["network"] == "banned"
-        # An ask ceiling over the write grant caps to the ceiling level
-        # itself ('ask'), emitted on the two axes as (ask, POLICY_ASK): the
-        # ceiling says "usable only behind a prompt" and the ask policy carries
-        # that prompt.  The expectation is the gate's own serialiser, never a
-        # hand-written literal.
-        assert capped["filesystem"] == to_wire(PROMPT_LEVEL, POLICY_ASK)
-        assert capped["git"] == "read"
+        assert capped["filesystem"] == "banned"
+        assert capped["mcp"] == "banned"
+        assert capped["host_bash"] == "banned"
         assert capped["container"] is False
+        # A PERMITTING ceiling never widens: the session's own grant survives
+        # exactly as stored.
+        assert capped["git"] == FULL_PERMS["git"]
         # Every stored key survives the cap (no partial collapse), and no
         # legacy resource keys are fabricated.
         assert set(capped.keys()) == set(FULL_PERMS.keys())

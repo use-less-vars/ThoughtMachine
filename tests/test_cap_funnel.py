@@ -64,7 +64,9 @@ def test_gate_routes_ceiling_step_through_cap(monkeypatch):
 
     session = SessionPermissions(filesystem="write")
     workspace = WorkspaceCapabilities.default()
-    ceiling = {"filesystem": "read"}
+    # A BINARY ceiling that DENIES the filesystem grain (the ceiling is
+    # permit/deny; it no longer caps a level).
+    ceiling = {"filesystem": False}
 
     eff = sg.get_effective_permissions(session, workspace, ceiling)
 
@@ -73,4 +75,4 @@ def test_gate_routes_ceiling_step_through_cap(monkeypatch):
     # Canonical order: session grants FIRST, ceiling map SECOND.
     assert cmap == ceiling
     assert grants.get("filesystem") == "write"
-    assert eff["filesystem"] == "read"
+    assert eff["filesystem"] == "banned"

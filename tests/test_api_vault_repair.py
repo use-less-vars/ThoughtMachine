@@ -409,8 +409,12 @@ def test_apply_repair_ids_allows_security_critical_backfill(client):
     # security_critical findings: the backfill goes through.
     test_client, vault = client
     _clean_vault(vault)
+    # BINARY CEILING (S3): the workspace ceiling is true/false per grain.  A
+    # legacy level string ("read") is a `legacy_ceiling_value` manual-review
+    # finding that outlives this backfill, so the fixture ceiling is binary --
+    # the vault is genuinely issue-free once the backfill lands.
     _write_vault_files(vault, {
-        "workspaces/ws1/config.json": {"permissions": {"git": "read"}},
+        "workspaces/ws1/config.json": {"permissions": {"git": True}},
     })
     pre = vr.run_inspection(vault)
     crit = [i for i in pre["issues"]
@@ -434,7 +438,7 @@ def test_apply_repair_ids_allows_security_critical_backfill(client):
     doc = json.loads((vault / "workspaces" / "ws1" / "config.json")
                      .read_text(encoding="utf-8"))
     assert doc["allow_host_resources"] is False
-    assert doc["permissions"] == {"git": "read"}
+    assert doc["permissions"] == {"git": True}
 
 
 def test_apply_maps_engine_errors(client, monkeypatch, tmp_path):

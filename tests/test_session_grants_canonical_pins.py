@@ -966,7 +966,9 @@ class TestWorkspaceCeilingHopIntoExecutor:
         ws_id = "ws-q2-hop"
         sid = "sess-q2-hop"
 
-        # The workspace's OWN stored ceiling RESTRICTS git to read...
+        # The workspace's OWN stored ceiling RESTRICTS git: the stored value is
+        # the LEGACY level string "read", which the BINARY ceiling refuses (a
+        # bound is never promoted to a permit), so the grain is DENIED...
         ws_dir = vault / "workspaces" / ws_id
         ws_dir.mkdir(parents=True, exist_ok=True)
         (ws_dir / "config.json").write_text(
@@ -980,7 +982,7 @@ class TestWorkspaceCeilingHopIntoExecutor:
 
         # Upstream route: merge every layer + apply the workspace ceiling last.
         merged = resolve_full_config(workspace_id=ws_id, session_id=sid)
-        assert merged["session_permissions"]["git"] == "read"
+        assert merged["session_permissions"]["git"] == "banned"
 
         # The EXECUTOR's own config is built from that merged value.
         agent_cfg = session_config_from_merged(merged).to_agent_config()
@@ -1000,5 +1002,5 @@ class TestWorkspaceCeilingHopIntoExecutor:
             read = read.to_dict()
         elif hasattr(read, "model_dump"):
             read = read.model_dump()
-        assert read["git"] == "read", read
+        assert read["git"] == "banned", read
 

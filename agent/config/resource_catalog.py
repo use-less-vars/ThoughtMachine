@@ -30,7 +30,6 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from security.resource_catalog import WORKSPACE_CEILING_VOCAB
 from security import permission_axis
 
 _CATALOG_PATH = Path(__file__).resolve().parent / "resource_catalog.json"
@@ -86,29 +85,12 @@ _RESIDUAL_DEFAULT_PERMISSIONS: Dict[str, Any] = {
 #: entries, so the legacy view derives them from B like every other resource
 #: and no residual literals remain here.
 
-#: Canonical per-resource permission vocabularies (workspace ceilings).
-#: Import-backed alias of ``security.resource_catalog.WORKSPACE_CEILING_VOCAB``
-#: (the single source of truth) under the name consumed by the permission
-#: machinery here.  ``validate_workspace_permissions`` accepts exactly these
-#: levels per resource: ``git`` retains ``write_on_feature_branch``
-#: (branch-restricted write ceiling); ``git``/``filesystem`` do NOT accept
-#: ``full`` (a legacy stored ``full`` ceiling is normalised to ``write``);
-#: ``docker`` is handled as a legacy string alias of the boolean
-#: ``container`` ceiling and is NOT a table key.  The removed legacy grains
-#: ``git_read``/``git_write``/``system``/``execution`` have no entry here --
-#: they are rejected by validation with a legacy-removed hint.
-_PERMISSION_LEVELS_BY_RESOURCE: Dict[str, Tuple[str, ...]] = WORKSPACE_CEILING_VOCAB
-
-#: Legacy string vocabulary accepted for the ``docker`` alias of the
-#: boolean ``container`` ceiling. ``banned``/``read``/``ask`` deny the
-#: container session grant (normalise to False); ``write``/``full`` allow
-#: it (normalise to True).  The ``container`` key itself accepts NO string
-#: levels: workspace permissions for it must be real booleans.
-_CONTAINER_LEGACY_STRINGS: Tuple[str, ...] = ("banned", "read", "ask", "write", "full")
-
-#: Legacy docker-alias strings that map to a granted (True) ceiling.
-_CONTAINER_GRANT_STRINGS: Tuple[str, ...] = ("write", "full")
-
+#: NOTE (binary ceiling): the per-resource ceiling vocabularies now live in
+#: ONE table, ``security.resource_catalog.WORKSPACE_CEILING_ALLOW_TOKENS`` /
+#: ``CEILING_DENY_TOKENS`` / ``WORKSPACE_CEILING_LEGACY_VALUE_ALIASES``, read
+#: through ``security.permission_axis.normalize_ceiling``.  No per-resource
+#: table is kept here: the ceiling has no levels, so validation accepts a bool
+#: and a legacy string only when the single parser resolves it honestly.
 
 #: Legacy permission resources removed from the workspace-ceiling surface.
 #: ``git_read`` / ``git_write`` folded onto the canonical ``git`` ceiling;
@@ -256,37 +238,35 @@ def validate_workspace_permissions(
 ) -> Tuple[Dict[str, Any], List[str]]:
     """Validate and normalise a workspace-permission mapping.
 
-    ``permissions`` maps a resource name to its requested ceiling.  Each
-    resource has its own canonical vocabulary (see
-    ``_PERMISSION_LEVELS_BY_RESOURCE``):
+    ``permissions`` maps a resource name to its requested ceiling.  The
+    workspace ceiling is BINARY (design §4): every accepted value is a real
+    boolean -- ``True`` allows the grain, ``False`` denies it.  A legacy
+    STRING ceiling is accepted only when it resolves honestly to a bool
+    through ``permission_axis.normalize_ceiling`` (the grain's top /
+    unrestricted token -> ``True``; an honest deny token such as ``banned``
+    -> ``False``).  Anything else -- a level BOUND the binary ceiling cannot
+    express (e.g. ``git``'s ``read``), ``ask`` (a session level, never a
+    ceiling), an unknown token or a nested (policy-bearing) value -- is
+    REJECTED with the named report line, so a bound is never silently turned
+    into a permit.
 
-    - ``git`` / ``filesystem`` accept the ceiling levels ``banned|ask|read|
-      write`` (``git`` additionally retains ``write_on_feature_branch`` as
-      its branch-restricted-write ceiling; no ``full`` ceiling exists --
-      legacy stored ``full`` ceilings are normalised to ``write``); the
-      removed legacy grains ``git_read`` / ``git_write`` / ``system`` /
+    - the removed legacy grains ``git_read`` / ``git_write`` / ``system`` /
       ``execution`` are rejected with a legacy-removed hint (``git_read``/
       ``git_write`` point at ``git``; ``system``/``execution`` have no
       ceiling anymore);
-    - ``network`` accepts ``banned|ask|write|outbound``;
-    - ``mcp`` accepts ``banned|connect|full`` (its own session scale);
-    - ``host_bash`` accepts ``banned|ask|allow``;
     - ``container`` is a boolean-only ceiling: real booleans pass through;
-      any string level (including the legacy ``banned``/``read``/``ask``/
-      ``write``/``full`` forms) is rejected;
-    - ``docker`` is a legacy string alias of ``container``:
-      ``banned``/``read``/``ask`` normalise to ``False`` and
-      ``write``/``full`` to ``True``.
+      any string level is rejected by name;
+    - ``docker`` is a legacy alias of ``container``: its value is read
+      through the SAME ceiling parser and stored as ``container``.
 
-    Returns ``(normalized, errors)`` where *normalized* contains only
-    validated entries and *errors* lists every rejected one.  Unknown
-    resource names and invalid levels are reported, never silently dropped.
+    Returns ``(normalized, errors)`` where *normalized* holds the boolean
+    ceilings and *errors* lists every rejected one.  Unknown resource names
+    and invalid levels are reported, never silently dropped.
     """
     errors: List[str] = []
     normalized: Dict[str, Any] = {}
     if not isinstance(permissions, dict):
         return {}, ["permissions must be an object mapping resource name to level"]
-    valid_levels = set(catalog_permission_levels())
     known = set(catalog_resource_names())
     for name, level in permissions.items():
         if isinstance(level, dict):
@@ -300,13 +280,18 @@ def validate_workspace_permissions(
             )
             continue
         if name == "docker":
-            if isinstance(level, str) and level.strip().lower() in _CONTAINER_LEGACY_STRINGS:
-                normalized["container"] = level.strip().lower() in _CONTAINER_GRANT_STRINGS
+            # Legacy alias of the boolean ``container`` ceiling: the value is
+            # read through the SAME ceiling parser, so ``write``/``full`` ->
+            # True, ``banned``/``deny``/``none``/``false`` -> False and a
+            # level bound (``read``/``ask``) is refused BY NAME -- never
+            # silently turned into a permit.
+            permitted, report = permission_axis.normalize_ceiling("container", level)
+            if report is not None:
+                errors.append(
+                    f"resource 'docker' (legacy alias of 'container'): {report}"
+                )
                 continue
-            errors.append(
-                f"invalid level '{level}' for resource 'docker' (legacy alias of "
-                f"'container'; expected one of {sorted(_CONTAINER_LEGACY_STRINGS)})"
-            )
+            normalized["container"] = permitted
             continue
         if name in _REMOVED_LEGACY_RESOURCES:
             # Removed ceiling grains: always rejected with a hint naming the
@@ -333,27 +318,15 @@ def validate_workspace_permissions(
                 f"invalid level '{level}' for resource 'container' (expected a boolean)"
             )
             continue
-        if name == "host_bash":
-            if level in ("banned", "ask", "allow"):
-                normalized[name] = str(level)
-                continue
-            errors.append(
-                f"invalid level '{level}' for resource 'host_bash' "
-                f"(expected one of {sorted(('banned', 'ask', 'allow'))})"
-            )
+        # Every other grain: the stored value is read as a BINARY ceiling by
+        # the single ceiling parser.  A bool passes through; a legacy string
+        # is accepted only when it resolves honestly (its top/unrestricted
+        # token -> True, an honest deny token -> False); a bound, an ``ask``
+        # ceiling or an unknown token is refused with the named report line.
+        permitted, report = permission_axis.normalize_ceiling(name, level)
+        if report is not None:
+            errors.append(f"resource '{name}': {report}")
             continue
-        # Generic per-resource vocabulary check.  Every catalog name is either
-        # special-cased above or present in _PERMISSION_LEVELS_BY_RESOURCE, so
-        # the fallback below is purely defensive.
-        accepted = _PERMISSION_LEVELS_BY_RESOURCE.get(name)
-        if accepted is None:
-            accepted = tuple(sorted(valid_levels))
-        if not isinstance(level, str) or level not in accepted:
-            errors.append(
-                f"invalid level '{level}' for resource '{name}' "
-                f"(expected one of {sorted(accepted)})"
-            )
-            continue
-        normalized[name] = str(level)
+        normalized[name] = permitted
     return normalized, errors
 

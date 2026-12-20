@@ -96,6 +96,20 @@ def _run_kwargs(fake_client):
     return merged
 
 
+def _ceiling_for(grants):
+    """Binary workspace ceiling permitting every grain the sidecar grants.
+
+    The ceiling is BINARY (true permits the grain, false denies it): it can no
+    longer carry the session grant's level, so a permissive ceiling is spelled
+    ``True`` per granted grain and ``False`` per banned one.
+    """
+    return {
+        resource: value is not False
+        and str(value).strip().lower() not in ("banned", "none", "deny", "false")
+        for resource, value in grants.items()
+    }
+
+
 def _write_disk_grants(vault, workspace_id, session_id, grants):
     """Write the session sidecar + the workspace ceiling config into the vault."""
     from thoughtmachine.permission_store import write_session_permissions
@@ -103,7 +117,9 @@ def _write_disk_grants(vault, workspace_id, session_id, grants):
     write_session_permissions(vault, workspace_id, session_id, grants)
     cfg_dir = vault / "workspaces" / workspace_id
     cfg_dir.mkdir(parents=True, exist_ok=True)
-    (cfg_dir / "config.json").write_text(json.dumps({"permissions": dict(grants)}))
+    (cfg_dir / "config.json").write_text(
+        json.dumps({"permissions": _ceiling_for(grants)})
+    )
 
 
 # ---------------------------------------------------------------------------

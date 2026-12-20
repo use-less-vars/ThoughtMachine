@@ -8,13 +8,18 @@ feature switches (``allow_host_resources``).
 
 Scoring rules (deterministic, additive):
 
-- a granted (non-``banned``) catalog resource with ``risk_level == "high"``
-  adds +25;
+The workspace ceiling is BINARY: a resource is granted only when its value
+is truthy (``True``).  A denied ceiling (``False``) and the legacy deny token
+``"banned"`` are both "not granted" and contribute nothing.
+
+- a granted catalog resource with ``risk_level == "high"`` adds +25;
 - a granted catalog resource with ``risk_level == "medium"`` adds +8;
-- the ``git`` resource granted at ``write`` or ``write_on_feature_branch``
-  adds +10 (repo mutation);
+- the ``git`` resource granted at the legacy level ``write`` or
+  ``write_on_feature_branch`` adds +10 (repo mutation).  A binary ``git:
+  True`` ceiling permits the git grain but names no level, so the level --
+  and the +10 -- is decided by the SESSION grant, not by the ceiling;
 - ``allow_host_resources=True`` adds +20;
-- every non-``banned`` permission adds +1.
+- every granted permission adds +1.
 
 Levels: score < 20 → ``low``; < 45 → ``medium``; otherwise ``high``.
 
@@ -60,7 +65,7 @@ def compute_workspace_risk(
     factors: List[Dict[str, Any]] = []
 
     for name, level in perms.items():
-        if level == "banned":
+        if level is False or level == "banned":
             continue
         granted_count += 1
         score += 1

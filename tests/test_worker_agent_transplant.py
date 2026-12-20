@@ -809,8 +809,10 @@ class TestGateDenialInstant:
         monkeypatch.setenv("THOUGHTMACHINE_VAULT_ROOT", str(tmp_path))
         ws_dir = tmp_path / "workspaces" / ws_id
         ws_dir.mkdir(parents=True, exist_ok=True)
+        # binary ceiling: True permits filesystem, so the session's own
+        # filesystem:ask grant/policy drives the ask-approval denial below
         (ws_dir / "config.json").write_text(
-            _json.dumps({"permissions": {"filesystem": "ask"}}), encoding="utf-8"
+            _json.dumps({"permissions": {"filesystem": True}}), encoding="utf-8"
         )
         (ws_dir / "capabilities.json").write_text(
             _json.dumps({"filesystem_write": True, "git_available": True}),

@@ -14,6 +14,11 @@ subclass (``_CeilingAnnotatedDict``) carrying ``_ceiling_annotations``
 categories the ceiling restricted; ``check_required_categories`` appends the
 suffix only when the pre-ceiling value satisfies the requirement.
 
+The ceiling is BINARY: it either permits the whole grain or DENIES it.  The
+annotation ``level`` label is therefore the normalised binary ceiling value
+(``"false"`` when the grain is denied), never the stored legacy token, and the
+effective value of a denied grain is ``banned`` (``False`` for ``container``).
+
 There is no worker-permission-footprint layer any more: a worker inherits the
 SESSION grant, which the ceiling has already capped inside ``effective``, so
 the ceiling is the only layer that can be named here.
@@ -77,11 +82,12 @@ class TestCeilingCausedFilesystemDenial:
             _PERMISSIVE_CAPS,
             {"filesystem": "read"},
         )
-        # Content identical to a plain dict merge result — the effective
-        # dict carries exactly the nine canonical category keys.
-        assert eff["filesystem"] == "read"
+        # The ceiling is BINARY: a legacy bound token ("read") is never a
+        # permit, so it DENIES the whole grain -- the effective value is the
+        # canonical deny spelling "banned".
+        assert eff["filesystem"] == "banned"
         assert eff == {
-            "filesystem": "read",
+            "filesystem": "banned",
             "network": "banned",  # session default
             "container": False,
             "git": "read",  # session default
@@ -92,15 +98,17 @@ class TestCeilingCausedFilesystemDenial:
             "visual": "banned",
         }
         assert json.loads(json.dumps(eff)) == dict(eff)  # JSON-safe subclass
-        # … and it carries ceiling provenance for the capped category.
+        # … and it carries ceiling provenance for the denied category; the
+        # level label is the normalised binary ceiling value, not the stored
+        # legacy token.
         ann = getattr(eff, "_ceiling_annotations", None)
         assert ann is not None
-        assert ann["filesystem"] == {"pre": "write", "level": "read"}
+        assert ann["filesystem"] == {"pre": "write", "level": "false"}
 
         msg = _deny(["filesystem:write"], eff)
         assert msg == (
             "Permission denied: Session permission for filesystem is write, "
-            "but workspace ceiling is read. The session exceeds the ceiling. "
+            "but workspace ceiling is false. The session exceeds the ceiling. "
             "Correct either the workspace ceiling or the session grant."
         )
         # The reason is first-class (structured), not a string match: the same
@@ -109,47 +117,39 @@ class TestCeilingCausedFilesystemDenial:
             {
                 "resource": "filesystem",
                 "session_value": "write",
-                "workspace_value": "read",
+                "workspace_value": "false",
                 "reason": "session_exceeds_workspace_ceiling",
                 "guidance": "Correct either the workspace ceiling or the session grant.",
             }
         ]
 
-    def test_ask_ceiling_caps_to_ask_and_labels_ask(self):
-        # Under the unified permission scale an ``ask`` ceiling is a real
-        # level, not a read-tier special case: it caps the LEVEL to ``ask``
-        # (not ``read``) and the annotation labels it ``ask`` uniformly.
-        # A ceiling AT the prompt level emits the two-axis pair ``(ask, ask)``:
-        # the level is the cap, the POLICY says "usable only behind a prompt"
-        # (a bare ``ask`` level under ``policy: allow`` would hard-deny).
-        # Because the effective value is now the pair, the gate routes to the
-        # interactive-approval denial rather than the ceiling-named message.
+    def test_ask_ceiling_is_never_a_ceiling_and_denies(self):
+        # ``ask`` is a SESSION-level level and never a ceiling: the ceiling is
+        # BINARY, so an ``ask`` ceiling DENIES the grain outright rather than
+        # fabricating an interactive approval tier (a ceiling may never raise
+        # the operator's cap into a prompt).
         eff = get_effective_permissions(
             SessionPermissions(filesystem="write"),
             _PERMISSIVE_CAPS,
             {"filesystem": "ask"},
         )
-        assert eff["filesystem"] == {"level": "ask", "policy": "ask"}
+        assert eff["filesystem"] == "banned"
         assert getattr(eff, "_ceiling_annotations", {}).get("filesystem") == {
             "pre": "write",
-            "level": "ask",
+            "level": "false",
         }
-        # The structured provenance still reports the ask ceiling as the
-        # cause, even though the message is the ask-approval one.
         assert ceiling_contradictions(eff) == [
             {
                 "resource": "filesystem",
                 "session_value": "write",
-                "workspace_value": "ask",
+                "workspace_value": "false",
                 "reason": "session_exceeds_workspace_ceiling",
                 "guidance": "Correct either the workspace ceiling or the session grant.",
             }
         ]
         msg = _deny(["filesystem:write"], eff)
-        assert (
-            "ask requires interactive approval; not available in worker context"
-            in msg
-        )
+        assert "workspace ceiling is false" in msg
+        assert "ask requires interactive approval" not in msg
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -182,16 +182,21 @@ class TestNonCeilingDenialsByteIdentical:
             "but session allows filesystem:read"
         )
 
-    def test_capability_and_ceiling_both_present_capability_is_binder(self):
+    def test_capability_capped_grant_denied_by_ceiling_is_not_attributed(self):
         # Ceiling read + filesystem_write=False: the capability already caps
-        # the pre-ceiling merge to read, so the ceiling changed nothing and
-        # the denial must not be attributed to it.
+        # the pre-ceiling merge to read.  The ceiling is BINARY, so it still
+        # DENIES the grain (a legacy bound is never an "equal" case), but the
+        # denial must NOT be attributed to it: the pre-ceiling value (read)
+        # alone already failed the write requirement, so removing the ceiling
+        # would not allow the call.
         caps = WorkspaceCapabilities(filesystem_write=False)
         eff = get_effective_permissions(
             SessionPermissions(filesystem="write"), caps, {"filesystem": "read"}
         )
-        assert eff["filesystem"] == "read"
-        assert getattr(eff, "_ceiling_annotations", None) in (None, {})
+        assert eff["filesystem"] == "banned"
+        assert getattr(eff, "_ceiling_annotations", None) == {
+            "filesystem": {"pre": "read", "level": "false"}
+        }
         msg = _deny(["filesystem:write"], eff)
         assert "workspace ceiling" not in msg
 
@@ -234,10 +239,14 @@ class TestContainerCeilingDenial:
             {"docker": "read"},  # legacy alias normalised onto container
         )
         assert eff["container"] is False
+        assert getattr(eff, "_ceiling_annotations", {}).get("container") == {
+            "pre": True,
+            "level": "false",
+        }
         msg = _deny(["container:true"], eff)
         assert (
             "Session permission for container is True, but workspace ceiling "
-            "is read. The session exceeds the ceiling." in msg
+            "is false. The session exceeds the ceiling." in msg
         )
 
 
@@ -258,8 +267,9 @@ class TestCeilingAttributionInWorkerContext:
     """
 
     def test_ceiling_takes_the_blame_in_a_worker_context(self):
-        # Disk mode shape, unchanged: session grant 'write' (disk record),
-        # ceiling 'read'.  With no footprint layer left the ceiling is the
+        # Disk mode shape: session grant 'write' (disk record), ceiling
+        # 'read' -- a legacy bound, which the BINARY ceiling turns into an
+        # outright denial.  With no footprint layer left the ceiling is the
         # ONLY thing that can have narrowed the grant -- and it must be named
         # even though the call originates from a worker.
         eff = get_effective_permissions(
@@ -269,12 +279,12 @@ class TestCeilingAttributionInWorkerContext:
         )
         assert getattr(eff, "_ceiling_annotations", {}).get("filesystem") == {
             "pre": "write",
-            "level": "read",
+            "level": "false",
         }
         msg = _deny(["filesystem:write"], eff, is_worker_context=True)
         assert (
             "Session permission for filesystem is write, but workspace ceiling "
-            "is read. The session exceeds the ceiling." in msg
+            "is false. The session exceeds the ceiling." in msg
         )
         # No worker-permission layer may be blamed for this denial.
         assert "footprint" not in msg.lower()
@@ -291,23 +301,26 @@ class TestGitCeilingDenials:
             _PERMISSIVE_CAPS,
             {"git": "read"},
         )
-        assert eff["git"] == "read"
+        # A legacy bound ('read') is never a permit: the binary ceiling DENIES
+        # the whole grain (canonical deny spelling 'banned').
+        assert eff["git"] == "banned"
         ann = getattr(eff, "_ceiling_annotations", {})
         # The single canonical ``git`` category is annotated when the
-        # ceiling caps it; the legacy git_read/git_write split grains are
+        # ceiling restricts it; the legacy git_read/git_write split grains are
         # no longer emitted, so the git:write requirement is what the
         # ceiling binds.
-        assert ann.get("git") == {"pre": "write", "level": "read"}
+        assert ann.get("git") == {"pre": "write", "level": "false"}
         msg = _deny(["git:write"], eff)
         assert (
             "Session permission for git is write, but workspace ceiling "
-            "is read. The session exceeds the ceiling." in msg
+            "is false. The session exceeds the ceiling." in msg
         )
 
     def test_git_write_denial_by_banned_ceiling(self):
-        """A ``banned`` git ceiling caps the write grant and is named in the
+        """A ``banned`` git ceiling denies the write grant and is named in the
         denial message (git_write ceiling grains were removed in the
-        permission-schema unification)."""
+        permission-schema unification).  The label is the normalised binary
+        ceiling value, so ``banned`` and ``read`` deny identically."""
         eff = get_effective_permissions(
             SessionPermissions(git="write"),
             _PERMISSIVE_CAPS,
@@ -316,12 +329,12 @@ class TestGitCeilingDenials:
         assert eff["git"] == "banned"
         assert getattr(eff, "_ceiling_annotations", {}).get("git") == {
             "pre": "write",
-            "level": "banned",
+            "level": "false",
         }
         msg = _deny(["git:write"], eff)
         assert (
             "Session permission for git is write, but workspace ceiling "
-            "is banned. The session exceeds the ceiling." in msg
+            "is false. The session exceeds the ceiling." in msg
         )
 
     def test_plain_git_write_denial_by_read_ceiling(self):
@@ -333,7 +346,7 @@ class TestGitCeilingDenials:
         msg = _deny(["git:write"], eff)
         assert (
             "Session permission for git is write, but workspace ceiling "
-            "is read. The session exceeds the ceiling." in msg
+            "is false. The session exceeds the ceiling." in msg
         )
 
 
@@ -352,8 +365,8 @@ class TestAnnotationSurvival:
         # any consumer doing the same to an UNRELATED category (network) still
         # must not disturb filesystem provenance.
         eff["network"] = "banned"
-        assert eff["filesystem"] == "read"
+        assert eff["filesystem"] == "banned"
         assert getattr(eff, "_ceiling_annotations", {}).get("filesystem") == {
             "pre": "write",
-            "level": "read",
+            "level": "false",
         }

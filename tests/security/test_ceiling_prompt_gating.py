@@ -1,14 +1,14 @@
 """
 Workspace ceilings never fabricate interactive 'ask' grants (prompt gating).
 
-The workspace permission ceiling (``workspace_permissions``) may cap a
-session grant BELOW the session level, but a ceiling may never CREATE an
-effective ``ask`` value: interactive prompting is reserved for genuine
-session-level ``ask`` grants, which rank at the ceiling and pass through
-unchanged.  An ``ask`` ceiling over a more-permissive session grant caps to
-the ceiling level itself (``ask``) on the shared scale -- while the
-``host_bash`` scale (no tier between ``banned`` and ``ask``) still caps to
-``banned``, never ``ask``.
+The workspace permission ceiling (``workspace_permissions``) is BINARY: it
+either PERMITS a resource grain whole or DENIES it whole.  A ceiling
+therefore never caps a grant to some lower rung of a scale -- and it may
+never CREATE an effective ``ask`` value: interactive prompting is reserved
+for genuine session-level ``ask`` grants, which a permitting ceiling passes
+through unchanged.  The permit token for ``host_bash`` is ``allow`` (or the
+boolean ``True``); ``ask`` is a session-level level and never a ceiling, so
+an ``ask`` ceiling DENIES (``banned``).
 
 Mechanism under test: ``apply_workspace_ceiling`` (ceiling × session merge)
 and ``check_required_categories`` with a ``NullEventBus`` (worker context) --
@@ -114,27 +114,29 @@ class TestAllowLevelExecutesWithoutPrompt:
 #    denies it as a prompt-gated requirement (never blocks silently).
 # ──────────────────────────────────────────────────────────────────────────
 class TestGenuineAskPreservedAndWorkerDenied:
-    def test_equal_ask_ceiling_passes_session_ask_through(self, monkeypatch):
+    def test_permitting_ceiling_passes_session_ask_through(self, monkeypatch):
         # Host-resource-enabled workspace assumed (stub the orthogonal
         # allow_host_resources policy) to isolate the ceiling mechanics.
         monkeypatch.setattr(
             "tools.host_resource_policy.workspace_allows_host_resources",
             lambda _ws: True,
         )
+        # A BINARY ceiling permits the whole grain: the permitting ceiling
+        # leaves the session's own ask grant untouched.
         assert apply_workspace_ceiling(
-            {"host_bash": "ask"}, {"host_bash": "ask"}
+            {"host_bash": "allow"}, {"host_bash": "ask"}
         ) == {"host_bash": "ask"}
 
         eff = get_effective_permissions(
             SessionPermissions(host_bash="ask"),
             _PERMISSIVE_CAPS,
-            {"host_bash": "ask"},
+            {"host_bash": "allow"},
         )
         # The stored scalar ``ask`` migrates to the two-axis pair on the way
-        # into SessionPermissions, and the equal ceiling clamps the LEVEL only:
-        # the session's own ask POLICY survives.
+        # into SessionPermissions; the permitting ceiling permits the grain
+        # whole, so the session's own ask LEVEL and POLICY survive.
         assert eff["host_bash"] == {"level": "ask", "policy": "ask"}
-        # Equal ceiling -> no restriction applied -> plain dict (no
+        # Permitting ceiling -> no restriction applied -> plain dict (no
         # _ceiling_annotations provenance to carry).
         assert type(eff) is dict
 
@@ -145,10 +147,12 @@ class TestGenuineAskPreservedAndWorkerDenied:
             "tools.host_resource_policy.workspace_allows_host_resources",
             lambda _ws: True,
         )
+        # The ceiling PERMITS the grain (binary), so the session's own ask
+        # grant is what the gate sees below.
         eff = get_effective_permissions(
             SessionPermissions(host_bash="ask"),
             _PERMISSIVE_CAPS,
-            {"host_bash": "ask"},
+            {"host_bash": "allow"},
         )
         # The requirement is the level the host_bash tool actually declares
         # (``host_bash:allow``): under per-grain ordering it sits ABOVE the
@@ -184,36 +188,44 @@ class TestBannedCeilingDeniesWithoutPrompt:
         assert ok is False
         assert (
             "Session permission for host_bash is allow, but workspace ceiling "
-            "is banned." in msg
+            "is false." in msg
         )
         # Hard denial — the ask/prompt branch must never be reached.
         assert "ask requires interactive" not in msg
 
 
 # ──────────────────────────────────────────────────────────────────────────
-# 4. An ask ceiling caps a more-permissive grant: 'ask' on the shared scale,
-#    'banned' on the host_bash scale (no tier between banned and ask).
+# 4. An ask ceiling is NOT a ceiling: 'ask' is a session-level level, so it
+#    DENIES every grant (banned), whichever scale the resource sits on.
 # ──────────────────────────────────────────────────────────────────────────
-class TestAskCeilingCapsMorePermissionGrant:
-    def test_host_bash_ask_ceiling_caps_allow_grant_to_banned(self):
-        # host_bash has no tier between banned and ask: an ask ceiling over
-        # an allow grant caps to 'banned' -- never emit 'ask' (which would
-        # route every host_bash call into the interactive prompt flow and
-        # effectively RAISE the operator's ceiling).
+class TestAskCeilingIsNotACeilingAndDenies:
+    def test_host_bash_ask_ceiling_denies_allow_grant(self):
+        # 'ask' is a session-level level and never a ceiling, so an ask
+        # ceiling DENIES: the binary ceiling drops the whole grain to
+        # 'banned' -- never emitting 'ask' (which would route every
+        # host_bash call into the interactive prompt flow and effectively
+        # RAISE the operator's ceiling).
         assert apply_workspace_ceiling(
             {"host_bash": "ask"}, {"host_bash": "allow"}
         ) == {"host_bash": "banned"}
 
-    def test_network_ask_ceiling_caps_write_grant_to_ask(self):
-        # On the shared scale the ceiling level itself becomes the effective
-        # LEVEL: an ask ceiling over a write grant caps to 'ask', and the
-        # capped value carries the ask POLICY so the cap still prompts
-        # (instead of hard-denying under policy: allow).
+    def test_network_ask_ceiling_denies_write_grant(self):
+        # The shared scale is no exception: an ask ceiling is not a ceiling,
+        # so it DENIES the write grant outright instead of fabricating an
+        # ask tier below it.
         assert apply_workspace_ceiling(
             {"network": "ask"}, {"network": "write"}
-        ) == {"network": {"level": "ask", "policy": "ask"}}
+        ) == {"network": "banned"}
 
-    def test_capped_allow_annotates_ask_ceiling_but_stays_banned(self):
+    def test_capped_allow_annotates_ceiling_deny_but_stays_banned(
+        self, monkeypatch
+    ):
+        # Host-resource-enabled workspace assumed (stub the orthogonal
+        # allow_host_resources policy) to isolate the ceiling mechanics.
+        monkeypatch.setattr(
+            "tools.host_resource_policy.workspace_allows_host_resources",
+            lambda _ws: True,
+        )
         eff = get_effective_permissions(
             SessionPermissions(host_bash="allow"),
             _PERMISSIVE_CAPS,
@@ -223,15 +235,15 @@ class TestAskCeilingCapsMorePermissionGrant:
         ann = getattr(eff, "_ceiling_annotations", None)
         assert ann is not None
         # Provenance says the pre-ceiling grant was allow and the restricting
-        # ceiling level was ask -- but the effective value is banned, so no
-        # prompt can ever be fabricated from it.
-        assert ann["host_bash"] == {"pre": "allow", "level": "ask"}
+        # ceiling's NORMALISED binary level is "false" -- the effective value
+        # is banned, so no prompt can ever be fabricated from it.
+        assert ann["host_bash"] == {"pre": "allow", "level": "false"}
         ok, msg = _run_gate(["host_bash:allow"], eff)
         assert ok is False
         assert "ask requires interactive" not in msg
         assert (
             "Session permission for host_bash is allow, but workspace ceiling "
-            "is ask." in msg
+            "is false." in msg
         )
 
 
@@ -240,12 +252,9 @@ class TestAskCeilingCapsMorePermissionGrant:
 # ──────────────────────────────────────────────────────────────────────────
 class TestCeilingDenialMessageCarriesSuffix:
     def test_network_ceiling_caused_denial_names_ceiling(self):
-        # A network ceiling that HARD-DENIES the session grant (``banned``)
-        # produces a ceiling-caused denial whose text NAMES the ceiling level.
-        # (An ``ask`` ceiling no longer fabricates a below-ask hard-deny tier:
-        # it caps the write grant to ``ask`` itself, which routes to the
-        # prompt/ask flow -- so only a hard-denying ceiling still yields the
-        # ceiling-named hard denial this class pins.)
+        # EVERY denying ceiling denies identically: the normalised binary
+        # ceiling level is "false", and the ceiling-caused denial text names
+        # that value.
         eff = get_effective_permissions(
             SessionPermissions(network="write"),
             _PERMISSIVE_CAPS,
@@ -254,13 +263,13 @@ class TestCeilingDenialMessageCarriesSuffix:
         assert eff["network"] == "banned"
         assert getattr(eff, "_ceiling_annotations", {}).get("network") == {
             "pre": "write",
-            "level": "banned",
+            "level": "false",
         }
 
         ok, msg = _run_gate(["network:write"], eff)
         assert ok is False
         assert (
             "Session permission for network is write, but workspace ceiling "
-            "is banned." in msg
+            "is false." in msg
         )
         assert json.loads(json.dumps(msg)) == msg  # JSON-safe string

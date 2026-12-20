@@ -190,6 +190,22 @@ def permissive_caps(monkeypatch):
     )
 
 
+def _ceiling_for(grants):
+    """Binary workspace ceiling permitting every grain the sidecar grants.
+
+    The workspace ceiling is BINARY (``true`` permits the grain, ``false``
+    denies it): it can no longer echo the session grant's level, so a
+    permissive ceiling is spelled ``True`` per granted grain and ``False`` per
+    banned one.  A level token in ``config.json`` is read as a DENY, which
+    would fail the gate closed for every bridge-expecting assertion.
+    """
+    return {
+        resource: value is not False
+        and str(value).strip().lower() not in ("banned", "none", "deny", "false")
+        for resource, value in grants.items()
+    }
+
+
 def _write_disk_grant(vault, workspace_id, session_id, grants):
     """Seed the on-disk permission store so disk-mode resolution is portable.
 
@@ -209,7 +225,7 @@ def _write_disk_grant(vault, workspace_id, session_id, grants):
     cfg_dir = vault / "workspaces" / workspace_id
     cfg_dir.mkdir(parents=True, exist_ok=True)
     (cfg_dir / "config.json").write_text(
-        _json.dumps({"permissions": dict(grants)})
+        _json.dumps({"permissions": _ceiling_for(grants)})
     )
 
 

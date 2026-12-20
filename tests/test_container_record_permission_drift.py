@@ -624,6 +624,19 @@ class _RunDockerClient:
         return True
 
 
+def _binary_ceiling_for(grants):
+    """The workspace CEILING for *grants*: ONE ``True`` per grain they enable.
+
+    The workspace ceiling is BINARY (design §4): it permits or denies a whole
+    grain and can express no level bound, so the raw session levels cannot be
+    reused as the ceiling -- ``network: "write"`` / ``mcp: "connect"`` are
+    legacy BOUNDS, which the single ceiling reader DENIES.  A grain the grants
+    leave denied gets ``False``.
+    """
+    _DENY = (False, "banned", "deny", "none", "false")
+    return {k: bool(v) and v not in _DENY for k, v in grants.items()}
+
+
 def _write_disk_grant(vault, workspace_id, session_id, grants):
     """Seed the on-disk permission store so disk-mode resolution is positive.
 
@@ -631,6 +644,10 @@ def _write_disk_grant(vault, workspace_id, session_id, grants):
     session and workspace ids, so the vault permission store is the source of
     truth; without a seeded grant the gate fail-closes to ``("none", "ro")``
     and the create arguments (``ReadOnly`` mounts, ``network_mode``) drift.
+
+    The session sidecar carries the raw LEVEL grants; the workspace ceiling
+    written alongside it is a BINARY permit for every grain those grants
+    enable (see ``_binary_ceiling_for``).
     """
     import json as _json
 
@@ -639,7 +656,9 @@ def _write_disk_grant(vault, workspace_id, session_id, grants):
     write_session_permissions(vault, workspace_id, session_id, grants)
     cfg_dir = vault / "workspaces" / workspace_id
     cfg_dir.mkdir(parents=True, exist_ok=True)
-    (cfg_dir / "config.json").write_text(_json.dumps({"permissions": dict(grants)}))
+    (cfg_dir / "config.json").write_text(
+        _json.dumps({"permissions": _binary_ceiling_for(grants)})
+    )
 
 
 def _make_start_manager(

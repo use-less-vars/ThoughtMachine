@@ -13,7 +13,9 @@ Policy pinned here:
   effective set -- ``banned`` on each level-string axis and ``False`` on the
   boolean ``container`` axis.  It is a refusal: not a pass-through, and not
   an exception.
-* (B) a ceiling with only recognised keys caps exactly as it did before.
+* (B) a ceiling with only recognised keys behaves exactly as before: the
+  ceiling is BINARY, so a denying key drops its grain whole (``banned`` /
+  ``False``) and a permitting key leaves the session value standing.
 * (C) the refusal is OBSERVABLE at ERROR, naming the offending key.
 * (D) every recognised ceiling key (``_WORKSPACE_CEILING_KEYS``) still
   affects only its own grain, so a future rename of a legitimate key trips
@@ -117,17 +119,22 @@ def test_unknown_key_refusal_is_not_an_exception_and_not_a_widening():
 @pytest.mark.parametrize(
     ("ceiling", "session", "expected"),
     [
-        ({"git": "read"}, {"git": "write"}, {"git": "read"}),
+        ({"git": "read"}, {"git": "write"}, {"git": "banned"}),
+        ({"git": "write"}, {"git": "write"}, {"git": "write"}),
         ({"container": False}, {"container": True}, {"container": False}),
         (
             {"filesystem": "read", "container": True},
             {"filesystem": "write", "container": False},
-            {"filesystem": "read", "container": False},
+            {"filesystem": "banned", "container": False},
         ),
     ],
 )
 def test_known_ceilings_still_cap_as_before(ceiling, session, expected):
-    """The no-regression pin: recognised ceilings are untouched by (A)."""
+    """The no-regression pin: recognised ceilings are untouched by (A).
+
+    A denying ceiling drops its grain whole; a permitting ceiling (``write``)
+    leaves the session value standing.
+    """
     original = dict(session)
     assert apply_workspace_ceiling(ceiling, dict(session)) == expected
     assert session == original, "apply_workspace_ceiling must not mutate input"

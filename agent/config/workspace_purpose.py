@@ -20,22 +20,36 @@ from agent.config.resource_catalog import catalog_default_permissions
 WORKSPACE_PURPOSES = ["coding", "research", "general"]
 
 #: Per-purpose preset definitions.  Each preset provides default_permissions
-#: (only overrides of the catalog defaults need to be spelled out) and
+#: (only overrides of the BINARY ceiling base need to be spelled out) and
 #: risk_settings (feature switches that shape the workspace risk score).
+#:
+#: DEFAULT_PERMISSIONS IS THE WORKSPACE CEILING, AND THE CEILING IS BINARY
+#: (design §4): ``True`` permits the whole grain, ``False`` denies it.
+#: There are no ceiling LEVELS any more, so the legacy read-only / prompted
+#: spellings the presets used to carry (``"git": "ask"``, ``"git": "read"``,
+#: ``"network": "ask"``, ``"filesystem": "write"``) would now be read as an
+#: inexpressible BOUND and would silently DENY the grain.  Every value below
+#: is therefore a real bool that ``validate_workspace_permissions`` accepts
+#: verbatim.  The read-only DEFAULT of a fresh session is unchanged -- it
+#: lives in the SESSION grant (``thoughtmachine.security.SAFE_DEFAULTS``
+#: pins ``git``/``filesystem`` to ``"read"``), which is what limits what a
+#: session may do inside a permitted grain.
 PURPOSE_PRESETS: Dict[str, Dict[str, Any]] = {
     "coding": {
         "default_permissions": {
-            # git: single canonical ceiling chosen to preserve the legacy
-            # two-grain intent (git_read: read -- reads always allowed;
-            # git_write: ask -- writes only via interactive ask).  An
-            # ``ask`` ceiling admits session read grants and prompted
-            # (ask) write grants while capping unconditional write grants.
-            "git": "ask",
-            "host_bash": "banned",
+            # coding PERMITS the grains a coding session needs (git,
+            # filesystem, network) and denies the rest.  The legacy intent
+            # (git_read: read, git_write: ask, network: ask) cannot be
+            # spelled at the ceiling any more: a binary ceiling grants or
+            # denies the whole grain, and the interactive ``ask`` policy is
+            # a SESSION-level fact that still prompts when a session asks
+            # for it.
+            "git": True,
+            "host_bash": False,
             "container": False,
-            "network": "ask",
-            "filesystem": "write",
-            "mcp": "banned",
+            "network": True,
+            "filesystem": True,
+            "mcp": False,
         },
         "risk_settings": {
             "allow_host_resources": False,
@@ -43,29 +57,51 @@ PURPOSE_PRESETS: Dict[str, Dict[str, Any]] = {
     },
     "research": {
         "default_permissions": {
-            # git: single canonical ceiling chosen to preserve the legacy
-            # two-grain intent (git_read: read, git_write: banned --
-            # read-only repository access).  A ``read`` ceiling admits
-            # session read grants and caps every write-mode grant
-            # (ask/write_on_feature_branch/write) to the read tier, so no
-            # write ever happens.
-            "git": "read",
-            "host_bash": "banned",
+            # research PERMITS git / filesystem / network and denies the
+            # rest.  The legacy read-only ceiling (git: read, filesystem:
+            # read) is no longer expressible -- the binary ceiling cannot
+            # cap a session write grant to the read tier -- so the
+            # read-only default is carried by the SESSION grant
+            # (``SAFE_DEFAULTS`` pins git/filesystem to ``"read"``).
+            "git": True,
+            "host_bash": False,
             "container": False,
-            "network": "ask",
-            "filesystem": "read",
-            "mcp": "banned",
+            "network": True,
+            "filesystem": True,
+            "mcp": False,
         },
         "risk_settings": {
             "allow_host_resources": False,
         },
     },
     "general": {
-        "default_permissions": {},  # catalog defaults
+        # general keeps the binary ceiling base: git and filesystem are
+        # permitted, every other grain is denied.
+        "default_permissions": {},  # _BINARY_CEILING_DEFAULTS
         "risk_settings": {
             "allow_host_resources": False,
         },
     },
+}
+
+
+#: The BINARY workspace-ceiling base every preset resolves from (design
+#: §4).  ``True`` permits the grain, ``False`` denies it.  The
+#: SESSION-grant defaults (``catalog_default_permissions`` / ``SAFE_DEFAULTS``)
+#: are levels, NOT ceilings -- feeding them in here would spell ``git: read``
+#: and ``filesystem: read``, which the binary ceiling reads as an
+#: inexpressible BOUND and DENIES.  git and filesystem are therefore
+#: permitted here (their read-only default lives on the session axis).
+_BINARY_CEILING_DEFAULTS: Dict[str, Any] = {
+    "git": True,
+    "filesystem": True,
+    "container": False,
+    "network": False,
+    "mcp": False,
+    "host_bash": False,
+    "ci": False,
+    "credential": False,
+    "visual": False,
 }
 
 
@@ -75,16 +111,20 @@ def get_purpose_preset(purpose: str) -> Dict[str, Any]:
 
 
 def preset_default_permissions(purpose: str) -> Dict[str, Any]:
-    """Return the fully-resolved default permission map for *purpose*.
+    """Return the fully-resolved default CEILING map for *purpose*.
 
-    ``general`` resolves to the catalog defaults; the other presets start
-    from the catalog defaults and layer their overrides on top.
+    The base is the BINARY ceiling map (``_BINARY_CEILING_DEFAULTS``); any
+    resource the catalog names but the base does not is DENIED
+    (fail-closed) rather than silently absent, and the preset's own
+    overrides are layered on top.  Every emitted value is a real bool, so
+    the workspace-creation path persists a ceiling the binary validator
+    accepts verbatim.
     """
-    base = catalog_default_permissions()
+    merged: Dict[str, Any] = dict(_BINARY_CEILING_DEFAULTS)
+    for name in catalog_default_permissions():
+        merged.setdefault(name, False)
     preset = PURPOSE_PRESETS.get(purpose, {})
-    overrides = preset.get("default_permissions", {})
-    merged = dict(base)
-    merged.update(overrides)
+    merged.update(preset.get("default_permissions", {}))
     return merged
 
 

@@ -31,10 +31,10 @@ The contract:
    declares ``credential`` as a session resource and knows the ``use`` level, so
    the UI can render and set it.
 8. ``use`` is the credential grain's own ladder rung on the grant side
-   (``GRANT_LEVEL_TIERS["credential"]``, ranked by ``tier_rank``) AND a ranked
-   level of ``WORKSPACE_CEILING_LEVELS_RANKS`` -- a session grant and a
-   workspace ceiling must both know the level or the cap comparison is
-   meaningless.
+   (``GRANT_LEVEL_TIERS["credential"]``, ranked by ``tier_rank``) AND the
+   credential grain's ALLOW token on the BINARY workspace-ceiling side
+   (``WORKSPACE_CEILING_ALLOW_TOKENS``) -- a session grant and a workspace
+   ceiling must both know the level, or the ceiling would deny the grain.
 """
 
 from __future__ import annotations
@@ -190,7 +190,8 @@ def test_credential_disk_read_failure_fails_closed_to_banned():
     assert "credential" in session_sentinel
     assert session_sentinel["credential"] == "banned"
 
-    assert sg._DISK_FAIL_CLOSED_CEILING["credential"] == "banned"
+    # The ceiling is BINARY: its fail-closed sentinel is False (deny).
+    assert sg._DISK_FAIL_CLOSED_CEILING["credential"] is False
 
     # Behavioural: as a ceiling over a permissive grant it must cap to banned.
     capped = apply_workspace_ceiling(
@@ -462,16 +463,18 @@ def test_permission_vocab_includes_credential():
 
 def test_credential_use_rank_agrees_across_paths():
     """``use`` is known on BOTH paths: the credential grain's top tier on the
-    grant side (the per-grain ladder the comparator reads) and a ranked level
-    of the workspace-ceiling table -- so neither side can silently drop it."""
+    grant side (the per-grain ladder the comparator reads) and an ALLOW token
+    of the BINARY workspace ceiling (the only legacy ceiling strings that
+    still mean PERMITTED) -- so neither side can silently drop it."""
     from security.resource_catalog import (
         GRANT_LEVEL_TIERS,
-        WORKSPACE_CEILING_LEVELS_RANKS,
+        WORKSPACE_CEILING_ALLOW_TOKENS,
         tier_rank,
     )
 
     assert tier_rank("credential", "use") is not None
     assert tier_rank("credential", "use") == len(GRANT_LEVEL_TIERS["credential"]) - 1
     assert tier_rank("credential", "use") > tier_rank("credential", "banned")
-    assert "use" in WORKSPACE_CEILING_LEVELS_RANKS
-    assert WORKSPACE_CEILING_LEVELS_RANKS["use"] > WORKSPACE_CEILING_LEVELS_RANKS["banned"]
+    # LITERAL: ``use`` is the credential grain's ceiling ALLOW token, and the
+    # deleted ceiling RANK table is gone (no ceiling rank ladder remains).
+    assert WORKSPACE_CEILING_ALLOW_TOKENS["credential"] == ("use",)

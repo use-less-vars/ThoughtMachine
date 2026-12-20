@@ -162,10 +162,10 @@ def _seed_vault(monkeypatch, tmp_path, ws_id, session_id, filesystem_level):
         session_id,
         {"filesystem": filesystem_level, "network": "banned"},
     )
+    # The workspace ceiling is BINARY: True permits the grain, so the SESSION
+    # grant/policy under test is what decides; network stays denied.
     (ws_dir / "config.json").write_text(
-        json.dumps(
-            {"permissions": {"filesystem": filesystem_level, "network": "banned"}}
-        ),
+        json.dumps({"permissions": {"filesystem": True, "network": False}}),
         encoding="utf-8",
     )
 
@@ -182,8 +182,10 @@ def _seed_git_ask_vault(monkeypatch, tmp_path, ws_id, session_id):
     ws_dir = root / "workspaces" / ws_id
     ws_dir.mkdir(parents=True, exist_ok=True)
     write_session_permissions(root, ws_id, session_id, {"git": "ask"})
+    # The workspace ceiling is BINARY: True permits git, so the session's own
+    # git:ask grant/policy is what drives the live ASK path under test.
     (ws_dir / "config.json").write_text(
-        json.dumps({"permissions": {"git": "ask"}}),
+        json.dumps({"permissions": {"git": True}}),
         encoding="utf-8",
     )
 

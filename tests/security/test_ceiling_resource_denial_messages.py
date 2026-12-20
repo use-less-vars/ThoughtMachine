@@ -66,7 +66,7 @@ def _ceiling_banned_git_eff():
     assert eff["git"] == "banned"
     assert getattr(eff, "_ceiling_annotations", {}).get("git") == {
         "pre": "write",
-        "level": "banned",
+        "level": "false",
     }
     return eff
 
@@ -81,7 +81,7 @@ class TestResourceGateDenialMessages:
         assert ok is False
         assert msg == (
             "Permission denied: Session permission for git is write, but "
-            "workspace ceiling is banned. The session exceeds the ceiling. "
+            "workspace ceiling is false. The session exceeds the ceiling. "
             "Correct either the workspace ceiling or the session grant."
         )
         # First-class structured reason (not a string match on the message).
@@ -89,7 +89,7 @@ class TestResourceGateDenialMessages:
             {
                 "resource": "git",
                 "session_value": "write",
-                "workspace_value": "banned",
+                "workspace_value": "false",
                 "reason": REASON_SESSION_EXCEEDS_WORKSPACE_CEILING,
                 "guidance": "Correct either the workspace ceiling or the session grant.",
             }
@@ -147,7 +147,7 @@ class TestGitReadToolContainerGate:
             tool._exec_container_raw(Path("."), ["status"], manager=object())
         assert str(excinfo.value) == (
             "Permission denied: git:read required for this operation "
-            "(workspace ceiling: banned)"
+            "(workspace ceiling: false)"
         )
 
     def test_container_gate_denial_without_ceiling_is_unchanged(self):
@@ -182,7 +182,7 @@ class TestSandboxedExecutionDenialMessages:
         msg = str(excinfo.value)
         assert msg == (
             "Permission denied: Session permission for git is write, but "
-            "workspace ceiling is banned. The session exceeds the ceiling. "
+            "workspace ceiling is false. The session exceeds the ceiling. "
             "Correct either the workspace ceiling or the session grant."
         )
 

@@ -29,17 +29,18 @@ if str(REPO_ROOT) not in sys.path:
 
 from agent.config.workspace_purpose import apply_purpose_preset  # noqa: E402
 
-#: The all-banned block the script must write when no purpose preset applies.
-ALL_BANNED = {
-    "git": "banned",
-    "filesystem": "banned",
+#: The all-denied block the script must write when no purpose preset applies.
+#: The workspace ceiling is BINARY, so a deny is ``False`` on every grain.
+ALL_DENIED = {
+    "git": False,
+    "filesystem": False,
     "container": False,
-    "network": "banned",
-    "mcp": "banned",
-    "host_bash": "banned",
-    "ci": "banned",
-    "visual": "banned",
-    "credential": "banned",
+    "network": False,
+    "mcp": False,
+    "host_bash": False,
+    "ci": False,
+    "visual": False,
+    "credential": False,
 }
 
 BACKUP_RE = re.compile(r"^config\.json\.bak-(\d{14})$")
@@ -132,7 +133,7 @@ def test_02_present_without_permissions_adds_block_preserving_keys(tmp_path):
     assert_ok(result, "had-config-no-perms: 1")
 
     doc = json.loads(cfg.read_text(encoding="utf-8"))
-    assert doc["permissions"] == ALL_BANNED, doc
+    assert doc["permissions"] == ALL_DENIED, doc
     assert doc["root"] == "/home/x"
     assert doc["allow_host_resources"] is True
     assert doc["capabilities"] == {"a": 1}
@@ -151,7 +152,7 @@ def test_03_absent_creates_file_with_block(tmp_path):
     cfg = ws_dir / "config.json"
     assert cfg.is_file(), "config.json must be created"
     doc = json.loads(cfg.read_text(encoding="utf-8"))
-    assert doc == {"permissions": ALL_BANNED}, doc
+    assert doc == {"permissions": ALL_DENIED}, doc
 
 
 def test_04_purpose_coding_uses_preset_block(tmp_path):
@@ -174,7 +175,7 @@ def test_04_purpose_coding_uses_preset_block(tmp_path):
 
 
 def test_05_no_purpose_falls_back_to_all_banned(tmp_path):
-    """Without a purpose every key is 'banned' except container which is False."""
+    """Without a purpose every ceiling value is the deny ``False``."""
     vault = tmp_path / "vault"
     cfg = vault / "workspaces/w1/config.json"
     write_json(cfg, {"root": "/home/x"})
@@ -187,9 +188,9 @@ def test_05_no_purpose_falls_back_to_all_banned(tmp_path):
     )
 
     doc = json.loads(cfg.read_text(encoding="utf-8"))
-    assert doc["permissions"] == ALL_BANNED, doc
+    assert doc["permissions"] == ALL_DENIED, doc
     assert doc["permissions"]["container"] is False
-    assert doc["permissions"]["git"] == "banned"
+    assert doc["permissions"]["git"] is False
 
 
 def test_06_dry_run_writes_nothing(tmp_path):
@@ -246,7 +247,7 @@ def test_08_purpose_lookup_failure_logs_and_falls_back(tmp_path):
     )
 
     doc = json.loads(cfg.read_text(encoding="utf-8"))
-    assert doc["permissions"] == ALL_BANNED, doc
+    assert doc["permissions"] == ALL_DENIED, doc
 
 
 def test_09_unreadable_config_reported(tmp_path):
