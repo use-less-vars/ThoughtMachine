@@ -13,6 +13,7 @@ docs/w11-resource-scope-plan-1218).
 Recommended; the operator may overrule any:
 
 1. **Grain** — slice 1 keeps borrowing `host_bash:allow` (the solver already does); file `[PLAN]` for a dedicated `resource` grain when the two-axis gate lands. Don't widen the grain vocabulary twice.
+> CORRECTED 2026-12-20 — the EE solver borrows nothing: it is its own resource with its own single use entry, gated by the binary resource ceiling and the host-execution switch.
 2. **Import = bare reference, no override** — yes. A workspace imports the definition; a global change/revocation propagates at next read. No copy, no local shadow.
 3. **Changed/removed global definition refuses at use** — yes, fail closed. No silent re-resolve to a different definition.
 4. **`POLICY_ASK` refused at declaration where no prompt machinery** — yes. Slice 1: allow/deny only; ask comes with the policy axis UI.
