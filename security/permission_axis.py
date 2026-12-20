@@ -72,7 +72,11 @@ from __future__ import annotations
 
 from typing import Any, Tuple
 
-from security.resource_catalog import RESOURCE_CATALOG
+from security.resource_catalog import (
+    GRANT_LEVEL_TIERS,
+    RESOURCE_CATALOG,
+    tier_rank,
+)
 
 #: The authority is exercised exactly as far as the level says: no extra
 #: gate, no prompt, no stored intent behind it.
@@ -114,6 +118,75 @@ KNOWN_LEVELS: frozenset = frozenset(
     for token in values
     if isinstance(token, str)
 )
+
+
+#: Aliases folded onto a canonical REQUIRED token before the tier lookup.
+#: ``true``/``yes`` mean "the write tier of this grain" (the boolean-grain
+#: spelling), ``false``/``no``/``deny``/``denied`` mean its deny token, and
+#: ``all`` means the top tier (spelled ``full`` where that level exists).
+_REQUIRED_TOKEN_ALIASES = {
+    "false": DENY_LEVEL,
+    "no": DENY_LEVEL,
+    "deny": DENY_LEVEL,
+    "denied": DENY_LEVEL,
+    "true": "write",
+    "yes": "write",
+    "all": "full",
+}
+
+#: Aliases folded onto a canonical ALLOWED token before the tier lookup.  Only
+#: the spellings the gate has always accepted on that side are folded; an
+#: allowed value that is no tier of the grain fails closed.
+_ALLOWED_TOKEN_ALIASES = {
+    "deny": DENY_LEVEL,
+    "denied": DENY_LEVEL,
+    "all": "full",
+}
+
+
+def level_satisfies(grain: str, required: Any, allowed: Any) -> Any:
+    """
+    Decide whether *allowed* satisfies *required* on the SAME *grain*.
+
+    Returns ``True`` (granted), ``False`` (denied) or the sentinel ``"ASK"``
+    (the granted level is the legacy ``ask`` tier and the request reaches
+    above it, so it needs interactive approval).
+
+    The comparison is PER GRAIN on :data:`security.resource_catalog.GRANT_LEVEL_TIERS`:
+    the requirement and the grant must both be tiers of *grain*'s own ladder,
+    and a tier satisfies a requirement at or below it.  A token of another
+    grain is not a level of this grain; the flat cross-grain order this
+    replaces compared such pairs and could grant them.
+
+    FAIL-CLOSED: an unknown grain (including the boolean ``container`` grain,
+    which has no ladder), an unknown token on either side, and a non-string
+    level that is not a bool all return ``False`` -- never ``True`` and never
+    ``"ASK"``.  There is no exact-string-match fallback: two values that
+    merely share a spelling grant nothing.
+
+    A real ``bool`` on the allowed side is the boolean grain's own answer and
+    short-circuits (``True`` grants, ``False`` denies) whatever *grain* is
+    named, exactly as before.
+    """
+    sentinel_ask = "ASK"
+    if isinstance(allowed, bool):
+        return allowed is True
+
+    required_token = str(required).strip().lower()
+    required_token = _REQUIRED_TOKEN_ALIASES.get(required_token, required_token)
+    required_rank = tier_rank(grain, required_token)
+    if required_rank is None:
+        return False
+
+    allowed_token = str(allowed).strip().lower()
+    allowed_token = _ALLOWED_TOKEN_ALIASES.get(allowed_token, allowed_token)
+    allowed_rank = tier_rank(grain, allowed_token)
+    if allowed_rank is None:
+        return False
+
+    if allowed_token == PROMPT_LEVEL and required_rank > allowed_rank:
+        return sentinel_ask
+    return required_rank <= allowed_rank
 
 
 class InvalidPermissionError(ValueError):

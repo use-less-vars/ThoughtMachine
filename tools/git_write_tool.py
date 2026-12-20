@@ -11,7 +11,7 @@ from .git_info_tool import GitReadTool, GitSpawnError, resolve_git_execution_mod
 from thoughtmachine.git_auth_env import ASKPASS_SECRET_ENV
 from .host_resource_policy import load_workspace_config
 from agent.config.defaults import ALLOWED_GIT_PROTOCOLS
-from security.gate_helpers import _value_satisfies
+from security.permission_axis import level_satisfies
 
 logger = logging.getLogger(__name__)
 
@@ -377,7 +377,7 @@ class GitWriteTool(GitReadTool):
         """
         effective = self.effective_permissions or {}
         fs = effective.get("filesystem")
-        result = _value_satisfies("write", fs)
+        result = level_satisfies("filesystem", "write", fs)
         return result is True or result == "ASK"
 
     def _filesystem_grain_gate_error(self) -> str:

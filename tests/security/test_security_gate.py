@@ -544,10 +544,10 @@ class TestCheckRequiredCategoriesHostBash:
 
     The tool declares the VALUE form ``["host_bash:allow"]``
     (tools/host_bash_tool.py) precisely because the gate's requirement loop
-    SKIPS any entry lacking ``":"`` (security_gate.py:1483-1485): a bare
+    SKIPS any entry lacking ``":"`` (security_gate.py:1884-1886): a bare
     ``["host_bash"]`` would gate nothing.  These pins exercise the value form
-    the gate actually evaluates, i.e. the value-satisfaction table for the
-    host_bash category.
+    the gate actually evaluates, i.e. the per-grain level comparison
+    (``security.permission_axis.level_satisfies``) for the host_bash category.
     """
 
     def test_allow_grain_satisfies_allow_requirement(self):

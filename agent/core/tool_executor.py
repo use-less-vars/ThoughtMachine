@@ -120,28 +120,33 @@ except ImportError:
     _DISK_FAIL_CLOSED_SESSION = None
 
 
-def _permission_rank(value: Any) -> Optional[float]:
-    """Rank one permission value on the shared grant-level scale.
+def _permission_rank(grain: str, value: Any) -> Optional[float]:
+    """Rank one permission value on its OWN grain's grant-level tier list.
 
-    Ranks come from ``security.resource_catalog.GRANT_LEVEL_RANKS`` (the single
-    flat order used by the gate: ``banned(0) < read(1) == connect(1) < ask(2)
-    < write(3) == write_on_feature_branch(3) < outbound(3.5) < full(4)``).
-    Booleans are ranked on the same scale (``True`` = write level, ``False`` =
-    ban) because the gate may hand back boolean values for non-container
-    categories.
+    Ranks come from ``security.resource_catalog.tier_rank`` over
+    ``GRANT_LEVEL_TIERS`` -- the per-grain order the gate compares with (there
+    is no cross-grain scale any more: two tokens of DIFFERENT grains are not
+    comparable, so a value that is not a tier of ``grain`` ranks ``None``).
+    Booleans are ranked on the same numeric scale (``True`` = write level,
+    ``False`` = ban) because the gate may hand back boolean values for
+    non-container categories.
 
-    Returns ``None`` for any value that cannot be placed on the scale; callers
-    must treat an unrankable pair as "not comparable" and never report it.
+    Returns ``None`` for any value that cannot be placed on this grain's scale;
+    callers must treat an unrankable pair as "not comparable" and never report
+    it.
     """
     if isinstance(value, bool):
         return 3.0 if value else 0.0
     if value is None:
         return None
+    if not isinstance(grain, str):
+        return None
     try:
-        from security.resource_catalog import GRANT_LEVEL_RANKS
+        from security.resource_catalog import tier_rank
     except Exception:  # noqa: BLE001 - leaf module; keep the caller alive
         return None
-    return GRANT_LEVEL_RANKS.get(str(value).strip().lower())
+    rank = tier_rank(grain, value)
+    return None if rank is None else float(rank)
 
 
 def _ensure_gate_imported() -> bool:
@@ -1186,8 +1191,8 @@ class ToolExecutor:
                 if category not in previous:
                     continue
                 old_value = previous[category]
-                old_rank = _permission_rank(old_value)
-                new_rank = _permission_rank(new_value)
+                old_rank = _permission_rank(category, old_value)
+                new_rank = _permission_rank(category, new_value)
                 if old_rank is None or new_rank is None:
                     continue
                 if new_rank <= old_rank:

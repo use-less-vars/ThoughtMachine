@@ -35,7 +35,8 @@ from thoughtmachine.security import SessionPermissions, _pending_security_reques
 from agent.config.defaults import PROMPT_TIMEOUT, RESOURCE_REGISTRY
 from agent.events import SecurityPromptEvent, EventType, NullEventBus
 from thoughtmachine.container_record.models import LIFECYCLE_CLASSES
-from security.gate_helpers import _value_satisfies, resolve_network_mode
+from security.gate_helpers import resolve_network_mode
+from security.permission_axis import level_satisfies
 from security.resource_catalog import (
     RESOURCE_CATALOG,
     coerce_resource_permissions,
@@ -133,7 +134,7 @@ def get_workspace_capabilities(workspace_id: str) -> WorkspaceCapabilities:
 #: the deny-all level (``GRANT_LEVEL_RANKS['banned'] == 0``), ranks exactly like
 #: ``False`` on the shared level scale (where ``False`` is rank 0) and is
 #: recognised as a refusal everywhere a refusal is checked
-#: (``_value_satisfies``, ``_is_refusal_grant``), so the two spellings are
+#: (``level_satisfies``, ``_is_refusal_grant``), so the two spellings are
 #: equivalent to every consumer -- only the spelling is axis-typed.
 _DENIED_LEVEL = "banned"
 
@@ -194,9 +195,9 @@ def _min_permission(
 # Ceilings at rank 4.0 (``outbound``/``full``) are unlimited.  As a *ceiling*
 # value ``write_on_feature_branch`` ranks between ask and write (2.5): it
 # caps a session ``write`` grant down to branch-restricted write -- never
-# unlimited.  Note this ordering is NOT the same as the GRANT-level table
-# (``security.gate_helpers._value_satisfies``, built on
-# ``resource_catalog.GRANT_LEVEL_RANKS``, where read < ask); ceiling
+# unlimited.  Note this ordering is NOT the same as a grain's session-grant
+# tier list (``security.permission_axis.level_satisfies``, built on
+# ``resource_catalog.GRANT_LEVEL_TIERS``); ceiling
 # comparisons follow the workspace contract above.  Which ceiling levels may
 # apply to which session key is additionally whitelisted by
 # WORKSPACE_CEILING_VOCAB.
@@ -956,7 +957,7 @@ def _ceiling_denial_note(
     annotation = annotations.get(category)
     if annotation is None:
         return ""
-    if _value_satisfies(required_value, annotation["pre"]) is not True:
+    if level_satisfies(category, required_value, annotation["pre"]) is not True:
         # The session grant alone was already insufficient — the denial is
         # not caused by the workspace ceiling.
         return ""
@@ -1719,11 +1720,12 @@ def resolve_container_config(
 # ══════════════════════════════════════════════════════════════════════════
 
 
-# _value_satisfies lives in security/gate_helpers.py (an import-free leaf
-# module) so that neither security_gate nor its transitive imports can ever
-# hit a partially-initialized-module ImportError.  It is imported at module
-# level above and re-exported here, so ``security_gate._value_satisfies``
-# remains a valid attribute (compat alias).
+# The grant-versus-request comparison now lives in
+# ``security.permission_axis.level_satisfies``: a required level is satisfied
+# only by an allowed level of the SAME grain, on that grain's own ordered tier
+# list (``resource_catalog.GRANT_LEVEL_TIERS``).  ``security_gate`` imports it
+# at module level above, so both ``security_gate.level_satisfies`` and
+# ``security.permission_axis.level_satisfies`` name the same function.
 
 
 def check_atomic_operation(
@@ -1754,7 +1756,7 @@ def check_atomic_operation(
         )
         return False
 
-    result = _value_satisfies(required_value, allowed)
+    result = level_satisfies(category, required_value, allowed)
     if result == "ASK":
         logger.warning(
             "check_atomic_operation: '%s' for %s would require user prompt (ASK) — denying by policy",
@@ -1889,7 +1891,7 @@ def check_required_categories(
         if allowed is None:
             return False, f"Permission denied: Unknown category '{category}' required by tool."
 
-        result = _value_satisfies(required_value, allowed)
+        result = level_satisfies(category, required_value, allowed)
 
         if result is False:
             ceiling_level = _ceiling_denial_note(

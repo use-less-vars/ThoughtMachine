@@ -40,7 +40,7 @@ from security.permission_axis import (
     parse_permission,
     to_wire,
 )
-from security.resource_catalog import RESOURCE_CATALOG
+from security.resource_catalog import RESOURCE_CATALOG, tier_rank
 
 #: Every ``(grain, level)`` pair the catalog admits -- the enumerated cross
 #: product of the nine grains and their levels, so a new grain or level
@@ -49,30 +49,20 @@ ALL_LEVELS = [
     (grain, level) for grain, levels in RESOURCE_CATALOG.items() for level in levels
 ]
 
-#: Authority rank used ONLY to compare permissiveness inside these tests.
-#: It spans every level token of every grain (``security.resource_catalog.
-#: GRANT_LEVEL_RANKS`` leaves out ``host_bash``'s ``allow``) and maps the
-#: boolean ``container`` grain onto the two ends of the scale.
-_RANK = {
-    "banned": 0,
-    "read": 1,
-    "connect": 1,
-    "ask": 2,
-    "view": 2.5,
-    "write": 3,
-    "write_on_feature_branch": 3,
-    "use": 3,
-    "outbound": 3.5,
-    "full": 4,
-    "allow": 4,
-}
+#: No hand-copied rank table lives here any more: permissiveness is compared on
+#: the grain's OWN tier ladder (``security.resource_catalog.GRANT_LEVEL_TIERS``
+#: via ``tier_rank``), the same ordering every grant decision reads.  The
+#: boolean ``container`` grain has no string ladder -- ``True`` is its top
+#: level and ``False`` its deny level -- so the two ends of the scale stand in
+#: for it.
 
-
-def _rank(level) -> float:
-    """Authority rank of *level* (booleans: ``True`` full, ``False`` none)."""
+def _rank(grain, level) -> float:
+    """Tier index of *level* on *grain*'s ladder (booleans: True top, False 0)."""
     if isinstance(level, bool):
-        return 4 if level else 0
-    return _RANK[level]
+        return 4.0 if level else 0.0
+    rank = tier_rank(grain, level)
+    assert rank is not None, (grain, level)
+    return float(rank)
 
 
 # ---------------------------------------------------------------------------
@@ -353,6 +343,6 @@ def test_unknown_tokens_are_refused_on_every_entry_point(call):
 @pytest.mark.parametrize("grain,level", ALL_LEVELS)
 def test_policy_never_raises_authority(grain, level, policy):
     result = effective_level(level, policy)
-    assert _rank(result) <= _rank(level), (grain, level, policy, result)
+    assert _rank(grain, result) <= _rank(grain, level), (grain, level, policy, result)
     if policy != POLICY_DENY:
         assert result == level

@@ -62,14 +62,24 @@ Workspace-ceiling values, validated by the workspace-permission loader
     visual       banned | ask | view
     container    True | False   (boolean ceiling; no string vocabulary)
 
-Two DERIVED flat rank projections back every comparison helper in this
-package (``security.gate_helpers`` / ``security.security_gate``); both
-project the vocabulary above onto numbers with DIFFERENT orderings
-because each answers a different question:
+Grant-versus-request comparison is PER GRAIN: :data:`GRANT_LEVEL_TIERS`
+below gives each grain its own ordered tier ladder (the order IS the
+ladder; the tier index is the priority) and
+``security.permission_axis.level_satisfies`` compares a required level
+against an allowed level of the SAME grain on it -- a token that is no
+level of that grain fails closed.
 
-* :data:`GRANT_LEVEL_RANKS` -- session-grant-vs-grant comparison used by
-  ``_value_satisfies`` / ``_min_permission`` ("does grant A satisfy a
-  request requiring grant B?"):
+Two DERIVED flat rank projections survive for the workspace-ceiling and
+host_bash comparison paths, which this slice does not touch; both project
+the vocabulary above onto numbers with DIFFERENT orderings because each
+answers a different question:
+
+* :data:`GRANT_LEVEL_RANKS` -- legacy flat session-grant rank table, now a
+  SHIM: no grant-versus-request decision reads it any more (the flat
+  ``_value_satisfies`` and its ``_ASK_SILENT_MAX_RANK`` boundary were
+  removed in favour of ``security.permission_axis.level_satisfies``).  It
+  remains only for the out-of-scope flat consumers (the security gate's
+  host_bash ladders and the ceiling helpers):
 
       banned(0) < read(1) < ask(2) < write(3) == write_on_feature_branch(3)
           < outbound(3.5) < full(4) == allow(4)
@@ -134,7 +144,7 @@ always logged and always denies, never a silent no-op.
 """
 
 import logging
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -154,8 +164,62 @@ RESOURCE_CATALOG = {
 #: Set of canonical resource keys (for membership checks / introspection).
 canonical_resource_keys = set(RESOURCE_CATALOG)
 
-#: Session-grant level ranks (single flat order used by the comparison
-#: helpers in ``security.gate_helpers`` / ``security.security_gate``).
+#: Per-grain ordered TIER ladders: canonical resource key -> tiers, lowest
+#: first.  The ORDER IS THE LADDER and the tier index is the priority, so two
+#: levels are comparable only when they belong to the SAME grain -- which is
+#: the whole point: a level token of an unrelated grain (``connect``, ``full``,
+#: ``outbound`` ...) is not a level of this grain and fails closed.
+#:
+#:     filesystem  banned < read < ask < write
+#:     network     banned < ask < write < outbound
+#:     mcp         banned < connect < full
+#:     host_bash   banned < ask < allow
+#:     visual      banned < ask < view
+#:     ci          banned < read
+#:     credential  banned < use
+#:     git         banned < read < ask < write == write_on_feature_branch
+#:
+#: ``write_on_feature_branch`` shares the ``write`` tier of ``git`` (the
+#: branch-only restriction is enforced tool-side at commit time); ``view`` is
+#: a tier of its own ABOVE ``ask``; ``read`` ranks strictly BELOW ``ask``
+#: (read-only work needs no prompt, ask additionally authorises the write
+#: tier interactively).  ``container`` is deliberately ABSENT: its vocabulary
+#: is boolean ``[True, False]``, so it is compared by the boolean
+#: short-circuit in ``level_satisfies`` and never on a tier ladder.
+GRANT_LEVEL_TIERS: Dict[str, tuple] = {
+    "filesystem": (("banned",), ("read",), ("ask",), ("write",)),
+    "network": (("banned",), ("ask",), ("write",), ("outbound",)),
+    "mcp": (("banned",), ("connect",), ("full",)),
+    "host_bash": (("banned",), ("ask",), ("allow",)),
+    "visual": (("banned",), ("ask",), ("view",)),
+    "ci": (("banned",), ("read",)),
+    "credential": (("banned",), ("use",)),
+    "git": (("banned",), ("read",), ("ask",), ("write", "write_on_feature_branch")),
+}
+
+
+def tier_rank(grain: str, level: Any) -> "int | None":
+    """Return the tier index of *level* within *grain*'s ladder, else ``None``.
+
+    ``None`` covers every unusable input: an unknown grain, the boolean
+    ``container`` grain (no ladder), a non-string level, or a token that is
+    no tier of that grain.  Callers that compare must treat ``None`` as a
+    DENY (fail-closed), never as a default rank.
+    """
+    tiers = GRANT_LEVEL_TIERS.get(grain) if isinstance(grain, str) else None
+    if tiers is None or not isinstance(level, str):
+        return None
+    token = level.strip().lower()
+    for idx, tier in enumerate(tiers):
+        if token in tier:
+            return idx
+    return None
+
+
+#: Session-grant level ranks -- LEGACY SHIM, not a decision path.  Grant
+#: comparison is per grain on :data:`GRANT_LEVEL_TIERS` above; this flat table
+#: is kept only for the out-of-scope flat consumers (the security gate's
+#: ``host_bash`` ladders, the workspace-ceiling helpers).
 #:
 #:     banned(0) < read(1) < ask(2) < view(2.5) < write(3)
 #:         == write_on_feature_branch(3) < outbound(3.5) < full(4) == allow(4)
@@ -168,7 +232,7 @@ canonical_resource_keys = set(RESOURCE_CATALOG)
 #: network's scale.  ``view`` ranks strictly ABOVE ``ask`` (2.5): a
 #: visual ``view`` grant is a *tier of its own*, not the read tier, so that a
 #: session ``visual: ask`` is not silently satisfied by the ``view`` rank (see
-#: ``security.gate_helpers._ASK_SILENT_MAX_RANK``) and the interactive-ask
+#: the ``visual`` ladder in :data:`GRANT_LEVEL_TIERS`) and the interactive-ask
 #: branch stays reachable for the grain.
 GRANT_LEVEL_RANKS: Dict[str, float] = {
     "banned": 0,

@@ -15,14 +15,15 @@ Phase-2 migration contract (security/security_gate.py now consumes
   (forward-compatible workspace maps never break resolution).  The legacy
   ``git_read``/``git_write`` ceiling grains were removed in the
   permission-schema unification and are unknown resources now.
-* **write_on_feature_branch is a first-class git level:** it ranks at
-  write level in the shared grant-level rank table (``GRANT_LEVEL_RANKS``,
-  read by ``security.gate_helpers._value_satisfies``), in ceiling
-  comparisons AND in ``_value_satisfies`` (Phase-3 helper edit: the outer
-  ``git:write``
-  category gate passes and the feature-branch-only restriction is enforced
-  inside the git write tool at commit time), survives disk-mode coercion
-  (catalog-valid), and satisfies ``git:read``.  The effective dict exposes
+* **write_on_feature_branch is a first-class git level:** it sits on the
+  SAME tier as ``write`` in the per-grain tier table
+  (``GRANT_LEVEL_TIERS["git"]``, ranked by
+  ``security.resource_catalog.tier_rank``) and is read by the per-grain
+  comparator ``security.permission_axis.level_satisfies``, in ceiling
+  comparisons AND in the outer ``git:write`` category gate (the
+  feature-branch-only restriction is enforced inside the git write tool at
+  commit time), it survives disk-mode coercion (catalog-valid), and it
+  satisfies ``git:read``.  The effective dict exposes
   the single ``git`` value — the ``git_read``/``git_write`` split exists
   only inside ``split_git_permission`` (used by the git tools), never as
   effective keys.
@@ -47,7 +48,7 @@ import pytest
 from thoughtmachine.permission_store import write_session_permissions
 from thoughtmachine.security import SessionPermissions
 from thoughtmachine.workspace_capabilities import WorkspaceCapabilities
-from security.resource_catalog import GRANT_LEVEL_RANKS
+from security.resource_catalog import GRANT_LEVEL_TIERS, tier_rank
 from security.security_gate import (
     apply_workspace_ceiling,
     check_atomic_operation,
@@ -319,9 +320,10 @@ def test_effective_branch_write_session_grains():
 
 
 def test_outer_gate_branch_write_allows_write_and_read():
-    """Phase-3 helper edit: 'write_on_feature_branch' ranks at the write
-    level in _value_satisfies — git:read AND git:write pass the outer gate
-    (the tool-side commit gate enforces the branch restriction)."""
+    """'write_on_feature_branch' sits on the same git tier as 'write' in
+    the per-grain comparator (``permission_axis.level_satisfies``) —
+    git:read AND git:write pass the outer gate (the tool-side commit gate
+    enforces the branch restriction)."""
     eff = _branch_write_eff()
     assert check_atomic_operation("git:read", eff, "GitReadTool") is True
     assert check_atomic_operation("git:write", eff, "GitWriteTool") is True
@@ -350,10 +352,16 @@ def test_branch_write_grant_is_not_capped_by_a_worker_footprint():
     (c) the tool-side protected-branch restriction in
     ``tools/git_write_tool.py``.
     """
-    # ``write_on_feature_branch`` ranks AT the write tier -- the ceiling
-    # comparison and ``_value_satisfies`` rely on it, and it is why the
-    # ``full`` requirement stays out of reach.
-    assert GRANT_LEVEL_RANKS["write_on_feature_branch"] == GRANT_LEVEL_RANKS["write"]
+    # ``write_on_feature_branch`` sits AT the write tier of the git grain --
+    # the ceiling comparison and the per-grain comparator
+    # (``permission_axis.level_satisfies``) rely on it, and it is why the
+    # ``full`` requirement stays out of reach (``full`` is not a git tier
+    # token at all, so the comparison fails CLOSED).
+    assert any(
+        "write" in tier and "write_on_feature_branch" in tier
+        for tier in GRANT_LEVEL_TIERS["git"]
+    )
+    assert tier_rank("git", "write_on_feature_branch") == tier_rank("git", "write")
 
     eff = _branch_write_eff()
     ok, _ = check_required_categories(

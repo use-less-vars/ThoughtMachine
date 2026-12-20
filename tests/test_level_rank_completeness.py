@@ -1,23 +1,28 @@
-"""test_level_rank_completeness.py -- GRANT_LEVEL_RANKS must cover the catalog.
+"""test_level_rank_completeness.py -- GRANT_LEVEL_TIERS must cover the catalog.
 
 Defect pinned here: ``allow`` is a legal session level for the ``host_bash``
 grain (``RESOURCE_CATALOG['host_bash'] == banned|ask|allow``, mirrored by
-``thoughtmachine.security.PERMISSION_SCHEMA``) but was absent from
-``security.resource_catalog.GRANT_LEVEL_RANKS``.  An unranked level makes
-``security.gate_helpers._value_satisfies`` fall back to exact string equality
-(its ``required_level is None or allowed_level is None`` branch), so a
-``host_bash:allow`` grant answered a ``host_bash:ask`` requirement with False --
-a real grant read as a refusal, and the ask tier unreachable for the grain.
+``thoughtmachine.security.PERMISSION_SCHEMA``) but was absent from the grant
+rank table the gate compared with.  An unranked level used to make the
+comparison fall back to exact string equality, so a ``host_bash:allow`` grant
+answered a ``host_bash:ask`` requirement with False -- a real grant read as a
+refusal, and the ask tier unreachable for the grain.
+
+The comparison is now PER GRAIN (``security.permission_axis.level_satisfies``
+over ``security.resource_catalog.GRANT_LEVEL_TIERS``) and fails closed for an
+unranked token, so the ratchet below pins the tier list of each grain.
 
 Three pins:
 
-* (A) a completeness ratchet: every STRING level of every catalog grain has a
-  rank, parametrized per (grain, level) so a future vocabulary addition fails
-  loudly and names the token.  The boolean ``container`` grain is excluded BY
-  DESIGN, and that exclusion is asserted rather than silently skipped.
-* (B) the ordering regression: ``allow`` ranks strictly above ``ask``, plus the
-  contract of ``_min_permission`` -- the session x workspace CAPABILITY merge,
-  the only merge the gate performs now that the worker footprint is gone.
+* (A) a completeness ratchet: every STRING level of every catalog grain appears
+  exactly once on that grain's OWN tier list, parametrized per (grain, level)
+  so a future vocabulary addition fails loudly and names the token.  The
+  boolean ``container`` grain is excluded BY DESIGN, and that exclusion is
+  asserted rather than silently skipped.
+* (B) the ordering regression: ``allow`` ranks strictly above ``ask`` on the
+  host_bash ladder, plus the contract of ``_min_permission`` -- the session x
+  workspace CAPABILITY merge, the only merge the gate performs now that the
+  worker footprint is gone.
 * (C) the end-to-end receipt through the real ``check_required_categories``:
   a session ``host_bash: ask`` reaches the prompt branch (the rank table is
   what makes ``host_bash:allow`` resolve above the ask tier) and is DENIED in
@@ -26,7 +31,7 @@ Three pins:
 
 import pytest
 
-from security.resource_catalog import GRANT_LEVEL_RANKS, RESOURCE_CATALOG
+from security.resource_catalog import GRANT_LEVEL_TIERS, RESOURCE_CATALOG, tier_rank
 from security.security_gate import _min_permission, check_required_categories
 
 # ── (A) completeness ratchet ────────────────────────────────────────────────
@@ -41,19 +46,25 @@ _STRING_LEVEL_PARAMS = [
 
 @pytest.mark.parametrize("grain,level", _STRING_LEVEL_PARAMS)
 def test_every_catalog_string_level_has_a_grant_rank(grain, level):
-    """Every string level of every grain is ranked in GRANT_LEVEL_RANKS.
+    """Every string level of every grain sits on that grain's OWN tier list.
 
-    A missing rank does not fail loudly at runtime: ``_value_satisfies`` falls
-    back to exact string equality for it, so a grant at that level silently
-    refuses every requirement below it (that is how ``host_bash:allow`` used to
-    answer ``host_bash:ask`` with False).
+    An unranked level no longer falls back to exact string equality: it fails
+    closed, so a grant at that level would refuse every requirement of its
+    grain (that is how ``host_bash:allow`` used to answer ``host_bash:ask``
+    with False).
     """
-    assert level in GRANT_LEVEL_RANKS, (
-        f"level {level!r} is a legal session value for grain {grain!r} "
-        f"(RESOURCE_CATALOG) but is missing from GRANT_LEVEL_RANKS -- an "
-        f"absent rank makes security.gate_helpers._value_satisfies fall back "
-        f"to exact string equality, refusing every lower requirement"
+    assert grain in GRANT_LEVEL_TIERS, (
+        f"grain {grain!r} is in RESOURCE_CATALOG but has no GRANT_LEVEL_TIERS "
+        f"ladder -- every level of it would fail closed"
     )
+    flat = [lv for tier in GRANT_LEVEL_TIERS[grain] for lv in tier]
+    assert flat.count(level) == 1, (
+        f"level {level!r} is a legal session value for grain {grain!r} "
+        f"(RESOURCE_CATALOG) but appears {flat.count(level)} times on that "
+        f"grain's tier ladder {GRANT_LEVEL_TIERS[grain]!r} -- it must appear "
+        f"exactly once"
+    )
+    assert tier_rank(grain, level) is not None
 
 
 def test_non_string_catalog_levels_are_booleans_only():
@@ -61,8 +72,8 @@ def test_non_string_catalog_levels_are_booleans_only():
 
     Pinned rather than silently skipped: the only non-string levels in the
     catalog are ``container``'s two booleans, which are compared by
-    ``_value_satisfies``' own ``isinstance(allowed, bool)`` branch, not by
-    GRANT_LEVEL_RANKS.
+    ``level_satisfies``' own ``isinstance(allowed, bool)`` branch, not by a
+    tier ladder -- ``container`` therefore has NO entry in GRANT_LEVEL_TIERS.
     """
     non_string = {
         (grain, level)
@@ -71,14 +82,16 @@ def test_non_string_catalog_levels_are_booleans_only():
         if not isinstance(level, str)
     }
     assert non_string == {("container", True), ("container", False)}
+    assert "container" not in GRANT_LEVEL_TIERS
 
 
 # ── (B) the ordering regression ─────────────────────────────────────────────
 
 
 def test_allow_ranks_strictly_above_ask():
-    """host_bash's own scale is banned < ask < allow; the flat table must agree."""
-    assert GRANT_LEVEL_RANKS["allow"] > GRANT_LEVEL_RANKS["ask"]
+    """host_bash's own scale is banned < ask < allow; its ladder must say so."""
+    assert tier_rank("host_bash", "allow") > tier_rank("host_bash", "ask")
+    assert GRANT_LEVEL_TIERS["host_bash"] == (("banned",), ("ask",), ("allow",))
 
 
 def test_min_permission_fails_closed_on_a_level_token_override():

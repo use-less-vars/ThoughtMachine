@@ -181,7 +181,8 @@ def test_workspace_permissions_validation_container_rejects_all_string_forms():
         ), (value, errors)
 
 
-from security.resource_catalog import GRANT_LEVEL_RANKS
+from security.permission_axis import level_satisfies
+from security.resource_catalog import GRANT_LEVEL_TIERS, tier_rank
 from security.security_gate import apply_workspace_ceiling, get_effective_permissions
 from thoughtmachine.security import SessionPermissions
 from thoughtmachine.workspace_capabilities import WorkspaceCapabilities
@@ -189,33 +190,51 @@ from thoughtmachine.workspace_capabilities import WorkspaceCapabilities
 from web_ui.backend import config_manager
 
 
-def test_grant_level_ranks_orders_read_strictly_below_ask():
-    """A2: on the shared grant-level scale ``read`` is STRICTLY LESS
-    PERMISSIVE than ``ask`` -- an ``ask`` grant opens an interactive-approval
-    path that ``read`` does not -- so its rank must be strictly lower."""
-    assert GRANT_LEVEL_RANKS["read"] < GRANT_LEVEL_RANKS["ask"]
+def test_grant_level_tiers_order_read_strictly_below_ask():
+    """A2: on the git grain's tier ladder ``read`` is STRICTLY LESS PERMISSIVE
+    than ``ask`` -- an ``ask`` grant opens an interactive-approval path that
+    ``read`` does not -- so its tier index must be strictly lower.
+
+    The comparison is PER GRAIN (``GRANT_LEVEL_TIERS`` ranked by
+    ``tier_rank``): the flat cross-grain ``GRANT_LEVEL_RANKS`` table is a
+    legacy shim and no grant decision reads it any more."""
+    assert tier_rank("git", "read") < tier_rank("git", "ask")
     # Anchor the surrounding corrected order so a bad re-rank is caught too.
     assert (
-        GRANT_LEVEL_RANKS["banned"]
-        < GRANT_LEVEL_RANKS["read"]
-        < GRANT_LEVEL_RANKS["ask"]
-        < GRANT_LEVEL_RANKS["write"]
+        tier_rank("git", "banned")
+        < tier_rank("git", "read")
+        < tier_rank("git", "ask")
+        < tier_rank("git", "write")
     )
     assert (
-        GRANT_LEVEL_RANKS["write"]
-        == GRANT_LEVEL_RANKS["write_on_feature_branch"]
+        tier_rank("git", "write")
+        == tier_rank("git", "write_on_feature_branch")
     )
-    assert GRANT_LEVEL_RANKS["outbound"] < GRANT_LEVEL_RANKS["full"]
+    # ``outbound`` and ``full`` are the TOP tiers of DIFFERENT grains now
+    # (network / mcp): each closes its own ladder, and neither satisfies the
+    # other (a cross-grain pair fails CLOSED).
+    assert tier_rank("network", "outbound") == len(GRANT_LEVEL_TIERS["network"]) - 1
+    assert tier_rank("mcp", "full") == len(GRANT_LEVEL_TIERS["mcp"]) - 1
+    assert tier_rank("network", "full") is None
+    assert tier_rank("mcp", "outbound") is None
 
 
-def test_grant_level_ranks_connect_aligns_with_read_tier():
-    """Edge 3.1: the mcp ``connect`` grant level ranks AT the read tier on the
-    shared grant-level scale -- matching ``WORKSPACE_CEILING_LEVELS_RANKS``
-    (where ``connect`` == ``read`` == 1.0) -- and therefore strictly BELOW
-    ``ask``.  A bare ``connect`` grant authorises read-equivalent mcp access,
-    not the interactive ``ask`` tier nor the ``write`` tier."""
-    assert GRANT_LEVEL_RANKS["connect"] == GRANT_LEVEL_RANKS["read"]
-    assert GRANT_LEVEL_RANKS["connect"] < GRANT_LEVEL_RANKS["ask"]
+def test_grant_level_tiers_connect_aligns_with_read_tier():
+    """Edge 3.1: the mcp ``connect`` grant level sits on the SECOND rung of
+    its own ladder -- the position ``read`` holds on the git/filesystem
+    ladders, and strictly BELOW the ``ask`` rung those grains carry.  A bare
+    ``connect`` grant authorises read-equivalent mcp access, not the
+    interactive ``ask`` tier nor the ``write`` tier -- and, being an mcp
+    token, it satisfies no other grain's requirement at all."""
+    assert tier_rank("mcp", "connect") == 1
+    assert tier_rank("mcp", "connect") == tier_rank("git", "read")
+    assert tier_rank("mcp", "connect") == tier_rank("filesystem", "read")
+    assert tier_rank("mcp", "connect") < tier_rank("git", "ask")
+    assert tier_rank("mcp", "connect") < tier_rank("mcp", "full")
+    # a bare connect grant satisfies mcp:connect and nothing cross-grain
+    assert level_satisfies("mcp", "connect", "connect") is True
+    assert level_satisfies("mcp", "connect", "banned") is False
+    assert level_satisfies("git", "read", "connect") is False
 
 
 class TestApplyWorkspaceCeiling:

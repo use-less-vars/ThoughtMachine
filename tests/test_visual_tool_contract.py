@@ -219,11 +219,12 @@ def test_banned_visual_denies_and_names_visual_view():
 def test_worker_context_ask_on_visual_is_denied():
     """POST-R1 truth: ``visual: ask`` is DENIED without an interactive user.
 
-    ``view`` now ranks at 2.5, strictly above ``_ASK_SILENT_MAX_RANK`` (2 =
-    max(banned, read, ask)), so ``_value_satisfies("view", "ask")`` returns the
-    ``"ASK"`` sentinel -- not ``True`` -- and the prompt/worker-deny block at
-    ``security/security_gate.py:1614-1626`` IS entered.  Consequences pinned
-    here:
+    On the visual grain's own tier ladder ``view`` sits strictly ABOVE ``ask``
+    (``tier_rank("visual", "view") > tier_rank("visual", "ask")``), so
+    ``level_satisfies("visual", "view", "ask")`` returns the ``"ASK"``
+    sentinel -- not ``True`` -- and the prompt/worker-deny block in
+    ``security_gate.check_required_categories`` IS entered.  Consequences
+    pinned here:
 
     * worker context: denied (no interactive user to prompt);
     * non-worker context with no event bus: denied identically, because there
@@ -234,7 +235,7 @@ def test_worker_context_ask_on_visual_is_denied():
 
     The control case below proves the worker-deny block itself is not
     visual-specific: an ``ask`` session whose requirement ranks ABOVE the
-    silent tier (``network:write``) is refused the same way.
+    allowed tier (``network:write``) is refused the same way.
     """
     permitted = {"visual": "ask", "container": True, "filesystem": "write"}
 
