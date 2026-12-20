@@ -168,6 +168,7 @@ describe('registerSession', () => {
     expect(st.sessionConfigs.s1).toEqual({
       config: { mode: 'custom' },
       permissions: null,
+      hostBashState: null,
       providers: [],
       tools: [],
       workspace_path: undefined,
@@ -224,6 +225,7 @@ describe('receiveSessionLoaded', () => {
     expect(useStore.getState().sessionConfigs.s1).toEqual({
       config: { mode: 'custom' },
       permissions: { network: 'banned' },
+      hostBashState: null,
       providers: [{ id: 'p1' }],
       tools: ['read_file', 'glob'],
       workspace_path: undefined,
@@ -236,6 +238,7 @@ describe('receiveSessionLoaded', () => {
     expect(useStore.getState().sessionConfigs.s1).toEqual({
       config: null,
       permissions: null,
+      hostBashState: null,
       providers: [],
       tools: [],
       workspace_path: undefined,
@@ -285,6 +288,7 @@ describe('receiveConfigChanged', () => {
     expect(useStore.getState().sessionConfigs.s1).toEqual({
       config: { mode: 'agent' },
       permissions: null,
+      hostBashState: null,
       providers: [{ id: 'p1' }],
       tools: ['read_file'],
       workspace_path: undefined,
@@ -302,6 +306,7 @@ describe('receiveConfigChanged', () => {
     expect(useStore.getState().sessionConfigs.s1).toEqual({
       config: { mode: 'agent' },
       permissions: null,
+      hostBashState: null,
       providers: [{ id: 'p2' }],
       tools: ['glob'],
       workspace_path: undefined,
@@ -355,6 +360,57 @@ describe('receivePermissionsChanged', () => {
     expect(entry.tools).toEqual(['read_file', 'write_file']);
     expect(entry.isLoaded).toBe(true);
     expect(entry.workspace_path).toBe('/home/jojo/work/thoughtmachine');
+  });
+});
+
+// ==========================================================================
+// hostBashState — server-decided badge state ('live' | 'armed' | 'off')
+//
+// A TOP-LEVEL sibling of `permissions` on every sessionConfigs entry — never
+// a key INSIDE the permissions dict (that vocabulary is iterated).
+// session_loaded RESETS it (no host_bash_state -> null); config_changed and
+// permissions_changed PATCH it, and an ABSENT key keeps the state already
+// known (an older producer must not clear it). permissions_changed still
+// never creates an entry.
+// ==========================================================================
+describe('hostBashState — server-decided badge state', () => {
+  it('receiveSessionLoaded resets it to null when the payload has no host_bash_state', () => {
+    useStore.getState().receiveSessionLoaded('s1', { config: { mode: 'custom' } });
+    expect(useStore.getState().sessionConfigs.s1.hostBashState).toBeNull();
+  });
+
+  it('receiveSessionLoaded stores the served state verbatim', () => {
+    useStore.getState().receiveSessionLoaded('s1', { host_bash_state: 'armed' });
+    expect(useStore.getState().sessionConfigs.s1.hostBashState).toBe('armed');
+  });
+
+  it('receiveConfigChanged patches it and an absent key keeps the known state', () => {
+    useStore.getState().receiveSessionLoaded('s1', {});
+    useStore.getState().receiveConfigChanged('s1', {
+      config: { mode: 'agent' },
+      host_bash_state: 'armed',
+    });
+    expect(useStore.getState().sessionConfigs.s1.hostBashState).toBe('armed');
+    // An older producer that omits the key must not clear it.
+    useStore.getState().receiveConfigChanged('s1', { config: { mode: 'agent' } });
+    expect(useStore.getState().sessionConfigs.s1.hostBashState).toBe('armed');
+  });
+
+  it('receivePermissionsChanged patches it and an absent key keeps the known state', () => {
+    useStore.getState().receiveSessionLoaded('s1', {});
+    useStore.getState().receivePermissionsChanged('s1', {
+      permissions: { git: 'allow' },
+      host_bash_state: 'live',
+    });
+    expect(useStore.getState().sessionConfigs.s1.hostBashState).toBe('live');
+    // An absent host_bash_state keeps the state already known.
+    useStore.getState().receivePermissionsChanged('s1', { permissions: { git: 'allow' } });
+    expect(useStore.getState().sessionConfigs.s1.hostBashState).toBe('live');
+  });
+
+  it('receivePermissionsChanged for an unregistered session creates no entry', () => {
+    useStore.getState().receivePermissionsChanged('sess-ghost', { host_bash_state: 'armed' });
+    expect(useStore.getState().sessionConfigs['sess-ghost']).toBeUndefined();
   });
 });
 
@@ -794,6 +850,7 @@ describe('new slice cross-session isolation', () => {
     expect(st.sessionConfigs.s2).toEqual({
       config: { mode: 'engineer' },
       permissions: null,
+      hostBashState: null,
       providers: [],
       tools: [],
       workspace_path: undefined,
