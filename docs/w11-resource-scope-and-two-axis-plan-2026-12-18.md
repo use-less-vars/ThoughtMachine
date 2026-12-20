@@ -8,7 +8,7 @@
 - Short form below: `KB:N` is line N of `.thoughtmachine/knowledge/project/resource_model_design_2026-12-17.md`.
 - Sources read: `docs/W11_NORTH_STAR.md`, `docs/DESIGN_RESOURCES.md`, `docs/resource_execution_contract.md`, `docs/design_permission_bins_shape.md`, the KB design note above, `security/permission_axis.py`, `security/resource_catalog.py`, `security/security_gate.py`, `thoughtmachine/host_port.py`, `tools/host_solver_tool.py`, `tools/host_resource_policy.py`, `infra/resource_container_manager.py`.
 - Named but NOT read here: `docs/evidence/resources-ceilings.md` and `docs/evidence/resources-bindings.md` (both required by `docs/DESIGN_RESOURCES.md:4`), and item 19 of the KB ledger (`execution_tooling_limitations.md`). Nothing below rests on them.
-- KB counterparts: `design_permission_bins_shape.md`, `design_resource_contract.md` and `design_credential_resource.md` do live in the workspace KB and the main checkout, but each KB copy is ignored by `.gitignore:286` (`.thoughtmachine/knowledge/project/**/*.md`, with no re-include negation for it), so the KB copy is **absent from any clone and from this worktree**. What is tracked is a page a later negation re-includes — e.g. `resource_arc_contract.md` (`.gitignore:417`) — and, for `design_permission_bins_shape`, the separate docs/ copy at `.gitignore:552` (`!docs/**design_permission_bins_shape**.md`).
+- KB counterparts: `design_permission_bins_shape.md`, design_resource_contract.md and design_credential_resource.md do live in the workspace KB and the main checkout, but each KB copy is ignored by `.gitignore:286` (`.thoughtmachine/knowledge/project/**/*.md`, with no re-include negation for it), so the KB copy is **absent from any clone and from this worktree**. What is tracked is a page a later negation re-includes — e.g. `resource_arc_contract.md` (`.gitignore:417`) — and, for `design_permission_bins_shape`, the separate docs/ copy at `.gitignore:552` (`!docs/**design_permission_bins_shape**.md`).
 
 ## 2. Today, measured
 
@@ -48,7 +48,7 @@ copy: a copy is a second declaration, and R1 demands one declaration that is an 
   instead of substituting (R5, `docs/DESIGN_RESOURCES.md:100`); the refusal names the import layer.
 - workspace drops the import: the resource is gone for that workspace although the global definition
   still exists; no session grant survives it (R8, `docs/DESIGN_RESOURCES.md:112`; O3, KB:52).
-- the import lives in the workspace `config.json` the port already reads for `allow_host_resources`
+- the import lives in the workspace config file the port already reads for `allow_host_resources`
   (`thoughtmachine/host_port.py:374`) -- one read per call, never cached across calls.
 
 **Layer 3, session grant and ceiling [MEASURED seam].** The session grant is a key of `RESOURCE_CATALOG`
@@ -63,7 +63,7 @@ counter-example, not the model.
 | Layer | Read from | When |
 | --- | --- | --- |
 | global definition | code/service, by reference | every call |
-| workspace import | workspace `config.json` | every call |
+| workspace import | workspace config file | every call |
 | session grant + ceiling | permission store | every call |
 
 A value captured at bind time is a snapshot, not a gate (`docs/DESIGN_RESOURCES.md:96`), and no

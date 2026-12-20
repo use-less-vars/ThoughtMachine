@@ -6,7 +6,7 @@
 
 **The one rule.** A claim without a cite is a hypothesis, not knowledge. `[MEASURED]` means a command was run and its output is quoted, or a `file:line` was read. `[INFERRED]` means derived from something measured but not itself observed. `[UNVERIFIED]` means believed and not checked — say so. `[REFUTED]` means this repository measured it FALSE; the refuted belief stays written down, because a refutation that is not recorded gets re-invented. `[PLAN]` means intent, not fact.
 
-**Provenance of this revision.** All `[MEASURED]` line numbers were taken on dev tip `0210bb60` (plus one diff against branch commit `747fd992`, plus `:127` and `:137` alone re-measured on dev tip `c0ec9cda` — no other line in this file was re-measured). Line numbers drift between trees and between commits: re-verify a cite before relying on it, and never copy a cite from a different worktree — this repository has been bitten by exactly that, `tools/kb_size_ratchet.py`'s `_is_archived` sits at `:50-52` in one tree and `:115-117` in another.
+**Provenance of this revision.** All `[MEASURED]` line numbers were taken on dev tip `0210bb60` (plus one diff against branch commit `747fd992`, plus two citations re-measured on dev tip `c0ec9cda` — no other line in this file was re-measured). Line numbers drift between trees and between commits: re-verify a cite before relying on it, and never copy a cite from a different worktree — this repository has been bitten by exactly that, `tools/kb_size_ratchet.py`'s `_is_archived` sits at `:50-52` in one tree and `:115-117` in another.
 
 ---
 
@@ -132,7 +132,7 @@
 
 [MEASURED] therefore, until that branch is merged, appending an unclassified claim to the KB **succeeds**. Do not describe the gate as live before the merged commit is on dev.
 
-[MEASURED] known defect, documented at the code site and not fixed: `scripts/kb_audit.py:1529-1536` (KNOWN DEFECT comment) sits immediately above the `_resolve_kb_root(...)` call at `:1538` in `main()`. `tools/kb_size_ratchet.py` never resolves a root — every entry point takes `root: Path`. Practical consequence: `--ratchet-record` and `--ratchet-bless` are unrunnable from a linked worktree, and per-checkout local-baseline semantics are unsatisfiable in this layout.
+[MEASURED] known defect, documented at the code site and not fixed: `scripts/kb_audit.py:1212-1222` (KNOWN DEFECT comment) sits immediately above the `_resolve_kb_root(...)` call at `:1223` in `main()`. `tools/kb_size_ratchet.py` never resolves a root — every entry point takes `root: Path`. Practical consequence: `--ratchet-record` and `--ratchet-bless` are unrunnable from a linked worktree, and per-checkout local-baseline semantics are unsatisfiable in this layout.
 
 [MEASURED] the split: 160 tracked KB documents are baselined (measured on dev tip `c0ec9cda`); roughly 95 gitignored local-half documents sit beside them. `pytest -k kb` on this tree: 354 passed, 5 skipped. Never run the bare suite (10,371 tests).
 
@@ -161,7 +161,7 @@
 ## 8. Residuals — the known-unfixed list
 
 1. Stop is not observed inside a blocking tool call (§3.2). Fix site: `agent/core/tool_executor.py:413-418` or an interruptible tool call. **Not** `worker_runtime.py`.
-2. `scripts/kb_audit.py:1529-1538` — root resolution in `main()` makes ratchet record/bless unusable from a worktree (§6).
+2. `scripts/kb_audit.py:1212-1223` — root resolution in `main()` makes ratchet record/bless unusable from a worktree (§6).
 3. No `last_verified` on most KB documents, so staleness is unknown rather than reported (§6).
 4. There is no single terminal-status guard symbol in `job_registry.py`; three inline copies must be kept in sync by hand (§3.4).
 5. `tools/kb_size_ratchet.py` per-file limits are baseline data, so a ceiling change is a data change, not a code review (§6).
