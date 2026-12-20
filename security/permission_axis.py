@@ -70,11 +70,15 @@ stored sidecar has to be migrated.  Only a non-default policy
 
 from __future__ import annotations
 
-from typing import Any, Tuple
+from typing import Any, Optional, Tuple
 
 from security.resource_catalog import (
+    CEILING_DENY_TOKENS,
     GRANT_LEVEL_TIERS,
     RESOURCE_CATALOG,
+    WORKSPACE_CEILING_ALLOW_TOKENS,
+    WORKSPACE_CEILING_LEGACY_VALUE_ALIASES,
+    WORKSPACE_CEILING_VOCAB,
     tier_rank,
 )
 
@@ -494,6 +498,62 @@ def clamp_to_ceiling(entry: Any, ceiling: Any) -> Tuple[Any, str]:
     return _deny_level(level), POLICY_DENY
 
 
+def normalize_ceiling(resource: Any, value: Any) -> Tuple[bool, Optional[str]]:
+    """
+    Read a STORED workspace ceiling *value* for *resource* as a bool + report.
+
+    The ceiling is BINARY (design §4): ``True`` permits the grain, ``False``
+    denies it.  This is the ONLY place a stored ceiling -- including the
+    legacy level-string spellings still present in older workspaces -- is
+    interpreted, so the runtime gate, the write-path validator and vault
+    repair can never disagree.
+
+    Returns ``(permitted, report)``.  ``report`` is ``None`` when the stored
+    value needed no interpretation (a real bool, an honest deny token, or the
+    grain's own top/unrestricted token); otherwise it is a NAMED line
+    explaining why the grain is DENIED and naming the remedy, so a merge can
+    log it.
+
+    Every non-honest token FAILS CLOSED (denied).  In particular a legacy
+    LEVEL BOUND (``git: "read"``, ``git: "write_on_feature_branch"``,
+    ``network: "write"``) is DENIED rather than permitted: the binary ceiling
+    cannot express a bound, and turning one into a plain permit would WIDEN a
+    session the bound was capping.
+    """
+    if isinstance(value, bool):
+        return value, None
+    if isinstance(value, dict):
+        return False, "workspace ceiling %s = %r: %s" % (
+            resource,
+            value,
+            CEILING_BINARY_REFUSAL.format(value=value),
+        )
+    if not isinstance(value, str):
+        return False, CEILING_UNKNOWN_REFUSAL.format(
+            resource=resource, value=value
+        )
+
+    token = value.strip().lower()
+    if token in CEILING_DENY_TOKENS:
+        return False, None
+    vocab = WORKSPACE_CEILING_VOCAB.get(resource, ())
+    allow_tokens = WORKSPACE_CEILING_ALLOW_TOKENS.get(resource, ())
+    if token in allow_tokens:
+        return True, None
+    resolved = token
+    if resolved not in vocab:
+        alias = WORKSPACE_CEILING_LEGACY_VALUE_ALIASES.get(resolved)
+        if alias is not None and (alias in vocab or alias in allow_tokens):
+            resolved = alias
+    if resolved in allow_tokens:
+        return True, None
+    if resolved == PROMPT_LEVEL and PROMPT_LEVEL in vocab:
+        return False, CEILING_ASK_REFUSAL.format(resource=resource, value=value)
+    if resolved in vocab:
+        return False, CEILING_BOUND_REFUSAL.format(resource=resource, value=value)
+    return False, CEILING_UNKNOWN_REFUSAL.format(resource=resource, value=value)
+
+
 def to_wire(level: Any, policy: str) -> Any:
     """
     Serialise the two axes back to their stored form.
@@ -537,6 +597,32 @@ ASK_POLICY_REFUSAL = (
 CEILING_BINARY_REFUSAL = (
     "the workspace ceiling is binary; the policy axis is session-level "
     "(a nested permission such as {value!r} is refused at the ceiling)"
+)
+
+#: Report line (returned by :func:`normalize_ceiling`, logged by the gate) for
+#: a stored ``ask`` ceiling.  ``ask`` is a SESSION level; the ceiling never
+#: prompts, so the grain is DENIED and the remedy is named.
+CEILING_ASK_REFUSAL = (
+    "workspace ceiling {resource} = {value!r}: 'ask' is a session-level level "
+    "and never a ceiling -- the ceiling is BINARY, so the grain is DENIED "
+    "(set it to true to allow the grain, or false to keep it denied)"
+)
+
+#: Report line for a stored legacy LEVEL BOUND (a level of the grain that is
+#: not its top/unrestricted token).  The binary ceiling has no level caps and
+#: must never widen the session the bound was capping, so the bound DENIES.
+CEILING_BOUND_REFUSAL = (
+    "workspace ceiling {resource} = {value!r}: the binary ceiling has no level "
+    "caps, so this legacy bound is treated as DENIED (never as a permit, "
+    "which would widen a session it was capping); set it to true to allow the "
+    "whole grain, or false to keep it denied)"
+)
+
+#: Report line for a ceiling token that is no level of the grain, or a value
+#: of the wrong type.  Unknown tokens fail closed.
+CEILING_UNKNOWN_REFUSAL = (
+    "workspace ceiling {resource} = {value!r}: unknown ceiling token for this "
+    "resource -- the ceiling is BINARY (true/false), so the grain is DENIED"
 )
 
 

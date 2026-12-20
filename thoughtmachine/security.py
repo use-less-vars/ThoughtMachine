@@ -307,16 +307,21 @@ SAFE_DEFAULTS: Dict[str, Any] = {
     key: _SAFE_DEFAULT_LEVELS[key] for key in RESOURCE_CATALOG
 }
 
-#: Workspace permission ceiling written EXPLICITLY by the fresh-workspace
+#: Workspace permission CEILING written EXPLICITLY by the fresh-workspace
 #: seeder (``thoughtmachine.workspace_capabilities.ensure_workspace_dirs``)
-#: into a new ``config.json['permissions']``.  DERIVED from
-#: :data:`SAFE_DEFAULTS` (the single owner of permission defaults) so the value
-#: a fresh workspace carries can never drift from the framework default.  A
-#: fresh workspace is therefore capped at the framework default
-#: (filesystem/git ``read``; network/mcp/host_bash ``banned``; container
-#: ``False``) rather than left with no ``permissions`` key -- an absent key and
-#: an explicit ``{}`` are indistinguishable and both fail closed in the gate.
-FRESH_WORKSPACE_DEFAULT_PERMISSIONS: Dict[str, Any] = dict(SAFE_DEFAULTS)
+#: into a new ``config.json['permissions']``.  The ceiling is BINARY (design
+#: §4), so this map is NOT :data:`SAFE_DEFAULTS` (whose values are SESSION
+#: LEVELS): feeding ``git: "read"`` in here would be read by
+#: ``permission_axis.normalize_ceiling`` as an inexpressible BOUND and would
+#: DENY the grain for every fresh workspace.  A fresh workspace therefore
+#: PERMITS the grains whose read-only default lives on the session axis
+#: (git, filesystem) and DENIES every other grain -- the binary ceiling base
+#: (``agent.config.workspace_purpose._BINARY_CEILING_DEFAULTS``) -- rather
+#: than left with no ``permissions`` key -- an absent key and an explicit
+#: ``{}`` are indistinguishable and both fail closed in the gate.
+FRESH_WORKSPACE_DEFAULT_PERMISSIONS: Dict[str, Any] = {
+    key: key in ("git", "filesystem") for key in RESOURCE_CATALOG
+}
 
 
 def coerce_session_permissions(

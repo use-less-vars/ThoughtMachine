@@ -1,14 +1,20 @@
 """Pin the VALUE-direction fail policy of ``apply_workspace_ceiling``.
 
-An unknown / mistyped ceiling *level* for a KNOWN resource must DENY that
-resource (fail CLOSED) -- a typo in a security ceiling must never silently
-mean "no restriction".  An unknown ceiling *resource* keeps the separate
-fail-OPEN policy: it is logged and ignored so forward-compatible workspace
-maps never break session resolution.
+The workspace ceiling is BINARY (design §4): ``True`` permits a grain,
+``False`` denies it.  Any stored ceiling value that is not a real bool, the
+grain's own top/unrestricted token or an honest deny token FAILS CLOSED
+(DENIED) and produces a NAMED report -- a typo, a legacy level bound or an
+``ask`` ceiling must never silently mean "no restriction", and a legacy bound
+must never be promoted to a plain permit (that would WIDEN the session it was
+capping).
+
+An unknown ceiling *resource* key has a broader fail policy: the ceiling
+cannot be evaluated at all, so the WHOLE effective set is denied (see
+``test_unknown_resource_fails_closed_denying_every_grain``).
 
 These tests are narrow on purpose: they pin only the value-direction policy
-(plus the one legacy spelling alias and the two no-op cases), not the whole
-ceiling matrix that ``tests/test_workspace_permissions.py`` covers.
+(plus the two no-op cases), not the whole ceiling matrix that
+``tests/test_workspace_permissions.py`` covers.
 """
 
 from __future__ import annotations
@@ -26,8 +32,7 @@ def test_unknown_level_fails_closed_and_warns(caplog):
         )
     assert result == {"filesystem": "banned"}
     assert any(
-        "invalid workspace ceiling level" in r.message
-        and "filesystem" in r.message
+        "unknown ceiling token" in r.getMessage() and "filesystem" in r.getMessage()
         for r in caplog.records
     ), [r.message for r in caplog.records]
 
@@ -80,28 +85,33 @@ def test_empty_ceiling_map_leaves_session_untouched(caplog):
     assert caplog.records == []
 
 
-def test_legacy_write_feature_branches_alias_on_git_bans_elsewhere():
-    """The retired ``write_feature_branches`` spelling translates where its
-    canonical target is legal (git) and fails CLOSED everywhere else."""
+def test_legacy_write_feature_branches_alias_denies_on_git_and_elsewhere():
+    """The retired ``write_feature_branches`` spelling is a LEVEL BOUND.
+
+    Its canonical target (``write_on_feature_branch``) is a legal ``git``
+    level but NOT the grain's top/unrestricted token, so under the BINARY
+    ceiling it is DENIED (a bound is never promoted to a plain permit -- that
+    would widen the session it was capping), exactly as it is on a grain where
+    the target is not even a level.
+    """
     assert apply_workspace_ceiling(
         {"git": "write_feature_branches"}, {"git": "write"}
-    ) == {"git": "write_on_feature_branch"}
+    ) == {"git": "banned"}
     assert apply_workspace_ceiling(
         {"filesystem": "write_feature_branches"}, {"filesystem": "write"}
     ) == {"filesystem": "banned"}
 
 
-def test_stray_full_ceiling_caps_to_write_where_write_is_legal(caplog):
-    """A stray ``full`` ceiling translates onto ``write`` where that level is
-    legal, so the grant is CAPPED rather than bricked.
+def test_stray_full_ceiling_permits_where_full_is_the_grain_top_token(caplog):
+    """The legacy ``full`` spelling means ALLOW where its alias target IS the
+    grain's top/unrestricted token, and DENIES where it is not.
 
-    ``full`` is a legal ceiling level only on ``mcp`` (see
-    ``WORKSPACE_CEILING_VOCAB``); on git/filesystem/network it is not, so the
-    alias guard rewrites it to ``write`` -- the resource keeps its write-tier
-    grant instead of being denied outright, and no fail-closed WARNING is
-    emitted.  ``network``'s unlimited token is ``outbound``, not ``full``, so
-    even there the rewritten ``write`` (rank 3.0) still caps an ``outbound``
-    (rank 4.0) grant.
+    ``WORKSPACE_CEILING_LEGACY_VALUE_ALIASES`` folds ``full`` onto ``write``.
+    ``write`` is the top/unrestricted token of ``git`` and ``filesystem``
+    (see ``WORKSPACE_CEILING_ALLOW_TOKENS``), so those two ceilings PERMIT
+    silently -- no report line, no WARNING, the session grant stands.
+    ``network``'s top token is ``outbound``: there the folded ``write`` is an
+    intermediate BOUND, so the network grain is DENIED with a named report.
     """
     with caplog.at_level(logging.WARNING):
         assert apply_workspace_ceiling({"git": "full"}, {"git": "write"}) == {
@@ -110,21 +120,26 @@ def test_stray_full_ceiling_caps_to_write_where_write_is_legal(caplog):
         assert apply_workspace_ceiling(
             {"filesystem": "full"}, {"filesystem": "write"}
         ) == {"filesystem": "write"}
-        assert apply_workspace_ceiling({"network": "full"}, {"network": "outbound"}) == {
-            "network": "write"
-        }
-    assert caplog.records == [], [r.message for r in caplog.records]
+        assert caplog.records == [], [r.message for r in caplog.records]
+
+    with caplog.at_level(logging.WARNING):
+        assert apply_workspace_ceiling(
+            {"network": "full"}, {"network": "outbound"}
+        ) == {"network": "banned"}
+    assert any(
+        "workspace ceiling network" in r.getMessage()
+        and "legacy bound" in r.getMessage()
+        for r in caplog.records
+    ), [r.message for r in caplog.records]
 
 
 def test_full_ceiling_is_untouched_where_full_is_a_legal_level(caplog):
-    """``full`` IS a legal ``mcp`` level, so the alias guard must not fire.
+    """``full`` IS the top/unrestricted token of ``mcp``, so it PERMITS.
 
-    The guard is two-way: it rewrites an out-of-vocabulary spelling only when
-    the canonical target is itself legal for that key.  ``mcp`` keeps ``full``
-    (unlimited), so a permissive mcp grant stands and nothing is denied --
-    contrast a ``full`` ceiling on a grain with no write tier, which has no
-    legal target and therefore still fails CLOSED (the same path the
-    ``write_feature_branches`` alias test above exercises on filesystem).
+    ``full`` is in ``WORKSPACE_CEILING_ALLOW_TOKENS["mcp"]``, so the ceiling
+    is an honest permit: it needs no alias, produces no report line, and
+    leaves the session's own level standing -- including the lower
+    ``connect`` grant (a permitting ceiling never widens, and never reduces).
     """
     with caplog.at_level(logging.WARNING):
         assert apply_workspace_ceiling({"mcp": "full"}, {"mcp": "full"}) == {"mcp": "full"}

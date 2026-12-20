@@ -126,21 +126,27 @@ def _write_permissive_capabilities(vault) -> Path:
 # ---------------------------------------------------------------------------
 
 
-def test_readable_ceiling_caps_session_grants(tmp_path, monkeypatch):
-    """A readable ceiling caps grants that sit above it (filesystem/git write ->
-    read), and the effect matches the gate's own disk-mode resolution."""
+def test_binary_ceiling_permits_or_denies_session_grants(tmp_path, monkeypatch):
+    """The workspace ceiling is BINARY (design §4): it permits or denies a whole
+    grain and can express no level bound.
+
+    A PERMITTING ceiling (``True``) lets the session's own grant stand -- the
+    retired level-cap model narrowed filesystem/git ``write`` -> ``read`` here;
+    a DENYING ceiling (``False``) denies the grain however wide the session
+    grant is.  Both readings match the gate's own disk-mode resolution.
+    """
     vault = _vault(tmp_path, monkeypatch)
     _write_permissive_capabilities(vault)
-    _write_config(vault, permissions={"filesystem": "read", "git": "read"})
+    _write_config(vault, permissions={"filesystem": True, "git": True})
     _write_grants_sidecar(vault, {"filesystem": "write", "git": "write"})
 
     effective = dict(_effective(WS_ID, SESSION_ID))
 
     assert effective == {
-        "filesystem": "read",
+        "filesystem": "write",
         "network": "banned",
         "container": False,
-        "git": "read",
+        "git": "write",
         "mcp": "banned",
         "host_bash": "banned",
         "ci": "banned",
@@ -161,6 +167,10 @@ def test_readable_ceiling_caps_session_grants(tmp_path, monkeypatch):
         SessionPermissions(), caps, session_id=SESSION_ID, workspace_id=WS_ID
     )
     assert effective == dict(expected)
+
+    # A DENYING ceiling denies the grain outright, whatever the session granted.
+    _write_config(vault, permissions={"filesystem": False, "git": False})
+    assert dict(_effective(WS_ID, SESSION_ID)) == FAIL_CLOSED
 
 
 def test_config_without_permissions_key_fails_closed(tmp_path, monkeypatch):
@@ -183,11 +193,12 @@ def test_config_without_permissions_key_fails_closed(tmp_path, monkeypatch):
 def test_legacy_record_without_sidecar_fails_closed(tmp_path, monkeypatch):
     """A legacy session record that carries grants but has NO sidecar is no
     longer a grant source for reads: the sidecar-only store read fails, so the
-    helper fails CLOSED to the all-banned profile -- even though a readable
-    ceiling is present."""
+    helper fails CLOSED to the all-banned profile -- even though a PERMITTING
+    binary ceiling is present."""
     vault = _vault(tmp_path, monkeypatch)
     _write_permissive_capabilities(vault)
-    _write_config(vault, permissions={"filesystem": "read", "git": "read"})
+    # A PERMITTING ceiling: the sidecar-less session still fails CLOSED.
+    _write_config(vault, permissions={"filesystem": True, "git": True})
     sessions = Path(vault) / "workspaces" / WS_ID / "sessions"
     sessions.mkdir(parents=True, exist_ok=True)
     (sessions / "my-session_ab12cd.json").write_text(

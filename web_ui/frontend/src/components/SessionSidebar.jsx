@@ -40,8 +40,9 @@ const workerStatusLabel = (status) => WORKER_STATUS_LABELS[status] || status
 // HARD BLOCK whatever level it carries, so the cell must say 'Denied': printing
 // the level would present a block as if it applied, and String(value) on the
 // object would leak the literal '[object Object]'. NOTE: grainLevel() is
-// deliberately NOT used here — it returns a NON-denied object unchanged, so
-// calling it on an object recurses forever. Only `.level` is unwrapped.
+// deliberately NOT used here — it answers the LEVEL of any pair, and this
+// cell must say 'Denied' for a policy='deny' grain whatever level it carries.
+// So the deny word is decided first and only `.level` is unwrapped.
 const renderPermissionValue = (value) => {
   if (isDeniedValue(value)) return 'Denied'
   if (value && typeof value === 'object') return renderPermissionValue(value.level ?? '—')

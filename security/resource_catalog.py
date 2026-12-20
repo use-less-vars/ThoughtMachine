@@ -19,9 +19,10 @@ tool consumer sits above their safe defaults (``system: read``,
 applies.  The workspace ceiling's canonical key for sandboxed execution is
 ``container`` (boolean); the legacy alias ``docker`` is accepted by the
 security gate and normalised onto ``container`` at enforcement time (a
-write-level docker ceiling allows the container grant, banned/read/ask
-denies it).  The ceiling surface is exactly the keys of
-:data:`WORKSPACE_CEILING_VOCAB` (``container`` boolean; ``git``,
+``docker`` ceiling of ``write`` is read as ``True``; ``banned``/``read``/
+``ask`` deny it -- the ceiling is BINARY, see below).  The ceiling surface
+is exactly the keys of :data:`WORKSPACE_CEILING_VOCAB` (``container``
+boolean; ``git``,
 ``filesystem``, ``network``, ``mcp``, ``host_bash``, ``ci``, ``credential``,
 ``visual``); the legacy ceiling grains
 ``git_read``/``git_write``/``system``/``execution`` were removed from it
@@ -34,10 +35,11 @@ recognises.  The ceiling is enforced separately by the security
 gate; ``thoughtmachine/permission_store.workspace_ceiling`` is therefore
 NOT coerced by :func:`coerce_resource_permissions`.
 
-One canonical per-resource vocabulary backs both the session-grant
-catalog (:data:`RESOURCE_CATALOG` below) and the workspace-ceiling
-whitelist (:data:`WORKSPACE_CEILING_VOCAB`); the same level string means
-the same thing in either place.  Session-grant values per canonical key::
+The session-grant catalog (:data:`RESOURCE_CATALOG` below) carries the
+per-resource LEVEL vocabulary; the workspace-ceiling whitelist
+(:data:`WORKSPACE_CEILING_VOCAB`) reuses the same token STRINGS but reads
+them BINARILY -- the grain's top token means ``True`` and a deny token
+means ``False``, never a level.  Session-grant values per canonical key::
 
     git          banned | ask | read | write | write_on_feature_branch
     filesystem   banned | ask | read | write
@@ -50,96 +52,59 @@ the same thing in either place.  Session-grant values per canonical key::
     visual       banned | ask | view      (visual/render artifacts)
 
 Workspace-ceiling values, validated by the workspace-permission loader
-(``agent/config/resource_catalog.py``) against the same level strings::
+(``agent/config/resource_catalog.py``) and read at enforcement time by
+``security.permission_axis.normalize_ceiling``: the ceiling is BINARY.
 
-    git          banned | ask | read | write_on_feature_branch | write
-    filesystem   banned | ask | read | write
-    network      banned | ask | write | outbound
-    mcp          banned | connect | full
-    host_bash    banned | ask | allow
-    ci           banned | read
-    credential   banned | use
-    visual       banned | ask | view
-    container    True | False   (boolean ceiling; no string vocabulary)
+    True    the grain is PERMITTED.  The session's own level AND policy
+            (an ``ask`` policy included) are kept exactly as granted --
+            the ceiling never widens and never flattens a prompt.
+    False   the grain is DENIED (deny token ``banned``, or ``False`` for
+            the boolean ``container`` grain).
+
+There are no ceiling LEVELS and no cross-grain rank ladder: the deleted
+``WORKSPACE_CEILING_LEVELS_RANKS`` table and its rank ordering are GONE.
+Stored legacy spellings are still READ, in that one place, so old
+workspaces keep their meaning:
+
+* the grain's own top/unrestricted token (``git: "write"``, ``network:
+  "outbound"``, ``mcp: "full"``, ``host_bash: "allow"``, ``ci: "read"``,
+  ``credential: "use"``, ``visual: "view"``, ``container: "write"`` -- the
+  ``WORKSPACE_CEILING_ALLOW_TOKENS`` tuples) means ``True``;
+* the honest deny tokens (``banned``/``deny``/``none``/``false`` --
+  ``CEILING_DENY_TOKENS``) mean ``False``;
+* EVERYTHING ELSE fails CLOSED (the grain is DENIED) and produces a NAMED
+  report line, logged at WARNING: an ``ask`` ceiling (a session-level
+  prompt level, never a ceiling), a legacy level BOUND (``git: "read"``,
+  ``git: "write_on_feature_branch"``, ``network: "write"``), an unknown
+  token, or a nested policy-bearing value.  A bound is NEVER promoted to a
+  plain permit -- that would WIDEN a session the bound was capping.
+
+:data:`WORKSPACE_CEILING_VOCAB` still whitelists, per grain, which stored
+tokens may appear at all: a token that is in the whitelist but is neither
+the top token nor an honest deny is a BOUND (``CEILING_BOUND_REFUSAL``), a
+token outside it is unknown (``CEILING_UNKNOWN_REFUSAL``).  Both DENY.
 
 Grant-versus-request comparison is PER GRAIN: :data:`GRANT_LEVEL_TIERS`
 below gives each grain its own ordered tier ladder (the order IS the
 ladder; the tier index is the priority) and
 ``security.permission_axis.level_satisfies`` compares a required level
 against an allowed level of the SAME grain on it -- a token that is no
-level of that grain fails closed.
-
-Two DERIVED flat rank projections survive for the workspace-ceiling and
-host_bash comparison paths, which this slice does not touch; both project
-the vocabulary above onto numbers with DIFFERENT orderings because each
-answers a different question:
-
-* :data:`GRANT_LEVEL_RANKS` -- legacy flat session-grant rank table, now a
-  SHIM: no grant-versus-request decision reads it any more (the flat
-  ``_value_satisfies`` and its ``_ASK_SILENT_MAX_RANK`` boundary were
-  removed in favour of ``security.permission_axis.level_satisfies``).  It
-  remains only for the out-of-scope flat consumers (the security gate's
-  host_bash ladders and the ceiling helpers):
-
-      banned(0) < read(1) < ask(2) < write(3) == write_on_feature_branch(3)
-          < outbound(3.5) < full(4) == allow(4)
-
-  ``read`` ranks strictly BELOW ``ask`` because read is a strict subset of
-  ask: a read grant performs read-only work silently, while ask additionally
-  authorises interactive approval for the write tier.
-  ``write_on_feature_branch`` is a session git level ranking AT the write
-  tier (the branch-only restriction is enforced tool-side at commit time);
-  ``outbound`` (network outbound-only connectivity) ranks above plain
-  ``write`` as a strict superset grant on network's scale.
-
-* :data:`WORKSPACE_CEILING_LEVELS_RANKS` -- workspace-ceiling-vs-grant
-  comparison used by ``apply_workspace_ceiling`` ("does the workspace
-  ceiling allow this session grant?"):
-
-      banned(0) < read(1) == connect(1) == none(1) < ask(2)
-          < write_on_feature_branch(2.5) < write(3)
-          < outbound(4) == full(4)
-
-  The ask inversion: a session ``read`` grant ranks 1.0, so an ``ask``
-  ceiling (2.0) does NOT cap it -- read-only sessions are never forced
-  into an interactive ask loop.  A session ``write`` grant ranks 3.0, so
-  an ``ask`` ceiling caps it DOWN TO ``ask``, not to the read tier, on
-  every grain where ``ask`` is a legal level (``filesystem``, ``git``,
-  ``network``, ``visual``).  ``host_bash`` has its own scale and never
-  fabricates a prompt level, so an ``ask`` ceiling over an ``allow``
-  grant caps to ``banned``.  The grains with no ``ask`` level (``mcp``,
-  ``ci``, ``credential``) and the boolean ``container`` grain treat
-  ``ask`` as an unknown value and fail closed (``banned`` / ``False``).
-  A ``write_on_feature_branch`` *ceiling* (2.5, strictly between ask and
-  write) caps ``write`` down to branch-restricted write -- never
-  unlimited.  Ceilings at rank 4.0 (``outbound``/``full``) are unlimited
-  and leave the session grant standing.
-  :data:`WORKSPACE_CEILING_VOCAB` additionally whitelists, per session
-  key, which ceiling levels may ever apply; a ceiling level outside the
-  key's vocabulary FAILS CLOSED -- the grain is denied, never silently
-  ignored -- except for the legacy spellings translated by
-  ``apply_workspace_ceiling``'s alias table before that check.
+level of that grain fails closed.  :data:`GRANT_LEVEL_RANKS` survives ONLY
+as a flat session-grant SHIM (no grant-versus-request decision reads it and
+no ceiling decision ever did in this slice's world).
 
 Legacy-load-normalisation policy: the workspace-permission loader
-normalises legacy stored ceilings onto the canonical vocabularies --
-legacy ``full`` ceilings for ``git``/``filesystem`` are stored as
-``write``, legacy container string ceilings are stored as booleans, and
-the removed legacy grains are folded or dropped (``git_read`` +
-``git_write`` fold onto the single ``git`` ceiling; ``system`` and
-``execution`` are dropped).  A legacy value that still reaches the gate
-at runtime is resolved by ``apply_workspace_ceiling``'s alias table and
-vocabulary check: a stray ``full`` ceiling becomes ``write`` where that
-level is legal for the grain (so it CAPS the grant instead of bricking
-it), and is left alone (rank 4.0, unlimited) only where ``full`` is
-itself legal -- ``mcp``; a ``write_feature_branches`` ceiling becomes
-``write_on_feature_branch`` on ``git`` only.  A boolean ceiling keeps a
-meaning only on the boolean ``container`` grain and fails closed on every
-other grain.  A container *string* ceiling resolves on the generic rank
-scale -- write-level strings (``write``) and rank-4.0 strings (``full``)
-allow the container grant, anything below the write tier denies it
-(``False``) -- and a string that is no level at all is an unknown value
-that fails CLOSED.  An unknown value on a known resource is therefore
-always logged and always denies, never a silent no-op.
+normalises legacy stored ceilings onto the canonical vocabulary -- legacy
+``full`` ceilings for ``git``/``filesystem`` are stored as ``write``,
+legacy container string ceilings are stored as booleans, and the removed
+legacy grains are folded or dropped (``git_read`` + ``git_write`` fold onto
+the single ``git`` ceiling; ``system`` and ``execution`` are dropped).  A
+legacy value that still reaches the gate at runtime is resolved by
+``normalize_ceiling``'s alias table (``write_feature_branches`` ->
+``write_on_feature_branch``, ``full`` -> ``write``) and vocabulary check
+and then read as the binary ceiling above.  An unknown value on a known
+resource is therefore always logged and always denies, never a silent
+no-op.
 
 """
 
@@ -258,54 +223,57 @@ GRANT_LEVEL_RANKS: Dict[str, float] = {
     "allow": 4.0,
 }
 
-#: Workspace-ceiling level ranks (``apply_workspace_ceiling`` ordering).
+#: Binary workspace-ceiling migration tables (design §4 / ruling 1).
 #:
-#:     banned(0) < read(1) == connect(1) == none(1) < ask(2)
-#:         < view(2.5) == write_on_feature_branch(2.5) < write(3)
-#:         < outbound(4) == full(4)
+#: The workspace ceiling is BINARY per resource: ``true`` (allowed) /
+#: ``false`` (denied).  A workspace may no longer cap a grain *down a level*;
+#: an old level-bound ceiling token becomes ``false`` plus a named report line
+#: (see ``permission_axis.normalize_ceiling``), never ``true`` -- turning a
+#: bound into a plain permit would widen a session the bound was capping.
 #:
-#: Ceilings at rank 4.0 (``outbound``/``full``) are unlimited.
-#: ``write_on_feature_branch`` as a *ceiling* ranks between ask and write
-#: (2.5): it caps a session ``write`` grant down to branch-restricted write,
-#: never unlimited.  Session-side values are ranked on this same table when
-#: a ceiling comparison needs them (``full``/``outbound`` session values
-#: rank 4.0 and survive any stricter ceiling).
-WORKSPACE_CEILING_LEVELS_RANKS: Dict[str, float] = {
-    "banned": 0.0,
-    "read": 1.0,
-    "view": 2.5,  # visual view grant: mirror of its grant rank (above ask)
-    "connect": 1.0,  # session-side mcp level (below ask/2.0)
-    "none": 1.0,  # alias used by some purpose presets
-    "ask": 2.0,
-    "write_on_feature_branch": 2.5,  # ceiling value: caps write -> branch-write
-    "write": 3.0,
-    "use": 3.0,  # credential value-injection grant: the write tier
-    "outbound": 4.0,  # ceiling value: unlimited (above plain write)
-    "full": 4.0,  # ceiling value: unlimited
+#: ``WORKSPACE_CEILING_ALLOW_TOKENS`` is the ONLY legacy string surface that
+#: still means ALLOWED: a grain's top/unrestricted token.  It replaces the
+#: deleted ``WORKSPACE_CEILING_LEVELS_RANKS`` rank table -- no ceiling rank
+#: ladder remains anywhere on the ceiling path.
+WORKSPACE_CEILING_ALLOW_TOKENS: Dict[str, tuple] = {
+    "git": ("write",),
+    "filesystem": ("write", "full"),
+    "network": ("outbound",),
+    "mcp": ("full",),
+    "host_bash": ("allow",),
+    "ci": ("read",),
+    "credential": ("use",),
+    "visual": ("view",),
+    "container": ("write", "full"),
 }
 
-#: Per-session-key whitelist of workspace-ceiling levels that may ever be
-#: applied to that key (validation vocab used by ``apply_workspace_ceiling``;
-#: a ceiling level outside the key's vocabulary FAILS CLOSED -- the grain is
-#: denied, never silently ignored.  The
-#: ceiling surface is exactly the canonical session-grant resources listed
-#: below (every catalog key except the boolean-only ``container``); the
-#: legacy ceiling grains ``git_read``/``git_write``/``system``/``execution``
-#: were removed (legacy stored values are folded/dropped by the loader and
-#: PUT validation rejects the names with a legacy hint).  ``container`` is
-#: NOT a string vocabulary key: its ceiling is boolean-only (dedicated gate
-#: branch), and legacy string ceilings are normalised to booleans by the
-#: workspace-permission loader; a stray string that still reaches the gate is
-#: ranked on the generic scale, or -- when it is no level at all -- DENIED
-#: (fail-closed), never ignored.  ``full`` is likewise not a ceiling
-#: level for ``git``/``filesystem`` -- legacy stored ``full`` ceilings are
-#: loader-normalised to ``write``; a stray runtime ``full`` ceiling is
-#: translated onto ``write`` where that level is legal (so it CAPS the grain),
-#: left intact where ``full`` itself is legal (``mcp``: unlimited) and fails
-#: CLOSED on the grains that have no ``write`` level.  This whitelist governs
-#: LEVELS on a recognised ceiling resource; an unrecognised ceiling RESOURCE
-#: KEY is a broader refusal -- the whole effective set is denied (see
-#: ``apply_workspace_ceiling``).
+#: Legacy ceiling spellings that mean DENIED (an honest deny, no report line).
+CEILING_DENY_TOKENS: tuple = ("banned", "deny", "none", "false")
+
+#: Retired ceiling spellings folded onto their canonical token BEFORE the
+#: allow/deny/vocab decision (moved here from ``security_gate``).
+WORKSPACE_CEILING_LEGACY_VALUE_ALIASES: Dict[str, str] = {
+    "write_feature_branches": "write_on_feature_branch",
+    "full": "write",
+}
+
+#: Per-grain LEGACY ceiling token vocabulary (binary-ceiling migration only).
+#:
+#: Since the binary ceiling (design §4) a stored ceiling is a bool; this table
+#: survives as the MIGRATION vocabulary: it tells
+#: ``permission_axis.normalize_ceiling`` which tokens of a grain are honest
+#: ALLOW / DENY spellings (``WORKSPACE_CEILING_ALLOW_TOKENS`` /
+#: ``CEILING_DENY_TOKENS``), which are "intermediate bounds" (anything else in
+#: the grain's tuple -> DENIED plus a named report line) and which are outright
+#: unknown (-> DENIED plus an unknown-token report).  It is also still
+#: imported by ``agent/config/resource_catalog.py`` for its per-resource
+#: validation message.  The legacy ceiling grains ``git_read``/``git_write``/
+#: ``system``/``execution`` were removed (legacy stored values are folded/
+#: dropped by the loader and PUT validation rejects the names with a legacy
+#: hint).  ``container`` is deliberately absent: its ceiling is boolean-only.
+#: This vocabulary governs LEVELS on a recognised ceiling resource; an
+#: unrecognised ceiling RESOURCE KEY is a broader refusal -- the whole
+#: effective set is denied (see ``apply_workspace_ceiling``).
 WORKSPACE_CEILING_VOCAB: Dict[str, tuple] = {
     "git": ("banned", "ask", "read", "write_on_feature_branch", "write"),
     "filesystem": ("banned", "ask", "read", "write"),
@@ -323,21 +291,16 @@ WORKSPACE_CEILING_VOCAB: Dict[str, tuple] = {
 #:
 #:     write(0) < write_on_feature_branch(1) < ask(2) < read(3) < banned(4)
 #:
-#: DERIVED tie-break ordering -- NOT independent truth.  It is the git level
-#: vocabulary sorted by ``WORKSPACE_CEILING_LEVELS_RANKS`` descending (strict
-#: across the git vocab), re-expressed as integer breadth ranks.  The flat
-#: ``GRANT_LEVEL_RANKS`` cannot order these (it ties ``write`` ==
-#: ``write_on_feature_branch``), so this import-backed view exists purely so the
-#: fold order can never drift from the ceiling scale.
+#: LITERAL since the binary ceiling: it used to be derived from the deleted
+#: ``WORKSPACE_CEILING_LEVELS_RANKS`` ceiling rank table, which no longer
+#: exists.  The flat ``GRANT_LEVEL_RANKS`` cannot order these (it ties
+#: ``write`` == ``write_on_feature_branch``), so the order is spelled out.
 GIT_BREADTH_RANKS: Dict[str, int] = {
-    level: idx
-    for idx, level in enumerate(
-        sorted(
-            WORKSPACE_CEILING_VOCAB["git"],
-            key=lambda lvl: WORKSPACE_CEILING_LEVELS_RANKS[lvl],
-            reverse=True,
-        )
-    )
+    "write": 0,
+    "write_on_feature_branch": 1,
+    "ask": 2,
+    "read": 3,
+    "banned": 4,
 }
 
 

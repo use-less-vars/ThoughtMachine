@@ -6,7 +6,7 @@ module pins the whole chain that a new grain must join, because every hop in
 it is a *hand-maintained* mirror of ``security.resource_catalog``:
 
 1. the canonical catalog (``RESOURCE_CATALOG``) and the two derived rank
-   projections (``GRANT_LEVEL_RANKS`` / ``WORKSPACE_CEILING_LEVELS_RANKS``);
+   projections (``GRANT_LEVEL_RANKS`` (the deleted ceiling RANK table is gone));
 2. the workspace-ceiling vocabulary (``WORKSPACE_CEILING_VOCAB``);
 3. the session model + defaults (``SessionPermissions`` / ``SAFE_DEFAULTS``);
 4. the effective-permission merge (``get_effective_permissions``);
@@ -29,7 +29,7 @@ from security.resource_catalog import (  # noqa: E402
     GRANT_LEVEL_RANKS,
     GRANT_LEVEL_TIERS,
     RESOURCE_CATALOG,
-    WORKSPACE_CEILING_LEVELS_RANKS,
+    WORKSPACE_CEILING_ALLOW_TOKENS,
     WORKSPACE_CEILING_VOCAB,
     tier_rank,
 )
@@ -62,11 +62,12 @@ def test_visual_view_ranks_above_the_ask_tier():
     # ladder, and the ceiling projection must keep the same visual ordering.
     assert GRANT_LEVEL_TIERS["visual"] == (("banned",), ("ask",), ("view",))
     assert tier_rank("visual", "view") > tier_rank("visual", "ask")
-    # The legacy flat projection and the ceiling projection are untouched.
+    # The legacy flat grant projection is untouched.  The BINARY ceiling has
+    # no rank ladder left at all: ``view`` is the visual grain's ALLOW token,
+    # and the deleted ``WORKSPACE_CEILING_LEVELS_RANKS`` table is gone.
     assert GRANT_LEVEL_RANKS["view"] > GRANT_LEVEL_RANKS["ask"]
     assert GRANT_LEVEL_RANKS["view"] == 2.5
-    assert WORKSPACE_CEILING_LEVELS_RANKS["view"] == GRANT_LEVEL_RANKS["view"]
-    assert WORKSPACE_CEILING_LEVELS_RANKS["read"] == 1.0
+    assert WORKSPACE_CEILING_ALLOW_TOKENS["visual"] == ("view",)
 
 
 def test_visual_in_workspace_ceiling_vocab():
@@ -111,44 +112,31 @@ def test_workspace_ceiling_at_view_allows_view():
     assert capped["visual"] == "view"
 
 
-def test_workspace_ceiling_at_ask_caps_view_to_ask():
-    """An ``ask`` workspace ceiling now CAPS a ``view`` session grant to ``ask``.
+def test_workspace_ceiling_at_ask_denies_the_visual_grain():
+    """An ``ask`` workspace ceiling DENIES the grain.
 
-    ``view`` ranks at 2.5, strictly above ``ask`` (2.0), so the ceiling is the
-    more restrictive side and the "lower rank wins" rule in
-    ``apply_workspace_ceiling`` rewrites the grant to ``ask``.  Before the rank
-    change ``view`` ranked at the read tier (1.0), so this exact call returned
-    ``view`` untouched and the ceiling was a no-op above the grant.
-
-    The capped value is prompt-or-deny, never a pass: ``ask`` no longer
-    satisfies a ``view`` requirement silently, so the value reaches the ask
-    branch -- an interactive prompt when a user exists, an immediate deny when
-    none does (worker context).
+    ``ask`` is a SESSION level and never a ceiling: the ceiling is BINARY
+    (permit/deny), so a stored ``ask`` cannot be expressed, is refused by
+    name and the grain is DENIED -- never promoted to a permit (that would
+    widen a session) and never the ASK sentinel it used to be capped to.
     """
     capped = apply_workspace_ceiling({"visual": "ask"}, {"visual": "view"})
-    # The cap carries the ask POLICY with the capped level: an ``ask`` ceiling
-    # means "usable, but only behind a prompt".
-    assert capped["visual"] == {"level": "ask", "policy": "ask"}
+    assert capped["visual"] == "banned"
 
     from security.permission_axis import (
-        DISPOSITION_PROMPT,
-        POLICY_ASK,
+        DISPOSITION_DENY,
         level_satisfies,
         needs_prompt,
     )
     from security.security_gate import check_required_categories
     from tools.visual_tool import VisualTool
 
-    # The capped pair does NOT satisfy a ``view`` requirement -- the pure level
-    # comparison is False and the tri-state disposition is PROMPT, never ALLOW
-    # -- so the decision cannot be a silent pass.
-    assert level_satisfies("visual", "view", capped["visual"]["level"]) is False
-    assert needs_prompt(
-        "visual:view", capped["visual"]["level"], capped["visual"]["policy"]
-    ) == DISPOSITION_PROMPT
-    assert needs_prompt("visual:view", "ask", POLICY_ASK) == DISPOSITION_PROMPT
+    # The denied value cannot satisfy a ``view`` requirement, and it carries
+    # no prompt path either.
+    assert level_satisfies("visual", "view", capped["visual"]) is False
+    assert needs_prompt("visual:view", capped["visual"], "allow") == DISPOSITION_DENY
 
-    allowed, message = check_required_categories(
+    allowed, _message = check_required_categories(
         VisualTool.required_categories,
         {**capped, "container": True, "filesystem": "write"},
         "VisualTool",
@@ -157,7 +145,6 @@ def test_workspace_ceiling_at_ask_caps_view_to_ask():
         is_worker_context=True,
     )
     assert allowed is False
-    assert "ask requires interactive approval" in message
 
 
 # ---------------------------------------------------------------------------

@@ -68,7 +68,8 @@ def _write_corrupt_sidecar(vault, ws_id, session_id):
 
 def test_disk_mode_grant_wider_than_ceiling_is_capped(hermetic_vault):
     """(a) A disk grant wider than the workspace ceiling shrinks via the
-    monotone-∧ merge: filesystem write grant + read ceiling -> read."""
+    monotone-∧ merge: a write grant under a legacy read ceiling (a bound the
+    BINARY ceiling refuses) is DENIED -- the deny token, never "read"."""
     ws_id, sid = "ws-a", "sess-1"
     write_session_permissions(
         hermetic_vault, ws_id, sid,
@@ -82,8 +83,8 @@ def test_disk_mode_grant_wider_than_ceiling_is_capped(hermetic_vault):
         session_id=sid,
         workspace_id=ws_id,
     )
-    assert eff["filesystem"] == "read"  # capped by ceiling
-    assert eff["git"] == "read"
+    assert eff["filesystem"] == "banned"  # capped by the binary ceiling
+    assert eff["git"] == "banned"
     assert eff["container"] is False  # session default (no grant)
     assert eff["network"] == "banned"  # session default (no grant)
     assert eff["mcp"] == "banned"
@@ -91,8 +92,11 @@ def test_disk_mode_grant_wider_than_ceiling_is_capped(hermetic_vault):
 
 
 def test_disk_mode_compatible_grants_pass_ceiling(hermetic_vault):
-    """(b) Compatible disk state passes through: write grant + write ceiling
-    -> write; explicit container True survives a write-level docker ceiling."""
+    """(b) Compatible disk state passes through: write grant + the grain's own
+    top token as ceiling (``git``/``filesystem`` = "write", ``docker`` =
+    "write" for the boolean container grain) -> write; explicit container True
+    survives the docker ceiling.  ``network``'s top token is "outbound", so a
+    legacy network "write" BOUND is refused and the grain is DENIED."""
     ws_id, sid = "ws-b", "sess-1"
     write_session_permissions(
         hermetic_vault, ws_id, sid,
@@ -116,7 +120,7 @@ def test_disk_mode_compatible_grants_pass_ceiling(hermetic_vault):
     )
     assert eff["filesystem"] == "write"
     assert eff["git"] == "write"
-    assert eff["network"] == "write"
+    assert eff["network"] == "banned"  # legacy "write" bound refused
     assert eff["container"] is True
     assert eff["mcp"] == "banned"
     assert eff["host_bash"] == "banned"
@@ -256,10 +260,12 @@ def test_disk_mode_equals_legacy_explicit_args(hermetic_vault):
         workspace_id=ws_id,
     )
     assert disk == legacy
-    # Sanity on the shared shape: git capped to read by the ceiling.
-    assert legacy["git"] == "read"
+    # Sanity on the shared shape: the legacy read git ceiling and the legacy
+    # network "write" bound are both DENIED by the binary ceiling, while
+    # filesystem "write" is its grain's own top token (a permit).
+    assert legacy["git"] == "banned"
     assert legacy["filesystem"] == "write"
-    assert legacy["network"] == "write"
+    assert legacy["network"] == "banned"
     assert legacy["container"] is True
 
 
@@ -292,14 +298,14 @@ def test_disk_ids_win_over_explicit_workspace_permissions(hermetic_vault):
     assert eff["container"] is False
 
     # Control: with NO ids the in-memory path still governs, so the explicit
-    # read ceiling applies as before.
+    # read ceilings apply as before -- and, being legacy BOUNDS, they DENY.
     legacy = get_effective_permissions(
         SessionPermissions(filesystem="write", git="write"),
         _FULL_CAPS,
         {"filesystem": "read", "git": "read"},
     )
-    assert legacy["filesystem"] == "read"
-    assert legacy["git"] == "read"
+    assert legacy["filesystem"] == "banned"
+    assert legacy["git"] == "banned"
 
 
 def test_disk_mode_schema_invalid_ceiling_fails_closed(hermetic_vault, monkeypatch):
@@ -353,7 +359,10 @@ def test_disk_fail_closed_ceiling_bans_mcp():
     ``_DISK_FAIL_CLOSED_SESSION`` does, so a fail-closed ceiling is genuinely
     deny-all: applied over a permissive ``mcp`` grant it must cap ``mcp`` to
     ``banned`` (an unreadable ceiling denies ``mcp`` rather than leaving it
-    uncapped).  RED before ``mcp`` is added to the ceiling.
+    uncapped).  RED before ``mcp`` is added to the ceiling.  The sentinel is a
+    real BINARY ceiling, so its value for each grain is the JSON bool ``False``
+    -- the ceiling is reinterpreted by ``apply_workspace_ceiling``, which emits
+    the grain's deny token (``banned``) on the session side.
     """
     from security import security_gate as sg
     from security.security_gate import apply_workspace_ceiling
@@ -361,7 +370,7 @@ def test_disk_fail_closed_ceiling_bans_mcp():
     # (1) Structural: the ceiling covers the same resources as the session.
     session_keys = set(sg._DISK_FAIL_CLOSED_SESSION.model_dump())
     assert set(sg._DISK_FAIL_CLOSED_CEILING) == session_keys
-    assert sg._DISK_FAIL_CLOSED_CEILING["mcp"] == "banned"
+    assert sg._DISK_FAIL_CLOSED_CEILING["mcp"] is False
 
     # (2) Behavioural: used as a ceiling over a permissive ``mcp`` grant, the
     # fail-closed ceiling caps ``mcp`` to ``banned`` (an absent key = fail-open,

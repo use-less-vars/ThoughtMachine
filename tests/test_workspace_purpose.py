@@ -9,7 +9,9 @@ import json
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from agent.config.resource_catalog import catalog_default_permissions
+import pytest
+
+from agent.config.resource_catalog import validate_workspace_permissions
 from agent.config.workspace_purpose import (
     WORKSPACE_PURPOSES,
     apply_purpose_preset,
@@ -18,28 +20,49 @@ from agent.config.workspace_purpose import (
 
 
 def test_purpose_presets_apply_default_permissions():
-    """Presets resolve from catalog defaults with per-purpose overrides."""
+    """Presets resolve from the BINARY ceiling base with per-purpose overrides.
+
+    The ceiling is BINARY (§4): ``True`` permits the grain, ``False`` denies
+    it.  The legacy level spellings the presets used to carry ("git": "ask" /
+    "read", "network": "ask", "filesystem": "write") would now be read as
+    inexpressible BOUNDS and would silently DENY the grain, so every emitted
+    value is a real bool.
+    """
     assert WORKSPACE_PURPOSES == ["coding", "research", "general"]
 
     coding = preset_default_permissions("coding")
-    # The canonical git ceiling (ask) admits read grants plus prompted
-    # (ask) write grants, preserving the legacy two-grain intent.
-    assert coding["git"] == "ask"
-    assert coding["host_bash"] == "banned"
-    assert coding["filesystem"] == "write"
+    assert coding["git"] is True
+    assert coding["filesystem"] is True
+    assert coding["network"] is True
+    assert coding["host_bash"] is False
+    assert coding["container"] is False
 
     research = preset_default_permissions("research")
-    # The canonical read ceiling keeps research workspaces read-only
-    # (legacy two-grain intent: git_write banned).
-    assert research["git"] == "read"
+    assert research["git"] is True
+    assert research["filesystem"] is True
+    assert research["network"] is True
     assert research["container"] is False
-    assert research["network"] == "ask"
 
-    assert preset_default_permissions("general") == catalog_default_permissions()
+    general = preset_default_permissions("general")
+    assert general["git"] is True
+    assert general["filesystem"] is True
+    assert general["network"] is False
 
     # Custom overrides win over preset defaults.
-    merged = apply_purpose_preset("coding", custom_permissions={"git": "write"})
-    assert merged["git"] == "write"
+    merged = apply_purpose_preset("coding", custom_permissions={"git": False})
+    assert merged["git"] is False
+
+
+@pytest.mark.parametrize("purpose", ["coding", "research", "general"])
+def test_purpose_presets_emit_ceilings_the_binary_validator_accepts(purpose):
+    """Every preset emits a ceiling the workspace-creation path can persist:
+    ``validate_workspace_permissions`` accepts it verbatim (no errors, no
+    coercion), so no legacy level spelling can reach a stored ceiling."""
+    emitted = apply_purpose_preset(purpose)
+    assert all(isinstance(v, bool) for v in emitted.values()), emitted
+    normalized, errors = validate_workspace_permissions(emitted)
+    assert errors == []
+    assert normalized == emitted
 
 
 def test_workspace_registration_with_purpose(tmp_path, monkeypatch):
@@ -63,8 +86,8 @@ def test_workspace_registration_with_purpose(tmp_path, monkeypatch):
         assert resp.status_code == 201
         data = resp.json()
         assert data["purpose"] == "coding"
-        assert data["permissions"]["git"] == "ask"
-        assert data["permissions"]["host_bash"] == "banned"
+        assert data["permissions"]["git"] is True
+        assert data["permissions"]["host_bash"] is False
         assert data["risk"]["level"] in ("low", "medium", "high")
 
         ws_id = data["workspace_id"]
@@ -76,5 +99,5 @@ def test_workspace_registration_with_purpose(tmp_path, monkeypatch):
         (vault / "workspaces" / ws_id / "config.json").read_text(encoding="utf-8")
     )
     assert saved["purpose"] == "coding"
-    assert saved["permissions"]["filesystem"] == "write"
-    assert saved["permissions"]["git"] == "ask"
+    assert saved["permissions"]["filesystem"] is True
+    assert saved["permissions"]["git"] is True

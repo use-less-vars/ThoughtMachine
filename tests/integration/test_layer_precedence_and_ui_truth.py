@@ -262,6 +262,12 @@ def test_session_layer_then_worker_overrides(env):
 def test_config_changed_event_carries_effective_permission_from_canonical_store(env):
     client, tmp_home, stop_fn = env
     ws = harness.create_workspace(client, tmp_home, name="t6")
+    # Binary ceiling: git denied, filesystem permitted, so the reportable
+    # "effective" git permission is the deny token while the raw grant stays
+    # ``write``.
+    harness.put_permissions(
+        client, ws["workspace_id"], {"git": False, "filesystem": True}
+    )
     sid = harness.create_session(client, workspace_path=ws["root"])
     harness.put_session_permissions(
         client, sid, {"git": "write", "filesystem": "write"}
@@ -277,10 +283,10 @@ def test_config_changed_event_carries_effective_permission_from_canonical_store(
         )
         evt, _ = harness.receive_until_type(wsock, "config_changed")
 
-    assert evt["permissions"]["git"] == "read", evt["permissions"]
-    assert evt["permissions"]["filesystem"] == "read", evt["permissions"]
+    assert evt["permissions"]["git"] == "banned", evt["permissions"]
+    assert evt["permissions"]["filesystem"] == "write", evt["permissions"]
     assert (
-        evt["effective_config"]["session_permissions"]["git"] == "read"
+        evt["effective_config"]["session_permissions"]["git"] == "banned"
     ), evt["effective_config"]
     assert (
         evt["permissions"]["git"] == evt["effective_config"]["session_permissions"]["git"]
@@ -296,6 +302,9 @@ def test_config_changed_event_carries_effective_permission_from_canonical_store(
 def test_restart_reapplies_workspace_permission_ceiling_on_session_load(env):
     client, tmp_home, stop_fn = env
     ws = harness.create_workspace(client, tmp_home, name="t7")
+    harness.put_permissions(
+        client, ws["workspace_id"], {"git": False, "filesystem": True}
+    )
     sid = harness.create_session(client, workspace_path=ws["root"])
     harness.put_session_permissions(
         client, sid, {"git": "write", "filesystem": "write"}
@@ -323,8 +332,8 @@ def test_restart_reapplies_workspace_permission_ceiling_on_session_load(env):
     with harness.ws_connect(client2) as wsock:
         evt = _load_session(wsock, sid)
         perms = evt["config"]["session_permissions"]
-        assert perms["git"] == "read", perms
-        assert perms["filesystem"] == "read", perms
+        assert perms["git"] == "banned", perms
+        assert perms["filesystem"] == "write", perms
 
 
 @pytest.mark.trust_harness
@@ -332,12 +341,12 @@ def test_rest_effective_permissions_serve_defaults_then_ceiled_grant(env):
     client, tmp_home, stop_fn = env
     ws = harness.create_workspace(client, tmp_home, name="t8")
     harness.put_permissions(
-        client, ws["workspace_id"], {"git": "read", "filesystem": "write"}
+        client, ws["workspace_id"], {"git": False, "filesystem": True}
     )
 
     ep = harness.get_effective_permissions(client, ws["workspace_id"])
     perms = ep["effective_permissions"]
-    assert perms["git"] == "read", ep
+    assert perms["git"] == "banned", ep
     assert perms["filesystem"] == "read", ep
     assert perms["network"] == "banned", ep
     assert perms["container"] is False, ep
@@ -361,9 +370,10 @@ def test_rest_effective_permissions_serve_defaults_then_ceiled_grant(env):
     harness.put_session_permissions(client, sid, {"git": "write", "filesystem": "write"})
 
     ep2 = harness.get_effective_permissions(client, ws["workspace_id"], session_id=sid)
-    # The workspace ceiling (git=read, filesystem=write) now caps the raw
-    # write grant: git write -> read; filesystem write stays write.
-    assert ep2["effective_permissions"]["git"] == "read", ep2
+    # The binary workspace ceiling (git=False, filesystem=True) caps the raw
+    # write grant: a denied grain collapses to its deny token; a permitted
+    # grain keeps the stored write level.
+    assert ep2["effective_permissions"]["git"] == "banned", ep2
     assert ep2["effective_permissions"]["filesystem"] == "write", ep2
 
 
@@ -372,12 +382,13 @@ def test_workspace_summary_reflects_ui_permission_state(env):
     client, tmp_home, stop_fn = env
     ws = harness.create_workspace(client, tmp_home, name="t9")
     harness.put_permissions(
-        client, ws["workspace_id"], {"git": "read", "filesystem": "write"}
+        client, ws["workspace_id"], {"git": False, "filesystem": True}
     )
 
     s = harness.get_summary(client, ws["workspace_id"])
-    assert s["permissions"]["git"] == "read", s
-    assert s["permissions"]["filesystem"] == "write", s
+    # The summary serves the BINARY workspace ceiling (design §4).
+    assert s["permissions"]["git"] is False, s
+    assert s["permissions"]["filesystem"] is True, s
     assert s["allow_host_resources"] is False, s
     assert s["workspace_id"] == ws["workspace_id"], s
 

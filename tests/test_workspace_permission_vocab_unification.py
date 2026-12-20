@@ -2,12 +2,14 @@
 Tests for workspace permission vocabulary unification.
 
 Covers the unified per-resource vocabularies accepted by the workspace
-permission validator (``validate_workspace_permissions``), the unified
-ceiling rankings applied by the security gate
-(``apply_workspace_ceiling`` / ``get_effective_permissions``), the boolean
-``container`` ceiling everywhere (catalog defaults, purpose presets,
-validator), and a full PUT /permissions roundtrip proving a legacy
-``docker`` string grant persists as the canonical ``container`` boolean.
+permission validator (``validate_workspace_permissions``), the BINARY ceiling
+applied by the security gate (``apply_workspace_ceiling`` /
+``get_effective_permissions``): a ceiling PERMITS the whole grain (``True``,
+or the grain's top token) or DENIES it (``False``, or an honest deny token)
+and never caps a level, the boolean ``container`` ceiling everywhere
+(catalog defaults, purpose presets, validator), and a full PUT /permissions
+roundtrip proving a legacy ``docker`` string ceiling persists as the
+canonical ``container`` boolean.
 
 The ceiling surface is the six canonical workspace resources
 ``container | network | filesystem | git | mcp | host_bash``: the legacy
@@ -69,33 +71,50 @@ def test_validator_accepts_container_booleans():
 
 
 def test_validator_accepts_docker_alias_normalisation():
-    """docker 'write' -> {'container': True}; docker 'ask' -> {'container': False}."""
+    """docker is a legacy alias of container: its top spelling permits the
+    grain and persists as ``container: True``; a string level the boolean
+    ceiling cannot express is refused (fail-closed), never silently mapped."""
     normalized, errors = validate_workspace_permissions({"docker": "write"})
     assert errors == []
     assert normalized == {"container": True}
+
     normalized, errors = validate_workspace_permissions({"docker": "ask"})
-    assert errors == []
-    assert normalized == {"container": False}
+    assert normalized == {}
+    assert len(errors) == 1
+    assert "resource 'docker' (legacy alias of 'container')" in errors[0]
+    assert "unknown ceiling token" in errors[0]
 
 
-def test_validator_accepts_own_scale_levels():
-    """mcp 'connect', git 'write_on_feature_branch', host_bash 'allow' and
-    network 'outbound' are accepted on their per-resource scales."""
-    normalized, errors = validate_workspace_permissions({"mcp": "connect"})
-    assert errors == []
-    assert normalized == {"mcp": "connect"}
+def test_validator_accepts_own_scale_top_tokens():
+    """Each grain's TOP / unrestricted token resolves to the boolean that
+    permits the whole grain -- the only ceiling a BINARY ceiling expresses.
 
-    normalized, errors = validate_workspace_permissions({"git": "write_on_feature_branch"})
-    assert errors == []
-    assert normalized == {"git": "write_on_feature_branch"}
+    A level BOUND (``mcp: connect``, ``git: write_on_feature_branch``) is NOT
+    accepted: see the bound-rejection test below.
+    """
+    for resource, token in (
+        ("mcp", "full"),
+        ("git", "write"),
+        ("host_bash", "allow"),
+        ("network", "outbound"),
+        ("filesystem", "write"),
+        ("ci", "read"),
+        ("credential", "use"),
+        ("visual", "view"),
+    ):
+        normalized, errors = validate_workspace_permissions({resource: token})
+        assert errors == [], (resource, token, errors)
+        assert normalized == {resource: True}, (resource, token, normalized)
 
-    normalized, errors = validate_workspace_permissions({"host_bash": "allow"})
-    assert errors == []
-    assert normalized == {"host_bash": "allow"}
 
-    normalized, errors = validate_workspace_permissions({"network": "outbound"})
-    assert errors == []
-    assert normalized == {"network": "outbound"}
+def test_validator_rejects_legacy_level_bound_fail_closed():
+    """A legacy level BOUND cannot be expressed by a binary ceiling: it is
+    refused by name and the grain is DENIED -- never read as a permit."""
+    for resource, bound in (("mcp", "connect"), ("git", "write_on_feature_branch")):
+        normalized, errors = validate_workspace_permissions({resource: bound})
+        assert normalized == {}
+        assert len(errors) == 1
+        assert "the binary ceiling has no level caps" in errors[0]
 
 
 # --------------------------------------------------------------------------
@@ -106,7 +125,9 @@ def test_validator_rejects_mcp_level_outside_own_scale():
     normalized, errors = validate_workspace_permissions({"mcp": "banana"})
     assert normalized == {}
     assert len(errors) == 1
-    assert "expected one of ['banned', 'connect', 'full']" in errors[0]
+    assert "resource 'mcp'" in errors[0]
+    assert "unknown ceiling token" in errors[0]
+    assert "the ceiling is BINARY (true/false)" in errors[0]
 
 
 def test_validator_rejects_git_level_outside_own_scale():
@@ -115,7 +136,9 @@ def test_validator_rejects_git_level_outside_own_scale():
     normalized, errors = validate_workspace_permissions({"git": "banana"})
     assert normalized == {}
     assert len(errors) == 1
-    assert "expected one of ['ask', 'banned', 'read', 'write', 'write_on_feature_branch']" in errors[0]
+    assert "resource 'git'" in errors[0]
+    assert "unknown ceiling token" in errors[0]
+    assert "the ceiling is BINARY (true/false)" in errors[0]
 
 
 def test_validator_rejects_legacy_split_git_grains_fail_closed():
@@ -158,9 +181,13 @@ class TestWorkspaceCeilingMcp:
         result = apply_workspace_ceiling({"mcp": "banned"}, {"mcp": "full"})
         assert result == {"mcp": "banned"}
 
-    def test_mcp_connect_ceiling_caps_full(self):
+    def test_mcp_connect_ceiling_denies_the_grain(self):
+        # 'connect' is a level BOUND of mcp, not its top token: a binary
+        # ceiling cannot cap a session grant to that tier, and reading the
+        # bound as a permit would WIDEN the session it was capping.  It
+        # therefore DENIES the grain.
         result = apply_workspace_ceiling({"mcp": "connect"}, {"mcp": "full"})
-        assert result == {"mcp": "connect"}
+        assert result == {"mcp": "banned"}
 
     def test_mcp_full_ceiling_keeps_full(self):
         result = apply_workspace_ceiling({"mcp": "full"}, {"mcp": "full"})
@@ -208,28 +235,30 @@ class TestEffectivePermissionsUnifiedVocabWiring:
         )
 
     def test_mcp_and_filesystem_ceilings_applied(self):
+        # BINARY ceilings: False denies the mcp grain; True permits the
+        # filesystem grain, which leaves the session grant ("write") standing.
         workspace = WorkspaceCapabilities()
         eff = get_effective_permissions(
             self._session(),
             workspace,
-            {"mcp": "banned", "filesystem": "read"},
+            {"mcp": False, "filesystem": True},
         )
         assert eff["mcp"] == "banned"
-        assert eff["filesystem"] == "read"
+        assert eff["filesystem"] == "write"
         # Effective permissions always carry the full canonical set.
         assert set(eff.keys()) == {
             "container", "network", "filesystem", "git", "mcp", "host_bash",
             "ci", "credential", "visual",
         }
 
-    def test_mcp_connect_ceiling_passthrough(self):
-        # A genuine session-level connect grant ranks AT the connect ceiling
-        # and passes through unchanged.
+    def test_mcp_connect_ceiling_denies_the_grain(self):
+        # A legacy ``connect`` ceiling is a BOUND the binary ceiling cannot
+        # express: it DENIES the grain instead of passing the grant through.
         workspace = WorkspaceCapabilities()
         eff = get_effective_permissions(
             self._session(), workspace, {"mcp": "connect"}
         )
-        assert eff["mcp"] == "connect"
+        assert eff["mcp"] == "banned"
 
     def test_mcp_full_ceiling_leaves_connect_grant_standing(self):
         workspace = WorkspaceCapabilities()
@@ -296,7 +325,7 @@ def test_put_permissions_docker_write_roundtrip(tmp_path, monkeypatch):
         assert bad.status_code == 422
         errors = bad.json()["detail"]["errors"]
         assert len(errors) == 1
-        assert "expected one of ['banned', 'connect', 'full']" in errors[0]
+        assert "unknown ceiling token" in errors[0]
 
     saved = json.loads(
         (vault / "workspaces" / ws_id / "config.json").read_text(encoding="utf-8")

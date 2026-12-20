@@ -118,26 +118,33 @@ class _FakeRegistry:
 def test_persistence_workspace_permission_ceiling_survives_restart(env):
     client, tmp_home, stop_fn = env
     ws = harness.create_workspace(client, tmp_home, name="t1")
+    # The ceiling is BINARY (design §4): True permits the whole grain, False
+    # denies it.  A fresh workspace defaults to git/filesystem permitted, so
+    # flipping ``git`` OFF is the change that must survive the restart.
     harness.put_permissions(
-        client, ws["workspace_id"], {"git": "read", "filesystem": "write"}
+        client, ws["workspace_id"], {"git": False, "filesystem": True}
     )
 
     client2 = _restart(tmp_home, stop_fn)
     summary = harness.get_summary(client2, ws["workspace_id"])
     perms = summary["permissions"]
-    assert perms["git"] == "read", perms
-    assert perms["filesystem"] == "write", perms
+    assert perms["git"] is False, perms
+    assert perms["filesystem"] is True, perms
 
 
 @pytest.mark.trust_harness
 def test_persistence_session_permission_grants_survive_restart_capped_by_ceiling(env):
     """Session permission grants persist across restart at the store level, but
     the effective permissions served by ``load_session`` are capped by the
-    workspace permission ceiling (the default ceiling created with the
-    workspace is read-only), so the reloaded effective perms are read/read.
+    workspace permission ceiling: the ceiling denies ``git``, so a stored
+    ``git: write`` grant is collapsed to ``banned``, while a ceiling-permitted
+    grain (``filesystem``) keeps its stored ``write``.
     """
     client, tmp_home, stop_fn = env
     ws = harness.create_workspace(client, tmp_home, name="t2")
+    harness.put_permissions(
+        client, ws["workspace_id"], {"git": False, "filesystem": True}
+    )
     sid = harness.create_session(client, workspace_path=ws["root"])
     harness.put_session_permissions(
         client, sid, {"git": "write", "filesystem": "write"}
@@ -168,13 +175,14 @@ def test_persistence_session_permission_grants_survive_restart_capped_by_ceiling
     assert stored2["git"] == "write", stored2
     assert stored2["filesystem"] == "write", stored2
 
-    # (ii) Precedence: load_session re-applies the workspace ceiling, and the
-    # default workspace ceiling is read-only, so effective perms are read/read.
+    # (ii) Precedence: load_session re-applies the workspace ceiling.  A
+    # denying ceiling collapses the grain to its deny token whatever the
+    # session asked for; a permitting ceiling never narrows a grant.
     with harness.ws_connect(client2) as wsock:
         evt = _load_session(wsock, sid)
         perms = evt["config"]["session_permissions"]
-        assert perms["git"] == "read", perms
-        assert perms["filesystem"] == "read", perms
+        assert perms["git"] == "banned", perms
+        assert perms["filesystem"] == "write", perms
 
 
 @pytest.mark.trust_harness
@@ -332,8 +340,9 @@ def test_session_worker_timeout_propagates_to_workermanager(tmp_path):
 def test_workspace_ceiling_caps_session_effective_permission(env):
     """A session permission grant can never exceed the workspace ceiling.
 
-    The test drives the real WS flow to persist a ``git: write`` grant, then
-    asserts the cap through the exact recap code path ``bridge.load_session``
+    The test drives the real WS flow to persist a ``git: write`` grant against
+    a workspace ceiling that DENIES ``git``, then asserts the cap through the
+    exact recap code path ``bridge.load_session``
     uses (bridge.py): ``apply_workspace_ceiling(ceiling, stored_perms)`` with
     the real workspace ceiling loaded by
     ``config_manager._load_workspace_permission_ceiling``.
@@ -346,7 +355,9 @@ def test_workspace_ceiling_caps_session_effective_permission(env):
     """
     client, tmp_home, stop_fn = env
     ws = harness.create_workspace(client, tmp_home, name="t8")
-    harness.put_permissions(client, ws["workspace_id"], {"git": "read"})
+    harness.put_permissions(
+        client, ws["workspace_id"], {"git": False, "filesystem": True}
+    )
     sid = harness.create_session(client, workspace_path=ws["root"])
     harness.put_session_permissions(client, sid, {"git": "write"})
 
@@ -366,9 +377,9 @@ def test_workspace_ceiling_caps_session_effective_permission(env):
     from web_ui.backend.config_manager import _load_workspace_permission_ceiling
 
     ceiling = _load_workspace_permission_ceiling(ws["workspace_id"])
-    assert ceiling.get("git") == "read", ceiling
+    assert ceiling.get("git") is False, ceiling
     effective = apply_workspace_ceiling(ceiling, dict(stored_perms))
-    assert effective["git"] == "read", effective
+    assert effective["git"] == "banned", effective
     assert effective["git"] != stored_perms["git"], (
         "session grant must be capped by the workspace ceiling"
     )

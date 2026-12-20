@@ -44,6 +44,10 @@ from agent.config.defaults import CONTAINER_NAME_LABEL, CONTAINER_TYPE_LABEL
 from infra.container_manager import ContainerManager
 import security.security_gate as security_gate
 from security.security_gate import resolve_container_config
+from thoughtmachine.security import (
+    FRESH_WORKSPACE_DEFAULT_PERMISSIONS,
+    SAFE_DEFAULTS,
+)
 from thoughtmachine.container_record import (
     LIFECYCLE_EPHEMERAL,
     LIFECYCLE_PERSISTENT,
@@ -382,6 +386,51 @@ def test_detect_record_drift_quiet_when_current_unknown(caps, permissive_caps):
     assert findings == []
 
 
+def test_sentinel_is_the_session_default_never_the_ceiling_base(caps, permissive_caps):
+    """S3 regression: the "current side UNKNOWN" sentinel is ``SAFE_DEFAULTS``.
+
+    Both sides of the comparison are SESSION profiles.  The workspace CEILING
+    base ``FRESH_WORKSPACE_DEFAULT_PERMISSIONS`` is BINARY
+    (``{key: key in ("git", "filesystem")}``), so it can never equal a resolved
+    effective profile (and is not even a legal session grant map).  A sentinel
+    that had drifted onto it would silently stop matching the boot call shape
+    and fire ``drift.permission_changed`` on ``permissions={}``.
+    """
+    # (a) The sentinel IS the session default, and the boot call shape
+    #     (permissions={}) resolves to it under BOTH cap fixtures -> quiet.
+    assert drift._SESSION_DEFAULT_PERMISSIONS == dict(SAFE_DEFAULTS)
+    for cap_fixture in (caps, permissive_caps):
+        assert (
+            resolve_container_config({}, cap_fixture, "ephemeral").effective
+            == drift._SESSION_DEFAULT_PERMISSIONS
+        )
+        assert (
+            drift.detect_record_drift(
+                _record(docker_id="d1", permissions=dict(STORED_PERMS)),
+                _live(),
+                permissions={},
+                capabilities=cap_fixture,
+            )
+            == []
+        )
+
+    # (b) The binary ceiling base is NOT the sentinel, and it never silences a
+    #     genuinely drifted record.
+    assert FRESH_WORKSPACE_DEFAULT_PERMISSIONS != drift._SESSION_DEFAULT_PERMISSIONS
+    assert set(FRESH_WORKSPACE_DEFAULT_PERMISSIONS.values()) == {True, False}
+    _assert_axis_engaged(permissive_caps)
+    findings = drift.detect_record_drift(
+        _record(
+            docker_id="d1", permissions=dict(FRESH_WORKSPACE_DEFAULT_PERMISSIONS)
+        ),
+        _live(),
+        permissions=dict(CURRENT_PERMS),
+        capabilities=permissive_caps,
+    )
+    assert [f.drift_class for f in findings] == [drift.CLASS_PERMISSION]
+    assert findings[0].event_type == drift.EVENT_PERMISSION_CHANGED
+
+
 def test_detect_record_drift_quiet_when_recorded_unknown(permissive_caps):
     _assert_axis_engaged(permissive_caps)
     # RECORDED side UNKNOWN (None): a record that predates the field.
@@ -624,6 +673,19 @@ class _RunDockerClient:
         return True
 
 
+def _binary_ceiling_for(grants):
+    """The workspace CEILING for *grants*: ONE ``True`` per grain they enable.
+
+    The workspace ceiling is BINARY (design §4): it permits or denies a whole
+    grain and can express no level bound, so the raw session levels cannot be
+    reused as the ceiling -- ``network: "write"`` / ``mcp: "connect"`` are
+    legacy BOUNDS, which the single ceiling reader DENIES.  A grain the grants
+    leave denied gets ``False``.
+    """
+    _DENY = (False, "banned", "deny", "none", "false")
+    return {k: bool(v) and v not in _DENY for k, v in grants.items()}
+
+
 def _write_disk_grant(vault, workspace_id, session_id, grants):
     """Seed the on-disk permission store so disk-mode resolution is positive.
 
@@ -631,6 +693,10 @@ def _write_disk_grant(vault, workspace_id, session_id, grants):
     session and workspace ids, so the vault permission store is the source of
     truth; without a seeded grant the gate fail-closes to ``("none", "ro")``
     and the create arguments (``ReadOnly`` mounts, ``network_mode``) drift.
+
+    The session sidecar carries the raw LEVEL grants; the workspace ceiling
+    written alongside it is a BINARY permit for every grain those grants
+    enable (see ``_binary_ceiling_for``).
     """
     import json as _json
 
@@ -639,7 +705,9 @@ def _write_disk_grant(vault, workspace_id, session_id, grants):
     write_session_permissions(vault, workspace_id, session_id, grants)
     cfg_dir = vault / "workspaces" / workspace_id
     cfg_dir.mkdir(parents=True, exist_ok=True)
-    (cfg_dir / "config.json").write_text(_json.dumps({"permissions": dict(grants)}))
+    (cfg_dir / "config.json").write_text(
+        _json.dumps({"permissions": _binary_ceiling_for(grants)})
+    )
 
 
 def _make_start_manager(

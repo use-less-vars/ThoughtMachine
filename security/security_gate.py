@@ -40,8 +40,6 @@ from security.permission_axis import level_satisfies
 from security.resource_catalog import (
     RESOURCE_CATALOG,
     coerce_resource_permissions,
-    WORKSPACE_CEILING_LEVELS_RANKS,
-    WORKSPACE_CEILING_VOCAB,
 )
 from security import permission_axis
 
@@ -89,15 +87,15 @@ _DISK_FAIL_CLOSED_SESSION = SessionPermissions(
     host_bash="banned",
 )
 _DISK_FAIL_CLOSED_CEILING: Dict[str, Any] = {
-    "filesystem": "banned",
+    "filesystem": False,
     "container": False,
-    "host_bash": "banned",
-    "git": "banned",
-    "network": "banned",
-    "mcp": "banned",
-    "ci": "banned",
-    "credential": "banned",
-    "visual": "banned",
+    "host_bash": False,
+    "git": False,
+    "network": False,
+    "mcp": False,
+    "ci": False,
+    "credential": False,
+    "visual": False,
 }
 
 
@@ -183,33 +181,25 @@ def _min_permission(
     return _denied_value(effective_val)
 
 
-# ── Workspace permission ceiling ──────────────────────────────────────────
+# ── Workspace permission ceiling ─────────────────────────────────────────────────────────────────────
 # The workspace's saved permission map (vault ``workspaces/<id>/config.json``
-# ``permissions`` key, with the purpose preset as fallback) declares the
-# maximum each resource may be used at inside that workspace.  The ceiling
-# ordering is the shared rank table in security/resource_catalog.py
-# (WORKSPACE_CEILING_LEVELS_RANKS):
-#     banned(0) < read(1) == connect(1) == none(1) < ask(2)
-#         < write_on_feature_branch(2.5) < write(3)
-#         < outbound(4) == full(4)
-# Ceilings at rank 4.0 (``outbound``/``full``) are unlimited.  As a *ceiling*
-# value ``write_on_feature_branch`` ranks between ask and write (2.5): it
-# caps a session ``write`` grant down to branch-restricted write -- never
-# unlimited.  Note this ordering is NOT the same as a grain's session-grant
-# tier list (``security.permission_axis.level_satisfies``, built on
-# ``resource_catalog.GRANT_LEVEL_TIERS``); ceiling
-# comparisons follow the workspace contract above.  Which ceiling levels may
-# apply to which session key is additionally whitelisted by
-# WORKSPACE_CEILING_VOCAB.
-_WORKSPACE_CEILING_LEVELS = WORKSPACE_CEILING_LEVELS_RANKS
+# ``permissions`` key, with the purpose preset as fallback) declares, per
+# resource, whether that grain may be used AT ALL inside the workspace.  The
+# ceiling is BINARY (design §4): ``True`` permits the grain, ``False`` denies
+# it.  No ceiling rank ladder exists any more -- a stored legacy LEVEL token is
+# interpreted by ``security.permission_axis.normalize_ceiling`` (the grain's own
+# top/unrestricted token still permits; an intermediate bound, an ``ask`` and
+# any unknown token DENY, with a named report line).
+
 
 # Workspace permission-map resource names -> session-permissions keys they cap.
 # The canonical workspace resource for sandboxed execution is ``container``
 # (boolean ceiling); the legacy alias ``docker`` maps onto it here, so a
-# docker ceiling of write-rank allows the container session grant while
-# anything stricter (banned/read/ask) denies it.  Also accepts the
-# session-catalog resources (filesystem, git, network, mcp -- capped on
-# their own scales) plus the canonical ``host_bash`` key.
+# docker ceiling of ``True`` (or its legacy top token ``write``/``full``)
+# allows the container session grant while ``False`` (or
+# ``banned``/``read``/``ask``) denies it.  Also accepts the session-catalog
+# resources (filesystem, git, network, mcp, ci, credential, visual) plus the
+# canonical ``host_bash`` key.
 #
 # INVARIANT: this map MUST carry an entry for EVERY capped grain.
 # ``_WORKSPACE_CEILING_KEYS`` is derived from ``RESOURCE_CATALOG``, so a
@@ -248,38 +238,11 @@ _WORKSPACE_CEILING_KEYS = frozenset(RESOURCE_CATALOG) | {
     "docker",
 }
 
-#: Legacy ceiling-VALUE spellings -> their canonical level.
-#:
-#: Derived from the vocabularies rather than guessed.  An entry only ever takes
-#: effect when BOTH halves of the legality guard hold for the resource being
-#: capped (see ``WORKSPACE_CEILING_VOCAB``):
-#:
-#:   1. the raw token is NOT itself a legal ceiling level for that resource,
-#:      and
-#:   2. the canonical target IS a legal ceiling level for that resource.
-#:
-#: ``write_feature_branches`` is the retired pre-rename spelling of
-#: ``write_on_feature_branch``, legal on the ``git`` grain only -- elsewhere
-#: the translation does not apply and the token is an unknown value
-#: (fail-closed below).
-#:
-#: ``full`` is the legacy generic top level.  It is a legal mcp level, so
-#: guard (1) keeps it INTACT there (an mcp ``full`` ceiling stays unlimited);
-#: on ``git``/``filesystem`` the loader normalises legacy stored ``full``
-#: ceilings to ``write``, and a stray runtime ``full`` used to rank 4.0
-#: (unlimited).  Translating it to ``write`` where that is legal restores the
-#: loader's reading and keeps the intent -- CAP the grain -- instead of
-#: bricking it to ``banned``, which is far too sharp an edge for a security
-#: change.  It never widens: ``write`` (3.0) is the strictest tier the alias
-#: can produce for these grains.  Grains with no ``write`` level (host_bash,
-#: ci, credential, visual) get no translation and fail closed as before.
-_CEILING_VALUE_ALIASES: Dict[str, str] = {
-    "write_feature_branches": "write_on_feature_branch",
-    "full": "write",
-}
+#: Level emitted when a KNOWN resource must be denied outright (its grain-scoped
+#: fail-closed token on a level-string axis; ``container`` denies with False).
+_CEILING_FAIL_CLOSED_LEVEL = permission_axis.DENY_LEVEL
 
-#: Level emitted when a KNOWN resource carries an unknown ceiling VALUE.
-_CEILING_FAIL_CLOSED_LEVEL = "banned"
+
 
 
 def _ceiling_fail_closed_value(key: str) -> Any:
@@ -296,89 +259,39 @@ def apply_workspace_ceiling(
     session_permissions: Dict[str, Any],
 ) -> Dict[str, Any]:
     """
-    Cap session permission levels at the workspace permission ceiling.
+    Apply the workspace's BINARY permission ceiling to *session_permissions*.
 
-    Fail-policy: an unknown ceiling *value* for a KNOWN resource (a level
-    token not valid for that resource, or a value of the wrong type for it) is
-    fail-CLOSED — it is logged and the resource is denied outright (``banned``,
-    or ``False`` for the boolean ``container`` grain), so a typo in a security
-    ceiling can never silently mean "no restriction".  An unknown *resource*
-    key is fail-CLOSED at a BROADER scope: the ceiling cannot be evaluated
-    for that key, so no grain can be shown to be within the ceiling and the
+    The ceiling is per resource and BINARY (design §4): ``True`` permits the
+    grain, ``False`` denies it.  It cannot express a level bound.  Legacy
+    level-string values still found in older workspaces are read through
+    :func:`security.permission_axis.normalize_ceiling` -- the SINGLE reader,
+    shared with the write-path validator and vault repair, so the three can
+    never disagree:
+
+    * a real bool is taken as-is;
+    * the grain's own top/unrestricted token (``git: "write"``,
+      ``network: "outbound"``, ``mcp: "full"``, ``host_bash: "allow"``,
+      ``ci: "read"``, ``credential: "use"``, ``visual: "view"``,
+      ``container: "write"``) and the honest deny tokens
+      (``banned``/``deny``/``none``/``false``) are read silently;
+    * EVERYTHING ELSE fails CLOSED (denied) and produces a NAMED report line,
+      logged at WARNING: a legacy intermediate bound (``git: "read"``), an
+      ``ask`` ceiling, an unknown token, a value of the wrong type, or a
+      nested (policy-bearing) ceiling.  A legacy bound is never promoted to a
+      plain permit -- that would WIDEN a session the bound was capping.
+
+    A DENYING ceiling forces the grain's deny token (``banned``, or ``False``
+    for the boolean ``container`` grain) whatever the session asked for, and
+    the policy axis collapses to the flat deny scalar.  A PERMITTING ceiling
+    never widens: the session's own level AND policy (an ``ask`` policy
+    survives) are kept exactly as granted.
+
+    Fail-policy for an unknown ceiling *resource* key: the ceiling cannot be
+    EVALUATED for that key, so no grain can be shown to be within it and the
     WHOLE effective set is denied (``banned`` on every level axis, ``False``
-    for ``container``), logged at ERROR naming the key.  An unreadable
-    or missing on-disk configuration is fail-CLOSED — it resolves to the most
-    restrictive profile (handled by the disk read in
-    :func:`get_effective_permissions`).
+    for ``container``), logged at ERROR naming the key.
 
-    Returns a NEW dict; ``session_permissions`` is not mutated.  For every
-    resource present in ``workspace_permissions`` the result is the more
-    restrictive of the workspace ceiling and the session value, following the
-    workspace ceiling ordering::
-
-        banned(0) < read(1) == connect(1) == none(1) < ask(2)
-            < write_on_feature_branch(2.5) < write(3)
-            < outbound(4) == full(4)
-
-    Rules:
-        * A resource missing from ``workspace_permissions`` has no ceiling —
-          the session value stands.
-        * A ``write_on_feature_branch`` ceiling (rank 2.5) caps a session
-          ``write`` grant down to branch-restricted write — never unlimited.
-          Ceilings at rank 4.0 (``outbound``/``full``) are unlimited — the
-          session value stands.
-        * An unknown ceiling *value* for a known resource -- a level not in
-          that resource's vocabulary, or a value of the wrong type for it --
-          is logged and fails CLOSED: the resource is denied (``banned``, or
-          ``False`` for ``container``).
-        * A legacy ceiling-value spelling (``write_feature_branches``) is
-          translated onto its canonical level (``write_on_feature_branch``)
-          where that level is legal for the resource, and treated as an
-          unknown value (fail-closed) where it is not.
-        * An unknown ceiling *resource* -- a key outside ``RESOURCE_CATALOG``
-          and the legacy workspace alias ``docker`` -- makes the ceiling
-          uninterpretable: the WHOLE effective set is denied (``banned`` on
-          every level axis, ``False`` for ``container``) and the refusal is
-          logged at ERROR naming the key.  A ceiling that cannot be evaluated
-          must refuse; it may never leave session values standing unclamped.
-          This is the *resource-key* direction: it denies MORE than the
-          level-vocabulary direction above (which denies one grain).
-        * ``docker`` is a legacy alias for ``container``: it is normalised
-          onto ``container`` by ``_WORKSPACE_RESOURCE_MAP`` before ranking,
-          so a docker ceiling of ``write`` (or ``full``/``True``) allows the
-          container session grant, while ``banned``/``read``/``ask`` (or
-          ``False``) deny it.
-        * Boolean session values (``container``) survive only when the
-          ceiling is write-level or unlimited; any stricter ceiling forces
-          ``False``.  The ``container`` key is always emitted as a boolean.
-        * A workspace ceiling of ``ask`` caps a more-permissive session
-          value to the ceiling level itself -- ``ask``.  Genuine
-          session-level ``ask``/``read`` grants that already rank at or
-          below the ceiling pass through unchanged, so an ask ceiling
-          yields an effective ``ask`` grant for any session value above it.
-        * ``host_bash`` is capped on its own scale -- ``banned < ask <
-          allow`` -- so a workspace ceiling of ``banned``/``ask``/``allow``
-          (or a boolean, ``True`` ~ ``allow``, ``False`` ~ ``banned``) caps
-          the session value accordingly.  The ``host_bash`` key is always
-          emitted as one of ``banned``/``ask``/``allow``.
-        * ``mcp`` is capped on its own session scale -- ``banned < connect
-          < full`` (``connect`` ranks 1.0, between ``read`` and ``ask``) --
-          so a workspace ceiling of ``banned``/``connect``/``full`` caps a
-          more permissive session mcp grant to the ceiling level.
-        * Unknown session keys are passed through untouched.
-        * The workspace ceiling is BINARY: the policy axis is session-level
-          only.  A nested (policy-bearing) ceiling value is REFUSED BY NAME
-          (``the workspace ceiling is binary; the policy axis is
-          session-level``) and fails closed -- the grain is denied.  A nested
-          SESSION value is read through :mod:`security.permission_axis` and
-          collapsed to the level that actually applies (a stored ``deny``
-          collapses to the grain's deny token) before it is capped; a nested
-          ``ask`` POLICY SURVIVES the cap (the ceiling clamps the LEVEL only
-          and never rewrites the session's own policy axis) and re-serialises
-          nested through ``to_wire``.  A ceiling that caps a session value TO
-          the prompt level ``ask`` emits ``(ask, POLICY_ASK)``: the ceiling
-          says "usable only behind a prompt", and the ask policy carries
-          that prompt without widening the capped level.
+    Returns a NEW dict; neither argument is mutated.
     """
     if not workspace_permissions:
         return dict(session_permissions)
@@ -418,36 +331,51 @@ def apply_workspace_ceiling(
             continue
         if key not in result:
             continue  # session carries no grant for this grain: nothing to cap
+
+        # The ONE binary-ceiling reader.  A named report means the stored
+        # value was not an honest permit/deny: the grain is DENIED and the
+        # reason is logged (never silently).
+        permitted, report = permission_axis.normalize_ceiling(key, ceiling)
+        if report:
+            logger.warning("%s", report)
+
         session_val = result[key]
 
-        # The workspace ceiling is BINARY: the policy axis is session-level
-        # only.  A nested (policy-bearing) ceiling value is refused BY NAME and
-        # fails CLOSED (the grain is denied) -- never silently ignored.
-        if isinstance(ceiling, dict):
-            logger.warning(
-                "workspace ceiling for resource %r: %s; failing closed: %r",
-                resource,
-                permission_axis.CEILING_BINARY_REFUSAL.format(value=ceiling),
-                _ceiling_fail_closed_value(key),
-            )
-            result[key] = _ceiling_fail_closed_value(key)
+        # ``container`` is the one boolean-typed grain in SessionPermissions:
+        # always emit a bool, and only a literal ``True`` grant survives a
+        # permitting ceiling.
+        if key == "container":
+            granted: Any = session_val
+            if isinstance(session_val, dict):
+                try:
+                    stored_level, stored_policy = (
+                        permission_axis.parse_permission(session_val)
+                    )
+                    granted = permission_axis.effective_level(
+                        stored_level, stored_policy
+                    )
+                except permission_axis.InvalidPermissionError as exc:
+                    logger.warning(
+                        "session permission %r for resource %r: %s; failing "
+                        "closed: %r",
+                        session_val,
+                        resource,
+                        exc,
+                        _ceiling_fail_closed_value(key),
+                    )
+                    granted = None
+            result[key] = bool(permitted) and (granted is True)
             continue
 
         # A stored SESSION value may arrive in the nested two-axis form.  Read
-        # it through :mod:`security.permission_axis` -- the SINGLE parser --
-        # and collapse it to the level that ACTUALLY applies, so the cap below
-        # ranks a flat scalar.  The ceiling is BINARY: it clamps the LEVEL
-        # only and never rewrites the session's own policy axis, so a stored
-        # ``ask`` policy SURVIVES the cap (an unreadable nested value fails
-        # CLOSED).  A stored ``deny`` policy collapses onto the grain's deny
-        # token below and needs no policy of its own afterwards.
-        session_policy = permission_axis.POLICY_ALLOW
-        if isinstance(session_val, dict):
-            try:
-                stored_level, session_policy = permission_axis.parse_permission(
-                    session_val
-                )
-            except permission_axis.InvalidPermissionError as exc:
+        # it through :mod:`security.permission_axis` -- the SINGLE parser -- so
+        # an unreadable nested value fails CLOSED (the grain is denied).  A
+        # flat unknown scalar is left untouched: every downstream coercion/drop
+        # path governs it exactly as before.
+        try:
+            permission_axis.parse_permission(session_val)
+        except permission_axis.InvalidPermissionError as exc:
+            if isinstance(session_val, dict):
                 logger.warning(
                     "session permission %r for resource %r: %s; failing "
                     "closed: %r",
@@ -457,196 +385,20 @@ def apply_workspace_ceiling(
                     _ceiling_fail_closed_value(key),
                 )
                 result[key] = _ceiling_fail_closed_value(key)
-                continue
-            session_val = permission_axis.effective_level(
-                stored_level, session_policy
-            )
-            if session_policy == permission_axis.POLICY_DENY:
-                session_policy = permission_axis.POLICY_ALLOW
-            if session_val == permission_axis.DENY_LEVEL:
-                # No authority at all: a policy on top of the deny token
-                # carries no meaning, so the value stays a flat deny scalar.
-                session_policy = permission_axis.POLICY_ALLOW
-            result[key] = permission_axis.to_wire(session_val, session_policy)
-
-        # host_bash ranks on its own scale -- banned < ask < allow -- which
-        # is NOT part of _WORKSPACE_CEILING_LEVELS ('allow' is not a generic
-        # ceiling level there, and 'ask' means something else).  It must be
-        # intercepted before the generic rank normalisation below, or a
-        # host_bash 'allow' ceiling would hit the unknown-level fail-CLOSED
-        # path and be DENIED ('banned') instead of capping the session value.
-        # Legacy ceiling values like 'read'/'write' are not part of the
-        # host_bash vocabulary and are treated as unknown (warn + deny the
-        # grain).
-        if key == "host_bash":
-            _HOST_BASH_RANKS = {"banned": 0.0, "ask": 1.0, "allow": 2.0}
-            if isinstance(ceiling, bool):
-                # Boolean host_bash ceiling: True ~ allow-level (2.0),
-                # False ~ banned (0.0, caps any session grant to banned).
-                ceiling_rank = 2.0 if ceiling else 0.0
-            elif isinstance(ceiling, str):
-                ceiling_rank = _HOST_BASH_RANKS.get(ceiling.lower())
-            else:
-                ceiling_rank = None
-            if ceiling_rank is None:
-                # Unknown host_bash ceiling VALUE: fail closed.  host_bash is
-                # string-typed, so the deny-all spelling is 'banned' (the only
-                # tier below 'ask'); a 'read'/'write' ceiling that drifted in
-                # from the legacy generic scale is likewise unknown here.
-                logger.warning(
-                    "invalid workspace ceiling level %r for host_bash "
-                    "(not a host_bash level: banned/ask/allow); "
-                    "failing closed: %r",
-                    ceiling,
-                    _ceiling_fail_closed_value(key),
-                )
-                result[key] = _ceiling_fail_closed_value(key)
-                continue
-            if isinstance(session_val, bool):
-                # Boolean session host_bash: True ~ allow (2.0).
-                session_rank = 2.0 if session_val else 0.0
-            else:
-                session_rank = _HOST_BASH_RANKS.get(
-                    str(session_val).lower()
-                )
-            if session_rank is None:
-                continue  # unknown session value: leave untouched
-            if ceiling_rank < session_rank:
-                # Only ever emit host_bash vocabulary values; a boolean
-                # ceiling caps to 'banned' (never a bare bool/"true").
-                # host_bash has no tier between 'banned' and 'ask', so any
-                # ceiling-fabricated cap falls to the below-ask tier:
-                # 'banned' -- an 'ask' ceiling over an 'allow' grant must
-                # never emit 'ask' (prompts come only from genuine
-                # session-level 'ask' grants, which pass through at equal
-                # rank in the branch above).
-                # Capped to the deny token: no policy on top of "no authority"
-                # (``POLICY_ALLOW`` serialises it flat).
-                result[key] = permission_axis.to_wire(
-                    "banned", permission_axis.POLICY_ALLOW
-                )
             continue
 
-        # Normalise the ceiling to a rank.  A KNOWN resource carrying an
-        # unknown ceiling VALUE is fail-CLOSED: the resource is denied, so a
-        # typo in a security ceiling can never silently mean "no restriction".
-        ceiling_lower = None
-        if isinstance(ceiling, bool):
-            # ``container`` is the boolean-typed grain, where a bool is the
-            # native spelling.  Every other grain takes a level token, so a
-            # bool there is a wrong-typed (hence unknown) value -> fail closed
-            # rather than letting it reach SessionPermissions and kill the
-            # whole session in validation.
-            if key == "container":
-                ceiling_rank = 3.0 if ceiling else 0.0
-            else:
-                logger.warning(
-                    "invalid workspace ceiling value %r for resource %r "
-                    "(boolean value, but %s takes a level token); "
-                    "failing closed: %r",
-                    ceiling,
-                    resource,
-                    key,
-                    _ceiling_fail_closed_value(key),
-                )
-                result[key] = _ceiling_fail_closed_value(key)
-                continue
-        elif isinstance(ceiling, str):
-            ceiling_lower = ceiling.lower()
-            # Per-key vocab unification: only levels on this session key's
-            # own scale may cap it (e.g. an mcp 'read' ceiling or a docker
-            # 'write_on_feature_branch' ceiling are NOT valid for these keys).
-            # A legacy spelling is translated FIRST, subject to the two-way
-            # legality guard documented on _CEILING_VALUE_ALIASES: it fires
-            # only when the raw token is not already legal for this key AND
-            # the canonical target is.  So a legal 'full' on mcp is left
-            # alone, while a stray 'full' on git/filesystem becomes 'write'
-            # (capped, not bricked); anything with no legal target stays an
-            # unknown value like any other and fails closed.
-            ceiling_vocab = WORKSPACE_CEILING_VOCAB.get(key)
-            alias = _CEILING_VALUE_ALIASES.get(ceiling_lower)
-            if (
-                alias is not None
-                and ceiling_vocab is not None
-                and ceiling_lower not in ceiling_vocab
-                and alias in ceiling_vocab
-            ):
-                ceiling_lower = alias
-            if ceiling_vocab is not None and ceiling_lower not in ceiling_vocab:
-                logger.warning(
-                    "invalid workspace ceiling level %r for resource %r "
-                    "(not a valid ceiling level for %s; allowed: %s); "
-                    "failing closed: %r",
-                    ceiling,
-                    resource,
-                    key,
-                    sorted(ceiling_vocab),
-                    _ceiling_fail_closed_value(key),
-                )
-                result[key] = _ceiling_fail_closed_value(key)
-                continue
-            ceiling_rank = _WORKSPACE_CEILING_LEVELS.get(ceiling_lower)
-        else:
-            ceiling_rank = None
-        if ceiling_rank is None:
-            logger.warning(
-                "invalid workspace ceiling level %r for resource %r "
-                "(not a known ceiling level); failing closed: %r",
-                ceiling,
-                resource,
-                _ceiling_fail_closed_value(key),
-            )
-            result[key] = _ceiling_fail_closed_value(key)
-            continue
-        if ceiling_rank >= 4.0:
-            continue  # outbound/full ceilings -> unlimited
-
-        # Container is a boolean in SessionPermissions; always emit a bool.
-        if key == "container":
-            if isinstance(session_val, bool):
-                result[key] = session_val and ceiling_rank >= 3.0
-            else:
-                session_rank = _WORKSPACE_CEILING_LEVELS.get(str(session_val).lower())
-                session_rank = session_rank if session_rank is not None else 0.0
-                result[key] = min(session_rank, ceiling_rank) >= 3.0
-            continue
-
-        if isinstance(session_val, bool):
-            # Non-container boolean — hard allow survives only write-level
-            # ceilings.
-            if session_val and ceiling_rank < 3.0:
-                result[key] = False
-            continue
-
-        # String session values: the more restrictive (lower) rank wins.
-        session_rank = _WORKSPACE_CEILING_LEVELS.get(str(session_val).lower())
-        if session_rank is None:
-            continue
-        if ceiling_rank < session_rank:
-            # Emit the CANONICAL level token: an aliased legacy ceiling
-            # ('write_feature_branches') must never reach the session profile
-            # under its retired spelling, which SessionPermissions would
-            # reject (killing the whole session).
-            #
-            # A ceiling AT the prompt level (``ask``) means "usable, but only
-            # behind a prompt": the cap therefore carries the ask POLICY with
-            # the capped level, so the grain keeps its legacy prompt behaviour
-            # (silent at or below the ask tier, PROMPT above it) instead of
-            # collapsing to a bare level that an ``allow`` policy hard-denies.
-            # The policy only ever ADDS a gate -- the level is still clamped to
-            # the ceiling, so authority is never widened.
-            cap_policy = session_policy
-            if (
-                cap_policy == permission_axis.POLICY_ALLOW
-                and ceiling_lower == permission_axis.PROMPT_LEVEL
-            ):
-                cap_policy = permission_axis.POLICY_ASK
-            if ceiling_lower == permission_axis.DENY_LEVEL:
-                # Capped to the grain's DENY token: a policy on top of "no
-                # authority at all" carries no meaning, so the value collapses
-                # to the flat deny scalar instead of a nested pair.
-                cap_policy = permission_axis.POLICY_ALLOW
-            result[key] = permission_axis.to_wire(ceiling_lower, cap_policy)
+        new_level, new_policy = permission_axis.clamp_to_ceiling(
+            session_val, permitted
+        )
+        if new_policy == permission_axis.POLICY_DENY and new_level in (
+            permission_axis.DENY_LEVEL,
+            permission_axis.DENY_LEVEL_BOOLEAN,
+        ):
+            # Capped to the grain's DENY token: a policy on top of "no
+            # authority at all" carries no meaning, so the value collapses to
+            # the flat deny scalar instead of a nested pair.
+            new_policy = permission_axis.POLICY_ALLOW
+        result[key] = permission_axis.to_wire(new_level, new_policy)
     return result
 
 
@@ -1026,14 +778,18 @@ def _annotate_ceiling_changes(
     if not changed:
         return None
 
-    # Raw ceiling level per session key it caps (later entries win, matching
-    # apply_workspace_ceiling's iteration order).
+    # Ceiling label per session key it caps (later entries win, matching
+    # apply_workspace_ceiling's iteration order).  The ceiling is BINARY, so
+    # the label is the normalised ``true`` / ``false``.
     level_by_session_key: Dict[str, str] = {}
     for resource, value in workspace_permissions.items():
         session_key = _WORKSPACE_RESOURCE_MAP.get(resource)
         if session_key is None:
             continue  # unknown resource: apply_workspace_ceiling ignores it
-        level_by_session_key[session_key] = _ceiling_level_label(value)
+        permitted, _report = permission_axis.normalize_ceiling(
+            session_key, value
+        )
+        level_by_session_key[session_key] = _ceiling_level_label(permitted)
 
     annotated = _CeilingAnnotatedDict(capped_eff)
     for key in changed:
@@ -1092,65 +848,27 @@ SESSION_EXCEEDS_WORKSPACE_CEILING_GUIDANCE = (
     "Correct either the workspace ceiling or the session grant."
 )
 
-#: ``host_bash`` ranks on its own scale -- ``banned < ask < allow`` -- which is
-#: NOT the shared ``WORKSPACE_CEILING_LEVELS_RANKS`` table (``allow`` is absent
-#: there and ``ask`` means something else).  Mirrors the private map used
-#: inside :func:`apply_workspace_ceiling` so the strict-above test agrees with
-#: the capping the gate actually performed.
-_HOST_BASH_CEILING_RANKS: Dict[str, float] = {
-    "banned": 0.0,
-    "ask": 1.0,
-    "allow": 2.0,
-}
-
-
-def _ceiling_scale_rank(session_key: str, value: Any) -> Optional[float]:
-    """Rank a session *or* ceiling *value* on *session_key*'s ceiling scale.
-
-    Uses the SAME rank table the ceiling machinery uses
-    (``WORKSPACE_CEILING_LEVELS_RANKS`` for the generic scale; the private
-    ``banned < ask < allow`` scale for ``host_bash``; the boolean scale for
-    ``container``) so a "session is strictly above the ceiling" test agrees
-    with :func:`apply_workspace_ceiling`.  Returns ``None`` when the value is
-    not on the key's scale (rank undecidable).
-    """
-    if session_key == "host_bash":
-        if isinstance(value, bool):
-            return 2.0 if value else 0.0
-        label = str(value).lower()
-        if label == "true":
-            return 2.0
-        if label == "false":
-            return 0.0
-        return _HOST_BASH_CEILING_RANKS.get(label)
-    if isinstance(value, bool):
-        return 3.0 if value else 0.0
-    label = str(value).lower()
-    if label == "true":
-        return 3.0
-    if label == "false":
-        return 0.0
-    return _WORKSPACE_CEILING_LEVELS.get(label)
-
-
 def _ceiling_contradiction_for(
     session_key: str, annotation: Optional[Dict[str, Any]]
 ) -> Optional[Dict[str, Any]]:
     """Classify one ceiling annotation as a session-exceeds-ceiling case.
 
-    Returns the structured reason dict when the annotation's pre-ceiling
-    SESSION value ranks strictly ABOVE the annotation's ceiling level, else
-    ``None`` (equal / below / undecidable ranks are not a contradiction).
+    The ceiling is BINARY: it either permits the grain (``true``) or denies it
+    (``false``).  The reason dict is returned when the ceiling DENIES the
+    grain and the pre-ceiling SESSION grant is not itself a refusal -- the
+    session was granted authority the workspace forbids outright, so one of
+    the two sides must be corrected.  A session that already refuses the grain
+    (``banned`` / ``none`` / ``False``) contradicts nothing, and a permitting
+    ceiling never contradicts anything.
     """
     if not annotation:
         return None
     pre = annotation.get("pre")
     level = annotation.get("level")
-    session_rank = _ceiling_scale_rank(session_key, pre)
-    ceiling_rank = _ceiling_scale_rank(session_key, level)
-    if session_rank is None or ceiling_rank is None:
+    denied = level is False or str(level).strip().lower() == "false"
+    if not denied:
         return None
-    if session_rank <= ceiling_rank:
+    if _is_refusal_grant(pre):
         return None
     return {
         "resource": session_key,

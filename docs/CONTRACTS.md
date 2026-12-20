@@ -121,8 +121,8 @@ invariant, not an implementation detail: (1) unknown resource key → warn, igno
 recognised resource with no session-side mapping → warn, skip (`:363-377`); (3) `host_bash` is
 intercepted onto its own scale `banned < ask < allow` before generic rank normalisation (`:390-433`),
 so an `ask` ceiling over an `allow` grant caps to `banned` instead of fabricating a prompt level;
-(4) legacy spellings are translated by `_CEILING_VALUE_ALIASES`
-(`security/security_gate.py::_CEILING_VALUE_ALIASES`)
+(4) legacy ceiling values are read by `normalize_ceiling`
+(`security/permission_axis.py::normalize_ceiling`)
 subject to a two-way legality guard — translated only when the raw token is NOT already legal *and*
 the target IS (`:471-479`) — so `full` caps to `write` on `git`/`filesystem`/`network` while a legal
 `full` on `mcp` is untouched; (5) vocabulary membership, else fail closed (`:480-492`); (6)
@@ -419,7 +419,7 @@ stopped at that surface; this contract does not claim otherwise.
    decision.
 4. **Contract 2 — the ceiling-value fail-OPEN asymmetry (CLOSED).**
    An unknown workspace-ceiling *value* used to be fail-open in `apply_workspace_ceiling`; it is now
-   fail-CLOSED (vocabulary guard `security/security_gate.py::apply_workspace_ceiling:480-492`, rank
+   fail-CLOSED (binary-ceiling guard `security/security_gate.py::apply_workspace_ceiling:335-341`, rank
    guard `:496-505`, deny value
    `security/security_gate.py::_ceiling_fail_closed_value`) and pinned by `tests/test_ceiling_value_fail_closed.py`
    and `tests/test_permission_hierarchy.py`, both cited above and both run by the gate. Only the

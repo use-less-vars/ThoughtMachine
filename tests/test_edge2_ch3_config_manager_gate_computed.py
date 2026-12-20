@@ -158,12 +158,14 @@ def test_disk_mode_reads_store_and_applies_ceiling(monkeypatch, tmp_path):
     _write_workspace(
         tmp_path,
         "ws-c",
+        # the workspace ceiling is BINARY: True permits the whole grain (the
+        # session grant survives untouched), False denies it
         {
-            "filesystem": "read",
+            "filesystem": True,
             "container": False,
-            "git": "read",
-            "network": "banned",
-            "host_bash": "banned",
+            "git": True,
+            "network": False,
+            "host_bash": False,
         },
     )
     # deliberately permissive in-memory config: disk must win
@@ -173,11 +175,12 @@ def test_disk_mode_reads_store_and_applies_ceiling(monkeypatch, tmp_path):
     )
     out = _resolve(sc, session_id="sess-c", workspace_id="ws-c")
     assert set(out.keys()) == CANONICAL_KEYS
-    # ceiling caps filesystem/git down to "read" and network to "banned"
+    # the ceiling PERMITS filesystem/git (the stored session grants survive)
+    # and DENIES network (granted "outbound" -> "banned")
     assert out == {
         "container": False,
-        "filesystem": "read",
-        "git": "read",
+        "filesystem": "write",
+        "git": "write",
         "host_bash": "banned",
         "mcp": "banned",
         "network": "banned",

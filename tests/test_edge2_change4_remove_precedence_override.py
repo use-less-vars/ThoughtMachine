@@ -102,10 +102,12 @@ def test_no_ids_honours_explicit_workspace_permissions(hermetic_vault):
     eff = get_effective_permissions(
         SessionPermissions(filesystem="write", git="write"),
         _FULL_CAPS,
-        {"filesystem": "read", "git": "read"},
+        # the ceiling is BINARY: False denies the grain, True permits it (the
+        # session grant then stands untouched)
+        {"filesystem": False, "git": True},
     )
-    assert eff["filesystem"] == "read"
-    assert eff["git"] == "read"
+    assert eff["filesystem"] == "banned"
+    assert eff["git"] == "write"
     assert eff["container"] is False
 
 
@@ -142,15 +144,15 @@ def test_fail_closed_sentinels_intact_and_still_imported():
     assert isinstance(gate._DISK_FAIL_CLOSED_SESSION, SessionPermissions)
     assert gate._DISK_FAIL_CLOSED_SESSION.model_dump() == ALL_BANNED
     assert gate._DISK_FAIL_CLOSED_CEILING == {
-        "filesystem": "banned",
+        "filesystem": False,
         "container": False,
-        "host_bash": "banned",
-        "git": "banned",
-        "network": "banned",
-        "mcp": "banned",
-        "ci": "banned",
-        "visual": "banned",
-        "credential": "banned",
+        "host_bash": False,
+        "git": False,
+        "network": False,
+        "mcp": False,
+        "ci": False,
+        "visual": False,
+        "credential": False,
     }
 
     # config_manager must still import both sentinels from security.security_gate

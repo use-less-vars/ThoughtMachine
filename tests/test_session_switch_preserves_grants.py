@@ -138,8 +138,16 @@ FULL_PERMS = {
     "host_bash": "banned",
 }
 
+# The workspace ceiling is BINARY: True permits the whole grain, False denies it.
 TIGHTENED_CEILING = {
-    "filesystem": "read",
+    "filesystem": False,
+    "container": False,
+    "network": False,
+}
+
+# ... and a denied grain collapses to its deny token in the effective profile.
+TIGHTENED_EXPECTED = {
+    "filesystem": "banned",
     "container": False,
     "network": "banned",
 }
@@ -178,7 +186,8 @@ class TestSessionSwitchPreservesGrants:
         bridge2._workspace_id = ws_id
         assert bridge2.load_session(session_id), "load_session returned False"
         # Security invariant: live effective config is capped.
-        _assert_perms(_effective_permissions(ws_id, session_id), TIGHTENED_CEILING,
+        _assert_perms(_effective_permissions(ws_id, session_id),
+                      TIGHTENED_EXPECTED,
                       "live effective after load")
 
         # Operator switches AWAY -- server.py calls bridge.save_session()
@@ -206,7 +215,8 @@ class TestSessionSwitchPreservesGrants:
         bridge2 = WebAgentBridge(event_callback=lambda e: None, session_store=temp_store)
         bridge2._workspace_id = ws_id
         assert bridge2.load_session(session_id), "load_session returned False"
-        _assert_perms(_effective_permissions(ws_id, session_id), TIGHTENED_CEILING,
+        _assert_perms(_effective_permissions(ws_id, session_id),
+                      TIGHTENED_EXPECTED,
                       "live effective after load")
 
         # Operator re-grants the full set while the session is live: the
@@ -224,7 +234,8 @@ class TestSessionSwitchPreservesGrants:
         bridge3 = WebAgentBridge(event_callback=lambda e: None, session_store=temp_store)
         bridge3._workspace_id = ws_id
         assert bridge3.load_session(session_id), "load_session returned False"
-        _assert_perms(_effective_permissions(ws_id, session_id), TIGHTENED_CEILING,
+        _assert_perms(_effective_permissions(ws_id, session_id),
+                      TIGHTENED_EXPECTED,
                       "live effective after switch-back")
         _assert_perms(_stored_permissions(ws_id, session_id), FULL_PERMS,
                       "stored perms after switch-back load")

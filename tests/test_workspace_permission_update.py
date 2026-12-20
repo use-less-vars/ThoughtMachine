@@ -129,7 +129,10 @@ def test_update_workspace_permissions_persists_and_reflects_in_summary(
         "domain_allowlist": ["example.com"],
     })
 
-    saved = {"git": "write", "filesystem": "ask"}
+    # The ceiling is BINARY: True permits the grain, False denies it.
+    # A legacy top token ("write"/"full"/"outbound"/...) is accepted and
+    # stored as its bool, so the saved map round-trips verbatim.
+    saved = {"git": True, "filesystem": True}
     result = _put("ws-1", saved)
     assert result["permissions"] == saved
     assert result["purpose"] == "general"
@@ -171,7 +174,7 @@ def test_workspace_permissions_survive_restart(tmp_path, monkeypatch):
     _use_tmp_workspace(monkeypatch, tmp_path)
     _write_json(tmp_path / "workspaces" / "ws-1" / "config.json", {"purpose": "general"})
 
-    saved = {"git": "write", "filesystem": "ask", "network": "banned"}
+    saved = {"git": True, "filesystem": True, "network": False}
     result = _put("ws-1", saved)
     assert result["permissions"] == saved
 
@@ -200,9 +203,33 @@ def test_update_workspace_permissions_rejects_invalid_level(tmp_path, monkeypatc
         _put("ws-1", {"git": "superuser"})
     assert exc.value.status_code == 422
     assert isinstance(exc.value.detail, dict)
-    assert any(
-        "invalid level 'superuser' for resource 'git'" in err
-        for err in exc.value.detail["errors"]
-    )
+    errors = exc.value.detail["errors"]
+    assert len(errors) == 1
+    assert "resource 'git'" in errors[0]
+    assert "unknown ceiling token" in errors[0]
+
+    assert _read_config(tmp_path) == {"purpose": "general"}
+
+
+def test_update_workspace_permissions_rejects_legacy_bound_and_ask_ceiling(
+        tmp_path, monkeypatch):
+    """Legacy STRING ceilings the binary ceiling cannot express are refused by
+    name (422) and nothing is persisted: a level BOUND would have to be read
+    as a permit (widening the session it was capping), and ``ask`` is a
+    session level, never a ceiling."""
+    _use_tmp_workspace(monkeypatch, tmp_path)
+    _write_json(tmp_path / "workspaces" / "ws-1" / "config.json",
+                {"purpose": "general"})
+
+    for perms, expected in (
+        ({"git": "read"}, "the binary ceiling has no level caps"),
+        ({"network": "ask"}, "'ask' is a session-level level and never a ceiling"),
+    ):
+        with pytest.raises(HTTPException) as exc:
+            _put("ws-1", perms)
+        assert exc.value.status_code == 422
+        errors = exc.value.detail["errors"]
+        assert len(errors) == 1
+        assert expected in errors[0], errors
 
     assert _read_config(tmp_path) == {"purpose": "general"}

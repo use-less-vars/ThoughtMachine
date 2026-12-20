@@ -101,9 +101,12 @@ class HostBashTool(ToolBase):
     # requiring it means "only an outright allow satisfies this", so banned
     # denies, ask reaches the prompt path (and is denied there in worker
     # context), and allow passes.
-    # ``host_bash`` deliberately has NO ``WORKSPACE_CEILING_LEVELS_RANKS``
-    # entry: ceilings rank it on their own banned < ask < allow scale in
-    # ``security_gate._HOST_BASH_CEILING_RANKS``.
+    # The workspace ceiling over ``host_bash`` is BINARY like every other
+    # grain: ``allow`` is its TOP token in
+    # ``security.resource_catalog.WORKSPACE_CEILING_ALLOW_TOKENS`` (so a
+    # stored ``host_bash: "allow"`` ceiling reads as True/permitted), and
+    # every other spelling is a deny.  There is no host_bash ceiling rank
+    # ladder.
     # See ``TestCheckRequiredCategoriesHostBash`` in
     # tests/security/test_security_gate.py.
     required_categories: ClassVar[List[str]] = ["host_bash:allow"]

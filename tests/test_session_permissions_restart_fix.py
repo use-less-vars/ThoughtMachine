@@ -122,10 +122,12 @@ FULL_PERMS = {
     "network": migrate_legacy_ask("network", "ask"),
 }
 
+# The workspace ceiling is per resource and BINARY (design §4): True permits the
+# grain, False denies it outright -- it cannot express a level bound.
 TIGHTENED_CEILING = {
-    "filesystem": "read",
+    "filesystem": False,
     "container": False,
-    "network": "banned",
+    "network": False,
 }
 
 
@@ -158,8 +160,8 @@ class TestSessionPermissionsRestartFix:
         assert bridge2.load_session(session_id), "load_session returned False"
         # security invariant: the effective config is capped
         effective = _effective_permissions(WS, session_id)
-        assert effective["filesystem"] == "read", (
-            f"expected effective filesystem=read after load, got {effective}"
+        assert effective["filesystem"] == "banned", (
+            f"expected effective filesystem=banned after load, got {effective}"
         )
         assert effective["container"] is False, (
             f"expected effective container=False after load, got {effective}"

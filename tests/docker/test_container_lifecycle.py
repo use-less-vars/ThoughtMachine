@@ -435,7 +435,7 @@ class TestContainerLifecycle:
         session_id = uuid.uuid4()
         manager, res = self._start_manager(
             session_permissions={"network": "write", "filesystem": "read"},
-            workspace_ceiling={"network": "write", "filesystem": "read"},
+            workspace_ceiling={"network": True, "filesystem": True},
             workspace_id=workspace_id,
             session_id=session_id,
         )

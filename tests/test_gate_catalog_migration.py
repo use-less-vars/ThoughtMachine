@@ -112,8 +112,13 @@ def test_ceiling_unknown_level_fails_closed(caplog):
             {"filesystem": "mega"}, {"filesystem": "write"}
         )
     assert result == {"filesystem": "banned"}
+    # The binary ceiling logs a NAMED refusal line for the unknown token (the
+    # old "ignoring workspace ceiling" wording is gone): the grain is DENIED
+    # and the report names the resource, the value and the remedy.
     assert any(
-        "invalid workspace ceiling level" in r.message for r in caplog.records
+        "workspace ceiling filesystem = 'mega'" in r.message
+        and "unknown ceiling token" in r.message
+        for r in caplog.records
     )
 
 
@@ -144,8 +149,10 @@ def test_catalog_ceiling_keys_recognised_no_warning(caplog):
     assert not any(
         "ignoring workspace ceiling" in r.message for r in caplog.records
     )
-    assert result["git"] == "read"
-    assert result["filesystem"] == "read"
+    # A legacy level BOUND ("read") is DENIED by the binary ceiling -- it is
+    # never promoted to a permit -- so both grains come out as the deny token.
+    assert result["git"] == "banned"
+    assert result["filesystem"] == "banned"
     assert result["container"] is False
     assert result["network"] == "banned"
     assert result["mcp"] == "banned"
@@ -260,11 +267,14 @@ def test_disk_mode_host_bash_grant_capped_by_ceiling(hermetic_vault, monkeypatch
 
 
 def test_ceiling_read_caps_branch_write_session():
-    """gap #2 fix: a read/banned git ceiling caps a write_on_feature_branch
-    session git level down to the ceiling."""
+    """The binary ceiling: a legacy read git ceiling and an honest deny both
+    deny a write_on_feature_branch session grant."""
     assert apply_workspace_ceiling(
         {"git": "read"}, {"git": "write_on_feature_branch"}
-    ) == {"git": "read"}
+    ) == {"git": "banned"}
+    assert apply_workspace_ceiling(
+        {"git": False}, {"git": "write_on_feature_branch"}
+    ) == {"git": "banned"}
     assert apply_workspace_ceiling(
         {"git": "banned"}, {"git": "write_on_feature_branch"}
     ) == {"git": "banned"}
@@ -381,9 +391,10 @@ def test_branch_write_grant_is_not_capped_by_a_worker_footprint():
 
 def test_disk_mode_branch_write_grant_capped_by_ceiling(hermetic_vault):
     """A stored write_on_feature_branch grant is catalog-valid (survives
-    coercion); a read ceiling caps the merged git level to read.  A write
-    ceiling leaves the branch-write grant standing.  The effective dict
-    always exposes the single canonical ``git`` value."""
+    coercion); a legacy read ceiling (a bound, refused by the binary ceiling)
+    DENIES the merged git level.  The grain's own top token (``write``) leaves
+    the branch-write grant standing.  The effective dict always exposes the
+    single canonical ``git`` value."""
     ws_id, sid = "ws-a", "sess-1"
     write_session_permissions(
         hermetic_vault, ws_id, sid, {"git": "write_on_feature_branch"}
@@ -396,7 +407,7 @@ def test_disk_mode_branch_write_grant_capped_by_ceiling(hermetic_vault):
         session_id=sid,
         workspace_id=ws_id,
     )
-    assert eff["git"] == "read"
+    assert eff["git"] == "banned"
     assert set(eff) == {"filesystem", "network", "container", "git", "mcp", "host_bash", "ci", "credential", "visual"}
 
     # Control: a write-level ceiling leaves the branch-write grant standing.
@@ -444,7 +455,7 @@ def test_disk_mode_non_catalog_grant_keys_dropped(
         "filesystem": "read",  # session default
         "network": "banned",  # session default
         "container": False,  # session default
-        "git": "read",
+        "git": "banned",  # legacy read CEILING bound -> denied (binary ceiling)
         "mcp": "banned",  # session default
         "host_bash": "banned",  # session default
         "ci": "banned",  # session default

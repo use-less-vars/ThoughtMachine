@@ -174,7 +174,9 @@ class TestSessionResourcesList:
         assert git["session_policy"] == "allow"
         assert git["workspace_ceiling"] == "banned"
         assert git["effective_level"] == "banned"
-        assert git["source"] == "workspace ceiling (banned)"
+        # the binary ceiling DERIVES a deny from the legacy "banned" bound, so
+        # the gate's own level label for the ceiling is the binary "false"
+        assert git["source"] == "workspace ceiling (false)"
 
     @pytest.mark.trust_harness
     def test_stored_deny_reports_both_axes_and_collapses_only_the_effective_level(

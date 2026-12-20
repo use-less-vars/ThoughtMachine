@@ -25,7 +25,8 @@ from web_ui.backend.server import app
 
 client = TestClient(app)
 
-VALID_PERMISSIONS = {"filesystem": "read", "host_bash": "banned"}
+# The workspace ceiling is BINARY: true permits the grain, false denies it.
+VALID_PERMISSIONS = {"filesystem": True, "host_bash": False}
 
 
 @pytest.fixture
@@ -138,14 +139,14 @@ class TestPutPermissionsAllowHostResources:
 
         resp = client.put(
             "/api/workspace/ws-test/permissions",
-            json={"permissions": {"git": "ask"}},
+            json={"permissions": {"git": True}},
         )
         assert resp.status_code == 200, resp.text
         data = resp.json()
-        assert data["permissions"] == {"git": "ask"}
+        assert data["permissions"] == {"git": True}
         assert data["allow_host_resources"] is True
         cfg = workspace_routes._load_workspace_config("ws-test")
-        assert cfg["permissions"] == {"git": "ask"}
+        assert cfg["permissions"] == {"git": True}
         assert cfg["allow_host_resources"] is True
 
 

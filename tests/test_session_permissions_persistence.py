@@ -151,17 +151,19 @@ def test_session_permissions_roundtrip_with_ceiling_reapplication(
     tmp_path, monkeypatch, hermetic_vault
 ):
     """After restart the sidecar returns the raw saved grants while
-    resolve_effective_permissions re-applies the workspace permission ceiling
-    (the exact order the runtime follows)."""
+    resolve_effective_permissions re-applies the workspace BINARY permission
+    ceiling (the exact order the runtime follows)."""
     vault = hermetic_vault
+    # The ceiling is binary (design §4): False DENIES the grain outright, True
+    # permits it without widening the session's own grant.
     _write_workspace_config(
-        vault, "ws-1", {"filesystem": "read", "git": "read"}
+        vault, "ws-1", {"filesystem": False, "git": True}
     )
     grants = {
         "container": False,
         "network": "banned",
-        "filesystem": "write",  # above ceiling
-        "git": "write",         # above ceiling
+        "filesystem": "write",  # DENIED by the ceiling
+        "git": "write",         # permitted by the ceiling
         "mcp": "banned",
         "host_bash": "banned",
     }
@@ -184,8 +186,8 @@ def test_session_permissions_roundtrip_with_ceiling_reapplication(
     sp = ConfigManager.resolve_effective_permissions(
         None, session_id=session_id, workspace_id="ws-1"
     )
-    assert sp["filesystem"] == "read"  # capped by the saved workspace ceiling
-    assert sp["git"] == "read"         # capped by the saved workspace ceiling
+    assert sp["filesystem"] == "banned"  # denied by the saved workspace ceiling
+    assert sp["git"] == "write"          # permitted ceiling never widens
     assert sp["network"] == "banned"
 
 

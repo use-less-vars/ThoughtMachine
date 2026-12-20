@@ -129,8 +129,10 @@ def test_permission_mutation_ui_persistence(
         ws_id = data["workspace_id"]
         ceiling = data.get("permissions") or {}
         if ceiling:
-            assert ceiling.get("filesystem") == "write", (
-                f"coding workspace ceiling not write: {ceiling}"
+            # The workspace ceiling is BINARY (design §4): True permits the
+            # whole grain.
+            assert ceiling.get("filesystem") is True, (
+                f"coding workspace ceiling does not permit filesystem: {ceiling}"
             )
         print(
             f"[ui-persist] coding workspace {ws_id} "

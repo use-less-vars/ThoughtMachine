@@ -19,7 +19,10 @@ def test_risk_model_returns_expected_levels():
 
     general = compute_workspace_risk(permissions=apply_purpose_preset("general"))
     assert general["level"] == "low"
-    assert general["score"] >= 11
+    # The binary general ceiling grants exactly git + filesystem (both
+    # low-risk): +1 each, nothing for the denied (False) resources.
+    assert general["score"] == 2
+    assert general["granted_count"] == 2
 
     risky = compute_workspace_risk(
         permissions={"host_bash": "write", "git_write": "write"},
