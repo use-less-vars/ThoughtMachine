@@ -117,16 +117,19 @@ class TestCeilingCausedFilesystemDenial:
 
     def test_ask_ceiling_caps_to_ask_and_labels_ask(self):
         # Under the unified permission scale an ``ask`` ceiling is a real
-        # level, not a read-tier special case: it caps the value to ``ask``
+        # level, not a read-tier special case: it caps the LEVEL to ``ask``
         # (not ``read``) and the annotation labels it ``ask`` uniformly.
-        # Because the effective value is now ``ask``, the gate routes to the
+        # A ceiling AT the prompt level emits the two-axis pair ``(ask, ask)``:
+        # the level is the cap, the POLICY says "usable only behind a prompt"
+        # (a bare ``ask`` level under ``policy: allow`` would hard-deny).
+        # Because the effective value is now the pair, the gate routes to the
         # interactive-approval denial rather than the ceiling-named message.
         eff = get_effective_permissions(
             SessionPermissions(filesystem="write"),
             _PERMISSIVE_CAPS,
             {"filesystem": "ask"},
         )
-        assert eff["filesystem"] == "ask"
+        assert eff["filesystem"] == {"level": "ask", "policy": "ask"}
         assert getattr(eff, "_ceiling_annotations", {}).get("filesystem") == {
             "pre": "write",
             "level": "ask",

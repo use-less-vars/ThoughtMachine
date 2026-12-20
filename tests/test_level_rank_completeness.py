@@ -139,10 +139,13 @@ def test_worker_ask_grant_is_denied_end_to_end():
     worker footprint, so it must also leave the caller's effective dict
     exactly as it received it.
     """
-    effective = {"host_bash": "ask"}
+    # A stored legacy ``ask`` reaches the gate MIGRATED (the session model and
+    # every coerce boundary rewrite it): the grain's lowest usable tier --
+    # ``ask`` on host_bash -- plus the ask POLICY.
+    effective = {"host_bash": {"level": "ask", "policy": "ask"}}
     ok, msg = check_required_categories(
         ["host_bash:allow"],
-        effective,
+        dict(effective),
         "HostBashTool",
         {"command": "echo hi"},
         "run a host shell command",
@@ -150,6 +153,22 @@ def test_worker_ask_grant_is_denied_end_to_end():
         is_worker_context=True,
     )
 
-    assert effective == {"host_bash": "ask"}
     assert ok is False
     assert "interactive approval" in msg
+
+    # The same denial, and an UNMIGRATED scalar ``ask`` is a bare LEVEL with no
+    # policy axis: ``host_bash:allow`` is strictly above it under an ``allow``
+    # policy, so that form hard-denies WITHOUT ever offering a prompt.
+    raw = {"host_bash": "ask"}
+    ok_raw, msg_raw = check_required_categories(
+        ["host_bash:allow"],
+        raw,
+        "HostBashTool",
+        {"command": "echo hi"},
+        "run a host shell command",
+        event_bus=None,
+        is_worker_context=True,
+    )
+    assert raw == {"host_bash": "ask"}
+    assert ok_raw is False
+    assert "interactive approval" not in msg_raw

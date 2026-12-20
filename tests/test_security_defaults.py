@@ -13,6 +13,7 @@ from typing import Any, Dict
 
 import pytest
 
+from security.permission_axis import migrate_legacy_ask
 from thoughtmachine.security import (
     SessionPermissions,
     get_default_security_config,
@@ -37,10 +38,15 @@ class TestNetworkDefault:
         )
 
     def test_explicit_network_ask_still_works(self):
-        """SessionPermissions(network='ask') overrides the default."""
+        """SessionPermissions(network='ask') overrides the default.
+
+        The stored legacy scalar ``ask`` is migrated onto the two axes by the
+        canonical helper, so the expectation is that helper's output rather
+        than a literal pair.
+        """
         sp = SessionPermissions(network="ask")
-        assert sp.network == "ask", (
-            f"Expected network='ask', got {sp.network!r}"
+        assert sp.network == migrate_legacy_ask("network", "ask"), (
+            f"Expected network to migrate to the ask pair, got {sp.network!r}"
         )
 
 

@@ -11,7 +11,14 @@ from .git_info_tool import GitReadTool, GitSpawnError, resolve_git_execution_mod
 from thoughtmachine.git_auth_env import ASKPASS_SECRET_ENV
 from .host_resource_policy import load_workspace_config
 from agent.config.defaults import ALLOWED_GIT_PROTOCOLS
-from security.permission_axis import level_satisfies
+from security.permission_axis import (
+    DISPOSITION_ALLOW,
+    DISPOSITION_PROMPT,
+    POLICY_ASK,
+    InvalidPermissionError,
+    needs_prompt,
+    parse_permission,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -370,15 +377,50 @@ class GitWriteTool(GitReadTool):
         effective ``filesystem`` grain.
 
         A git write mutates the working tree, so it additionally requires an
-        effective ``filesystem`` grant of ``write`` / ``full`` (or ``ask``,
-        which the outer ToolExecutor gate already prompted and approved).
+        effective ``filesystem`` disposition that permits ``filesystem:write``.
+        This is a SECONDARY check on top of the outer ToolExecutor gate, so it
+        reads the TRI-STATE disposition
+        (:func:`security.permission_axis.needs_prompt`): ``allow`` passes,
+        ``prompt`` passes (the outer gate already prompted and approved the
+        call, and the effective value still reads as the ``ask`` pair), and
+        only ``deny`` refuses -- an ``allow`` policy whose granted level sits
+        below ``write`` is a deny, not a prompt.
+
         The gate is governed SOLELY by ``effective_permissions``; a missing,
-        ``read`` or ``banned`` filesystem grant fails closed.
+        ``read``, ``banned`` or unparseable filesystem grant fails closed.
         """
         effective = self.effective_permissions or {}
         fs = effective.get("filesystem")
-        result = level_satisfies("filesystem", "write", fs)
-        return result is True or result == "ASK"
+        if fs is None:
+            return False
+        try:
+            level, policy = parse_permission(fs)
+        except InvalidPermissionError:
+            return False
+        return needs_prompt("filesystem:write", level, policy) in (
+            DISPOSITION_ALLOW,
+            DISPOSITION_PROMPT,
+        )
+
+    def _network_ask_defers(self, effective: dict) -> bool:
+        """True when the effective ``network`` grant is an ``ask`` grant, which
+        this secondary check DEFERS to the outer ToolExecutor gate.
+
+        Reads the S2 two-axis pair rather than only the legacy flat scalar: a
+        grant whose policy is ``ask`` (``{'level': ..., 'policy': 'ask'}``), or
+        whose granted level is the grain's own ``ask`` tier, defers -- exactly
+        as the flat scalar ``"ask"`` did. A missing, banned, False or
+        unparseable value fails CLOSED (returns False, so the atomic check
+        runs and denies).
+        """
+        value = (effective or {}).get("network")
+        if value is None:
+            return False
+        try:
+            level, policy = parse_permission(value)
+        except InvalidPermissionError:
+            return False
+        return policy == POLICY_ASK or level == "ask"
 
     def _filesystem_grain_gate_error(self) -> str:
         """Return the filesystem-grain denial message, naming the missing
@@ -417,16 +459,17 @@ class GitWriteTool(GitReadTool):
         if not self._filesystem_write_allowed():
             return self._filesystem_grain_gate_error()
 
-        # Atomic permission re-check for network operations. An 'ask' level
+        # Atomic permission re-check for network operations. An 'ask' grant
         # is NOT re-checked here: it defers to the ToolExecutor's outer gate,
-        # which already prompted the user and approved this call, so effective
-        # permissions still read 'ask'. Missing/banned/False stay fail-closed
-        # (the atomic check runs and denies).
+        # which already prompted the user and approved this call, so the
+        # effective permissions still carry the ask grant (as the S2 two-axis
+        # pair, or the legacy flat scalar). Missing/banned/False stay
+        # fail-closed (the atomic check runs and denies).
         operation = self.operation
         network_ops = {"clone", "push"}
         if operation in network_ops:
             effective = self.effective_permissions or {}
-            if effective.get("network") != "ask":
+            if not self._network_ask_defers(effective):
                 from security.security_gate import check_atomic_operation
                 if not check_atomic_operation(
                     "network:outbound",

@@ -1487,6 +1487,10 @@ async def get_effective_permissions(
     saved session's embedded ``session_permissions`` metadata.  With no
     *session_id* there is no grants path to read, so a read-only, no-network
     default is assumed.
+
+    ``effective_permissions`` is the FLAT projection of the gate profile (one
+    token per grain); the policy axis rides alongside in ``policies`` and the
+    unprojected two-axis pair map is echoed verbatim as ``raw``.
     """
     ensure_workspace_dirs(ws_id)
 
@@ -1590,9 +1594,26 @@ async def get_effective_permissions(
         workspace_ceiling = {}
         contradictions = []
 
+    # ── Project onto the FLAT REST wire form (additive) ──────────────────
+    # The gate's profile carries the two-axis PAIR ``{"level": L, "policy": P}``
+    # for every grain whose policy is not ``allow`` -- a STORAGE / ENFORCEMENT
+    # shape.  Every REST consumer (the ConfigPanel selects, the session pills,
+    # the tab-switch round-trip) reads ONE FLAT TOKEN per grain, so
+    # ``effective_permissions`` is the projected map and the policy axis rides
+    # alongside in ``policies`` (only grains whose policy is not ``allow``).
+    # The unprojected pair map is echoed verbatim as ``raw``.  Projection runs
+    # AFTER the ceiling provenance above: ``ceiling_levels`` and
+    # ``ceiling_contradictions`` read the gate's annotations off the RAW
+    # annotated dict.
+    from web_ui.backend import session_routes as _session_routes
+
+    flat_effective, policies = _session_routes._project_effective(effective)
+
     return {
         "workspace_id": ws_id,
-        "effective_permissions": effective,
+        "effective_permissions": flat_effective,
+        "policies": policies,
+        "raw": effective,
         "workspace_ceiling": workspace_ceiling,
         "contradictions": contradictions,
     }

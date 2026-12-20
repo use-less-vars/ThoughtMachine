@@ -42,7 +42,15 @@ class TestCoerceSessionPermissions:
             "host_bash": "ask",
         }
         result = coerce_session_permissions(raw)
-        for key, value in raw.items():
+        # S2 (policy axis): a scalar ``"ask"`` on a grain whose ladder carries
+        # an ``ask`` tier is a LEGACY LEVEL, not a policy.  Coercion migrates it
+        # to the two-axis pair (lowest non-banned tier, policy=ask) so the
+        # prompt survives storage and the migration never widens authority.
+        # Every other value still passes through FLAT (a policy of ``allow``
+        # re-serialises to the bare level).
+        expected = dict(raw)
+        expected["host_bash"] = {"level": "ask", "policy": "ask"}
+        for key, value in expected.items():
             assert result[key] == value, f"Expected {key}={value!r}, got {result[key]!r}"
         # The normalized result carries exactly the six canonical schema keys
         # (never legacy sub-grains such as git_read/git_write):

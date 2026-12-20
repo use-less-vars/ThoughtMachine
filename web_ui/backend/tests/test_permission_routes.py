@@ -294,13 +294,25 @@ class TestSessionPermissionsRoutes:
         assert put.status_code == 200, put.text
         put_data = put.json()
 
+        # A stored flat ``ask`` migrates to the policy-axis pair (host_bash's
+        # lowest non-banned tier is ``ask`` itself): the prompt survives as the
+        # POLICY axis and the level never widens.
         expected_raw = dict(SAFE_DEFAULTS)
-        expected_raw.update(body)
+        expected_raw.update({"host_bash": {"level": "ask", "policy": "ask"}})
         expected_canonical = coerce_resource_permissions(dict(expected_raw))
         assert sorted(put_data["raw"].keys()) == SESSION_SCHEMA_KEYS
         assert put_data["raw"] == expected_raw
-        assert put_data["effective"] == expected_raw
+
+        # The REST ``effective`` map is FLAT (one token per grain: the level that
+        # actually applies once the grain's policy is folded in) -- that is what
+        # the UI selects render.  The policy axis rides ALONGSIDE in ``policies``
+        # (only for grains whose policy is not ``allow``), while the nested PAIR
+        # stays the storage/raw shape asserted above.
+        expected_effective = dict(SAFE_DEFAULTS)
+        expected_effective["host_bash"] = "ask"
+        assert put_data["effective"] == expected_effective
         assert put_data["effective"]["host_bash"] == "ask"
+        assert put_data["policies"] == {"host_bash": "ask"}
 
         # Sidecar holds the canonical 6-grain map with the new host_bash level.
         sidecar = session_grants_path(vault, self.WS, self.SID)
@@ -308,13 +320,17 @@ class TestSessionPermissionsRoutes:
         assert (
             json.loads(sidecar.read_text(encoding="utf-8")) == expected_canonical
         )
-        assert json.loads(sidecar.read_text(encoding="utf-8"))["host_bash"] == "ask"
+        assert json.loads(sidecar.read_text(encoding="utf-8"))["host_bash"] == {
+            "level": "ask",
+            "policy": "ask",
+        }
 
         get = client.get(f"/api/session/{self.SID}/permissions")
         assert get.status_code == 200, get.text
         get_data = get.json()
         assert get_data["raw"] == expected_canonical
-        assert get_data["effective"] == expected_raw
+        assert get_data["effective"] == expected_effective
+        assert get_data["policies"] == {"host_bash": "ask"}
 
     @pytest.mark.trust_harness
     def test_put_get_permissions_host_bash_allow_roundtrip(self, vault, stub_store):
@@ -374,6 +390,39 @@ class TestSessionPermissionsRoutes:
         assert resp.status_code == 422
         errors = resp.json().get("detail", {}).get("errors", [])
         assert errors and any("host_bash" in err for err in errors)
+
+    @pytest.mark.trust_harness
+    def test_put_accepts_nested_pair_body(self, vault, stub_store):
+        # PUT takes BOTH a legacy scalar and the two-axis nested pair: the pair
+        # is the storage shape, so a nested body round-trips into ``raw`` and is
+        # projected to the FLAT ``effective`` token with its policy alongside.
+        self._register(stub_store)
+        _write_ceiling(
+            vault,
+            self.WS,
+            {
+                "container": False,
+                "filesystem": "read",
+                "git": "read",
+                "host_bash": "ask",
+                "mcp": "banned",
+                "network": "write",
+            },
+            allow_host_resources=True,
+        )
+        resp = client.put(
+            f"/api/session/{self.SID}/permissions",
+            json={"network": {"level": "write", "policy": "allow"}},
+        )
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        # The nested PAIR was ACCEPTED and canonicalised to the flat storage
+        # token (a pair only survives in ``raw`` when its policy is not
+        # ``allow``).  The wire ``effective`` stays FLAT too, and an ``allow``
+        # policy adds no entry to ``policies``.
+        assert data["raw"]["network"] == "write"
+        assert data["effective"]["network"] == "write"
+        assert data["policies"] == {}
 
     @pytest.mark.trust_harness
     def test_put_non_object_body_422(self, vault, stub_store):

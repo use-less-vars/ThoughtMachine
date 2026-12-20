@@ -144,13 +144,28 @@ _ALLOWED_TOKEN_ALIASES = {
 }
 
 
-def level_satisfies(grain: str, required: Any, allowed: Any) -> Any:
-    """
-    Decide whether *allowed* satisfies *required* on the SAME *grain*.
+def _required_token(required: Any) -> str:
+    """Normalise a REQUIRED level token (fold the boolean-grain spellings)."""
+    token = str(required).lower()
+    return _REQUIRED_TOKEN_ALIASES.get(token, token)
 
-    Returns ``True`` (granted), ``False`` (denied) or the sentinel ``"ASK"``
-    (the granted level is the legacy ``ask`` tier and the request reaches
-    above it, so it needs interactive approval).
+
+def _allowed_token(allowed: Any) -> str:
+    """Normalise an ALLOWED level token (fold the legacy spellings)."""
+    token = str(allowed).lower()
+    return _ALLOWED_TOKEN_ALIASES.get(token, token)
+
+
+def level_satisfies(grain: str, required: Any, allowed: Any) -> bool:
+    """
+    Decide whether the LEVEL *allowed* satisfies *required* on the SAME *grain*.
+
+    PURE LEVEL COMPARISON: it answers "is the granted level at or above the
+    required one on this grain's ladder" and nothing else.  The policy axis is
+    NOT read here: a call whose granted level is too low may still be
+    PROMPTED rather than denied when its policy is ``ask`` -- that question
+    belongs to :func:`needs_prompt`, which returns the tri-state disposition.
+    There is no ``"ASK"`` sentinel in this function any more.
 
     The comparison is PER GRAIN on :data:`security.resource_catalog.GRANT_LEVEL_TIERS`:
     the requirement and the grant must both be tiers of *grain*'s own ladder,
@@ -160,9 +175,9 @@ def level_satisfies(grain: str, required: Any, allowed: Any) -> Any:
 
     FAIL-CLOSED: an unknown grain (including the boolean ``container`` grain,
     which has no ladder), an unknown token on either side, and a non-string
-    level that is not a bool all return ``False`` -- never ``True`` and never
-    ``"ASK"``.  There is no exact-string-match fallback: two values that
-    merely share a spelling grant nothing.
+    level that is not a bool all return ``False``.  There is no
+    exact-string-match fallback: two values that merely share a spelling grant
+    nothing.
 
     WHITESPACE IS NOT NORMALISED: only case is folded.  A value such as
     ``" read"`` is no tier of any grain and therefore fails closed, exactly
@@ -174,24 +189,17 @@ def level_satisfies(grain: str, required: Any, allowed: Any) -> Any:
     short-circuits (``True`` grants, ``False`` denies) whatever *grain* is
     named, exactly as before.
     """
-    sentinel_ask = "ASK"
     if isinstance(allowed, bool):
         return allowed is True
 
-    required_token = str(required).lower()
-    required_token = _REQUIRED_TOKEN_ALIASES.get(required_token, required_token)
-    required_rank = tier_rank(grain, required_token)
+    required_rank = tier_rank(grain, _required_token(required))
     if required_rank is None:
         return False
 
-    allowed_token = str(allowed).lower()
-    allowed_token = _ALLOWED_TOKEN_ALIASES.get(allowed_token, allowed_token)
-    allowed_rank = tier_rank(grain, allowed_token)
+    allowed_rank = tier_rank(grain, _allowed_token(allowed))
     if allowed_rank is None:
         return False
 
-    if allowed_token == PROMPT_LEVEL and required_rank > allowed_rank:
-        return sentinel_ask
     return required_rank <= allowed_rank
 
 
@@ -297,6 +305,61 @@ def parse_permission(value: Any) -> Tuple[Any, str]:
     return value, POLICY_ALLOW
 
 
+def lowest_non_banned_tier(grain: str) -> Any:
+    """
+    Return the LOWEST non-banned tier token of *grain*'s ladder, else ``None``.
+
+    DERIVED from :data:`security.resource_catalog.GRANT_LEVEL_TIERS` -- no
+    per-grain string is hardcoded here, so adding a grain or reordering a
+    ladder needs no change to the migration.  ``None`` covers an unknown grain
+    and the boolean ``container`` grain (which has no ladder), i.e. every case
+    where no tier can be derived: the caller must then fail closed.
+    """
+    tiers = GRANT_LEVEL_TIERS.get(grain) if isinstance(grain, str) else None
+    if tiers is None:
+        return None
+    for tier in tiers:
+        for token in tier:
+            if token != DENY_LEVEL and token != DENY_LEVEL_BOOLEAN:
+                return token
+    return None
+
+
+def migrate_legacy_ask(grain: str, value: Any) -> Any:
+    """
+    Migrate a legacy stored SCALAR ``"ask"`` on *grain* to the two-axis pair.
+
+    A stored scalar ``"ask"`` is the legacy prompt-at-write-time LEVEL.  From
+    this slice on, prompting is the POLICY axis's job, so the stored value is
+    rewritten to::
+
+        {"level": <grain's lowest non-banned tier>, "policy": "ask"}
+
+    The tier comes from :func:`lowest_non_banned_tier` (the table, never a
+    hardcoded per-grain string) and is the LOWEST usable tier on purpose: the
+    migration must never WIDEN what the stored value authorises.  Everything
+    at or below that tier runs silently, anything above it now PROMPTS (it
+    used to be a silent allow below the ``ask`` tier and a prompt above it).
+
+    Any other value -- including a nested mapping, a bool, a level token -- is
+    returned UNCHANGED.  A scalar ``"ask"`` on a grain whose ladder carries NO
+    ``ask`` tier (``mcp``, ``ci``, ``credential``, the boolean ``container``
+    grain, an unknown grain) is NOT a legacy level at all -- it is an unknown
+    token, and migrating it to ``(lowest tier, ask)`` would WIDEN what the
+    stored value authorises.  It is therefore returned unchanged too, so the
+    caller's own validity check lands it on the grain's DENY token: fail
+    closed, never dropped.
+    """
+    if isinstance(value, str) and value.strip().lower() == PROMPT_LEVEL:
+        if tier_rank(grain, PROMPT_LEVEL) is None:
+            return value
+        level = lowest_non_banned_tier(grain)
+        if level is None:
+            return value
+        return to_wire(level, POLICY_ASK)
+    return value
+
+
 def effective_level(level: Any, policy: str) -> Any:
     """
     Return the level that actually applies under *policy*.
@@ -318,43 +381,70 @@ def effective_level(level: Any, policy: str) -> Any:
     return level
 
 
-def needs_prompt(level: Any, policy: str) -> bool:
-    """
-    True when the call must be approved interactively before it runs.
+#: Tri-state dispositions returned by :func:`needs_prompt`.
+DISPOSITION_ALLOW = "allow"
+DISPOSITION_PROMPT = "prompt"
+DISPOSITION_DENY = "deny"
 
-    CONTRACT: a prompt is offered only when the call could actually PROCEED
-    were it approved.  A prompt over a level that already forbids the call is
-    a FALSE AFFORDANCE -- it would render an approval dialog for an action
-    that can never execute, which lies about what approving it would do -- so
-    no prompt is offered for it.
+
+def needs_prompt(required: Any, granted_level: Any, policy: str) -> str:
+    """
+    Return the tri-state disposition of the requirement *required* against
+    ``(granted_level, policy)``: :data:`DISPOSITION_ALLOW`,
+    :data:`DISPOSITION_PROMPT` or :data:`DISPOSITION_DENY`.
+
+    *required* is the declared requirement entry ``"grain:level"`` (the gate
+    loop's ``req``); the grain is the part before the first ``:``.
 
     The rule, in order:
 
-    1. :data:`POLICY_DENY` never prompts: the call is refused outright;
-    2. neither does a level that already resolves to its grain's deny token
-       (:data:`DENY_LEVEL_BOOLEAN` on the boolean ``container`` grain,
-       :data:`DENY_LEVEL` otherwise) -- there is nothing to approve;
-    3. otherwise a prompt is offered when the policy is :data:`POLICY_ASK`,
-       or when the level is the legacy ``ask`` LEVEL, which already meant
-       "prompt at write time" before the policy axis existed (reading a
-       scalar ``"ask"`` as a level must not silently drop its prompting --
-       that would widen what a stored value authorises).
+    1. policy :data:`POLICY_DENY`, an unknown policy token, a malformed
+       requirement, or an unknown grain/level -> :data:`DISPOSITION_DENY`
+       (fail closed);
+    2. a granted level that already IS the grain's deny token never prompts
+       and never allows: a prompt there would be a false affordance;
+    3. ``required <= granted`` on the grain's ladder ->
+       :data:`DISPOSITION_ALLOW` (policy ``allow`` and ``ask`` alike: an
+       ``ask`` policy only gates what reaches ABOVE the granted level);
+    4. ``required > granted`` -> :data:`DISPOSITION_PROMPT` when the policy is
+       :data:`POLICY_ASK`, :data:`DISPOSITION_DENY` when it is
+       :data:`POLICY_ALLOW` (an ``allow`` policy refuses above the level).
 
-    The prompt remains an ADDITIONAL gate layered on top of
-    :func:`effective_level`, never a substitute for it: it can only gate a
-    call the level already permits, and it never raises the level.
-
-    Put as one property (pinned in ``tests/test_permission_axis.py``):
-    ``needs_prompt`` is true only where :func:`effective_level` is NOT the
-    grain's deny token.  "Approving" a forbidden call must never be offered.
+    Note the consequence the ruling names: ``ask`` at the grain's TOP tier
+    adds nothing, because no requirement reaches above it.
     """
-    _check_policy(policy)
+    if policy not in POLICIES:
+        return DISPOSITION_DENY
     if policy == POLICY_DENY:
-        return False
-    level_now = effective_level(level, policy)
-    if level_now == _deny_level(level):
-        return False
-    return policy == POLICY_ASK or level == PROMPT_LEVEL
+        return DISPOSITION_DENY
+    if not isinstance(required, str) or ":" not in required:
+        return DISPOSITION_DENY
+    grain, required_value = required.split(":", 1)
+
+    granted = granted_level
+    if isinstance(granted, dict):
+        # Tolerate a passed-through wire pair rather than guessing.
+        try:
+            granted, nested_policy = parse_permission(granted)
+        except InvalidPermissionError:
+            return DISPOSITION_DENY
+        if nested_policy == POLICY_DENY:
+            return DISPOSITION_DENY
+
+    if isinstance(granted, bool):
+        return DISPOSITION_ALLOW if granted is True else DISPOSITION_DENY
+    if not isinstance(granted, str):
+        return DISPOSITION_DENY
+    if granted.strip().lower() == DENY_LEVEL:
+        return DISPOSITION_DENY
+
+    required_rank = tier_rank(grain, _required_token(required_value))
+    granted_rank = tier_rank(grain, _allowed_token(granted))
+    if required_rank is None or granted_rank is None:
+        return DISPOSITION_DENY
+    if required_rank <= granted_rank:
+        return DISPOSITION_ALLOW
+    return DISPOSITION_PROMPT if policy == POLICY_ASK else DISPOSITION_DENY
 
 
 def _ceiling_permits(ceiling: Any) -> bool:

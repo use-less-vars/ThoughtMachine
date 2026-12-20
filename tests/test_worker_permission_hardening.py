@@ -495,7 +495,7 @@ class TestPermissionDefaultsAndRoundTrip:
         assert sp2.filesystem == "write"
         assert sp2.mcp == "connect"
         assert sp2.git == "read"
-        assert sp2.host_bash == "ask"
+        assert sp2.host_bash == {"level": "ask", "policy": "ask"}
 
     def test_restrictive_permissions_round_trip(self):
         cfg = AgentConfig()
@@ -539,7 +539,7 @@ class TestPermissionDefaultsAndRoundTrip:
         assert sp.filesystem == "write"
         assert sp.mcp == "connect"
         assert sp.git == "read"
-        assert sp.host_bash == "ask"
+        assert sp.host_bash == {"level": "ask", "policy": "ask"}
 
     def test_missing_permissions_backfilled_from_factory_defaults(self, tmp_path):
         cfg = AgentConfig()

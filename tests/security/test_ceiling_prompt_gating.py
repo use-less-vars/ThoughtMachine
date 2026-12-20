@@ -130,7 +130,10 @@ class TestGenuineAskPreservedAndWorkerDenied:
             _PERMISSIVE_CAPS,
             {"host_bash": "ask"},
         )
-        assert eff["host_bash"] == "ask"
+        # The stored scalar ``ask`` migrates to the two-axis pair on the way
+        # into SessionPermissions, and the equal ceiling clamps the LEVEL only:
+        # the session's own ask POLICY survives.
+        assert eff["host_bash"] == {"level": "ask", "policy": "ask"}
         # Equal ceiling -> no restriction applied -> plain dict (no
         # _ceiling_annotations provenance to carry).
         assert type(eff) is dict
@@ -203,10 +206,12 @@ class TestAskCeilingCapsMorePermissionGrant:
 
     def test_network_ask_ceiling_caps_write_grant_to_ask(self):
         # On the shared scale the ceiling level itself becomes the effective
-        # value: an ask ceiling over a write grant caps to 'ask'.
+        # LEVEL: an ask ceiling over a write grant caps to 'ask', and the
+        # capped value carries the ask POLICY so the cap still prompts
+        # (instead of hard-denying under policy: allow).
         assert apply_workspace_ceiling(
             {"network": "ask"}, {"network": "write"}
-        ) == {"network": "ask"}
+        ) == {"network": {"level": "ask", "policy": "ask"}}
 
     def test_capped_allow_annotates_ask_ceiling_but_stays_banned(self):
         eff = get_effective_permissions(
