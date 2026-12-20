@@ -33,7 +33,6 @@ from thoughtmachine.permission_store import (  # noqa: E402
     workspace_ceiling,
     write_session_permissions,
 )
-from security.permission_axis import migrate_legacy_ask  # noqa: E402
 from thoughtmachine.security import SessionPermissions  # noqa: E402
 
 
@@ -78,15 +77,26 @@ def _write_session_record(vault_root, ws_id, session_id, legacy=None, *, name="m
 
 
 def test_sidecar_read_round_trip_sparse_dict(tmp_path):
-    """Raw sparse dict (D1 RED-test shape) is stored verbatim and read back."""
+    """A sparse flat grant dict is normalised to the canonical
+    ``{resource: {entry: policy}}`` shape on write and read back in that
+    shape.  SUPERSEDES the old pin that the sidecar stored the raw flat
+    dict verbatim (``{"filesystem": "read", "git": "write"}``)."""
     vault = tmp_path / "vault"
     grants = {"filesystem": "read", "git": "write"}
+    expected = {
+        "filesystem": {"read": "allow"},
+        "git": {
+            "commit_all_branches": "allow",
+            "commit_on_feature_branches": "allow",
+            "read": "allow",
+        },
+    }
     target = write_session_permissions(vault, "ws-a", "sess-1", grants)
 
     assert target == session_grants_path(vault, "ws-a", "sess-1")
     assert target.is_file()
-    assert json.loads(target.read_text(encoding="utf-8")) == grants
-    assert read_session_permissions(vault, "ws-a", "sess-1") == grants
+    assert json.loads(target.read_text(encoding="utf-8")) == expected
+    assert read_session_permissions(vault, "ws-a", "sess-1") == expected
 
 
 def test_raw_dict_stored_normalized_to_canonical_shape(tmp_path):
@@ -100,10 +110,13 @@ def test_raw_dict_stored_normalized_to_canonical_shape(tmp_path):
         "git_read": "read",
     }
     write_session_permissions(vault, "ws-a", "sess-1", grants)
+    # SUPERSEDES the old flat pin {"container": True, "filesystem": "write",
+    # "git": "read"}: the stored/read shape is the canonical
+    # {resource: {entry: policy}} map.
     assert read_session_permissions(vault, "ws-a", "sess-1") == {
-        "container": True,
-        "filesystem": "write",
-        "git": "read",
+        "container": {"use": "allow"},
+        "filesystem": {"read": "allow", "write": "allow"},
+        "git": {"read": "allow"},
     }
 
 
@@ -117,16 +130,24 @@ def test_session_permissions_object_input_round_trip(tmp_path):
     sp = SessionPermissions(filesystem="read", git="write")
     target = write_session_permissions(vault, "ws-a", "sess-1", sp)
 
+    # SUPERSEDES the old flat pin (container False, git "write", five
+    # "banned" scalars): the canonical map expands each legacy scalar onto
+    # its entries with allow/deny policies.
     expected = {
-        "container": False,
-        "filesystem": "read",
-        "git": "write",
-        "network": "banned",
-        "mcp": "banned",
-        "host_bash": "banned",
-        "ci": "banned",
-        "visual": "banned",
-        "credential": "banned",
+        "ci": {"read": "deny"},
+        "container": {"use": "deny"},
+        "credential": {"use": "deny"},
+        "ee_solver": {"use": "deny"},
+        "filesystem": {"read": "allow"},
+        "git": {
+            "commit_all_branches": "allow",
+            "commit_on_feature_branches": "allow",
+            "read": "allow",
+        },
+        "host_bash": {"use": "deny"},
+        "mcp": {"call": "deny", "connect": "deny"},
+        "network": {"use": "deny"},
+        "visual": {"view": "deny"},
     }
     assert json.loads(target.read_text(encoding="utf-8")) == expected
     assert read_session_permissions(vault, "ws-a", "sess-1") == expected
@@ -191,7 +212,16 @@ def test_migrate_idempotent(tmp_path):
     assert migrate_session_permissions(vault, "ws-a", "sess-1") is True
     sidecar = session_grants_path(vault, "ws-a", "sess-1")
     assert sidecar.is_file()
-    assert json.loads(sidecar.read_text(encoding="utf-8")) == legacy
+    # SUPERSEDES the old pin that the migrated sidecar held the raw legacy
+    # flat dict verbatim: migration writes the canonical entry map.
+    assert json.loads(sidecar.read_text(encoding="utf-8")) == {
+        "filesystem": {"read": "allow"},
+        "git": {
+            "commit_all_branches": "allow",
+            "commit_on_feature_branches": "allow",
+            "read": "allow",
+        },
+    }
     assert migrate_session_permissions(vault, "ws-a", "sess-1") is False
 
 
@@ -221,31 +251,53 @@ def test_migrate_missing_record_raises(tmp_path):
 def test_git_read_alone_migrates_to_git_read(tmp_path):
     vault = tmp_path / "vault"
     write_session_permissions(vault, "ws-a", "sess-1", {"git_read": "read"})
-    assert read_session_permissions(vault, "ws-a", "sess-1") == {"git": "read"}
+    # SUPERSEDES the old flat pin {"git": "read"}: the canonical map carries
+    # the entry-level policy.
+    assert read_session_permissions(vault, "ws-a", "sess-1") == {
+        "git": {"read": "allow"},
+    }
 
 
 def test_git_write_migrates_to_git_write(tmp_path):
     vault = tmp_path / "vault"
     write_session_permissions(vault, "ws-a", "sess-1", {"git_write": "write"})
-    assert read_session_permissions(vault, "ws-a", "sess-1") == {"git": "write"}
+    # SUPERSEDES the old flat pin {"git": "write"}.  The three granted git
+    # entries are allow; push is still not granted by a legacy write grain.
+    assert read_session_permissions(vault, "ws-a", "sess-1") == {
+        "git": {
+            "commit_all_branches": "allow",
+            "commit_on_feature_branches": "allow",
+            "read": "allow",
+        },
+    }
 
 
 def test_git_write_ask_migrates_to_git_ask(tmp_path):
     vault = tmp_path / "vault"
     write_session_permissions(vault, "ws-a", "sess-1", {"git_write": "ask"})
-    # A stored legacy scalar 'ask' migrates to the two-axis pair, never to a
-    # flat 'ask' level (see security.permission_axis.migrate_legacy_ask).
+    # SUPERSEDES the old pin using security.permission_axis.migrate_legacy_ask
+    # (which returned the flat two-axis pair {"level": "read", "policy":
+    # "ask"}): the canonical map records the ask policy on the git read entry.
     assert read_session_permissions(vault, "ws-a", "sess-1") == {
-        "git": migrate_legacy_ask("git", "ask")
+        "git": {"read": "ask"},
     }
 
 
 def test_git_write_unknown_value_fails_closed(tmp_path):
     """A git_write value outside the documented mapping (write/ask/read/
-    banned) fails closed to git: banned."""
+    banned) fails closed: every git entry lands on deny.  SUPERSEDES the old
+    pin {"git": "banned"} (the flat deny token); fail-closed stays
+    fail-closed."""
     vault = tmp_path / "vault"
     write_session_permissions(vault, "ws-a", "sess-1", {"git_write": "full"})
-    assert read_session_permissions(vault, "ws-a", "sess-1") == {"git": "banned"}
+    assert read_session_permissions(vault, "ws-a", "sess-1") == {
+        "git": {
+            "commit_all_branches": "deny",
+            "commit_on_feature_branches": "deny",
+            "push": "deny",
+            "read": "deny",
+        },
+    }
 
 
 def test_git_write_overwrites_git_read_when_git_absent(tmp_path):
@@ -256,7 +308,14 @@ def test_git_write_overwrites_git_read_when_git_absent(tmp_path):
         vault, "ws-a", "sess-1",
         {"git_read": "read", "git_write": "write"},
     )
-    assert read_session_permissions(vault, "ws-a", "sess-1") == {"git": "write"}
+    # SUPERSEDES the old flat pin {"git": "write"}.
+    assert read_session_permissions(vault, "ws-a", "sess-1") == {
+        "git": {
+            "commit_all_branches": "allow",
+            "commit_on_feature_branches": "allow",
+            "read": "allow",
+        },
+    }
 
 
 def test_present_git_untouched_and_grains_dropped(tmp_path):
@@ -266,7 +325,10 @@ def test_present_git_untouched_and_grains_dropped(tmp_path):
         vault, "ws-a", "sess-1",
         {"git": "read", "git_read": "write", "git_write": "write"},
     )
-    assert read_session_permissions(vault, "ws-a", "sess-1") == {"git": "read"}
+    # SUPERSEDES the old flat pin {"git": "read"}.
+    assert read_session_permissions(vault, "ws-a", "sess-1") == {
+        "git": {"read": "allow"},
+    }
 
 
 def test_write_stores_cleaned_canonical_payload_keeps_host_bash(tmp_path):
@@ -291,20 +353,26 @@ def test_write_stores_cleaned_canonical_payload_keeps_host_bash(tmp_path):
     stored = json.loads(
         session_grants_path(vault, "ws-a", "sess-1").read_text(encoding="utf-8")
     )
-    host_bash_ask = migrate_legacy_ask("host_bash", "ask")
-    assert stored == {
-        "git": "write", "network": "write", "mcp": "connect",
-        "host_bash": host_bash_ask,
+    # SUPERSEDES the old flat pin (git "write", network "write", mcp
+    # "connect", host_bash {"level": "ask", "policy": "ask"}): the canonical
+    # map carries the entry-level policies.
+    expected = {
+        "git": {
+            "commit_all_branches": "allow",
+            "commit_on_feature_branches": "allow",
+            "read": "allow",
+        },
+        "host_bash": {"use": "ask"},
+        "mcp": {"connect": "allow"},
+        "network": {"use": "allow"},
     }
-    assert read_session_permissions(vault, "ws-a", "sess-1") == {
-        "git": "write", "network": "write", "mcp": "connect",
-        "host_bash": host_bash_ask,
-    }
+    assert stored == expected
+    assert read_session_permissions(vault, "ws-a", "sess-1") == expected
 
 
 def test_write_invalid_host_bash_value_lands_on_the_deny_token(tmp_path):
     """A host_bash value outside the banned/ask/allow vocabulary is not a
-    storable grant: it is written as the grain's deny token ('banned') while
+    storable grant: its entries land on the grain's deny policy while
     valid grants survive.  An unusable stored grant must deny, never be
     dropped -- a dropped key is refilled from the SessionPermissions default,
     which can be WIDER than what was stored."""
@@ -316,16 +384,22 @@ def test_write_invalid_host_bash_value_lands_on_the_deny_token(tmp_path):
     stored = json.loads(
         session_grants_path(vault, "ws-a", "sess-1").read_text(encoding="utf-8")
     )
-    assert stored == {"network": "write", "host_bash": "banned"}
+    # SUPERSEDES the old flat pins whose deny token was the string "banned".
+    assert stored == {
+        "host_bash": {"use": "deny"},
+        "network": {"use": "allow"},
+    }
     assert read_session_permissions(vault, "ws-a", "sess-1") == {
-        "network": "write", "host_bash": "banned",
+        "host_bash": {"use": "deny"},
+        "network": {"use": "allow"},
     }
 
 
 def test_read_surfaces_legacy_junk_only_as_the_deny_token(tmp_path):
     """Legacy junk the caller must never see as authority: the retired git_read
     / git_write grains are dropped (their key names no grain) and the non-bool
-    container value lands on the container deny token (``False``) rather than
+    container value lands on the container deny policy (``{"use": "deny"}``)
+    rather than
     being dropped -- an unusable stored grant must deny, never revert to the
     SessionPermissions default, which can be WIDER than what was stored.
     ``network`` -- now a valid session grant -- survives.  The canonical
@@ -340,8 +414,11 @@ def test_read_surfaces_legacy_junk_only_as_the_deny_token(tmp_path):
         "container": "ask",
     }
     write_session_permissions(vault, "ws-a", "sess-1", junk)
+    # SUPERSEDES the old flat pin whose container deny token was False.
     assert read_session_permissions(vault, "ws-a", "sess-1") == {
-        "git": "read", "network": "write", "container": False,
+        "container": {"use": "deny"},
+        "git": {"read": "allow"},
+        "network": {"use": "allow"},
     }
 
 
@@ -354,23 +431,33 @@ def test_session_permissions_accepts_git_write_on_feature_branch(tmp_path):
     assert sp.git == "write_on_feature_branch"
 
     write_session_permissions(vault, "ws-a", "sess-1", sp)
+    # SUPERSEDES the old flat pin (container False, git
+    # "write_on_feature_branch", five "banned" scalars).
     assert read_session_permissions(vault, "ws-a", "sess-1") == {
-        "container": False,
-        "filesystem": "read",
-        "git": "write_on_feature_branch",
-        "network": "banned",
-        "mcp": "banned",
-        "host_bash": "banned",
-        "ci": "banned",
-        "visual": "banned",
-        "credential": "banned",
+        "ci": {"read": "deny"},
+        "container": {"use": "deny"},
+        "credential": {"use": "deny"},
+        "ee_solver": {"use": "deny"},
+        "filesystem": {"read": "allow"},
+        "git": {
+            "commit_on_feature_branches": "allow",
+            "read": "allow",
+        },
+        "host_bash": {"use": "deny"},
+        "mcp": {"call": "deny", "connect": "deny"},
+        "network": {"use": "deny"},
+        "visual": {"view": "deny"},
     }
 
     write_session_permissions(
         vault, "ws-a", "sess-2", {"git": "write_on_feature_branch"},
     )
+    # SUPERSEDES the old flat pin {"git": "write_on_feature_branch"}.
     assert read_session_permissions(vault, "ws-a", "sess-2") == {
-        "git": "write_on_feature_branch",
+        "git": {
+            "commit_on_feature_branches": "allow",
+            "read": "allow",
+        },
     }
 
 
@@ -401,7 +488,10 @@ def test_atomic_write_replace_failure_leaves_original(tmp_path, monkeypatch):
         write_session_permissions(vault, "ws-a", "sess-1", {"filesystem": "write"})
 
     assert state["calls"] == 1
-    assert json.loads(target.read_text(encoding="utf-8")) == {"filesystem": "read"}
+    # SUPERSEDES the old flat pin {"filesystem": "read"}.
+    assert json.loads(target.read_text(encoding="utf-8")) == {
+        "filesystem": {"read": "allow"},
+    }
     leftovers = [p.name for p in target.parent.iterdir() if p.name.endswith(".tmp")]
     assert leftovers == [], f"temp files left behind: {leftovers}"
 

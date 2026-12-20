@@ -27,7 +27,12 @@ import tempfile
 import pytest
 from starlette.testclient import TestClient
 
-from security.resource_catalog import RESOURCE_CATALOG, canonical_resource_keys
+from security.resource_catalog import (
+    ENTRY_POLICIES,
+    ENTRY_VOCAB,
+    RESOURCE_CATALOG,
+    canonical_resource_keys,
+)
 from thoughtmachine.security import SAFE_DEFAULTS
 
 
@@ -40,12 +45,22 @@ def test_safe_defaults_keys_are_canonical_resource_keys():
 
 
 def test_safe_defaults_values_are_valid_levels():
+    # Old pin: ``assert value in RESOURCE_CATALOG[key]`` -- one coarse level per
+    # resource.  ``SAFE_DEFAULTS`` is now an ENTRY-POLICY map, so the same check
+    # runs per entry: the entry must be a real entry of that resource
+    # (``ENTRY_VOCAB``) and the policy one of ``ENTRY_POLICIES`` (deny/ask/allow).
     for key, value in SAFE_DEFAULTS.items():
-        assert value in RESOURCE_CATALOG[key], (key, value)
+        assert isinstance(value, dict), (key, value)
+        assert value, (key, value)
+        for entry, policy in value.items():
+            assert entry in ENTRY_VOCAB[key], (key, entry)
+            assert policy in ENTRY_POLICIES, (key, entry, policy)
 
 
 def test_safe_defaults_network_is_banned_fail_closed():
-    assert SAFE_DEFAULTS["network"] == "banned"
+    # Old pin: ``SAFE_DEFAULTS["network"] == "banned"`` (the coarse level);
+    # the network resource now has exactly one entry, ``use``, denied.
+    assert SAFE_DEFAULTS["network"] == {"use": "deny"}
 
 
 # ==========================================================================
@@ -54,7 +69,37 @@ def test_safe_defaults_network_is_banned_fail_closed():
 def test_residual_default_permissions_match_safe_defaults():
     from agent.config.resource_catalog import _RESIDUAL_DEFAULT_PERMISSIONS
 
-    assert _RESIDUAL_DEFAULT_PERMISSIONS == dict(SAFE_DEFAULTS)
+    # Old pin: ``_RESIDUAL_DEFAULT_PERMISSIONS == dict(SAFE_DEFAULTS)``.  The
+    # legacy view still publishes a SCALAR ``default_permission`` per resource
+    # while the owner is now entry-map shaped, so the two dicts cannot be equal
+    # element-wise.  The no-drift guard is kept by pinning BOTH sides literally
+    # here: every legacy scalar is the fail-closed projection of the owner's
+    # entry map (a resource whose every entry is ``deny`` is ``banned``; the
+    # read-only defaults are the scalar ``read``; container's ``False`` is the
+    # retired boolean vocabulary it is still rendered with).
+    assert _RESIDUAL_DEFAULT_PERMISSIONS == {
+        "git": "read",
+        "filesystem": "read",
+        "container": False,
+        "network": "banned",
+        "mcp": "banned",
+        "host_bash": "banned",
+        "ci": "banned",
+        "credential": "banned",
+        "visual": "banned",
+    }
+    assert dict(SAFE_DEFAULTS) == {
+        "git": {"read": "allow"},
+        "filesystem": {"read": "allow"},
+        "container": {"use": "deny"},
+        "network": {"use": "deny"},
+        "mcp": {"connect": "deny", "call": "deny"},
+        "host_bash": {"use": "deny"},
+        "ci": {"read": "deny"},
+        "credential": {"use": "deny"},
+        "ee_solver": {"use": "deny"},
+        "visual": {"view": "deny"},
+    }
 
 
 # ==========================================================================
@@ -148,4 +193,6 @@ def test_permission_defaults_endpoint_serves_safe_defaults(client):
     body = resp.json()
     assert isinstance(body, dict)
     assert body == dict(SAFE_DEFAULTS)
-    assert body["network"] == "banned"
+    # Old pin: ``body["network"] == "banned"`` -- the endpoint publishes the
+    # owner verbatim, which is now the entry-policy map.
+    assert body["network"] == {"use": "deny"}

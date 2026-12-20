@@ -18,6 +18,7 @@ from __future__ import annotations
 # Pinned by tests/test_import_provenance.py.
 
 import json
+import logging
 import queue
 from pathlib import Path
 from unittest.mock import MagicMock, PropertyMock, patch
@@ -123,13 +124,16 @@ class TestGetWorkspaceCapabilities:
 
 class TestEffectivePermissionsMerge:
     def test_all_max(self):
-        """All-session-max with all-workspace-true yields maximum effective permissions.
+        """All-session-max with all-workspace-true yields maximum entry policies.
 
-        The effective dict carries exactly the canonical category keys
-        (filesystem | network | container | git | mcp | host_bash | ci |
-        credential | visual); the
-        legacy ``system`` grain was removed in the permission-schema
-        unification and is never emitted.
+        The effective dict carries exactly the canonical resource keys
+        (ci | container | credential | ee_solver | filesystem | git |
+        host_bash | mcp | network | visual), each mapped to an
+        ``{entry: policy}`` dict.  Old pin: effective values were flat
+        scalars (``eff["filesystem"] == "write"``); the entry-policy
+        equivalent is the entry map asserted here.  The legacy ``system``
+        grain was removed in the permission-schema unification and is never
+        emitted.
         """
         session = SessionPermissions(
             filesystem="write",
@@ -144,90 +148,115 @@ class TestEffectivePermissionsMerge:
             git_available=True,
         )
         eff = get_effective_permissions(session, workspace)
-        assert eff["filesystem"] == "write"
-        assert eff["network"] == "write"  # "write" + workspace=True → "write" (pass-through)
-        assert eff["container"] is True
-        assert eff["git"] == "write"
-        assert eff["mcp"] == "banned"  # session default
-        assert eff["host_bash"] == "banned"  # session default
-        assert set(eff) == {
-            "filesystem", "network", "container", "git", "mcp", "host_bash",
-            "ci", "credential", "visual",
+        assert type(eff) is dict  # no ceiling restricted anything
+        assert eff == {
+            "ci": {"read": "deny"},
+            "container": {"use": "allow"},
+            "credential": {"use": "deny"},
+            "ee_solver": {"use": "deny"},
+            "filesystem": {"read": "allow", "write": "allow"},
+            "git": {
+                "commit_all_branches": "allow",
+                "commit_on_feature_branches": "allow",
+                "push": "deny",
+                "read": "allow",
+            },
+            "host_bash": {"use": "deny"},
+            "mcp": {"call": "deny", "connect": "deny"},
+            "network": {"use": "allow"},
+            "visual": {"view": "deny"},
         }
 
     def test_network_workspace_denied(self):
-        """Workspace allow_network=False → effective network=banned."""
+        """Workspace allow_network=False → effective network use denied."""
         session = SessionPermissions(network="write")
         workspace = WorkspaceCapabilities(allow_network=False)
         eff = get_effective_permissions(session, workspace)
-        assert eff["network"] == "banned"
+        assert eff["network"] == {"use": "deny"}
 
     def test_filesystem_write_downgraded(self):
-        """Workspace filesystem_write=False downgrades session write to read."""
+        """Workspace filesystem_write=False downgrades the write entry to deny."""
         session = SessionPermissions(filesystem="write")
         workspace = WorkspaceCapabilities(filesystem_write=False)
         eff = get_effective_permissions(session, workspace)
-        assert eff["filesystem"] == "read"
+        assert eff["filesystem"] == {"read": "allow", "write": "deny"}
 
     def test_filesystem_read_unchanged(self):
         """Workspace filesystem_write=False does NOT downgrade read."""
         session = SessionPermissions(filesystem="read")
         workspace = WorkspaceCapabilities(filesystem_write=False)
         eff = get_effective_permissions(session, workspace)
-        assert eff["filesystem"] == "read"
+        assert eff["filesystem"] == {"read": "allow", "write": "deny"}
 
     def test_filesystem_banned_unchanged(self):
-        """Workspace filesystem_write=False leaves banned unchanged."""
+        """Workspace filesystem_write=False leaves a denied session unchanged."""
         session = SessionPermissions(filesystem="banned")
         workspace = WorkspaceCapabilities(filesystem_write=False)
         eff = get_effective_permissions(session, workspace)
-        assert eff["filesystem"] == "banned"
+        assert eff["filesystem"] == {"read": "deny", "write": "deny"}
 
     def test_filesystem_ask_unchanged(self):
-        """Workspace filesystem_write=False leaves ask unchanged.
+        """Workspace filesystem_write=False leaves the read entry at ask.
 
-        A stored flat ``"ask"`` grant migrates to the policy-axis pair
-        (level ``ask``, policy ``ask``); the ceiling leaves it at that.
+        Old pin: a stored flat ``"ask"`` grant surfaced as the policy-axis
+        pair ``{"level": "read", "policy": "ask"}``.  The entry-policy
+        equivalent puts the ask on the ``read`` entry (the only entry the
+        legacy flat grant could reach; ``write`` stays denied).
         """
         session = SessionPermissions(filesystem="ask")
         workspace = WorkspaceCapabilities(filesystem_write=False)
         eff = get_effective_permissions(session, workspace)
-        assert eff["filesystem"] == {"level": "read", "policy": "ask"}
+        assert eff["filesystem"] == {"read": "ask", "write": "deny"}
 
     def test_git_ask_workspace_available(self):
-        """Session git='ask', workspace git_available=True → effective ask pair."""
+        """Session git='ask', workspace git_available=True → read entry ask.
+
+        Old pin: ``{"level": "read", "policy": "ask"}``.  The entry-policy
+        equivalent asks on the ``read`` entry only; the commit/push entries
+        stay denied.
+        """
         session = SessionPermissions(git="ask")
         workspace = WorkspaceCapabilities(git_available=True)
         eff = get_effective_permissions(session, workspace)
-        assert eff["git"] == {"level": "read", "policy": "ask"}
+        assert eff["git"] == {
+            "commit_all_branches": "deny",
+            "commit_on_feature_branches": "deny",
+            "push": "deny",
+            "read": "ask",
+        }
 
     def test_git_workspace_denied(self):
-        """Workspace git_available=False → effective banned."""
+        """Workspace git_available=False → every git entry denied."""
         session = SessionPermissions(git="write")
         workspace = WorkspaceCapabilities(git_available=False)
         eff = get_effective_permissions(session, workspace)
-        assert eff["git"] == "banned"
+        assert eff["git"] == {
+            "commit_all_branches": "deny",
+            "commit_on_feature_branches": "deny",
+            "push": "deny",
+            "read": "deny",
+        }
 
     def test_container_workspace_denied(self):
-        """Workspace allow_docker=False + session container=True → False."""
+        """Workspace allow_docker=False + session container=True → use denied."""
         session = SessionPermissions(container=True)
         workspace = WorkspaceCapabilities(allow_docker=False)
         eff = get_effective_permissions(session, workspace)
-        assert eff["container"] is False
+        assert eff["container"] == {"use": "deny"}
 
     def test_container_both_true(self):
-        """Both session and workspace allow container → True."""
+        """Both session and workspace allow container → use allowed."""
         session = SessionPermissions(container=True)
         workspace = WorkspaceCapabilities(allow_docker=True)
         eff = get_effective_permissions(session, workspace)
-        assert eff["container"] is True
+        assert eff["container"] == {"use": "allow"}
 
     def test_system_grain_not_emitted(self):
         """Legacy system/execution grains never reach the effective dict.
 
         SessionPermissions no longer declares ``system``/``execution``
         fields (permission-schema unification); the effective dict exposes
-        only the seven canonical category keys, so no ``system``-keyed gate
+        only the ten canonical resource keys, so no ``system``-keyed gate
         look-up can ever succeed.
         """
         session = SessionPermissions()
@@ -237,8 +266,26 @@ class TestEffectivePermissionsMerge:
         assert "execution" not in eff
         assert set(eff) == {
             "filesystem", "network", "container", "git", "mcp", "host_bash",
-            "ci", "credential", "visual",
+            "ci", "credential", "visual", "ee_solver",
         }
+
+    def test_ee_solver_default_denies_without_unknown_grant_warning(self, caplog):
+        """The ee_solver default is the entry policy ``{"use": "deny"}``.
+
+        Old pin: the ``ee_solver`` field default was the flat string
+        ``'banned'``, which the entry-policy resolver rejected with a WARNING
+        (``unknown session grant value 'banned' for resource 'ee_solver'``).
+        The entry-policy equivalent keeps the resource fully denied while
+        emitting no such warning.
+        """
+        caplog.set_level(logging.WARNING)
+        eff = get_effective_permissions(SessionPermissions(), WorkspaceCapabilities())
+        assert eff["ee_solver"] == {"use": "deny"}
+        assert [
+            rec.getMessage()
+            for rec in caplog.records
+            if "unknown session grant value" in rec.getMessage()
+        ] == []
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -248,30 +295,52 @@ class TestEffectivePermissionsMerge:
 
 class TestCheckRequiredCategoriesAllow:
     def test_empty_requirements(self):
-        eff = {"filesystem": "write", "network": True, "container": True, "git": "write", "system": "full"}
+        eff = {
+            "filesystem": {"read": "allow", "write": "allow"},
+            "network": {"use": "allow"},
+            "container": {"use": "allow"},
+            "git": {
+                "read": "allow",
+                "commit_on_feature_branches": "allow",
+                "commit_all_branches": "allow",
+                "push": "deny",
+            },
+            "host_bash": {"use": "deny"},
+        }
         ok, msg = check_required_categories([], eff, "TestTool", {}, "", None)
         assert ok is True
         assert msg == ""
 
     def test_single_write_allowed(self):
-        eff = {"filesystem": "write"}
+        eff = {"filesystem": {"read": "allow", "write": "allow"}}
         ok, msg = check_required_categories(["filesystem:write"], eff, "TestTool", {}, "", None)
         assert ok is True
+        assert msg == ""
 
     def test_network_true_allowed(self):
-        eff = {"network": True}
-        ok, msg = check_required_categories(["network:true"], eff, "TestTool", {}, "", None)
+        # Old pin: ``["network:true"]`` against a bare True scalar.  The
+        # entry form is ``["network:use"]`` against the ``{"use": ...}`` map.
+        eff = {"network": {"use": "allow"}}
+        ok, msg = check_required_categories(["network:use"], eff, "TestTool", {}, "", None)
         assert ok is True
+        assert msg == ""
 
     def test_container_true_allowed(self):
-        eff = {"container": True}
-        ok, msg = check_required_categories(["container:true"], eff, "TestTool", {}, "", None)
+        # Old pin: ``["container:true"]`` against a bare True scalar.  The
+        # entry form is ``["container:use"]`` against the ``{"use": ...}`` map.
+        eff = {"container": {"use": "allow"}}
+        ok, msg = check_required_categories(["container:use"], eff, "TestTool", {}, "", None)
         assert ok is True
+        assert msg == ""
 
     def test_multiple_all_allowed(self):
-        eff = {"filesystem": "write", "network": True, "container": True, "git": "write", "system": "full"}
+        eff = {
+            "filesystem": {"read": "allow", "write": "allow"},
+            "network": {"use": "allow"},
+            "container": {"use": "allow"},
+        }
         ok, msg = check_required_categories(
-            ["filesystem:write", "network:true", "container:true"],
+            ["filesystem:write", "network:use", "container:use"],
             eff,
             "TestTool",
             {},
@@ -279,36 +348,62 @@ class TestCheckRequiredCategoriesAllow:
             None,
         )
         assert ok is True
+        assert msg == ""
 
 
 class TestCheckRequiredCategoriesDeny:
     def test_banned_filesystem(self):
-        eff = {"filesystem": "banned"}
+        # Old pin: flat ``"banned"`` scalar + ``"banned" in msg``.  The
+        # entry-policy equivalent is a denied ``write`` entry and the exact
+        # session-entry-policy refusal message.
+        eff = {"filesystem": {"read": "deny", "write": "deny"}}
         ok, msg = check_required_categories(["filesystem:write"], eff, "TestTool", {}, "", None)
         assert ok is False
-        assert "banned" in msg
+        assert (
+            msg
+            == "Permission denied: Tool requires filesystem:write, "
+            "filesystem:write is denied by the session entry policy."
+        )
 
     def test_false_network(self):
-        eff = {"network": False}
-        ok, msg = check_required_categories(["network:true"], eff, "TestTool", {}, "", None)
+        # Old pin: bare False scalar + ``"false" in msg.lower()``.  The
+        # entry-policy equivalent is a denied ``use`` entry.
+        eff = {"network": {"use": "deny"}}
+        ok, msg = check_required_categories(["network:use"], eff, "TestTool", {}, "", None)
         assert ok is False
-        assert "False" in msg or "false" in msg.lower()
+        assert (
+            msg
+            == "Permission denied: Tool requires network:use, "
+            "network:use is denied by the session entry policy."
+        )
 
     def test_false_container(self):
-        eff = {"container": False}
-        ok, msg = check_required_categories(["container:true"], eff, "TestTool", {}, "", None)
+        # Old pin: bare False scalar + bare truthy assertion on ``ok``.  The
+        # entry-policy equivalent is a denied ``use`` entry.
+        eff = {"container": {"use": "deny"}}
+        ok, msg = check_required_categories(["container:use"], eff, "TestTool", {}, "", None)
         assert ok is False
+        assert (
+            msg
+            == "Permission denied: Tool requires container:use, "
+            "container:use is denied by the session entry policy."
+        )
 
     def test_read_not_enough_for_write(self):
-        eff = {"filesystem": "read"}
+        eff = {"filesystem": {"read": "allow", "write": "deny"}}
         ok, msg = check_required_categories(["filesystem:write"], eff, "TestTool", {}, "", None)
         assert ok is False
+        assert (
+            msg
+            == "Permission denied: Tool requires filesystem:write, "
+            "filesystem:write is denied by the session entry policy."
+        )
 
     def test_unknown_category(self):
-        eff = {"filesystem": "write"}
+        eff = {"filesystem": {"read": "allow", "write": "allow"}}
         ok, msg = check_required_categories(["unknown:true"], eff, "TestTool", {}, "", None)
         assert ok is False
-        assert "Unknown category" in msg
+        assert msg == "Permission denied: Unknown category 'unknown' required by tool."
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -318,8 +413,13 @@ class TestCheckRequiredCategoriesDeny:
 
 class TestCheckRequiredCategoriesAsk:
     def test_ask_approved(self):
-        """When effective is 'ask' and user approves, gate returns True."""
-        eff = {"network": {"level": "ask", "policy": "ask"}}
+        """When the entry policy is 'ask' and user approves, gate returns True.
+
+        Old pin: ``{"network": {"level": "ask", "policy": "ask"}}`` +
+        ``["network:true"]``.  The entry-policy equivalent is
+        ``{"network": {"use": "ask"}}`` + ``["network:use"]``.
+        """
+        eff = {"network": {"use": "ask"}}
         mock_event_bus = MagicMock()
 
         with patch("security.security_gate.queue.Queue") as mock_queue_cls:
@@ -328,7 +428,7 @@ class TestCheckRequiredCategoriesAsk:
             mock_queue_cls.return_value = mock_q
 
             ok, msg = check_required_categories(
-                ["network:true"],
+                ["network:use"],
                 eff,
                 "NetworkTool",
                 {"url": "http://example.com"},
@@ -339,16 +439,17 @@ class TestCheckRequiredCategoriesAsk:
             )
 
         assert ok is True
+        assert msg == ""
         # Verify event was published
         assert mock_event_bus.publish.called
         published_event = mock_event_bus.publish.call_args[0][0]
         assert published_event.data["tool_name"] == "NetworkTool"
         assert published_event.data["request_id"] is not None
-        assert "network:true" in published_event.data["capabilities"]
+        assert published_event.data["capabilities"] == ["network:use"]
 
     def test_ask_denied(self):
-        """When effective is 'ask' and user denies, gate returns False."""
-        eff = {"network": {"level": "ask", "policy": "ask"}}
+        """When the entry policy is 'ask' and user denies, gate returns False."""
+        eff = {"network": {"use": "ask"}}
 
         with patch("security.security_gate.queue.Queue") as mock_queue_cls:
             mock_q = MagicMock()
@@ -356,7 +457,7 @@ class TestCheckRequiredCategoriesAsk:
             mock_queue_cls.return_value = mock_q
 
             ok, msg = check_required_categories(
-                ["network:true"],
+                ["network:use"],
                 eff,
                 "NetworkTool",
                 {},
@@ -365,11 +466,15 @@ class TestCheckRequiredCategoriesAsk:
             )
 
         assert ok is False
-        assert "denied" in msg.lower()
+        assert (
+            msg
+            == "Permission denied: network:use required by 'NetworkTool' "
+            "\u2014 User denied the request"
+        )
 
     def test_ask_timeout(self, monkeypatch):
         """When queue.get raises queue.Empty, gate returns timeout denial."""
-        eff = {"network": {"level": "ask", "policy": "ask"}}
+        eff = {"network": {"use": "ask"}}
 
         # A sliced wait treats queue.Empty as "nothing in this slice", not as a
         # timeout, so the deadline must be small to reach the timeout path.
@@ -381,7 +486,7 @@ class TestCheckRequiredCategoriesAsk:
             mock_queue_cls.return_value = mock_q
 
             ok, msg = check_required_categories(
-                ["network:true"],
+                ["network:use"],
                 eff,
                 "NetworkTool",
                 {},
@@ -390,13 +495,17 @@ class TestCheckRequiredCategoriesAsk:
             )
 
         assert ok is False
-        assert "timed out" in msg.lower()
+        assert (
+            msg
+            == "Permission denied: network:use required by 'NetworkTool' "
+            "\u2014 security prompt timed out."
+        )
 
     def test_ask_multiple_categories(self):
-        """Multiple 'ask' categories produce a single prompt with both."""
+        """Multiple 'ask' entries produce a single prompt with both."""
         eff = {
-            "filesystem": {"level": "ask", "policy": "ask"},
-            "network": {"level": "ask", "policy": "ask"},
+            "filesystem": {"read": "allow", "write": "ask"},
+            "network": {"use": "ask"},
         }
 
         with patch("security.security_gate.queue.Queue") as mock_queue_cls:
@@ -406,7 +515,7 @@ class TestCheckRequiredCategoriesAsk:
 
             mock_bus = MagicMock()
             ok, msg = check_required_categories(
-                ["filesystem:write", "network:true"],
+                ["filesystem:write", "network:use"],
                 eff,
                 "MultiTool",
                 {},
@@ -416,13 +525,11 @@ class TestCheckRequiredCategoriesAsk:
 
         assert ok is True
         published = mock_bus.publish.call_args[0][0]
-        assert len(published.data["capabilities"]) == 2
-        assert "filesystem:write" in published.data["capabilities"]
-        assert "network:true" in published.data["capabilities"]
+        assert published.data["capabilities"] == ["filesystem:write", "network:use"]
 
     def test_prompt_cleanup_after_approval(self):
         """_pending_security_requests entry is removed after the prompt resolves."""
-        eff = {"network": {"level": "ask", "policy": "ask"}}
+        eff = {"network": {"use": "ask"}}
 
         from security.security_gate import _pending_security_requests
 
@@ -432,7 +539,7 @@ class TestCheckRequiredCategoriesAsk:
             mock_queue_cls.return_value = mock_q
 
             check_required_categories(
-                ["network:true"],
+                ["network:use"],
                 eff,
                 "NetTool",
                 {},
@@ -445,7 +552,7 @@ class TestCheckRequiredCategoriesAsk:
 
     def test_ask_publishes_event_with_description(self):
         """The SecurityPromptEvent includes the description string."""
-        eff = {"network": {"level": "ask", "policy": "ask"}}
+        eff = {"network": {"use": "ask"}}
 
         with patch("security.security_gate.queue.Queue") as mock_queue_cls:
             mock_q = MagicMock()
@@ -454,7 +561,7 @@ class TestCheckRequiredCategoriesAsk:
 
             mock_bus = MagicMock()
             check_required_categories(
-                ["network:true"],
+                ["network:use"],
                 eff,
                 "NetTool",
                 {"param": "val"},
@@ -503,41 +610,45 @@ class TestResolvePrompt:
 
 
 class TestApplyWorkspaceCeilingHostBash:
-    """The host_bash ceiling branch caps allow/ask/banned on its own scale.
+    """The host_bash ceiling branch caps entry policies on its own scale.
 
-    host_bash ranks ``banned < ask < allow``, which is NOT the shared
+    host_bash tiers are entry policies on the single ``use`` entry
+    (``allow`` / ``ask`` / ``deny``), NOT the shared
     ``WORKSPACE_CEILING_LEVELS`` table, so ``apply_workspace_ceiling``
-    intercepts it before the generic rank normalisation (else an 'allow'
-    ceiling would hit the unknown-level fail-open path).  The rule under
-    test: whenever the ceiling ranks strictly below the session grant the
-    result is forced to the below-ask tier ``banned`` -- an 'ask' ceiling
-    over an 'allow' grant must never emit 'ask' (prompts come only from
-    genuine session-level 'ask' grants).
+    intercepts the resource before the generic rank normalisation (else an
+    'allow' ceiling would hit the unknown-level fail-open path).  The rule
+    under test: whenever the ceiling ranks strictly below the session entry
+    policy the result is forced to the below-ask tier ``deny`` -- an 'ask'
+    ceiling over an 'allow' grant must never emit 'ask' (prompts come only
+    from genuine session-level 'ask' grants).  Old pin: the session/ceiling
+    side was a flat scalar (``{"host_bash": "allow"}``) and the capped
+    result was the flat ``"banned"``; the entry-policy equivalent is the
+    ``{"use": ...}`` map pinned here.
     """
 
     def test_ask_ceiling_caps_allow_to_banned(self):
         result = apply_workspace_ceiling(
-            {"host_bash": "ask"}, {"host_bash": "allow"}
+            {"host_bash": "ask"}, {"host_bash": {"use": "allow"}}
         )
-        assert result == {"host_bash": "banned"}
+        assert result == {"host_bash": {"use": "deny"}}
 
     def test_banned_ceiling_caps_allow_to_banned(self):
         result = apply_workspace_ceiling(
-            {"host_bash": "banned"}, {"host_bash": "allow"}
+            {"host_bash": "banned"}, {"host_bash": {"use": "allow"}}
         )
-        assert result == {"host_bash": "banned"}
+        assert result == {"host_bash": {"use": "deny"}}
 
     def test_bool_false_ceiling_caps_allow_to_banned(self):
         result = apply_workspace_ceiling(
-            {"host_bash": False}, {"host_bash": "allow"}
+            {"host_bash": False}, {"host_bash": {"use": "allow"}}
         )
-        assert result == {"host_bash": "banned"}
+        assert result == {"host_bash": {"use": "deny"}}
 
     def test_allow_ceiling_keeps_allow_grant(self):
         result = apply_workspace_ceiling(
-            {"host_bash": "allow"}, {"host_bash": "allow"}
+            {"host_bash": "allow"}, {"host_bash": {"use": "allow"}}
         )
-        assert result == {"host_bash": "allow"}
+        assert result == {"host_bash": {"use": "allow"}}
 
 
 # ===========================================================================
@@ -546,42 +657,67 @@ class TestApplyWorkspaceCeilingHostBash:
 
 
 class TestCheckRequiredCategoriesHostBash:
-    """The outer gate resolves a ``host_bash:allow`` requirement against the
-    effective host_bash grain.
+    """The outer gate resolves a ``host_bash:use`` requirement against the
+    effective host_bash entry policy.
 
-    The tool declares the VALUE form ``["host_bash:allow"]``
-    (tools/host_bash_tool.py) precisely because the gate's requirement loop
-    SKIPS any entry lacking ``":"`` (security_gate.py:1884-1886): a bare
-    ``["host_bash"]`` would gate nothing.  These pins exercise the value form
-    the gate actually evaluates, i.e. the per-grain level comparison
-    (``security.permission_axis.level_satisfies``) for the host_bash category.
+    Under the entry-policy schema host_bash has a single entry (``use``), so
+    the tool declares the entry form ``["host_bash:use"]`` and the gate
+    compares the entry policy (allow / ask / deny) on that entry.  A bare
+    ``["host_bash"]`` names the EMPTY entry, which does not exist, so it is
+    now REFUSED -- previously it was silently skipped, i.e. gated nothing
+    (fail-closed stays fail-closed; see the superseded pin below).
     """
 
     def test_allow_grain_satisfies_allow_requirement(self):
-        eff = {"host_bash": "allow"}
+        eff = {"host_bash": {"use": "allow"}}
         ok, msg = check_required_categories(
-            ["host_bash:allow"], eff, "TestTool", {}, "", None
+            ["host_bash:use"], eff, "TestTool", {}, "", None
         )
-        assert ok is True
-
-    def test_banned_grain_denies_allow_requirement(self):
-        eff = {"host_bash": "banned"}
-        ok, msg = check_required_categories(
-            ["host_bash:allow"], eff, "TestTool", {}, "", None
-        )
-        assert ok is False
-
-    def test_ask_grain_without_event_bus_denies_with_approval_hint(self):
-        eff = {"host_bash": {"level": "ask", "policy": "ask"}}
-        ok, msg = check_required_categories(
-            ["host_bash:allow"], eff, "TestTool", {}, "", None
-        )
-        assert ok is False
-        assert "interactive approval" in msg
-
-    def test_bare_category_without_value_is_silently_skipped(self):
-        """A colon-less requirement entry is SKIPPED (no footprint): a bare ``["host_bash"]`` gates nothing."""
-        ok, msg = check_required_categories(["host_bash"], {"host_bash": "banned"}, "TestTool", {}, "", None)
         assert ok is True
         assert msg == ""
+
+    def test_banned_grain_denies_allow_requirement(self):
+        eff = {"host_bash": {"use": "deny"}}
+        ok, msg = check_required_categories(
+            ["host_bash:use"], eff, "TestTool", {}, "", None
+        )
+        assert ok is False
+        assert (
+            msg
+            == "Permission denied: Tool requires host_bash:use, "
+            "host_bash:use is denied by the session entry policy."
+        )
+
+    def test_ask_grain_without_event_bus_denies_with_approval_hint(self):
+        # Old pin: the policy-axis pair + ``"interactive approval" in msg``.
+        # ``use`` is not an ask-meaningful entry, so an ask entry policy is
+        # refused outright with the ask-meaningful message.
+        eff = {"host_bash": {"use": "ask"}}
+        ok, msg = check_required_categories(
+            ["host_bash:use"], eff, "TestTool", {}, "", None
+        )
+        assert ok is False
+        assert (
+            msg
+            == "Permission denied: Tool requires host_bash:use, host_bash:use is "
+            "set to 'ask' but ask is not meaningful for this entry "
+            "(ask_meaningful:false) \u2014 no prompt can be shown for it; refused."
+        )
+
+    def test_bare_category_without_value_is_silently_skipped(self):
+        """SUPERSEDED pin: a bare ``["host_bash"]`` is now REFUSED, not skipped.
+
+        Old pin: a colon-less requirement entry was SKIPPED and returned
+        ``(True, "")``.  The entry-policy equivalent of the same requirement
+        names the empty entry, which does not exist, so the gate fails CLOSED.
+        """
+        ok, msg = check_required_categories(
+            ["host_bash"], {"host_bash": {"use": "deny"}}, "TestTool", {}, "", None
+        )
+        assert ok is False
+        assert (
+            msg
+            == "Permission denied: Tool requires host_bash:, Unknown entry '' "
+            "for resource 'host_bash' (valid entries: use)."
+        )
 

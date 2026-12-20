@@ -254,6 +254,12 @@ def _normalize_session_permissions(permissions: Dict[str, Any]) -> Dict[str, Any
        the ``SessionPermissions`` default the drop would fall back to
        (``filesystem``/``git`` default to ``'read'``) can be WIDER than the
        stored value.
+
+    The value returned holds one ENTRY MAP ``{entry: policy}`` per catalog key:
+    ``coerce_resource_permissions`` reads every stored value -- legacy level,
+    legacy two-axis pair, or entry map -- through
+    ``security.resource_catalog.normalize_session_grant``, so the disk is
+    migrated on first sight and every later write stores the entry map.
     """
     result = dict(permissions)
     if "git" not in result:

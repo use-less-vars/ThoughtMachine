@@ -87,7 +87,9 @@ def test_credential_use_allows_injection():
     eff = get_effective_permissions(
         SessionPermissions(credential="use"), WorkspaceCapabilities()
     )
-    assert eff["credential"] == "use"
+    # Entry-policy shape: the effective grant is a per-entry policy map.
+    # Old pin: the flat level scalar ``eff["credential"] == "use"``.
+    assert eff["credential"] == {"use": "allow"}
 
     ok, msg = check_required_categories(
         ["credential:use"],
@@ -125,14 +127,17 @@ def test_retired_credential_read_level_is_folded_to_banned():
     assert WORKSPACE_CEILING_VOCAB["credential"] == ("banned", "use")
 
     assert SessionPermissions(credential="read").credential == "banned"
+    # Entry-policy shape: the retired level folds to an explicit per-entry
+    # deny map.  Old pin: the flat deny token ``{"credential": "banned"}``.
     assert coerce_resource_permissions({"credential": "read"}) == {
-        "credential": "banned"
+        "credential": {"use": "deny"}
     }
 
     eff = get_effective_permissions(
         SessionPermissions(credential="read"), WorkspaceCapabilities()
     )
-    assert eff["credential"] == "banned"
+    # Old pin: the flat deny token ``eff["credential"] == "banned"``.
+    assert eff["credential"] == {"use": "deny"}
 
     ok, msg = check_required_categories(
         ["credential:use"],
@@ -166,8 +171,10 @@ def test_stored_credential_read_is_folded_to_banned_by_the_loader(tmp_path):
     )
 
     grants = read_session_permissions(vault, "ws-legacy", "sess-legacy")
-    assert grants["credential"] == "banned"
-    assert grants["git"] == "read"
+    # Old pins: the flat scalars ``grants["credential"] == "banned"`` and
+    # ``grants["git"] == "read"``; the loader now yields entry maps.
+    assert grants["credential"] == {"use": "deny"}
+    assert grants["git"] == {"read": "allow"}
 
 
 # ---------------------------------------------------------------------------

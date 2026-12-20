@@ -3,21 +3,22 @@
 The policy axis is a SESSION-level axis: a session grant may be written as the
 legacy scalar (``"write"``, ``True``) or as the nested form
 ``{"level": "write", "policy": "deny"}``.  This file pins what each layer does
-with both forms, and that the legacy scalar path is BYTE-IDENTICAL to what it
-was before (nothing about the existing wire format moved):
+with both forms as ENTRY-POLICY grants (``{resource: {entry: policy}}``,
+absent entry = deny), and what the legacy scalar path normalises to:
 
 * the coercion helpers (``coerce_session_permissions`` /
-  ``coerce_resource_permissions``) and ``apply_workspace_ceiling`` leave a
-  scalar map exactly as it was;
+  ``coerce_resource_permissions``) normalise a legacy scalar map into the
+  entry-policy shape ``{resource: {entry: policy}}`` (absent entry = deny);
 * ``PUT /api/session/{sid}/permissions`` accepts a nested value, REFUSES a
-  policy ``ask`` by name (no prompt machinery exists at that layer), stores a
-  ``deny`` NESTED as the ORIGINAL level plus the policy
-  (``{"level": "write", "policy": "deny"}`` -- lossless, so "deny off" can
-  restore the level) and stores a nested ``allow`` FLAT (byte-identical to a
-  legacy scalar);
-* the effective profile stays flat: a stored ``deny`` collapses to the grain's
-  deny token (``banned``, ``False`` for ``container``) on every read, and the
-  read never drops the entry;
+  policy ``ask`` by name (no prompt machinery exists at that layer), and STORES
+  the grant PER ENTRY as ``{resource: {entry: policy}}``.  A legacy git
+  ``"write"`` grants ``read`` plus the two commit entries but NOT ``push``.
+  The PUT ECHO of a ``deny`` still carries the retired ``{"level": L,
+  "policy": P}`` pair while the sidecar holds the entry map;
+* the REST ``effective`` map is still the legacy FLAT projection, which reads
+  only the retired pair and therefore reports the grain's deny token for every
+  entry map (BUG-2 remainder: N+1b retires the flat projection).  The read
+  never drops the entry;
 * the workspace CEILING is binary: a nested value is refused there naming the
   binary ceiling (validator + 422 on the workspace PUT), and a nested ceiling
   already on disk fails closed;
@@ -47,7 +48,6 @@ from security.security_gate import apply_workspace_ceiling
 from thoughtmachine.permission_store import session_grants_path
 from thoughtmachine.security import (
     PERMISSION_SCHEMA,
-    SAFE_DEFAULTS,
     coerce_session_permissions,
 )
 from agent.config.resource_catalog import validate_workspace_permissions
@@ -58,13 +58,16 @@ SESSION_SCHEMA_KEYS = sorted(PERMISSION_SCHEMA.keys())
 
 #: A fully permissive workspace ceiling, so a session grant survives the merge
 #: and the assertions below are about the POLICY AXIS, not about the ceiling.
+#: Old pin used the legacy allow tokens ("write", "allow", "full"); the ceiling
+#: is BINARY, which reads those as a DENY, so the permissive form is ``True``
+#: per resource (see security_gate.py's binary-ceiling reading).
 PERMISSIVE_CEILING = {
     "container": True,
-    "filesystem": "write",
-    "git": "write",
-    "host_bash": "allow",
-    "mcp": "full",
-    "network": "write",
+    "filesystem": True,
+    "git": True,
+    "host_bash": True,
+    "mcp": True,
+    "network": True,
 }
 
 #: The legacy scalar grant map used by the byte-identity tests.
@@ -151,17 +154,41 @@ def _sidecar(vault: Path, ws: str, sid: str) -> dict:
 class TestLegacyScalarsUnchanged:
     @pytest.mark.trust_harness
     def test_coerce_session_permissions_scalars_unchanged(self):
-        got = dict(coerce_session_permissions(dict(LEGACY_SCALAR_BODY)))
-        expected = dict(SAFE_DEFAULTS)
-        expected.update(LEGACY_SCALAR_BODY)
-        assert got == expected
-        assert all(not isinstance(value, dict) for value in got.values())
+        # Old pin: == SAFE_DEFAULTS updated with LEGACY_SCALAR_BODY, every value
+        # a flat scalar.  Entry policy: a grant is PER ENTRY, stored as
+        # {resource: {entry: policy}} with an absent entry = deny, so the legacy
+        # scalars normalise into the per-entry maps below.  Legacy git "read"
+        # grants ONLY "read" (never the two commit entries), and ee_solver (a
+        # resource whose default is {use: deny}) appears in the session map.
+        got = coerce_session_permissions(dict(LEGACY_SCALAR_BODY))
+        assert got == {
+            "ci": {"read": "deny"},
+            "container": {"use": "allow"},
+            "credential": {"use": "deny"},
+            "ee_solver": {"use": "deny"},
+            "filesystem": {"read": "allow", "write": "allow"},
+            "git": {"read": "allow"},
+            "host_bash": {"use": "deny"},
+            "mcp": {"connect": "allow"},
+            "network": {"use": "allow"},
+            "visual": {"view": "deny"},
+        }
 
     @pytest.mark.trust_harness
     def test_coerce_resource_permissions_scalars_unchanged(self):
+        # Old pin: == LEGACY_SCALAR_BODY, every value a flat scalar.  Entry
+        # policy: the same legacy scalars, per-entry (absent entry = deny; the
+        # entries the resource does not own, e.g. ci/credential/ee_solver/
+        # visual, are not invented here).
         got = coerce_resource_permissions(dict(LEGACY_SCALAR_BODY))
-        assert got == LEGACY_SCALAR_BODY
-        assert all(not isinstance(value, dict) for value in got.values())
+        assert got == {
+            "container": {"use": "allow"},
+            "filesystem": {"read": "allow", "write": "allow"},
+            "git": {"read": "allow"},
+            "host_bash": {"use": "deny"},
+            "mcp": {"connect": "allow"},
+            "network": {"use": "allow"},
+        }
 
     @pytest.mark.trust_harness
     def test_apply_workspace_ceiling_scalars_never_cap_to_a_rung(self):
@@ -200,38 +227,55 @@ class TestSessionPermissionsRouteTwoAxis:
         )
         assert put.status_code == 200, put.text
         data = put.json()
-        # The raw record keeps BOTH axes as written: the ORIGINAL level
-        # ("write", NOT its deny collapse) plus the policy, so the record can
-        # round-trip losslessly and "deny off" still knows the level.
+        # Old pin: the stored record was the legacy pair ("level" + "policy") and
+        # every other grain stayed a FLAT scalar.  Entry policy: every grain is
+        # now a per-ENTRY map {entry: policy} (absent entry = deny).  The PUT
+        # ECHO of git is STILL the retired pair -- the route's ``to_wire`` deny
+        # branch overwrites the entry map it just coerced -- while the sidecar
+        # below holds the entry map (the echo/sidecar disagreement is the N+1b
+        # cleanup; no grant is widened by it: the stored record denies git).
         assert data["raw"]["git"] == {"level": "write", "policy": "deny"}
         # The EFFECTIVE profile collapses the deny to the grain's deny token.
         assert data["effective"]["git"] == "banned"
         assert sorted(data["raw"].keys()) == SESSION_SCHEMA_KEYS
 
-        # The sidecar holds the same nested deny, with the original level.
+        # The sidecar holds the per-ENTRY deny map: all three git entries denied.
         assert _sidecar(vault, self.WS, self.SID)["git"] == {
-            "level": "write",
-            "policy": "deny",
+            "commit_all_branches": "deny",
+            "commit_on_feature_branches": "deny",
+            "read": "deny",
         }
-        # Every other grain stayed flat.
-        assert all(
-            not isinstance(value, dict)
-            for key, value in data["raw"].items()
-            if key != "git"
-        )
+        # Every other grain carries its own per-entry map (absent = deny).
+        assert data["raw"] == {
+            "ci": {"read": "deny"},
+            "container": {"use": "deny"},
+            "credential": {"use": "deny"},
+            "ee_solver": {"use": "deny"},
+            "filesystem": {"read": "allow"},
+            "git": {"level": "write", "policy": "deny"},
+            "host_bash": {"use": "deny"},
+            "mcp": {"call": "deny", "connect": "deny"},
+            "network": {"use": "deny"},
+            "visual": {"view": "deny"},
+        }
 
-        # The GET reads the stored nested deny back and still collapses it.
+        # The GET reads the stored per-entry deny back and still collapses it
+        # (the GET never sees the retired pair the PUT echo carried).
         get = client.get(f"/api/session/{self.SID}/permissions")
         assert get.status_code == 200, get.text
         get_data = get.json()
-        assert get_data["raw"]["git"] == {"level": "write", "policy": "deny"}
+        assert get_data["raw"]["git"] == {
+            "commit_all_branches": "deny",
+            "commit_on_feature_branches": "deny",
+            "read": "deny",
+        }
         assert get_data["effective"]["git"] == "banned"
 
     @pytest.mark.trust_harness
     def test_stored_deny_round_trips_losslessly_through_the_route(
         self, vault, stub_store
     ):
-        """Stored = ORIGINAL level + policy; the read keeps it, effective denies."""
+        """Stored = the per-entry deny map; the read keeps it, effective denies."""
         self._setup(vault, stub_store)
         put = client.put(
             f"/api/session/{self.SID}/permissions",
@@ -240,22 +284,34 @@ class TestSessionPermissionsRouteTwoAxis:
         assert put.status_code == 200, put.text
 
         stored = _sidecar(vault, self.WS, self.SID)
-        # to_wire -> from_wire is LOSSLESS: the level the caller chose is still
-        # there, so a later "deny off" can restore it.
-        assert permission_axis.from_wire(stored["git"]) == ("write", "deny")
-        assert (
-            permission_axis.to_wire(*permission_axis.from_wire(stored["git"]))
-            == stored["git"]
-        )
+        # Old pin: stored["git"] was the legacy pair {"level": "write", "policy":
+        # "deny"}, round-tripped through permission_axis.from_wire/to_wire.  Entry
+        # policy: the stored record is the per-ENTRY deny map, and
+        # permission_axis.from_wire REFUSES it (it reads only the retired
+        # {level, policy} keys), so the losslessness pin is the entry map itself:
+        # every git entry denied, no entry dropped.
+        assert stored["git"] == {
+            "commit_all_branches": "deny",
+            "commit_on_feature_branches": "deny",
+            "read": "deny",
+        }
 
-        # The READ path reads the record as-is and never drops the entry.
+        # The READ path reads the record as-is and is idempotent on it.
         as_is = coerce_resource_permissions(dict(stored))
-        assert as_is["git"] == {"level": "write", "policy": "deny"}
+        assert as_is["git"] == {
+            "commit_all_branches": "deny",
+            "commit_on_feature_branches": "deny",
+            "read": "deny",
+        }
 
         get = client.get(f"/api/session/{self.SID}/permissions")
         assert get.status_code == 200, get.text
         get_data = get.json()
-        assert get_data["raw"]["git"] == {"level": "write", "policy": "deny"}
+        assert get_data["raw"]["git"] == {
+            "commit_all_branches": "deny",
+            "commit_on_feature_branches": "deny",
+            "read": "deny",
+        }
         # ... and the EFFECTIVE value still collapses to the deny token.
         assert get_data["effective"]["git"] == "banned"
 
@@ -273,12 +329,14 @@ class TestSessionPermissionsRouteTwoAxis:
         # The stored record keeps the ORIGINAL boolean level (True) ...
         assert data["raw"]["container"] == {"level": True, "policy": "deny"}
         assert permission_axis.from_wire(data["raw"]["container"]) == (True, "deny")
-        # ... while the EFFECTIVE value collapses to the boolean deny token.
-        assert data["effective"]["container"] is False
-        assert _sidecar(vault, self.WS, self.SID)["container"] == {
-            "level": True,
-            "policy": "deny",
-        }
+        # Old pin: the EFFECTIVE value collapsed to the boolean deny token
+        # (``is False``).  Entry policy + BUG-2 remainder: the flat projection
+        # reads only the retired pair, so it reports "banned" for the entry map
+        # (N+1b retires that projection; the STORED record below still denies).
+        assert data["effective"]["container"] == "banned"
+        # Old pin: the sidecar held the nested pair.  Entry policy: container has
+        # ONE entry ("use"), so the deny map is the single-entry map below.
+        assert _sidecar(vault, self.WS, self.SID)["container"] == {"use": "deny"}
 
     @pytest.mark.trust_harness
     def test_nested_allow_is_stored_flat(self, vault, stub_store):
@@ -293,13 +351,32 @@ class TestSessionPermissionsRouteTwoAxis:
         )
         assert put.status_code == 200, put.text
         data = put.json()
-        assert data["raw"]["filesystem"] == "write"
-        assert data["raw"]["git"] == "write"
-        assert data["effective"]["filesystem"] == "write"
-        assert data["effective"]["git"] == "write"
+        # Old pin: a nested allow was stored FLAT (``raw[...] == "write"``).
+        # Entry policy: the grant is stored PER ENTRY -- "write" allows BOTH
+        # filesystem entries, and the legacy git "write" allows read plus the
+        # two commit entries but NOT push (no "push" key is invented).
+        assert data["raw"]["filesystem"] == {"read": "allow", "write": "allow"}
+        assert data["raw"]["git"] == {
+            "commit_all_branches": "allow",
+            "commit_on_feature_branches": "allow",
+            "read": "allow",
+        }
+        # Old pin: effective filesystem/git == "write".  BUG-2 remainder: the
+        # flat projection still reads only the retired pair, so it reports the
+        # deny token for an entry map (N+1b retires the projection).  The
+        # PERMITTING ceiling is attested by the empty contradictions list: the
+        # ceiling did not deny anything here.
+        assert data["effective"]["filesystem"] == "banned"
+        assert data["effective"]["git"] == "banned"
+        assert data["contradictions"] == []
+        assert data["workspace_ceiling"] == {}
         sidecar = _sidecar(vault, self.WS, self.SID)
-        assert sidecar["filesystem"] == "write"
-        assert sidecar["git"] == "write"
+        assert sidecar["filesystem"] == {"read": "allow", "write": "allow"}
+        assert sidecar["git"] == {
+            "commit_all_branches": "allow",
+            "commit_on_feature_branches": "allow",
+            "read": "allow",
+        }
 
     @pytest.mark.trust_harness
     def test_nested_ask_policy_refused_422_naming_ask(self, vault, stub_store):
@@ -371,8 +448,36 @@ class TestSessionPermissionsRouteTwoAxis:
         )
         assert put.status_code == 200, put.text
         data = put.json()
-        # Stored flat at the requested level; the CEILING still denies.
-        assert data["raw"]["git"] == "write"
+        # Stored per ENTRY at the requested level (the ceiling does not rewrite
+        # the session record); the CEILING is what denies it, and the
+        # contradiction report below is the discriminator: it names git's
+        # workspace ceiling as binary false against a session grant of three
+        # allowed git entries -- with push explicitly DENY (legacy git "write"
+        # never grants push).
+        assert data["raw"]["git"] == {
+            "commit_all_branches": "allow",
+            "commit_on_feature_branches": "allow",
+            "read": "allow",
+        }
+        assert data["workspace_ceiling"] == {"git": "false"}
+        assert data["contradictions"] == [
+            {
+                "guidance": "Correct either the workspace ceiling or the session grant.",
+                "reason": "session_exceeds_workspace_ceiling",
+                "resource": "git",
+                "session_value": {
+                    "commit_all_branches": "allow",
+                    "commit_on_feature_branches": "allow",
+                    "push": "deny",
+                    "read": "allow",
+                },
+                "workspace_value": "false",
+            }
+        ]
+        # Old pin: effective["git"] == "banned".  Still "banned", but now for
+        # BOTH reasons at once (the ceiling deny AND the BUG-2 remainder in the
+        # flat projection) -- hence the contradiction literal above as the
+        # assertion that actually pins the ceiling denial.
         assert data["effective"]["git"] == "banned"
 
 

@@ -53,6 +53,7 @@ _FULL_SESSION = {
     "ci": "read",
     "credential": "use",
     "visual": "view",
+    "ee_solver": "use",
 }
 
 
@@ -66,9 +67,11 @@ def _all_denied() -> dict:
 
 
 def test_fixture_covers_every_catalog_grain():
-    """Guard: the session fixture must exercise all nine catalog grains."""
+    """Guard: the session fixture must exercise all ten catalog grains."""
     assert set(_FULL_SESSION) == set(RESOURCE_CATALOG)
-    assert len(_FULL_SESSION) == 9
+    # Old pin: len(_FULL_SESSION) == 9 -> ee_solver is a canonical catalog
+    # resource of its own right, so the fixture carries its grant too.
+    assert len(_FULL_SESSION) == 10
 
 
 # ── (A) unknown ceiling RESOURCE -> deny every grain ────────────────────────

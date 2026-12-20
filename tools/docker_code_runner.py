@@ -58,7 +58,7 @@ from thoughtmachine.container_record import LIFECYCLE_EPHEMERAL
 
 
 class DockerCodeRunner(ToolBase):
-    required_categories: ClassVar[List[str]] = ["filesystem:write", "container:true"]
+    required_categories: ClassVar[List[str]] = ["filesystem:write", "container:use"]
     """Execute code, scripts, and shell commands in a secure Docker container.
     
     Primary uses:

@@ -86,16 +86,17 @@ class TestAllowLevelExecutesWithoutPrompt:
             "tools.host_resource_policy.workspace_allows_host_resources",
             lambda _ws: True,
         )
-        # No ceiling -> plain dict on the common path. The requirement is
-        # 'host_bash:allow' (exact match: host_bash has no ranked ladder, so
-        # the display spelling 'host_bash:execute' would never be satisfied
-        # by an allow grant -- the tool gates that spelling in-tool).
+        # No ceiling -> plain dict on the common path.  Old pin: the
+        # requirement was the legacy level spelling 'host_bash:allow'.  In the
+        # ENTRY-POLICY model every requirement is a declared resource:entry and
+        # host_bash declares the single entry ``use``.
         eff = get_effective_permissions(
             SessionPermissions(host_bash="allow", network="write"),
             _PERMISSIVE_CAPS,
         )
         assert type(eff) is dict
-        ok, msg = _run_gate(["host_bash:allow"], eff)
+        assert eff["host_bash"] == {"use": "allow"}
+        ok, msg = _run_gate(["host_bash:use"], eff)
         assert ok is True
         assert msg == ""
 
@@ -104,7 +105,9 @@ class TestAllowLevelExecutesWithoutPrompt:
             SessionPermissions(host_bash="allow", network="write"),
             _PERMISSIVE_CAPS,
         )
-        ok, msg = _run_gate(["network:write"], eff)
+        # Old pin: requirement "network:write" (legacy level spelling).
+        assert eff["network"] == {"use": "allow"}
+        ok, msg = _run_gate(["network:use"], eff)
         assert ok is True
         assert msg == ""
 
@@ -132,10 +135,11 @@ class TestGenuineAskPreservedAndWorkerDenied:
             _PERMISSIVE_CAPS,
             {"host_bash": "allow"},
         )
-        # The stored scalar ``ask`` migrates to the two-axis pair on the way
-        # into SessionPermissions; the permitting ceiling permits the grain
-        # whole, so the session's own ask LEVEL and POLICY survive.
-        assert eff["host_bash"] == {"level": "ask", "policy": "ask"}
+        # Old pin: eff["host_bash"] == {"level": "ask", "policy": "ask"}.
+        # The stored scalar ``ask`` migrates to the entry MAP on the way into
+        # SessionPermissions; the permitting ceiling permits the grain whole,
+        # so the session's own ask POLICY survives on the ``use`` entry.
+        assert eff["host_bash"] == {"use": "ask"}
         # Permitting ceiling -> no restriction applied -> plain dict (no
         # _ceiling_annotations provenance to carry).
         assert type(eff) is dict
@@ -154,25 +158,53 @@ class TestGenuineAskPreservedAndWorkerDenied:
             _PERMISSIVE_CAPS,
             {"host_bash": "allow"},
         )
-        # The requirement is the level the host_bash tool actually declares
-        # (``host_bash:allow``): under per-grain ordering it sits ABOVE the
-        # ``ask`` grant, so the gate routes into the prompt/ask branch.
-        ok, msg = _run_gate(["host_bash:allow"], eff)
+        # Old pin: requirement "host_bash:allow" routed into the prompt flow.
+        # In the ENTRY-POLICY model the requirement is the DECLARED entry and
+        # ``ask`` is NOT a meaningful policy for ``host_bash:use``
+        # (ENTRY_VOCAB["host_bash"]["use"]["ask_meaningful"] is False), so the
+        # gate refuses it outright -- no prompt can be shown for it.  That is
+        # still a hard, non-blocking denial.
+        ok, msg = _run_gate(["host_bash:use"], eff)
         assert ok is False
-        assert (
-            "ask requires interactive approval; not available in worker context"
-            in msg
+        assert msg == (
+            "Permission denied: Tool requires host_bash:use, host_bash:use is "
+            "set to 'ask' but ask is not meaningful for this entry "
+            "(ask_meaningful:false) \u2014 no prompt can be shown for it; "
+            "refused."
         )
         # The ask itself is legitimate: no hard "session allows banned" style
         # denial is fabricated by the ceiling merge.
         assert "session allows" not in msg
+
+    def test_ask_grant_in_worker_context_denies_without_blocking_network(self):
+        # The genuinely ask-MEANINGFUL entry: ``network:use``
+        # (ENTRY_VOCAB["network"]["use"]["ask_meaningful"] is True).  A session
+        # ``ask`` grant reaches the prompt branch and worker context
+        # (NullEventBus) turns it into a hard, non-blocking denial.
+        eff = get_effective_permissions(
+            SessionPermissions(network="ask"),
+            _PERMISSIVE_CAPS,
+        )
+        assert eff["network"] == {"use": "ask"}
+        ok, msg = _run_gate(["network:use"], eff)
+        assert ok is False
+        assert msg == (
+            "Permission denied: network:use required by 'ProbeTool' \u2014 ask "
+            "requires interactive approval; not available in worker context."
+        )
 
 
 # ──────────────────────────────────────────────────────────────────────────
 # 3. A banned ceiling denies outright, never routing into the prompt flow.
 # ──────────────────────────────────────────────────────────────────────────
 class TestBannedCeilingDeniesWithoutPrompt:
-    def test_banned_ceiling_over_allow_grant_denies_directly(self):
+    def test_banned_ceiling_over_allow_grant_denies_directly(self, monkeypatch):
+        # Host-resource-enabled workspace assumed (stub the orthogonal
+        # allow_host_resources policy) so the CEILING layer is the denier.
+        monkeypatch.setattr(
+            "tools.host_resource_policy.workspace_allows_host_resources",
+            lambda _ws: True,
+        )
         assert apply_workspace_ceiling(
             {"host_bash": "banned"}, {"host_bash": "allow"}
         ) == {"host_bash": "banned"}
@@ -182,13 +214,18 @@ class TestBannedCeilingDeniesWithoutPrompt:
             _PERMISSIVE_CAPS,
             {"host_bash": "banned"},
         )
-        assert eff["host_bash"] == "banned"
+        # Old pin: eff["host_bash"] == "banned" (legacy scalar).
+        assert eff["host_bash"] == {"use": "deny"}
 
-        ok, msg = _run_gate(["host_bash:allow"], eff)
+        ok, msg = _run_gate(["host_bash:use"], eff)
         assert ok is False
-        assert (
-            "Session permission for host_bash is allow, but workspace ceiling "
-            "is false." in msg
+        # Old pin: "Session permission for host_bash is allow, but workspace
+        # ceiling is false."  The entry-policy gate names the ceiling layer and
+        # the normalised binary ceiling level instead.
+        assert msg == (
+            "Permission denied: Tool requires host_bash:use, host_bash:use "
+            "refused by the workspace ceiling (host_bash is not allowed in "
+            "this workspace). (workspace ceiling: false)"
         )
         # Hard denial — the ask/prompt branch must never be reached.
         assert "ask requires interactive" not in msg
@@ -231,19 +268,22 @@ class TestAskCeilingIsNotACeilingAndDenies:
             _PERMISSIVE_CAPS,
             {"host_bash": "ask"},
         )
-        assert eff["host_bash"] == "banned"
+        # Old pin: eff["host_bash"] == "banned" (legacy scalar).
+        assert eff["host_bash"] == {"use": "deny"}
         ann = getattr(eff, "_ceiling_annotations", None)
         assert ann is not None
-        # Provenance says the pre-ceiling grant was allow and the restricting
+        # Old pin: {"pre": "allow", "level": "false"}.  Provenance says the
+        # pre-ceiling grant was allow (now an entry MAP) and the restricting
         # ceiling's NORMALISED binary level is "false" -- the effective value
-        # is banned, so no prompt can ever be fabricated from it.
-        assert ann["host_bash"] == {"pre": "allow", "level": "false"}
-        ok, msg = _run_gate(["host_bash:allow"], eff)
+        # is deny, so no prompt can ever be fabricated from it.
+        assert ann["host_bash"] == {"pre": {"use": "allow"}, "level": "false"}
+        ok, msg = _run_gate(["host_bash:use"], eff)
         assert ok is False
         assert "ask requires interactive" not in msg
-        assert (
-            "Session permission for host_bash is allow, but workspace ceiling "
-            "is false." in msg
+        assert msg == (
+            "Permission denied: Tool requires host_bash:use, host_bash:use "
+            "refused by the workspace ceiling (host_bash is not allowed in "
+            "this workspace). (workspace ceiling: false)"
         )
 
 
@@ -260,16 +300,21 @@ class TestCeilingDenialMessageCarriesSuffix:
             _PERMISSIVE_CAPS,
             {"network": "banned"},
         )
-        assert eff["network"] == "banned"
+        # Old pin: eff["network"] == "banned" (legacy scalar).
+        assert eff["network"] == {"use": "deny"}
+        # Old pin: {"pre": "write", "level": "false"}.
         assert getattr(eff, "_ceiling_annotations", {}).get("network") == {
-            "pre": "write",
+            "pre": {"use": "allow"},
             "level": "false",
         }
 
-        ok, msg = _run_gate(["network:write"], eff)
+        ok, msg = _run_gate(["network:use"], eff)
         assert ok is False
-        assert (
-            "Session permission for network is write, but workspace ceiling "
-            "is false." in msg
+        # Old pin: "Session permission for network is write, but workspace
+        # ceiling is false."
+        assert msg == (
+            "Permission denied: Tool requires network:use, network:use "
+            "refused by the workspace ceiling (network is not allowed in "
+            "this workspace). (workspace ceiling: false)"
         )
         assert json.loads(json.dumps(msg)) == msg  # JSON-safe string

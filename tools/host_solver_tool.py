@@ -507,10 +507,10 @@ class HostSolverTool(ToolBase):
         description="Argument values for the solver's declared argument schema.",
     )
 
-    # Outer-gate categories: a solver run spends the ``host_bash`` grain, so it
-    # requires the grain's TOP tier -- ``allow``.  The value part is mandatory
-    # (``check_required_categories`` skips any entry lacking ``":"``).
-    required_categories: ClassVar[List[str]] = ["host_bash:allow"]
+    # Outer-gate categories: a solver run spends the ``ee_solver`` resource's
+    # OWN entry ``use`` (it no longer borrows ``host_bash``).  The entry part is
+    # mandatory: the gate's vocab layer refuses any requirement lacking ``":"``.
+    required_categories: ClassVar[List[str]] = ["ee_solver:use"]
 
     # -- helpers -----------------------------------------------------------
 

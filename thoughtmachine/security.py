@@ -10,15 +10,22 @@ import logging
 import time
 import docker
 from pathlib import Path
-from typing import Optional, Dict, List, Any, Literal, Tuple, Union
+from typing import Optional, Dict, List, Any, Literal, Tuple, Union, Mapping
 from datetime import datetime
+from dataclasses import dataclass
 import threading
 import queue
 import uuid
 
 from pydantic import BaseModel, Field, ConfigDict, field_validator, ValidationInfo
 
-from security.resource_catalog import RESOURCE_CATALOG
+from security.resource_catalog import (
+    ENTRY_VOCAB,
+    RESOURCE_CATALOG,
+    _deny_entries,
+    _is_entry_map,
+    normalize_session_grant,
+)
 from security import permission_axis
 from thoughtmachine.audit_logger import audit_event
 
@@ -146,9 +153,17 @@ class SessionPermissions(BaseModel):
     ``git_read``/``git_write`` grains were removed in the permission-schema
     unification: the git tools (named ``git_read``/``git_write``) gate on the
     single ``git`` category instead.
+
+    **Named-entry-policy vocabulary.**  A grant may also be stored as an ENTRY
+    MAP ``{entry: policy}`` (``{"read": "allow", "push": "ask"}``), the shape
+    this model now ACCEPTS for every field; ``policy`` is one of
+    ``deny`` | ``ask`` | ``allow`` and an absent entry is ``deny``.  Every entry
+    map is read by ``security.resource_catalog.normalize_session_grant`` -- the
+    SAME reader the store uses -- so an entry name the resource does not
+    declare is dropped and an unknown policy becomes ``deny``.
     """
 
-    container: bool = Field(
+    container: Union[bool, Dict[str, Any]] = Field(
         default=False,
         description='May the tool spawn containers?',
     )
@@ -187,6 +202,31 @@ class SessionPermissions(BaseModel):
         default='banned',
         description='Visual/render artifact access level (view = may render).',
     )
+    ee_solver: Union[Literal['banned', 'use'], Dict[str, Any]] = Field(
+        # WRITTEN as the explicit ENTRY MAP (design §1.2: an absent entry is
+        # deny).  ``ee_solver`` has NO legacy level ROW in RESOURCE_CATALOG, so
+        # the scalar legacy deny token ``'banned'`` was read by
+        # ``normalize_session_grant`` as an UNREADABLE value: it denied the
+        # resource correctly but logged ``unknown session grant value
+        # 'banned' for resource 'ee_solver'`` on EVERY read.  The default is
+        # now the explicit deny map over the resource's entries.
+        default={'use': 'deny'},
+        description='EE solver job access level on the host (use = may start).',
+    )
+
+    @field_validator('container', mode='before')
+    @classmethod
+    def normalize_container_entry_map(cls, value: Any) -> Any:
+        """Read the container grant as its entry map ``{use: policy}``.
+
+        The container vocabulary has ONE entry today, so the legacy bool form
+        has no widening ambiguity: ``True`` -> ``{use: allow}``, ``False`` ->
+        ``{use: deny}``.  Every value is read by
+        ``security.resource_catalog.normalize_session_grant`` -- the SINGLE
+        reader of a session grant -- so an entry map, a legacy bool and an
+        unreadable value are all read exactly as the store reads them.
+        """
+        return normalize_session_grant('container', value)
 
     @field_validator('network', mode='before')
     @classmethod
@@ -217,7 +257,7 @@ class SessionPermissions(BaseModel):
 
     @field_validator(
         'network', 'filesystem', 'git', 'mcp', 'host_bash', 'ci',
-        'credential', 'visual', mode='before',
+        'credential', 'visual', 'ee_solver', mode='before',
     )
     @classmethod
     def normalize_policy_axis_pair(cls, value: Any, info: ValidationInfo) -> Any:
@@ -238,6 +278,11 @@ class SessionPermissions(BaseModel):
         unreadable pair fails closed: the ``ValueError`` makes validation
         raise rather than guess a level.
         """
+        if _is_entry_map(info.field_name, value):
+            # The canonical ENTRY MAP ``{entry: policy}``.  It is read by the
+            # SINGLE session-grant reader the store uses, so the model and the
+            # store can never disagree about what a stored grant means.
+            return normalize_session_grant(info.field_name, value)
         value = permission_axis.migrate_legacy_ask(info.field_name, value)
         if not isinstance(value, dict):
             return value
@@ -303,8 +348,27 @@ _SAFE_DEFAULT_LEVELS: Dict[str, Any] = {
     "credential": "banned",
     "visual": "banned",
 }
-SAFE_DEFAULTS: Dict[str, Any] = {
-    key: _SAFE_DEFAULT_LEVELS[key] for key in RESOURCE_CATALOG
+
+
+def _safe_default_entry_map(resource: str) -> Dict[str, str]:
+    """The EXPLICIT entry map for *resource*'s out-of-the-box session grant.
+
+    The default is WRITTEN as the canonical ``{entry: policy}`` map (design
+    §1.2: an absent entry is deny and defaults are written explicitly), read
+    through the SAME ``normalize_session_grant`` the store uses, so the
+    published default and the enforced grant can never disagree.
+    """
+    legacy = _SAFE_DEFAULT_LEVELS.get(resource)
+    if legacy is None:
+        # ``ee_solver`` has no legacy level ROW in ``RESOURCE_CATALOG`` (it
+        # never had a level of its own), so its safe default is written as
+        # the explicit deny map over its entries.
+        return _deny_entries(resource)
+    return normalize_session_grant(resource, legacy)
+
+
+SAFE_DEFAULTS: Dict[str, Dict[str, str]] = {
+    key: _safe_default_entry_map(key) for key in ENTRY_VOCAB
 }
 
 #: Workspace permission CEILING written EXPLICITLY by the fresh-workspace
@@ -333,12 +397,19 @@ def coerce_session_permissions(
     Validate and coerce a raw session permissions dict.
 
     Any unknown key or invalid value is replaced with its safe default.
-    If ``raw_perms`` is not a dict, returns a copy of ``defaults``.
+    If ``raw_perms`` is not a dict, returns the safe default map.
+
+    Every value is returned as the canonical ENTRY MAP ``{entry: policy}``
+    (design §1.2: an absent entry is deny, and defaults are WRITTEN
+    explicitly), read through ``normalize_session_grant`` -- the SINGLE
+    session-grant reader the store uses.  A legacy scalar level, a legacy
+    two-axis pair ``{level, policy}`` and an entry map are all read by that
+    one reader, so a coerced grant can never mean two different things.
 
     Args:
         raw_perms: The raw permissions dict (e.g. from a WebSocket message
                    or a persisted session file).
-        schema: Allowed values per key.  Defaults to ``PERMISSION_SCHEMA``.
+        schema: Allowed legacy LEVELS per key.  Defaults to ``PERMISSION_SCHEMA``.
         defaults: Fallback values.  Defaults to ``SAFE_DEFAULTS``.
 
     Returns:
@@ -349,12 +420,30 @@ def coerce_session_permissions(
     if defaults is None:
         defaults = SAFE_DEFAULTS
 
+    # Every canonical resource is emitted -- including the entry-only
+    # vocabulary (``ee_solver``) that has no legacy level row at all.
+    keys: List[str] = list(schema) + [
+        key for key in ENTRY_VOCAB if key not in schema
+    ]
+    default_grants: Dict[str, Dict[str, str]] = {
+        key: normalize_session_grant(key, defaults.get(key)) for key in keys
+    }
+
     if not isinstance(raw_perms, dict):
-        return dict(defaults)
+        return {key: dict(grant) for key, grant in default_grants.items()}
 
     cleaned: Dict[str, Any] = {}
-    for key, valid_values in schema.items():
+    for key in keys:
+        valid_values = schema.get(key, ())
         value = raw_perms.get(key)
+        if _is_entry_map(key, value):
+            # The canonical ENTRY MAP: per-entry validated by the SINGLE
+            # session-grant reader.  A map whose every entry was dropped
+            # grants nothing, so it is written as the explicit deny map
+            # rather than as an empty mapping.
+            grant = normalize_session_grant(key, value)
+            cleaned[key] = grant if grant else _deny_entries(key)
+            continue
         # A legacy stored scalar ``"ask"`` is a LEVEL, not a policy: migrate it
         # to the (lowest non-banned tier, policy=ask) pair BEFORE the validity
         # check, so the prompt survives storage and the level never widens.
@@ -363,30 +452,190 @@ def coerce_session_permissions(
             # The nested two-axis form is read by ``security.permission_axis``
             # (the SINGLE parser) and the POLICY SURVIVES into the cleaned
             # value through ``to_wire`` -- ``allow`` re-serialises FLAT (so
-            # only ``ask`` stays nested).  A ``deny`` policy collapses to the
-            # grain's deny token: enforcement is identical and it is what the
-            # flat SessionPermissions field expects.
+            # only ``ask`` stays nested).
             try:
                 level, policy = permission_axis.parse_permission(value)
             except permission_axis.InvalidPermissionError:
-                cleaned[key] = defaults.get(key, value)
+                cleaned[key] = dict(default_grants[key])
                 continue
             level = permission_axis.effective_level(level, policy)
             if level not in valid_values:
-                cleaned[key] = defaults.get(key, level)
+                cleaned[key] = dict(default_grants[key])
                 continue
             if policy == permission_axis.POLICY_DENY or not isinstance(level, str):
                 # A deny policy carries no authority past the deny token, and a
                 # boolean grain's level has no string ladder to prompt on.
-                cleaned[key] = level
+                cleaned[key] = normalize_session_grant(key, level)
                 continue
-            cleaned[key] = permission_axis.to_wire(level, policy)
+            cleaned[key] = normalize_session_grant(
+                key, permission_axis.to_wire(level, policy)
+            )
             continue
         if value in valid_values:
-            cleaned[key] = value
+            cleaned[key] = normalize_session_grant(key, value)
         else:
-            cleaned[key] = defaults.get(key, value)
+            cleaned[key] = dict(default_grants[key])
     return cleaned
+
+
+@dataclass(frozen=True)
+class EntryPolicyDecision:
+    """The verdict of ONE declared ``resource:entry`` check (design §4).
+
+    ``layer`` names the layer that produced the verdict: ``"vocab"``,
+    ``"ceiling"``, ``"host_switch"`` or ``"entry_policy"`` (the last one also
+    names a PERMIT -- it is the layer that decided).
+
+    ``allowed`` is the verdict for the call WITHOUT any prompt having been
+    answered, so an ``ask`` entry policy is ``allowed=False, prompt=True``: a
+    caller MUST NOT read ``allowed=False`` as final while ``prompt`` is True --
+    it must ask the user first, and only then permit.  Reading ``allowed``
+    alone can therefore never turn an ``ask`` into a silent permit.
+    """
+
+    allowed: bool
+    prompt: bool
+    layer: str
+    reason: str
+
+
+def evaluate_entry_policy(
+    resource: str,
+    entry: str,
+    session_grant: Mapping,
+    ceiling: Mapping,
+    *,
+    is_worker: bool,
+    host_switch_ok: Optional[bool] = None,
+    host_gate_required: bool = False,
+) -> EntryPolicyDecision:
+    """Decide ONE declared ``resource:entry`` against every authority layer.
+
+    PURE: every authority input arrives as an argument (the session grant map,
+    the binary workspace ceiling map, the worker flag, the host switch), so
+    nothing global is read, and no layer can consult another resource's -- or
+    another entry's -- grant.
+
+    Four layers, evaluated IN ORDER; the FIRST refusal wins and is NAMED in
+    ``layer`` (design §4):
+
+    1. ``vocab`` — the resource and the entry must both exist in
+       :data:`security.resource_catalog.ENTRY_VOCAB`.  An unknown resource or
+       an unknown entry is refused and NEVER prompts.
+    2. ``ceiling`` — the workspace ceiling is BINARY per resource: anything
+       but ``True`` refuses, with NO prompt (a prompt that can only be
+       answered "no" is a false affordance).
+    3. ``host_switch`` — evaluated only for ``host_bash`` or when the caller
+       marks ``host_gate_required`` (the resource is placed on the host).
+       The workspace ``allow_host_resources`` switch is its OWN gate and has
+       NO ask path: a false switch refuses, never prompts.  ``host_switch_ok``
+       is the caller's READING of that switch, passed in explicitly (this
+       function never reads it).  ``None`` means no reading was supplied and
+       REFUSES (fail closed): a gate that cannot be shown to be open is shut.
+    4. ``entry_policy`` — the entry's own three-way policy, read through
+       :func:`security.resource_catalog.normalize_session_grant` (THE single
+       session-grant reader): ``allow`` permits, ``deny`` refuses, ``ask``
+       sets ``prompt`` and REFUSES in worker context.  An absent entry, and an
+       absent resource, are DENY.
+
+    No entry implies another in EITHER direction: ``git:commit_all_branches``
+    at ``allow`` does not permit a ``git:commit_on_feature_branches`` call.
+    """
+    # ── 1. VOCABULARY (fail closed, never prompts) ────────
+    entries = ENTRY_VOCAB.get(resource) if isinstance(resource, str) else None
+    if entries is None:
+        return EntryPolicyDecision(
+            allowed=False,
+            prompt=False,
+            layer="vocab",
+            reason=f"Unknown resource '{resource}' (not in ENTRY_VOCAB).",
+        )
+    if not isinstance(entry, str) or entry not in entries:
+        return EntryPolicyDecision(
+            allowed=False,
+            prompt=False,
+            layer="vocab",
+            reason=(
+                f"Unknown entry '{entry}' for resource '{resource}' "
+                f"(valid entries: {', '.join(entries)})."
+            ),
+        )
+
+    # ── 2. WORKSPACE CEILING (binary per resource; never prompts) ──────
+    if ceiling.get(resource) is not True:
+        return EntryPolicyDecision(
+            allowed=False,
+            prompt=False,
+            layer="ceiling",
+            reason=(
+                f"{resource}:{entry} refused by the workspace ceiling "
+                f"({resource} is not allowed in this workspace)."
+            ),
+        )
+
+    # ── 3. HOST-EXECUTION SWITCH (its own gate; no ask path) ────────
+    if (resource == "host_bash" or host_gate_required) and host_switch_ok is not True:
+        return EntryPolicyDecision(
+            allowed=False,
+            prompt=False,
+            layer="host_switch",
+            reason=(
+                f"{resource}:{entry} refused: host execution is disabled for "
+                f"this workspace (allow_host_resources=false)."
+            ),
+        )
+
+    # ── 4. SESSION ENTRY POLICY (absent = deny) ────────────────
+    grant = normalize_session_grant(resource, session_grant.get(resource))
+    policy = grant.get(entry, "deny")
+    if policy == "allow":
+        return EntryPolicyDecision(
+            allowed=True,
+            prompt=False,
+            layer="entry_policy",
+            reason=f"{resource}:{entry} is allowed by the session entry policy.",
+        )
+    if policy == "ask":
+        # ── RULING (design §10.4): a stored 'ask' on an entry whose
+        # ask_meaningful is false (host_bash, container, ee_solver) is NOT
+        # promptable — no prompt may ever be shown for it, so it REFUSES.
+        # Storing 'ask' stays allowed; it simply cannot be honoured.
+        if entries[entry].get("ask_meaningful") is False:
+            return EntryPolicyDecision(
+                allowed=False,
+                prompt=False,
+                layer="entry_policy",
+                reason=(
+                    f"{resource}:{entry} is set to 'ask' but ask is not "
+                    f"meaningful for this entry (ask_meaningful:false) — no "
+                    f"prompt can be shown for it; refused."
+                ),
+            )
+        if is_worker:
+            return EntryPolicyDecision(
+                allowed=False,
+                prompt=False,
+                layer="entry_policy",
+                reason=(
+                    f"{resource}:{entry} is set to 'ask' — requires interactive "
+                    f"approval; not available in worker context."
+                ),
+            )
+        return EntryPolicyDecision(
+            allowed=False,
+            prompt=True,
+            layer="entry_policy",
+            reason=(
+                f"{resource}:{entry} is set to 'ask' — the user must approve "
+                f"this call before it may proceed."
+            ),
+        )
+    return EntryPolicyDecision(
+        allowed=False,
+        prompt=False,
+        layer="entry_policy",
+        reason=f"{resource}:{entry} is denied by the session entry policy.",
+    )
 
 
 def resolve_security_prompt(request_id: str, approved: bool, remember: bool = False) -> None:

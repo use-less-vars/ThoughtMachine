@@ -90,26 +90,18 @@ class HostBashTool(ToolBase):
         description="Explicit JSONL audit file path (overrides default vault log root; tests inject tmp_path).",
     )
 
-    # Outer-gate categories: the security gate resolves a ``host_bash``
-    # requirement against the effective host_bash grain.  The value part is
-    # mandatory: ``check_required_categories`` SKIPS any entry lacking ``":"``
-    # (security_gate.py:1884-1886), so a bare ``["host_bash"]`` would gate
-    # nothing.  The value is the literal ``"allow"`` because that is the TOP
-    # tier of the host_bash grain's OWN ladder
-    # (``GRANT_LEVEL_TIERS["host_bash"] == (("banned",), ("ask",), ("allow",))``,
-    # compared per grain by ``security.permission_axis.level_satisfies``):
-    # requiring it means "only an outright allow satisfies this", so banned
-    # denies, ask reaches the prompt path (and is denied there in worker
-    # context), and allow passes.
-    # The workspace ceiling over ``host_bash`` is BINARY like every other
-    # grain: ``allow`` is its TOP token in
-    # ``security.resource_catalog.WORKSPACE_CEILING_ALLOW_TOKENS`` (so a
-    # stored ``host_bash: "allow"`` ceiling reads as True/permitted), and
-    # every other spelling is a deny.  There is no host_bash ceiling rank
-    # ladder.
-    # See ``TestCheckRequiredCategoriesHostBash`` in
-    # tests/security/test_security_gate.py.
-    required_categories: ClassVar[List[str]] = ["host_bash:allow"]
+    # Outer-gate categories: the named entry ``host_bash:use`` -- the resource
+    # ``host_bash`` carries ONE entry, ``use``, so the requirement IS that
+    # entry's own three-way policy (``deny`` / ``ask`` / ``allow``), evaluated
+    # by ``security.security_gate.check_required_categories`` through
+    # ``thoughtmachine.security.evaluate_entry_policy``.
+    #
+    # The entry part is mandatory: the gate's vocab layer REFUSES a requirement
+    # without ``":"``, so a bare ``["host_bash"]`` would gate nothing.
+    # No prompt is ever shown for this entry (``ask_meaningful: false``): a
+    # stored ``ask`` refuses at layer ``entry_policy`` naming
+    # ``ask_meaningful:false`` (design §10.4 ruling).
+    required_categories: ClassVar[List[str]] = ["host_bash:use"]
 
     # Signal declaration (design §3, long-running tool signals).  ClassVars, not
     # fields: the declaration is a class-level fact and must not change the

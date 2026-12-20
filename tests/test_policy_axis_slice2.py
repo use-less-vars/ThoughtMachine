@@ -1,27 +1,41 @@
-"""Slice-2 policy-axis negative controls (plan section 6).
+"""Entry-policy negative controls (was: slice-2 policy-axis negative controls).
 
-The slice moves PROMPTING off the level axis and onto the policy axis:
-a stored grant is ``(level, policy)``, and the gate's disposition is
+The slice-2 pins moved PROMPTING off the level axis and onto the policy axis:
+a stored grant was ``(level, policy)`` and the gate's disposition was
 
     required <= level                -> ALLOW   (policy allow and ask alike)
     required  > level, policy ask    -> PROMPT in a main session,
                                         DENY   in a worker context
     required  > level, policy allow  -> DENY    (never a prompt)
 
-Six negative controls pin the corners of that rule:
+SLICE N+1 SUPERSEDES THAT MODEL (design §1.1/§4, rulings Q1/Q2/Q4 and §10.4):
+a stored grant is ``{resource: {entry: policy}}`` and the gate's disposition
+is a direct per-entry lookup
 
-1. a stored flat ``filesystem: "ask"`` migrates to ``(read, ask)`` -- so
-   ``filesystem:write`` PROMPTS and ``filesystem:read`` is silent; the write
-   is never silently allowed;
-2. an ``allow`` policy above its level HARD-DENIES with no prompt ever
-   published;
-3. a ``deny`` policy never prompts at ANY level, including the grain's top
-   tier;
-4. a worker context asks above its level -> denial and NO
-   ``SecurityPromptEvent`` is published;
-5. an ``ask`` policy at the grain's TOP tier adds nothing (it behaves as
-   ``allow``: nothing can reach above it);
+    absent entry                     -> DENY    (never a prompt)
+    entry policy deny                -> DENY    (never a prompt)
+    entry policy ask                 -> PROMPT  (allow only on approval),
+                                        DENY in a worker context / null bus,
+                                        REFUSE on an ``ask_meaningful: false``
+                                        entry (§10.4 -- no prompt can be shown)
+    entry policy allow               -> ALLOW   (silent)
+
+The SAME six corners are pinned below against that ruled shape:
+
+1. a stored flat ``filesystem: "ask"`` expands to ``{read: ask}`` ONLY (§1.4):
+   ``filesystem:read`` PROMPTS and ``filesystem:write`` is DENIED, never
+   prompted and never silently allowed;
+2. an ``allow`` on one entry grants NO other entry (§10.2: no cross-entry
+   implication), and never prompts;
+3. a ``deny`` entry never prompts;
+4. a worker context asks -> denial and NO ``SecurityPromptEvent`` is
+   published; a null event bus denies the same way;
+5. an ``ask`` at any entry PROMPTS (it no longer degrades to allow), except
+   on an ``ask_meaningful: false`` entry, which REFUSES;
 6. an unreadable nested value lands on the DENY token, never dropped.
+
+Every expectation below is a LITERAL ``{resource: {entry: policy}}`` map: none
+of it is derived from the code under test.
 """
 
 from __future__ import annotations
@@ -66,78 +80,114 @@ def _stored(grain, raw_value):
 
 
 # ---------------------------------------------------------------------------
-# (1) stored filesystem: "ask" -> write PROMPTS, read is SILENT
+# (1) stored filesystem: "ask" -> read PROMPTS, write is DENIED
 # ---------------------------------------------------------------------------
 
 
-class TestStoredFlatAskPromptsAboveItsLevel:
+class TestStoredFlatAskExpandsToTheReadEntry:
     def test_stored_flat_ask_migrates_to_the_read_level_ask_policy(self):
         eff = _stored("filesystem", "ask")
-        assert eff["filesystem"] == {"level": "read", "policy": "ask"}
+        # 2e rewrite: the effective profile is now the ENTRY MAP, so the old
+        # name (a flat ``ask`` migrates to the read LEVEL with the ask POLICY)
+        # is kept as a comment while the expectation below is the LITERAL entry
+        # map: the ruled expansion of a flat ``ask`` grants ``read: ask`` ONLY
+        # (design §1.4), and every entry the expansion does NOT grant is an
+        # explicit ``deny`` -- a deny row of the expansion is never promoted to
+        # ``ask`` (BUG-1, 2e).
+        assert eff["filesystem"] == {"read": "ask", "write": "deny"}
         # The migration must never WIDEN the old value: the flat ``ask`` was
         # NOT a silent write grant.
-        assert eff["filesystem"] != "write"
-        assert eff["filesystem"] != {"level": "write", "policy": "ask"}
+        assert eff["filesystem"]["write"] != "allow"
+        assert eff["filesystem"]["write"] != "ask"
 
-    def test_filesystem_write_prompts(self):
-        eff = _stored("filesystem", "ask")
+    def test_filesystem_read_prompts(self):
+        # Old pin: "a flat filesystem: ask migrates to (read, ask), so
+        # filesystem:write PROMPTS and filesystem:read is silent".  SUPERSEDED
+        # -- the ruled expansion of a flat ``ask`` grants ``read: ask`` ONLY
+        # (§1.4), so READ is the entry that prompts and it never runs silently.
+        eff = {"filesystem": {"read": "ask"}}
         bus = MagicMock()
-        with _queue({"approved": True, "remember": False}):
-            ok, msg = _gate(["filesystem:write"], eff, bus)
-        assert ok is True, msg
-        # A prompt WAS published and it named the write requirement: the
-        # write did not happen unprompted.
-        assert bus.publish.called, "filesystem:write must prompt, not run silently"
+        with _queue({"approved": True, "remember": False}) as queue_cls:
+            ok, msg = _gate(["filesystem:read"], eff, bus)
+        assert (ok, msg) == (True, "")
+        assert bus.publish.called, "filesystem:read must prompt, not run silently"
         event = bus.publish.call_args[0][0]
-        assert "filesystem:write" in event.data["capabilities"]
+        assert "filesystem:read" in event.data["capabilities"]
+        queue_cls.assert_called_once()
 
-    def test_filesystem_write_is_denied_when_the_prompt_is_denied(self):
-        eff = _stored("filesystem", "ask")
+    def test_filesystem_write_is_denied_without_a_prompt(self):
+        # Old pin: the same flat ``ask`` made filesystem:write PROMPT.
+        # SUPERSEDED: the entry map carries no ``write`` row, and an absent
+        # entry is DENY (Q2) -- no prompt, no queue.
+        eff = {"filesystem": {"read": "ask"}}
+        bus = MagicMock()
+        with _queue({"approved": True, "remember": False}) as queue_cls:
+            ok, msg = _gate(["filesystem:write"], eff, bus)
+        assert ok is False
+        assert msg == (
+            "Permission denied: Tool requires filesystem:write, filesystem:write "
+            "is denied by the session entry policy."
+        )
+        assert not bus.publish.called
+        queue_cls.assert_not_called()
+
+    def test_filesystem_read_is_denied_when_the_prompt_is_denied(self):
+        # Old pin: the denied-prompt half was pinned on filesystem:WRITE.
+        # SUPERSEDED: with the ruled expansion the promptable entry is
+        # filesystem:read, so the denial half is pinned there.
+        eff = {"filesystem": {"read": "ask"}}
         bus = MagicMock()
         with _queue({"approved": False, "remember": False}):
-            ok, msg = _gate(["filesystem:write"], eff, bus)
+            ok, msg = _gate(["filesystem:read"], eff, bus)
         assert ok is False
         assert "denied" in msg.lower()
         assert bus.publish.called
 
-    def test_filesystem_read_is_silent(self):
-        eff = _stored("filesystem", "ask")
-        bus = MagicMock()
-        with _queue({"approved": True, "remember": False}) as queue_cls:
-            ok, msg = _gate(["filesystem:read"], eff, bus)
-        assert ok is True, msg
-        assert msg == ""
-        assert not bus.publish.called, "a read at the granted level must not prompt"
-        queue_cls.assert_not_called()
-
 
 # ---------------------------------------------------------------------------
-# (2) (L, allow) above L hard-denies, NEVER prompts
+# (2) an allow on ONE entry never leaks to another entry (no cross-entry
+#     implication, §10.2), and never prompts
 # ---------------------------------------------------------------------------
 
 
-class TestAllowPolicyAboveItsLevelHardDenies:
+class TestAllowIsPerEntryAndNeverPrompts:
+    # Old pin: "(L, allow) above L hard-denies".  SUPERSEDED -- the level axis
+    # is gone, so the surviving fail-closed control is that an ``allow`` on one
+    # entry satisfies NO other entry (§10.2, ruling Q7).
     @pytest.mark.parametrize(
-        "grain,level,requirement",
+        "eff,requirement",
         [
-            ("filesystem", "read", "filesystem:write"),
-            ("network", "write", "network:outbound"),
-            ("host_bash", "ask", "host_bash:allow"),
+            (
+                {"filesystem": {"read": "allow"}},
+                "filesystem:write",
+            ),
+            (
+                {"git": {"read": "allow"}},
+                "git:push",
+            ),
+            (
+                {"git": {"commit_all_branches": "allow"}},
+                "git:commit_on_feature_branches",
+            ),
         ],
     )
-    def test_no_prompt_is_published_and_no_queue_is_created(
-        self, grain, level, requirement
+    def test_an_allow_on_another_entry_hard_denies_without_a_prompt(
+        self, eff, requirement
     ):
-        eff = {grain: {"level": level, "policy": "allow"}}
         bus = MagicMock()
         with _queue({"approved": True, "remember": False}) as queue_cls:
             ok, msg = _gate([requirement], eff, bus)
         assert ok is False, msg
-        assert "denied" in msg.lower()
+        assert msg == (
+            f"Permission denied: Tool requires {requirement}, {requirement} is "
+            "denied by the session entry policy."
+        )
         assert not bus.publish.called, "an allow policy must never publish a prompt"
         queue_cls.assert_not_called()
 
     def test_the_disposition_itself_is_deny_not_prompt(self):
+        # NOTE (2d): protects ``permission_axis.needs_prompt``/DISPOSITION_DENY,
+        # both of which design §5 retires in N+1b.
         assert (
             permission_axis.needs_prompt("filesystem:write", "read", "allow")
             == permission_axis.DISPOSITION_DENY
@@ -145,40 +195,48 @@ class TestAllowPolicyAboveItsLevelHardDenies:
 
 
 # ---------------------------------------------------------------------------
-# (3) deny never prompts, at ANY level including the top tier
+# (3) deny never prompts, at ANY entry including the grain's top tier
 # ---------------------------------------------------------------------------
 
 
 class TestDenyPolicyNeverPrompts:
     @pytest.mark.parametrize(
-        "grain,level,requirement",
+        "eff,requirement",
         [
-            ("filesystem", "write", "filesystem:write"),  # top tier
-            ("network", "outbound", "network:outbound"),  # top tier
-            ("host_bash", "allow", "host_bash:allow"),  # top tier
-            ("filesystem", "read", "filesystem:write"),
-            ("git", "write_on_feature_branch", "git:write"),
+            ({"filesystem": {"write": "deny"}}, "filesystem:write"),  # top tier
+            ({"network": {"use": "deny"}}, "network:use"),  # top tier
+            ({"host_bash": {"use": "deny"}}, "host_bash:use"),  # top tier
+            ({"git": {"push": "deny"}}, "git:push"),  # top tier
         ],
     )
-    def test_deny_policy_never_prompts(self, grain, level, requirement):
-        eff = {grain: {"level": level, "policy": "deny"}}
+    def test_deny_policy_never_prompts(self, eff, requirement):
         bus = MagicMock()
         with _queue({"approved": True, "remember": False}) as queue_cls:
             ok, msg = _gate([requirement], eff, bus)
         assert ok is False, msg
+        assert msg == (
+            f"Permission denied: Tool requires {requirement}, {requirement} is "
+            "denied by the session entry policy."
+        )
         assert not bus.publish.called
         queue_cls.assert_not_called()
 
     def test_unknown_policy_token_fails_closed_without_prompt(self):
-        eff = {"filesystem": {"level": "write", "policy": "maybe"}}
+        eff = {"filesystem": {"write": "maybe"}}
         bus = MagicMock()
         with _queue({"approved": True, "remember": False}) as queue_cls:
             ok, msg = _gate(["filesystem:write"], eff, bus)
         assert ok is False
+        assert msg == (
+            "Permission denied: Tool requires filesystem:write, filesystem:write "
+            "is denied by the session entry policy."
+        )
         assert not bus.publish.called
         queue_cls.assert_not_called()
 
     def test_deny_policy_on_the_top_tier_behaves_as_deny_not_allow(self):
+        # NOTE (2d): protects ``permission_axis.needs_prompt``/DISPOSITION_DENY,
+        # both of which design §5 retires in N+1b.
         assert (
             permission_axis.needs_prompt("network:outbound", "outbound", "deny")
             == permission_axis.DISPOSITION_DENY
@@ -186,69 +244,124 @@ class TestDenyPolicyNeverPrompts:
 
 
 # ---------------------------------------------------------------------------
-# (4) worker context: (L, ask) above L denies and publishes NO prompt event
+# (4) worker context: ask denies and publishes NO prompt event
 # ---------------------------------------------------------------------------
 
 
 class TestWorkerContextAskDeniesWithoutPublishing:
-    def test_worker_ask_above_level_denies_and_publishes_nothing(self):
-        eff = {"filesystem": {"level": "read", "policy": "ask"}}
+    def test_worker_ask_denies_and_publishes_nothing(self):
+        eff = {"filesystem": {"write": "ask"}}
         bus = MagicMock()
         with _queue({"approved": True, "remember": False}) as queue_cls:
             ok, msg = _gate(["filesystem:write"], eff, bus, is_worker_context=True)
         assert ok is False
-        assert "ask requires interactive approval" in msg
+        assert msg == (
+            "Permission denied: Tool requires filesystem:write, filesystem:write "
+            "is set to 'ask' \u2014 requires interactive approval; not available "
+            "in worker context."
+        )
         assert not bus.publish.called, "a worker context must publish no prompt"
         queue_cls.assert_not_called()
 
     def test_null_event_bus_denies_and_publishes_nothing(self):
-        eff = {"network": {"level": "write", "policy": "ask"}}
+        eff = {"network": {"use": "ask"}}
         bus = NullEventBus()
         with _queue({"approved": True, "remember": False}) as queue_cls:
-            ok, msg = _gate(["network:outbound"], eff, bus)
+            ok, msg = _gate(["network:use"], eff, bus)
         assert ok is False
-        assert "ask requires interactive approval; not available in worker context" in msg
+        assert msg == (
+            "Permission denied: network:use required by 'ProbeTool' \u2014 ask "
+            "requires interactive approval; not available in worker context."
+        )
         queue_cls.assert_not_called()
 
-    def test_worker_ask_at_or_below_its_level_still_allows(self):
-        eff = {"filesystem": {"level": "read", "policy": "ask"}}
+    def test_worker_ask_on_the_read_entry_still_denies(self):
+        # Old pin: "a worker ask AT OR BELOW its level still ALLOWS".
+        # SUPERSEDED: an ``ask`` policy never degrades to allow, and a worker
+        # context cannot prompt at any entry, so the read entry denies too.
+        eff = {"filesystem": {"read": "ask"}}
         bus = MagicMock()
         with _queue({"approved": True, "remember": False}) as queue_cls:
             ok, msg = _gate(["filesystem:read"], eff, bus, is_worker_context=True)
-        assert ok is True, msg
+        assert ok is False
+        assert msg == (
+            "Permission denied: Tool requires filesystem:read, filesystem:read "
+            "is set to 'ask' \u2014 requires interactive approval; not available "
+            "in worker context."
+        )
+        assert not bus.publish.called
+        queue_cls.assert_not_called()
+
+    def test_worker_allow_entry_still_allows_silently(self):
+        # The surviving half of the old "still allows" pin: an explicit allow
+        # entry needs no prompt, so a worker context runs it.
+        eff = {"filesystem": {"read": "allow"}}
+        bus = MagicMock()
+        with _queue({"approved": True, "remember": False}) as queue_cls:
+            ok, msg = _gate(["filesystem:read"], eff, bus, is_worker_context=True)
+        assert (ok, msg) == (True, "")
         assert not bus.publish.called
         queue_cls.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
-# (5) ask at the grain's TOP tier adds nothing
+# (5) ask PROMPTS at every promptable entry; ask_meaningful:false REFUSES
 # ---------------------------------------------------------------------------
 
 
-class TestAskAtTopTierBehavesAsAllow:
+class TestAskPolicyAlwaysPrompts:
+    # Old pin: "an ask policy at the grain's TOP tier behaves as ALLOW --
+    # nothing can reach above it".  SUPERSEDED: the policy is now per entry
+    # and an ``ask`` entry always prompts; there is no tier above it to be
+    # equivalent to.
     @pytest.mark.parametrize(
-        "grain,requirement",
+        "eff,requirement",
         [
-            ("network", "network:outbound"),
-            ("filesystem", "filesystem:write"),
-            ("host_bash", "host_bash:allow"),
-            ("visual", "visual:view"),
+            ({"network": {"use": "ask"}}, "network:use"),
+            ({"filesystem": {"write": "ask"}}, "filesystem:write"),
+            ({"visual": {"view": "ask"}}, "visual:view"),
+            ({"git": {"push": "ask"}}, "git:push"),
         ],
     )
-    def test_top_tier_ask_runs_silently_like_allow(self, grain, requirement):
-        top = permission_axis.GRANT_LEVEL_TIERS[grain][-1][-1]
-        eff_ask = {grain: {"level": top, "policy": "ask"}}
-        eff_allow = {grain: {"level": top, "policy": "allow"}}
+    def test_an_ask_entry_prompts_and_runs_only_on_approval(self, eff, requirement):
         bus = MagicMock()
         with _queue({"approved": True, "remember": False}) as queue_cls:
-            ok_ask, msg_ask = _gate([requirement], eff_ask, bus)
-            ok_allow, msg_allow = _gate([requirement], eff_allow, bus)
-        assert (ok_ask, msg_ask) == (True, "")
-        assert (ok_allow, msg_allow) == (True, "")
+            ok, msg = _gate([requirement], eff, bus)
+        assert (ok, msg) == (True, "")
+        assert bus.publish.called, "an ask entry must prompt"
+        event = bus.publish.call_args[0][0]
+        assert requirement in event.data["capabilities"]
+        queue_cls.assert_called_once()
+
+    @pytest.mark.parametrize(
+        "eff,requirement",
+        [
+            ({"host_bash": {"use": "ask"}}, "host_bash:use"),
+            ({"container": {"use": "ask"}}, "container:use"),
+            ({"ee_solver": {"use": "ask"}}, "ee_solver:use"),
+        ],
+    )
+    def test_an_ask_on_an_ask_meaningful_false_entry_refuses_without_a_prompt(
+        self, eff, requirement
+    ):
+        # Ruling §10.4: a stored ``ask`` on an ``ask_meaningful: false`` entry
+        # REFUSES at the entry_policy layer -- no prompt is ever shown for an
+        # entry whose underlying layer cannot honour an approval.
+        bus = MagicMock()
+        with _queue({"approved": True, "remember": False}) as queue_cls:
+            ok, msg = _gate([requirement], eff, bus)
+        assert ok is False
+        assert msg == (
+            f"Permission denied: Tool requires {requirement}, {requirement} is "
+            "set to 'ask' but ask is not meaningful for this entry "
+            "(ask_meaningful:false) \u2014 no prompt can be shown for it; refused."
+        )
         assert not bus.publish.called
         queue_cls.assert_not_called()
 
     def test_ask_at_top_tier_is_allow_in_the_tri_state(self):
+        # NOTE (2d): protects ``permission_axis.needs_prompt``/DISPOSITION_ALLOW,
+        # both of which design §5 retires in N+1b.
         assert (
             permission_axis.needs_prompt("network:outbound", "outbound", "ask")
             == permission_axis.DISPOSITION_ALLOW
@@ -262,28 +375,31 @@ class TestAskAtTopTierBehavesAsAllow:
 
 class TestUnreadableNestedValueLandsOnDeny:
     @pytest.mark.parametrize(
-        "raw_grant",
+        "raw_grant,expected",
         [
-            {"level": "write", "policy": "bogus"},
-            {"nope": 1},
-            {"level": 3, "policy": "ask"},
-            "not-a-level",
+            ({"write": "bogus"}, {"write": "deny"}),
+            ({"nope": 1}, {}),
+            ({"write": 3}, {"write": "deny"}),
+            ("not-a-level", {"read": "deny", "write": "deny"}),
+            ({"level": "write", "policy": "bogus"}, {"read": "deny", "write": "deny"}),
+            ({"level": 3, "policy": "ask"}, {"read": "deny", "write": "deny"}),
         ],
     )
-    def test_unreadable_grant_coerces_to_the_deny_token(self, raw_grant):
+    def test_unreadable_grant_coerces_to_the_deny_token(self, raw_grant, expected):
         clean = coerce_resource_permissions({"filesystem": raw_grant})
         # The key survives (never dropped -- dropping would let the model
-        # refill it with its permissive pydantic default).
-        assert clean == {"filesystem": permission_axis.DENY_LEVEL}
-        assert SessionPermissions(**clean).filesystem == "banned"
+        # refill it with its permissive pydantic default), and every row it
+        # carries is a literal DENY.
+        assert clean == {"filesystem": expected}
+        assert SessionPermissions(**clean).filesystem == expected
 
     @pytest.mark.parametrize(
         "eff_value",
         [
-            {"level": "write", "policy": "bogus"},
+            {"write": "bogus"},
             {"nope": 1},
-            {"level": 3, "policy": "ask"},
-            {"level": "read", "policy": "ask", "extra": "junk"},
+            {"write": 3},
+            {"read": "ask", "extra": "junk"},
         ],
     )
     def test_the_gate_fails_closed_on_an_unreadable_effective_value(self, eff_value):
@@ -292,17 +408,33 @@ class TestUnreadableNestedValueLandsOnDeny:
         with _queue({"approved": True, "remember": False}) as queue_cls:
             ok, msg = _gate(["filesystem:write"], eff, bus)
         assert ok is False, f"unreadable {eff_value!r} must not allow or prompt"
-        assert "denied" in msg.lower()
+        assert msg == (
+            "Permission denied: Tool requires filesystem:write, filesystem:write "
+            "is denied by the session entry policy."
+        )
         assert not bus.publish.called
         queue_cls.assert_not_called()
 
-    def test_an_ask_policy_without_an_ask_tier_coerces_to_the_deny_token(self):
-        # ``container`` is a boolean grain: an ``ask`` POLICY is not
-        # expressible there, so it fails closed rather than surviving as a
-        # value ``SessionPermissions`` would reject.
+    def test_an_ask_policy_without_an_ask_tier_is_stored_and_refused(self):
+        # Old pin: "a container (boolean) grain cannot express an ask POLICY,
+        # so it coerces to the deny token".  SUPERSEDED -- ``ask`` is storable
+        # on EVERY resource (Q4); what refuses is the GATE, at the
+        # entry_policy layer (§10.4), and no prompt is ever shown.
         clean = coerce_resource_permissions({"container": {"level": True, "policy": "ask"}})
-        assert clean == {"container": permission_axis.DENY_LEVEL_BOOLEAN}
-        assert SessionPermissions(**clean).container is False
+        assert clean == {"container": {"use": "ask"}}
+        assert SessionPermissions(**clean).container == {"use": "ask"}
+
+        bus = MagicMock()
+        with _queue({"approved": True, "remember": False}) as queue_cls:
+            ok, msg = _gate(["container:use"], {"container": {"use": "ask"}}, bus)
+        assert ok is False
+        assert msg == (
+            "Permission denied: Tool requires container:use, container:use is "
+            "set to 'ask' but ask is not meaningful for this entry "
+            "(ask_meaningful:false) \u2014 no prompt can be shown for it; refused."
+        )
+        assert not bus.publish.called
+        queue_cls.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
@@ -327,6 +459,13 @@ class TestRestEffectivePermissionsProjectsThePair:
     REST ``effective_permissions`` map is the FLAT projection -- one token per
     grain, which is what every consumer's select reads -- the policy axis
     rides alongside in ``policies`` and ``raw`` echoes the pair verbatim.
+
+    BLOCKED BY N+1b (reported fail-open bug): design §4 RETIRES this flat
+    projection and its ``policies`` sidecar -- ``effective_permissions``
+    becomes the per-entry policy map.  Meanwhile the projection path
+    (``permission_axis.parse_permission``) reads ONLY a legacy pair, so the
+    ruled entry-map storage shape collapses to ``banned`` here.  Left RED; no
+    code edit in this chunk.
     """
 
     WS = "ws-policy-axis-rest"
@@ -413,6 +552,11 @@ class TestSessionPermissionsPayloadThePanelReads:
 
     The pair that does reach the tab through ``raw`` is unwrapped on the read
     path by ``grainLevel`` (web_ui/frontend/src/data/permissionVocab.js).
+
+    BLOCKED BY N+1b (reported fail-open bug): design §4 RETIRES the flat
+    projection + ``policies`` sidecar in favour of the per-entry policy map,
+    and the read path's ``parse_permission`` accepts only a legacy pair, so an
+    entry-map grant collapses to ``banned``.  Left RED; no code edit here.
     """
 
     WS = "ws-policy-axis-panel"
@@ -495,6 +639,10 @@ class TestResolveEffectivePermissionsProjectsThePair:
     WS ``config_changed`` / ``session_loaded`` payload, so it has no place to
     carry a ``policies`` sidecar and MUST be the flat map -- the same shared
     projection the REST route uses.
+
+    BLOCKED BY N+1b (reported fail-open bug): the same projection path retires
+    with the levels (§4), and until then an entry-map grant collapses to
+    ``banned``.  Left RED; no code edit here.
     """
 
     WS = "ws-policy-axis-ws"
@@ -552,4 +700,3 @@ class TestResolveEffectivePermissionsProjectsThePair:
         assert eff["network"] == "banned"
         assert eff["git"] == "banned"
         assert eff["container"] is False
-

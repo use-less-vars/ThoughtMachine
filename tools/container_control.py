@@ -136,7 +136,7 @@ def _json_response(success: bool, **fields) -> str:
 class _ContainerControlBase(ToolBase):
     """Shared plumbing for the per-session container control tools."""
 
-    required_categories: ClassVar[List[str]] = ["container:true"]
+    required_categories: ClassVar[List[str]] = ["container:use"]
 
     def _make_manager(self, workspace_id: Optional[str] = None):
         """Build a ContainerManager bound to the current session/workspace.
@@ -359,7 +359,7 @@ class ContainerExecTool(_ContainerControlBase):
       "error": str (optional)
     }
     """
-    required_categories: ClassVar[List[str]] = ["container:true", "filesystem:write"]
+    required_categories: ClassVar[List[str]] = ["container:use", "filesystem:write"]
     tool: Literal["ContainerExecTool"] = "ContainerExecTool"
 
     container_id: str = Field(

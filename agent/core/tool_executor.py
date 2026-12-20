@@ -867,6 +867,10 @@ class ToolExecutor:
                     agent_id=str(agent_id),
                     session_id=session_id,
                     is_worker_context=self._is_worker_context,
+                    # The workspace whose config.json records the host-execution
+                    # switch (``allow_host_resources``); the gate reads it from
+                    # its single owner with this id.
+                    workspace_id=ws_id or '',
                 )
 
                 # ── Widening observability (worker context only) ──────────
@@ -1056,6 +1060,7 @@ class ToolExecutor:
                                     event_bus=self._event_bus or global_event_bus,
                                     session_id=session_id,
                                     is_worker_context=self._is_worker_context,
+                                    workspace_id=ws_id or '',
                                 )
                             else:
                                 # Fail closed: a placeholder with no gate able to

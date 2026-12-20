@@ -39,7 +39,9 @@ def test_session_permissions_ci_default_banned():
 
 
 def test_safe_defaults_ci_banned():
-    assert SAFE_DEFAULTS["ci"] == "banned"
+    # Entry-policy shape: the safe default is an explicit per-entry deny map.
+    # Old pin: the flat deny token ``SAFE_DEFAULTS["ci"] == "banned"``.
+    assert SAFE_DEFAULTS["ci"] == {"read": "deny"}
 
 
 def test_safe_defaults_keyed_off_catalog():
@@ -50,11 +52,13 @@ def test_effective_permissions_exposes_ci_read():
     eff = get_effective_permissions(
         SessionPermissions(ci="read"), WorkspaceCapabilities()
     )
-    assert eff["ci"] == "read"
+    # Old pin: the flat level scalar ``eff["ci"] == "read"``.
+    assert eff["ci"] == {"read": "allow"}
 
 
 def test_effective_permissions_ci_default_banned():
-    assert _eff()["ci"] == "banned"
+    # Old pin: the flat deny token ``_eff()["ci"] == "banned"``.
+    assert _eff()["ci"] == {"read": "deny"}
 
 
 def test_ci_read_requirement_allowed_with_grant():
@@ -75,9 +79,12 @@ def test_ci_read_requirement_denied_without_grant():
     assert ok is False
     # The refusal grant ("banned") is never described as "session allows":
     # the denial names the layer that actually denies the call.
+    # Old pin: the flat scalar-grant wording "... but the effective grant is
+    # ci:banned (denied by: session grant)"; the entry-policy gate names the
+    # session entry policy instead.
     assert msg == (
         "Permission denied: Tool requires ci:read, "
-        "but the effective grant is ci:banned (denied by: session grant)"
+        "ci:read is denied by the session entry policy."
     )
 
 
@@ -95,8 +102,11 @@ def test_ci_requirement_splits_on_first_colon_only():
         ["ci: read"], eff, "DummyCiTool", {}, "d", event_bus=None
     )
     assert ok is False
+    # Old pin: "... but session allows ci:read"; the entry-policy gate now
+    # rejects the whitespace entry by name.
     assert msg == (
-        "Permission denied: Tool requires ci: read, but session allows ci:read"
+        "Permission denied: Tool requires ci: read, Unknown entry ' read' "
+        "for resource 'ci' (valid entries: read)."
     )
 
 

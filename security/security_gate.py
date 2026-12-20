@@ -31,15 +31,19 @@ from thoughtmachine.workspace_capabilities import (
     WorkspaceCapabilities,
     load_workspace_capabilities,
 )
-from thoughtmachine.security import SessionPermissions, _pending_security_requests, _pending_requests_lock, resolve_security_prompt
+from thoughtmachine.security import SessionPermissions, _pending_security_requests, _pending_requests_lock, resolve_security_prompt, evaluate_entry_policy
 from agent.config.defaults import PROMPT_TIMEOUT, RESOURCE_REGISTRY
 from agent.events import SecurityPromptEvent, EventType, NullEventBus
 from thoughtmachine.container_record.models import LIFECYCLE_CLASSES
 from security.gate_helpers import resolve_network_mode
 from security.permission_axis import level_satisfies
 from security.resource_catalog import (
+    ENTRY_VOCAB,
     RESOURCE_CATALOG,
+    _deny_entries,
+    _is_entry_map,
     coerce_resource_permissions,
+    normalize_session_grant,
 )
 from security import permission_axis
 
@@ -222,6 +226,7 @@ _WORKSPACE_RESOURCE_MAP: Dict[str, str] = {
     "ci": "ci",
     "credential": "credential",
     "visual": "visual",
+    "ee_solver": "ee_solver",
 }
 
 #: Recognised workspace-ceiling resource names: the canonical catalog
@@ -340,6 +345,23 @@ def apply_workspace_ceiling(
             logger.warning("%s", report)
 
         session_val = result[key]
+
+        # ── ENTRY-MAP session grant: the ceiling caps PER RESOURCE ONLY ────
+        # A session grant may be an ENTRY MAP (``{entry: policy}``).  The
+        # workspace ceiling is BINARY PER RESOURCE (design §4), so it can only
+        # allow or deny the resource as a whole: it is never applied to an
+        # individual entry.  A mapping must NOT be pushed through the level
+        # axis -- ``parse_permission`` cannot read one, so it would fail the
+        # WHOLE resource closed (every entry denied) for a grant the ceiling
+        # permits.  A PERMITTING (or unannotated) ceiling passes the entries
+        # through UNCHANGED: no entry widened, none dropped, no prompt; a
+        # DENYING ceiling writes an explicit ``deny`` for EVERY entry of the
+        # resource.
+        if _is_entry_map(key, session_val):
+            result[key] = (
+                dict(session_val) if permitted is True else _deny_entries(key)
+            )
+            continue
 
         # ``container`` is the one boolean-typed grain in SessionPermissions:
         # always emit a bool, and only a literal ``True`` grant survives a
@@ -602,6 +624,11 @@ def _is_refusal_grant(value: Any) -> bool:
         return True
     if isinstance(value, str):
         return value.strip().lower() in _REFUSAL_GRANT_VALUES
+    if isinstance(value, Mapping):
+        # An ENTRY MAP refuses the resource only when it names at least one
+        # entry and EVERY entry it names is itself a refusal; a map with any
+        # usable entry still grants the resource.
+        return bool(value) and all(_is_refusal_grant(row) for row in value.values())
     return False
 
 
@@ -710,51 +737,44 @@ def _merge_with_capabilities(
     ceiling actually restricted.
     """
 
-    # ── Filesystem ──────────────────────────────────────────────────────
-    # Workspace filesystem_write caps write access; if False, downgrade the
-    # LEVEL to read (the capability never touches the policy axis).
-    fs: Any = session.filesystem
-    fs_policy = permission_axis.POLICY_ALLOW
-    if isinstance(fs, dict):
-        try:
-            fs_level, fs_policy = permission_axis.parse_permission(fs)
-        except permission_axis.InvalidPermissionError:
-            fs_level, fs_policy = (
-                permission_axis.DENY_LEVEL,
-                permission_axis.POLICY_ALLOW,
-            )
-        else:
-            fs_level = permission_axis.effective_level(fs_level, fs_policy)
-            if fs_policy == permission_axis.POLICY_DENY:
-                fs_policy = permission_axis.POLICY_ALLOW
-        if not workspace.filesystem_write and fs_level == "write":
-            fs_level = "read"
-        fs = permission_axis.to_wire(fs_level, fs_policy)
-    elif not workspace.filesystem_write and fs == "write":
-        fs = "read"  # downgrade write → read
-    # (read / none / banned / ask pass through unchanged)
+    effective: Dict[str, Any] = {}
+    for resource in ENTRY_VOCAB:
+        # ONE reader for every resource: a legacy scalar, a legacy two-axis
+        # pair and an entry map all resolve to the same entry map, and an
+        # unreadable / unknown value comes back as an explicit deny on every
+        # entry (never as an absent key a wider default could refill).
+        effective[resource] = _entry_native_grant(
+            resource, getattr(session, resource, None)
+        )
 
-    # ── Network ─────────────────────────────────────────────────────────
-    net: Any = _min_permission(session.network, workspace.allow_network)
+    # ── Workspace capability caps (per RESOURCE, never widening) ──────
+    # A capability can only take authority AWAY: ``True`` leaves the session's
+    # own entry policy untouched, so the merge can never lift an entry above
+    # what the session granted, and each cap names the ONE entry it governs
+    # (``git_available`` is the exception: it caps the whole git resource).
+    if not workspace.filesystem_write:
+        effective["filesystem"]["write"] = "deny"
+    if not workspace.allow_network:
+        effective["network"]["use"] = "deny"
+    if not workspace.allow_docker:
+        effective["container"]["use"] = "deny"
+    if not workspace.git_available:
+        effective["git"] = {entry: "deny" for entry in effective["git"]}
+    return effective
 
-    # ── Container ───────────────────────────────────────────────────────
-    container: Any = session.container and workspace.allow_docker
 
-    # ── Git ─────────────────────────────────────────────────────────────
-    # The single ``git`` level is capped by the workspace capability.
-    git: Any = _min_permission(session.git, workspace.git_available)
+def _entry_native_grant(resource: str, value: Any) -> Dict[str, str]:
+    """Return *resource*'s session grant as a COMPLETE entry map.
 
-    return {
-        "filesystem": fs,
-        "network": net,
-        "container": container,
-        "git": git,
-        "mcp": session.mcp,
-        "host_bash": session.host_bash,
-        "ci": getattr(session, "ci", "banned"),
-        "credential": getattr(session, "credential", "banned"),
-        "visual": getattr(session, "visual", "banned"),
-    }
+    ``normalize_session_grant`` is THE single session-grant reader, so the
+    effective profile reads a grant exactly as the store does.  Every entry
+    the resource declares is NAMED in the result and an entry the grant does
+    not mention is an explicit ``deny`` (an absent entry is deny; the
+    effective profile writes that deny rather than leaving a hole).
+    """
+    grant = normalize_session_grant(resource, value)
+    entries = ENTRY_VOCAB.get(resource) or ()
+    return {entry: grant.get(entry, "deny") for entry in entries}
 
 
 def _annotate_ceiling_changes(
@@ -1002,49 +1022,35 @@ def _read_disk_permission_sources(
 
 
 def _collapse_policy_axis(grants: Dict[str, Any], *, layer: str) -> Dict[str, Any]:
-    """Collapse the session-policy axis of *grants* onto FLAT LEVELS.
+    """Read every stored session grant into its canonical ENTRY MAP.
 
-    Every NESTED (two-axis) stored value is read through
-    :mod:`security.permission_axis` -- the SINGLE parser -- and replaced by the
-    level that actually applies: a ``policy: deny`` collapses to the grain's
-    deny token (``banned``, or ``False`` for ``container``) and therefore
-    carries no policy of its own afterwards.
+    ``normalize_session_grant`` is THE single session-grant reader, so a
+    stored legacy scalar, a stored legacy two-axis pair and a stored entry map
+    are all read here exactly as the store reads them: a ``policy: deny`` pair
+    collapses to ``deny`` on each entry it granted, any other policy SURVIVES
+    on those entries (flattening it would turn a prompted grant into a silent
+    one), and a row the level DENIES stays ``deny`` -- the policy axis never
+    promotes one.
 
-    A nested ``ask`` policy SURVIVES here, serialised back by ``to_wire`` as
-    the nested pair it arrived as: flattening it to a bare level would turn a
-    prompted grant into a silent one.  A nested value that cannot be read at
-    all fails CLOSED to the grain's deny token (and says so at *layer*).
-
-    LEGACY SCALARS ARE PASSED THROUGH UNTOUCHED (byte-identical): they carry
-    no policy, and every existing coercion/drop path downstream still governs
-    them exactly as before.
+    A value the reader cannot use fails CLOSED to an explicit ``deny`` on
+    every entry of the resource (and says so at *layer*), never to an absent
+    key that a wider ``SessionPermissions`` default could refill.  Keys
+    outside the catalog carry no resource and are dropped at the boundary by
+    ``coerce_resource_permissions``.
     """
     collapsed: Dict[str, Any] = {}
     for key, value in grants.items():
-        if not isinstance(value, dict):
-            collapsed[key] = value
-            continue
-        try:
-            level, policy = permission_axis.parse_permission(value)
-        except permission_axis.InvalidPermissionError as exc:
+        grant = normalize_session_grant(key, value)
+        if key in ENTRY_VOCAB and not grant:
             logger.warning(
-                "%s: session permission %r for %r: %s; failing CLOSED to the "
-                "deny token",
+                "%s: session permission %r for %r is unreadable; failing "
+                "CLOSED to an explicit deny on every entry",
                 layer,
                 value,
                 key,
-                exc,
             )
-            collapsed[key] = (
-                permission_axis.DENY_LEVEL_BOOLEAN
-                if key == "container"
-                else permission_axis.DENY_LEVEL
-            )
-            continue
-        level = permission_axis.effective_level(level, policy)
-        if policy == permission_axis.POLICY_DENY:
-            policy = permission_axis.POLICY_ALLOW
-        collapsed[key] = permission_axis.to_wire(level, policy)
+            grant = _deny_entries(key)
+        collapsed[key] = grant
     return collapsed
 
 
@@ -1059,19 +1065,27 @@ def get_effective_permissions(
     """
     Merge the session's permission profile with the workspace's capabilities.
 
-    Returns a flat dict with the six canonical permission category keys::
+    Returns one key per resource of
+    :data:`security.resource_catalog.ENTRY_VOCAB`, each holding that
+    resource's COMPLETE entry map::
 
-        {"filesystem": ..., "network": ..., "container": ...,
-         "git": ..., "mcp": ..., "host_bash": ...}
+        {"filesystem": {"read": "allow", "write": "deny"}, "git": {...}, ...}
 
-    ``host_bash`` is capped by the workspace ceiling inside
-    :func:`apply_workspace_ceiling` (its own ``banned < ask < allow``
-    scale) and is otherwise the session value directly.
+    The profile is ENTRY-MAP NATIVE: every value is read through
+    :func:`security.resource_catalog.normalize_session_grant` -- THE single
+    session-grant reader -- so a legacy scalar, a legacy two-axis pair and an
+    entry map all resolve to the same per-entry ``deny`` / ``ask`` / ``allow``
+    policies, and a value the reader cannot use resolves to an explicit
+    ``deny`` on every entry of its resource (never to a widened default and
+    never to an absent key).  ``ee_solver`` is carried like every other
+    resource.
 
-    Each value is either a boolean (``True`` / ``False``) for hard allow/deny,
-    a string level (``"write"``, ``"read"``, ``"none"``, ``"banned"``, ``"ask"``, ``"outbound"``),
-    or ``False`` if the workspace forbids the operation.  ``git`` is merged
-    with ``workspace.git_available`` via ``_min_permission``.
+    A workspace CAPABILITY only ever removes authority, one entry at a time:
+    ``filesystem_write=False`` denies ``filesystem:write`` (``read`` is
+    untouched), ``allow_network=False`` denies ``network:use``,
+    ``allow_docker=False`` denies ``container:use`` and ``git_available=False``
+    denies every ``git`` entry.  A capability that is ``True`` leaves the
+    session's own entry policy untouched, so the merge never widens a grant.
 
     Args:
         workspace_permissions:
@@ -1312,7 +1326,7 @@ def get_effective_permissions(
         # a denial never charges the session grant for the operator's policy.
         if not _is_refusal_grant(result.get("host_bash")):
             result = _mark_host_resource_veto(result)
-        result["host_bash"] = "banned"
+        result["host_bash"] = _deny_entries("host_bash")
 
     # Surface the fail-closed cause on the RETURNED mapping so an
     # operator-facing denial can name it (the warning above is internal-only).
@@ -1530,12 +1544,33 @@ def resolve_container_config(
         else:
             eff = get_effective_permissions(session, capabilities)
 
-        # 5. Network mode.
-        network_mode = resolve_network_mode(eff.get("network"))
+        # 5. Network mode.  ``eff`` is ENTRY-MAP native (see
+        # ``get_effective_permissions``), so the network grant is the ``use``
+        # entry's policy: only an explicit ``allow`` opens the bridge.  A
+        # container start cannot prompt, so ``ask`` fails closed to ``none``.
+        network_grant = eff.get("network")
+        if isinstance(network_grant, Mapping):
+            network_mode = (
+                "bridge"
+                if str(network_grant.get("use", "")).strip().lower() == "allow"
+                else "none"
+            )
+        else:
+            # Legacy scalar caller: the historical mapping, unchanged.
+            network_mode = resolve_network_mode(network_grant)
 
-        # 6. Workspace mount mode.
+        # 6. Workspace mount mode.  Same entry-map read: ``filesystem:write``
+        # must be an explicit ``allow`` (a ``deny``/``ask`` write entry keeps
+        # the workspace read-only).
         fs = eff.get("filesystem", "read")
-        workspace_mode = "rw" if fs in ("write", "full") else "ro"
+        if isinstance(fs, Mapping):
+            workspace_mode = (
+                "rw"
+                if str(fs.get("write", "")).strip().lower() == "allow"
+                else "ro"
+            )
+        else:
+            workspace_mode = "rw" if fs in ("write", "full") else "ro"
 
         # 7. Success.
         return ContainerConfig(
@@ -1683,6 +1718,92 @@ def check_requires_resource(
 # ══════════════════════════════════════════════════════════════════════════
 
 
+def _entry_ceiling_map(effective: Dict[str, Any]) -> Dict[str, bool]:
+    """Return the BINARY per-resource workspace ceiling map the ordered
+    entry-policy decision consumes.
+
+    The ceiling is binary per resource (design 4): a resource the workspace
+    ceiling restricted to ``false`` refuses, everything else -- annotated
+    ``true``, or never annotated because the ceiling did not restrict it --
+    permits.  Read from the gate's own ceiling provenance
+    (``_ceiling_annotations``), never re-derived from the capped grant.
+    """
+    annotations = _ceiling_annotations_of(effective)
+    ceiling: Dict[str, bool] = {}
+    for resource in ENTRY_VOCAB:
+        annotation = annotations.get(resource)
+        denied = False
+        if isinstance(annotation, dict):
+            level = annotation.get("level")
+            denied = level is False or str(level).strip().lower() == "false"
+        ceiling[resource] = not denied
+    return ceiling
+
+
+def _entry_ceiling_contradiction(
+    resource: str, entry: str, effective: Dict[str, Any]
+) -> str:
+    """Return the "session grants it, the ceiling denies it" sentence.
+
+    The legacy scalar path reports the session-exceeds-ceiling contradiction
+    through :func:`_session_exceeds_ceiling_message`.  An entry-map grant has
+    no scalar to read, so the SESSION's own policy for *entry* is read through
+    :func:`security.resource_catalog.normalize_session_grant` (THE single
+    reader); when that policy would have allowed the call, the message says so
+    instead of blaming the (capped) effective value.  An absent or denying
+    entry contradicts nothing and yields ``""``.
+    """
+    grant = normalize_session_grant(resource, effective.get(resource))
+    policy = grant.get(entry, "deny")
+    if policy not in ("allow", "ask"):
+        return ""
+    annotation = _ceiling_annotations_of(effective).get(resource)
+    label = (
+        _ceiling_level_label(annotation.get("level"))
+        if isinstance(annotation, dict)
+        else "false"
+    )
+    return (
+        f"the session grants {resource}:{entry} (policy '{policy}') but the "
+        f"workspace ceiling denies {resource} (workspace ceiling: {label})"
+    )
+
+
+def _host_switch_for(
+    workspace_id: Optional[str], effective: Dict[str, Any]
+) -> bool:
+    """Read the workspace host-execution switch (``allow_host_resources``).
+
+    The switch is RECORDED in the workspace ``config.json``, and its ONE reader
+    is :func:`tools.host_resource_policy.workspace_allows_host_resources` --
+    the very call :func:`get_effective_permissions` makes (see the
+    host-resource ceiling block in this module).
+
+    The veto carrier on *effective* is NOT that record: it is built only when
+    the veto actually CHANGED ``host_bash``, so a session whose ``host_bash``
+    was already ``banned`` leaves no carrier while the switch is still OFF --
+    inferring the switch from the carrier alone therefore fails OPEN.
+
+    Precedence: a veto carrier proves the switch is OFF; otherwise, with a
+    workspace id, the real reader decides (an unreadable config DENIES); with
+    no workspace id there is nothing to read, so the switch is not gating
+    (the id-less direct-caller behaviour, unchanged).
+    """
+    if _host_resource_veto_of(effective):
+        return False
+    if not workspace_id:
+        return True
+    try:
+        from tools.host_resource_policy import workspace_allows_host_resources
+    except ImportError:
+        return False
+    try:
+        return workspace_allows_host_resources(workspace_id) is True
+    except RuntimeError as exc:
+        logger.warning("host-resource policy: vault_root unresolvable: %s", exc)
+        return False
+
+
 def check_required_categories(
     required: List[str],
     effective: Dict[str, Any],
@@ -1693,6 +1814,8 @@ def check_required_categories(
     agent_id: str = "0",
     session_id: str = "",
     is_worker_context: bool = False,
+    host_switch_ok: Optional[bool] = None,
+    workspace_id: str = "",
 ) -> Tuple[bool, str]:
     """
     Check a tool's required categories against the effective permission dict.
@@ -1719,6 +1842,16 @@ def check_required_categories(
         is_worker_context:
             If True, the call originates from a worker where no interactive
             user is available — deny immediately without prompting.
+        host_switch_ok:
+            The caller's READING of the workspace host-execution switch
+            (``allow_host_resources``).  ``None`` (the default) makes the gate
+            read it from its single owner
+            (:func:`tools.host_resource_policy.workspace_allows_host_resources`)
+            using ``workspace_id``.
+        workspace_id:
+            The workspace whose ``config.json`` records the host-execution
+            switch.  Absent (an id-less direct caller) the switch cannot be
+            read and does not gate.
 
     Returns:
         ``(True, "")`` if all checks pass.
@@ -1728,16 +1861,77 @@ def check_required_categories(
     ask_categories: List[str] = []
     prompts_needed = False
 
+    # ── THE ORDERED ENTRY-POLICY DECISION (design §4) ────────────────────
+    # Every requirement is ONE declared ``resource:entry``.  The verdict comes
+    # from the PURE ``evaluate_entry_policy`` (vocabulary -> workspace ceiling
+    # -> host-execution switch -> session entry policy), so this gate can
+    # never disagree with the policy module about WHICH layer refused a call,
+    # and an unknown/malformed requirement REFUSES (it is no longer skipped).
+    ceiling_map = _entry_ceiling_map(effective)
+    if host_switch_ok is None:
+        host_switch_ok = _host_switch_for(workspace_id, effective)
+    is_worker = bool(is_worker_context)
+
     for req in required:
-        if ":" not in req:
-            continue  # malformed, skip
+        resource, _, required_value = req.partition(":")
 
-        category, required_value = req.split(":", 1)
-        allowed = effective.get(category)
+        decision = evaluate_entry_policy(
+            resource,
+            required_value,
+            effective,
+            ceiling_map,
+            is_worker=is_worker,
+            host_switch_ok=host_switch_ok,
+            # ee_solver runs on the HOST (the solver is a host process), so
+            # the workspace host-execution switch gates it too.
+            host_gate_required=(resource == "ee_solver"),
+        )
 
-        if allowed is None:
-            return False, f"Permission denied: Unknown category '{category}' required by tool."
+        if decision.allowed:
+            continue
+        if decision.prompt:
+            prompts_needed = True
+            ask_categories.append(req)
+            continue
 
+        # ── REFUSED: name the layer that actually refused the call ───────
+        if decision.layer == "vocab" and resource not in ENTRY_VOCAB:
+            # Historical spelling of the vocabulary layer's refusal for a
+            # resource the gate has no category for at all.
+            return False, (
+                f"Permission denied: Unknown category '{resource}' required by tool."
+            )
+
+        category, allowed = resource, effective.get(resource)
+        if decision.layer == "vocab" or isinstance(allowed, Mapping):
+            # No legacy "session allows <category>:<value>" clause can spell an
+            # entry-level refusal, so the layer that refused names itself.
+            message = (
+                f"Permission denied: Tool requires {resource}:{required_value}, "
+                f"{decision.reason}"
+            )
+            if decision.layer == "ceiling":
+                # A CEILING-layer refusal names the ceiling, and when the
+                # SESSION's own entry policy would have allowed the call the
+                # message says so (a refusal at any OTHER layer carries no
+                # ceiling note: the ceiling did not refuse it).
+                annotation = _ceiling_annotations_of(effective).get(resource)
+                if isinstance(annotation, dict):
+                    message = (
+                        f"{message} (workspace ceiling: "
+                        f"{_ceiling_level_label(annotation.get('level'))})"
+                    )
+                contradiction = _entry_ceiling_contradiction(
+                    resource, required_value, effective
+                )
+                if contradiction:
+                    message = f"{message} — {contradiction}"
+            fail_closed_reason = _fail_closed_reason_of(effective)
+            if fail_closed_reason:
+                message = f"{message} (fail-closed: {fail_closed_reason})"
+            return False, message
+
+        # ── legacy scalar grant: the historical message shape, unchanged ──
         try:
             level, policy = permission_axis.parse_permission(allowed)
         except permission_axis.InvalidPermissionError as exc:
@@ -1753,56 +1947,42 @@ def check_required_categories(
         else:
             level = permission_axis.effective_level(level, policy)
 
-        disposition = permission_axis.needs_prompt(req, level, policy)
-        if required_value != required_value.strip():
-            # A requirement value carrying whitespace (``"ci: read"``) is a
-            # MALFORMED requirement, not another spelling of the tier. The
-            # axis's token normalisation would fold it onto the trimmed
-            # spelling and silently GRANT it; a requirement no tool declares
-            # names no tier of the grain, so it fails CLOSED here.
-            disposition = permission_axis.DISPOSITION_DENY
-
-        if disposition == permission_axis.DISPOSITION_DENY:
-            ceiling_level = _ceiling_denial_note(
-                category, required_value, effective
-            )
-            contradiction = (
-                _session_exceeds_ceiling_message(category, effective)
-                if ceiling_level
-                else ""
-            )
-            if contradiction:
-                # The session grant sits ABOVE the workspace ceiling: name the
-                # SESSION's pre-ceiling value and the CEILING value instead of
-                # mislabelling the capped value as the session's own grant.
-                return False, f"Permission denied: {contradiction}"
-            # A refusal grant ("banned"/"none"/False) is never rendered as
-            # "session allows ...": the clause names the layer that actually
-            # denies the call (see ``_denial_clause``).
-            clause = _denial_clause(category, level, effective, ceiling_level)
-            if ceiling_level and not _is_refusal_grant(level):
-                # The workspace permission ceiling is what blocks this call
-                # (the session grant alone would allow it) — name it so the
-                # denial explains why a permissive-looking session profile
-                # still refuses.
-                clause = f"{clause} (workspace ceiling: {ceiling_level})"
-            message = (
-                f"Permission denied: Tool requires {category}:{required_value}, "
-                f"{clause}"
-            )
-            fail_closed_reason = _fail_closed_reason_of(effective)
-            if fail_closed_reason:
-                # The effective profile was forced onto the deny-all
-                # fail-closed shape by a gate-internal error (e.g. an
-                # unreadable vault permission store): name that cause so the
-                # operator can tell it apart from an honest all-banned grant
-                # set.
-                message = f"{message} (fail-closed: {fail_closed_reason})"
-            return False, message
-
-        if disposition == permission_axis.DISPOSITION_PROMPT:
-            prompts_needed = True
-            ask_categories.append(req)
+        ceiling_level = _ceiling_denial_note(
+            category, required_value, effective
+        )
+        contradiction = (
+            _session_exceeds_ceiling_message(category, effective)
+            if ceiling_level
+            else ""
+        )
+        if contradiction:
+            # The session grant sits ABOVE the workspace ceiling: name the
+            # SESSION's pre-ceiling value and the CEILING value instead of
+            # mislabelling the capped value as the session's own grant.
+            return False, f"Permission denied: {contradiction}"
+        # A refusal grant ("banned"/"none"/False) is never rendered as
+        # "session allows ...": the clause names the layer that actually
+        # denies the call (see ``_denial_clause``).
+        clause = _denial_clause(category, level, effective, ceiling_level)
+        if ceiling_level and not _is_refusal_grant(level):
+            # The workspace permission ceiling is what blocks this call
+            # (the session grant alone would allow it) — name it so the
+            # denial explains why a permissive-looking session profile
+            # still refuses.
+            clause = f"{clause} (workspace ceiling: {ceiling_level})"
+        message = (
+            f"Permission denied: Tool requires {category}:{required_value}, "
+            f"{clause}"
+        )
+        fail_closed_reason = _fail_closed_reason_of(effective)
+        if fail_closed_reason:
+            # The effective profile was forced onto the deny-all
+            # fail-closed shape by a gate-internal error (e.g. an
+            # unreadable vault permission store): name that cause so the
+            # operator can tell it apart from an honest all-banned grant
+            # set.
+            message = f"{message} (fail-closed: {fail_closed_reason})"
+        return False, message
 
     if not prompts_needed:
         return True, ""

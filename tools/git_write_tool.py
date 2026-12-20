@@ -211,17 +211,46 @@ class GitWriteTool(GitReadTool):
 
     @classmethod
     def get_required_categories(cls, params: dict | None = None) -> list[str]:
-        """Return dynamic permission categories based on the git operation.
-        Every write operation requires ``git:write`` and ``filesystem:write``
-        (a git write mutates the working tree); ``clone`` and ``push``
-        additionally need network egress to reach the remote.
+        """Return the ``resource:entry`` requirements of one git operation.
+
+        Each requirement names ONE entry of ``security.resource_catalog.ENTRY_VOCAB``:
+
+        * ``push``  -> ``git:push`` + ``filesystem:write`` + ``network:use``
+        * ``clone`` -> ``git:read`` + ``filesystem:write`` + ``network:use``
+          (a clone reads a remote and writes the new tree)
+        * ``fetch``/``pull`` -> ``git:read`` + ``network:use``
+        * every other write (``commit``, ``init``, ``branch_create``, ``checkout``,
+          ``stage``, ``unstage``, ``worktree_*``, ``stash_*``, ``restore_path``)
+          -> the commit entry + ``filesystem:write``: ``git:commit_all_branches``
+          by default, and ``git:commit_on_feature_branches`` ONLY when this call
+          names an ``expected_branch`` that is not a protected branch (that
+          guard makes the commit refuse on any OTHER branch, so the weaker entry
+          can never be spent on a protected branch).
+        * no params at all -> the three non-push git entries (the exact expansion
+          of the old ``git:write`` requirement; ``push`` was never granted by it).
+
+        The FEATURE-BRANCH narrowing itself stays tool-side (the current branch is
+        read at execute() time, ``_git_write_restricted_to_feature_branch``), and
+        an unknown/unresolvable branch therefore requires the STRONGER entry.
         """
-        if params:
-            op = params.get("operation", "")
-            if op in ("clone", "push"):
-                return ["git:write", "filesystem:write", "network:outbound"]
-            return ["git:write", "filesystem:write"]
-        return ["git:write"]
+        if not params:
+            return ["git:read", "git:commit_on_feature_branches",
+                    "git:commit_all_branches"]
+        op = params.get("operation", "")
+        if op == "clone":
+            return ["git:read", "filesystem:write", "network:use"]
+        if op == "push":
+            return ["git:push", "filesystem:write", "network:use"]
+        if op in ("fetch", "pull"):
+            return ["git:read", "network:use"]
+        expected = params.get("expected_branch")
+        if (
+            isinstance(expected, str)
+            and expected.strip()
+            and expected.strip() not in cls._PROTECTED_BRANCHES
+        ):
+            return ["git:commit_on_feature_branches", "filesystem:write"]
+        return ["git:commit_all_branches", "filesystem:write"]
 
     tool: Literal["GitWriteTool"] = "GitWriteTool"
 
