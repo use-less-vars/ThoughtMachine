@@ -57,7 +57,12 @@ from agent.config.vault_drift import (
     _SEED_MAP,
     _resources_dir,
 )
-from security.resource_catalog import GRANT_LEVEL_RANKS, GIT_BREADTH_RANKS, RESOURCE_CATALOG
+from security.resource_catalog import (
+    GIT_BREADTH_RANKS,
+    GRANT_LEVEL_TIERS,
+    RESOURCE_CATALOG,
+    tier_rank,
+)
 
 __version__ = "0.2.0"
 TOOL_VERSION = "thoughtmachine.vault_repair 0.2.0"
@@ -101,11 +106,22 @@ _GAW_KEY = "git_allow_worktree_commits"
 # the legacy-fold-to-git-'write' checks stay keyed on ``_GAW_KEY`` itself.
 _ENGINE_READ_KEYS = frozenset({_GAW_KEY, "root", "git_identity"})
 
-# Git grain ranks reuse the canonical ``GRANT_LEVEL_RANKS``
-# (security/resource_catalog.py) so the git-fold order
-# ``banned < read < ask < write == write_on_feature_branch`` cannot drift
-# from the shared table; the local name stays as an alias.
-_GIT_MERGE_RANK = GRANT_LEVEL_RANKS
+def _git_tier_ranks() -> Dict[str, int]:
+    """Rank every git-grain level on the git grain's own tier list."""
+    ranks: Dict[str, int] = {}
+    for tier in GRANT_LEVEL_TIERS.get("git", ()):
+        for level in tier:
+            rank = tier_rank("git", level)
+            if rank is not None:
+                ranks[level] = rank
+    return ranks
+
+
+# Git grain ranks are read off the git grain's own tier list
+# (``GRANT_LEVEL_TIERS['git']`` in security/resource_catalog.py) so the
+# git-fold order ``banned < read < ask < write == write_on_feature_branch``
+# cannot drift from the table the gate compares with.
+_GIT_MERGE_RANK = _git_tier_ranks()
 
 # Backups created by this tool: '<name>.bak-<YYYYmmddHHMMSS>[-N]'.  They do
 # NOT end in '.bak' (so agent.config.vault_drift's unknown-root-file scan

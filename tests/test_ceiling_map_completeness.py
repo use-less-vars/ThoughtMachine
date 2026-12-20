@@ -15,7 +15,7 @@ degrading into a no-op ceiling.
 from __future__ import annotations
 
 from security import security_gate as sg
-from security.resource_catalog import RESOURCE_CATALOG
+from security.resource_catalog import GRANT_LEVEL_TIERS, RESOURCE_CATALOG
 from security.security_gate import apply_workspace_ceiling
 
 
@@ -39,6 +39,23 @@ def test_every_mapping_target_is_a_real_session_key():
     can never be routed onto a grain ``SessionPermissions`` does not carry."""
     targets = set(sg._WORKSPACE_RESOURCE_MAP.values())
     assert targets <= set(RESOURCE_CATALOG), sorted(targets - set(RESOURCE_CATALOG))
+
+
+def test_every_string_ceiling_grain_has_a_tier_ladder():
+    """Every string ceiling grain must have an entry in ``GRANT_LEVEL_TIERS``.
+
+    The per-grain comparator (``security.permission_axis.level_satisfies``)
+    reads that ladder; a grain without one denies every pair (fail-CLOSED but
+    SILENT -- a ceiling that can never be satisfied is still a broken
+    control).  ``container`` is the boolean grain and carries no string
+    ladder by design.
+    """
+    targets = {sg._WORKSPACE_RESOURCE_MAP[key] for key in sg._WORKSPACE_CEILING_KEYS}
+    string_ceilings = targets - {"container"}
+    assert set(GRANT_LEVEL_TIERS) >= string_ceilings, sorted(
+        string_ceilings - set(GRANT_LEVEL_TIERS)
+    )
+    assert "container" not in GRANT_LEVEL_TIERS
 
 
 def test_ci_ceiling_is_capped_not_skipped(caplog):

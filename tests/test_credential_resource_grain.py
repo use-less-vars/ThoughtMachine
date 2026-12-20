@@ -30,9 +30,11 @@ The contract:
 7. The frontend vocab mirror (``web_ui/frontend/src/data/permissionVocab.js``)
    declares ``credential`` as a session resource and knows the ``use`` level, so
    the UI can render and set it.
-8. The ``use`` rank is identical in ``GRANT_LEVEL_RANKS`` and
-   ``WORKSPACE_CEILING_LEVELS_RANKS`` -- a session grant and a workspace ceiling
-   must rank the same level the same way or the cap comparison is meaningless.
+8. ``use`` is the credential grain's own ladder rung on the grant side
+   (``GRANT_LEVEL_TIERS["credential"]``, ranked by ``tier_rank``) AND a ranked
+   level of ``WORKSPACE_CEILING_LEVELS_RANKS`` -- a session grant and a
+   workspace ceiling must both know the level or the cap comparison is
+   meaningless.
 """
 
 from __future__ import annotations
@@ -437,7 +439,8 @@ def test_credential_workspace_ceiling_is_not_inert():
 
 
 # ---------------------------------------------------------------------------
-# 7./8. Vocabulary parity across the two rank tables and the frontend mirror
+# 7./8. Vocabulary parity across the tier ladder, the ceiling rank table and the
+# frontend mirror
 # ---------------------------------------------------------------------------
 
 
@@ -458,12 +461,17 @@ def test_permission_vocab_includes_credential():
 
 
 def test_credential_use_rank_agrees_across_paths():
-    """``use`` ranks identically as a session grant and as a workspace ceiling."""
+    """``use`` is known on BOTH paths: the credential grain's top tier on the
+    grant side (the per-grain ladder the comparator reads) and a ranked level
+    of the workspace-ceiling table -- so neither side can silently drop it."""
     from security.resource_catalog import (
-        GRANT_LEVEL_RANKS,
+        GRANT_LEVEL_TIERS,
         WORKSPACE_CEILING_LEVELS_RANKS,
+        tier_rank,
     )
 
-    assert "use" in GRANT_LEVEL_RANKS
+    assert tier_rank("credential", "use") is not None
+    assert tier_rank("credential", "use") == len(GRANT_LEVEL_TIERS["credential"]) - 1
+    assert tier_rank("credential", "use") > tier_rank("credential", "banned")
     assert "use" in WORKSPACE_CEILING_LEVELS_RANKS
-    assert GRANT_LEVEL_RANKS["use"] == WORKSPACE_CEILING_LEVELS_RANKS["use"]
+    assert WORKSPACE_CEILING_LEVELS_RANKS["use"] > WORKSPACE_CEILING_LEVELS_RANKS["banned"]

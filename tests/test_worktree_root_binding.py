@@ -95,7 +95,7 @@ class TestOneRoot:
             content="bound to the registered root\n",
             workspace_path=str(root),
             worktree_root=str(worktree),
-            effective_permissions={"filesystem": "full"},
+            effective_permissions={"filesystem": "write"},
         )
 
         out = tool.execute()
@@ -190,7 +190,7 @@ class TestFailsClosed:
             content="must not be written\n",
             workspace_path=str(root),
             worktree_root=str(sibling),
-            effective_permissions={"filesystem": "full"},
+            effective_permissions={"filesystem": "write"},
         )
 
         out = tool.execute()

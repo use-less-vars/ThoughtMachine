@@ -27,9 +27,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from security.resource_catalog import (  # noqa: E402
     GRANT_LEVEL_RANKS,
+    GRANT_LEVEL_TIERS,
     RESOURCE_CATALOG,
     WORKSPACE_CEILING_LEVELS_RANKS,
     WORKSPACE_CEILING_VOCAB,
+    tier_rank,
 )
 from security.security_gate import (  # noqa: E402
     _WORKSPACE_RESOURCE_MAP,
@@ -54,12 +56,13 @@ def test_visual_in_canonical_catalog():
 
 def test_visual_view_ranks_above_the_ask_tier():
     # ``view`` is NOT the read tier (it ranked there until FINDING 1 was fixed):
-    # at the read tier it sits at or below ``_ASK_SILENT_MAX_RANK``, so an
-    # ``ask`` grant is silently satisfied by it and the interactive-ask branch
-    # is unreachable for the grain.  It must therefore rank strictly ABOVE
-    # ``ask`` in BOTH projections, and the two tables must agree (a grant rank
-    # and its ceiling rank differ only for the documented ``write_on_feature_branch``
-    # / ``outbound`` exceptions), or the ceiling maths flips sign.
+    # at the read tier an ``ask`` grant would be silently satisfied by it and
+    # the interactive-ask branch would be unreachable for the grain.  It must
+    # therefore rank strictly ABOVE ``ask`` on the visual grain's own tier
+    # ladder, and the ceiling projection must keep the same visual ordering.
+    assert GRANT_LEVEL_TIERS["visual"] == (("banned",), ("ask",), ("view",))
+    assert tier_rank("visual", "view") > tier_rank("visual", "ask")
+    # The legacy flat projection and the ceiling projection are untouched.
     assert GRANT_LEVEL_RANKS["view"] > GRANT_LEVEL_RANKS["ask"]
     assert GRANT_LEVEL_RANKS["view"] == 2.5
     assert WORKSPACE_CEILING_LEVELS_RANKS["view"] == GRANT_LEVEL_RANKS["view"]
@@ -125,14 +128,14 @@ def test_workspace_ceiling_at_ask_caps_view_to_ask():
     capped = apply_workspace_ceiling({"visual": "ask"}, {"visual": "view"})
     assert capped["visual"] == "ask"
 
-    from security.gate_helpers import _value_satisfies
+    from security.permission_axis import level_satisfies
     from security.security_gate import check_required_categories
     from tools.visual_tool import VisualTool
 
     # The capped value yields the ASK sentinel for a ``view`` requirement --
     # not ``True`` -- so the decision cannot be a silent pass.
-    assert _value_satisfies("view", capped["visual"]) == "ASK"
-    assert _value_satisfies("view", capped["visual"]) is not True
+    assert level_satisfies("visual", "view", capped["visual"]) == "ASK"
+    assert level_satisfies("visual", "view", capped["visual"]) is not True
 
     allowed, message = check_required_categories(
         VisualTool.required_categories,
@@ -152,25 +155,24 @@ def test_workspace_ceiling_at_ask_caps_view_to_ask():
 
 
 def test_ask_is_not_silently_satisfied_by_the_view_rank():
-    """Unit pin: ``_value_satisfies("view", "ask")`` is NOT ``True``.
+    """Unit pin: ``level_satisfies("visual", "view", "ask")`` is NOT ``True``.
 
-    ``view`` used to rank at the read tier (1), i.e. at or below
-    ``_ASK_SILENT_MAX_RANK`` (2 = max(banned, read, ask)), so an ``ask``
-    allowed value satisfied a ``view`` requirement SILENTLY: the interactive-ask
-    branch in ``security/security_gate.py`` was unreachable for this grain and
-    ``visual: ask`` behaved exactly like ``visual: view``.  ``view`` now ranks
-    strictly above the silent tier, so the helper returns its ``"ASK"``
-    sentinel -- the sentinel, not ``False``: the gate turns ``"ASK"`` into a
-    prompt, or into an immediate deny when no interactive user exists.  Pinning
-    the rank against ``_ASK_SILENT_MAX_RANK`` (rather than a literal) is what
-    stops a future rank change quietly restoring the no-op.
+    ``view`` used to rank at the read tier (1), so an ``ask`` allowed value
+    satisfied a ``view`` requirement SILENTLY: the interactive-ask branch in
+    ``security/security_gate.py`` was unreachable for this grain and
+    ``visual: ask`` behaved exactly like ``visual: view``.  On the visual
+    grain's own tier ladder ``view`` is the TOP tier, strictly above ``ask``,
+    so the comparison returns its ``"ASK"`` sentinel -- the sentinel, not
+    ``False``: the gate turns ``"ASK"`` into a prompt, or into an immediate
+    deny when no interactive user exists.  Pinning the tier ORDER (rather than
+    a literal) is what stops a future reorder quietly restoring the no-op.
     """
-    from security.gate_helpers import _ASK_SILENT_MAX_RANK, _value_satisfies
+    from security.permission_axis import level_satisfies
 
-    assert GRANT_LEVEL_RANKS["view"] > _ASK_SILENT_MAX_RANK
-    assert _value_satisfies("view", "ask") == "ASK"
-    assert _value_satisfies("view", "ask") is not True
+    assert tier_rank("visual", "view") > tier_rank("visual", "ask")
+    assert level_satisfies("visual", "view", "ask") == "ASK"
+    assert level_satisfies("visual", "view", "ask") is not True
 
     # The rest of the visual scale is unchanged.
-    assert _value_satisfies("view", "view") is True
-    assert _value_satisfies("view", "banned") is False
+    assert level_satisfies("visual", "view", "view") is True
+    assert level_satisfies("visual", "view", "banned") is False

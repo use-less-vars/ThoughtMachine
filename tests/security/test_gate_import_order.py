@@ -10,8 +10,10 @@ failed: security_gate's transitive imports reach ``tools``, whose
 ``tools/__init__.py`` swallowed the ImportError and silently dropped
 ``GitReadTool`` / ``GitWriteTool`` from ``TOOL_CLASSES``.
 
-``_value_satisfies`` now lives in the import-free leaf module
-``security.gate_helpers``, so both import orders must work identically.
+The flat ``_value_satisfies`` helper was replaced by the PER-GRAIN
+``level_satisfies`` comparator in the import-free leaf module
+``security.permission_axis`` (whose single project import is
+``security.resource_catalog``), so both import orders must work identically.
 
 A second, analogous cycle lived in ``tools/visual_tool.py``: it imported
 ``security.admission_gate`` (for ``_image_repo_name``), and
@@ -119,8 +121,9 @@ def test_import_security_gate_then_tools_registers_visual_tool():
 
 
 def test_sandboxed_execution_importable_after_security_gate():
-    """The exact failing edge: sandboxed_execution imports _value_satisfies at
-    module level; it must now resolve from security.gate_helpers."""
+    """The exact failing edge: sandboxed_execution imports the level comparator
+    at module level; it must now resolve from the leaf module
+    security.permission_axis (which never imports security_gate)."""
     script = (
         "import security.security_gate\n"
         "from security.sandboxed_execution import SandboxedExecution\n"
@@ -131,91 +134,145 @@ def test_sandboxed_execution_importable_after_security_gate():
     assert "sandboxed_execution=OK" in result.stdout
 
 
-def test_value_satisfies_truth_table_pinned():
-    """Pin the COMPLETE ``_value_satisfies`` truth table across the known
-    grant levels plus the boolean allowed side.
+def test_level_satisfies_git_grain_truth_table_pinned():
+    """Pin the git-grain matrix of ``security.permission_axis.level_satisfies``.
 
-    ``security.gate_helpers._ASK_SILENT_MAX_RANK`` (the ``'ask'``-boundary
-    constant) is derived from ``GRANT_LEVEL_RANKS`` instead of the former magic
-    literal ``2``.  This matrix proves that refactor is a behavioural NO-OP:
-    every cell matches the pre-refactor table exactly.  Rows are the ``allowed``
-    side, columns the ``required`` side (order below).
+    The comparison is PER GRAIN: it reads the ordered tier ladder of the grain
+    it is given (``GRANT_LEVEL_TIERS["git"]``) and BOTH sides must be tiers of
+    THAT ladder.  Only git's own tokens appear here -- ``banned`` < ``read`` <
+    ``ask`` < {``write``, ``write_on_feature_branch``}: the branch-write level
+    sits on the SAME tier as ``write``.  The expected matrix is hand-written
+    (not derived from the tables) so a silent reordering of the ladder fails
+    here.  Rows are the ``allowed`` side, columns the ``required`` side.
     """
-    from security.gate_helpers import _ASK_SILENT_MAX_RANK, _value_satisfies
-    from security.resource_catalog import GRANT_LEVEL_RANKS
+    from security.permission_axis import level_satisfies
 
-    # The boundary constant is the max rank over the {banned, read, ask} set.
-    assert _ASK_SILENT_MAX_RANK == max(
-        GRANT_LEVEL_RANKS["banned"],
-        GRANT_LEVEL_RANKS["read"],
-        GRANT_LEVEL_RANKS["ask"],
-    )
-    assert _ASK_SILENT_MAX_RANK == 2
-
-    required_cols = (
-        "banned",
-        "read",
-        "ask",
-        "write",
-        "write_on_feature_branch",
-        "outbound",
-        "full",
-        "connect",
-    )
     ASK = "ASK"
-    expected: dict = {
+    required_cols = ("banned", "read", "ask", "write",
+                     "write_on_feature_branch")
+    expected = {
         # allowed -> {required: expected result}
-        "banned": {c: False for c in required_cols},
-        "read": {c: False for c in required_cols},
-        "ask": {c: False for c in required_cols},
-        "write": {c: False for c in required_cols},
-        "write_on_feature_branch": {c: False for c in required_cols},
-        "outbound": {c: False for c in required_cols},
-        "full": {c: False for c in required_cols},
-        "connect": {c: False for c in required_cols},
+        "banned": {"banned": True, "read": False, "ask": False,
+                   "write": False, "write_on_feature_branch": False},
+        "read": {"banned": True, "read": True, "ask": False,
+                 "write": False, "write_on_feature_branch": False},
+        "ask": {"banned": True, "read": True, "ask": True,
+                "write": ASK, "write_on_feature_branch": ASK},
+        "write": {"banned": True, "read": True, "ask": True,
+                  "write": True, "write_on_feature_branch": True},
+        "write_on_feature_branch": {"banned": True, "read": True,
+                                    "ask": True, "write": True,
+                                    "write_on_feature_branch": True},
     }
-    for allowed in expected:
-        expected[allowed]["banned"] = True  # every grant satisfies 'banned'
-    # read tier: banned < read == connect (rank 1).
-    for allowed in ("read", "ask", "write", "write_on_feature_branch",
-                    "outbound", "full", "connect"):
-        expected[allowed]["read"] = True
-    # ask tier (strictly above read; excludes connect).
-    for allowed in ("ask", "write", "write_on_feature_branch", "outbound",
-                    "full"):
-        expected[allowed]["ask"] = True
-    # write tier: write == write_on_feature_branch (rank 3); connect is
-    # read-tier (rank 1).
-    for allowed in ("write", "write_on_feature_branch", "outbound", "full"):
-        expected[allowed]["write"] = True
-        expected[allowed]["write_on_feature_branch"] = True
-        expected[allowed]["connect"] = True
-    # connect (rank 1) shares the read tier: it satisfies the 'connect'
-    # requirement, and read / any higher allowance satisfies 'connect' too.
-    expected["read"]["connect"] = True
-    expected["connect"]["connect"] = True
-    # outbound (3.5): satisfied by outbound/full only above write tier.
-    for allowed in ("outbound", "full"):
-        expected[allowed]["outbound"] = True
-    # full (4): satisfied by 'full' only.
-    expected["full"]["full"] = True
-    # The 'ask' allowed side returns the ASK sentinel (not True) for every
-    # requirement strictly above the silent boundary.
-    expected["ask"]["write"] = ASK
-    expected["ask"]["write_on_feature_branch"] = ASK
-    expected["ask"]["outbound"] = ASK
-    expected["ask"]["full"] = ASK
-    expected["ask"]["connect"] = True
 
     for allowed, row in expected.items():
         for required in required_cols:
-            got = _value_satisfies(required, allowed)
+            got = level_satisfies("git", required, allowed)
             assert got == row[required], (
-                f"_value_satisfies({required!r}, {allowed!r}) == {got!r}, "
+                f"level_satisfies('git', {required!r}, {allowed!r}) == {got!r}, "
                 f"expected {row[required]!r}"
             )
 
     # Boolean allowed side: True satisfies everything, False satisfies nothing.
     for required in required_cols:
-        assert _value_satisfies(required, True) is True
-        assert _value_satisfies(required, False) is False
+        assert level_satisfies("git", required, True) is True
+        assert level_satisfies("git", required, False) is False
+
+
+def test_level_satisfies_cross_grain_and_unknown_tokens_deny():
+    """Negative controls for the per-grain comparator (fail-CLOSED).
+
+    (a) ``full`` is a workspace-CEILING token, never a git tier: a ``full``
+        grant satisfies nothing on the git grain, and a ``write`` grant does
+        not satisfy a ``full`` requirement.
+    (b) a token of ANOTHER grain grants nothing: both sides must be tiers of
+        the named grain's ladder.
+    (c) an unknown allowed/required token matches NOTHING -- there is no
+        exact-string-match fallback, and an unknown grain denies every pair.
+    """
+    from security.permission_axis import level_satisfies
+
+    # (a) ceiling-only token, not a git tier.
+    assert level_satisfies("git", "write", "full") is False
+    assert level_satisfies("git", "full", "full") is False
+    assert level_satisfies("git", "full", "write") is False
+
+    # (b) cross-grain tokens never satisfy each other.
+    assert level_satisfies("mcp", "connect", "write") is False
+    assert level_satisfies("git", "connect", "write") is False
+    assert level_satisfies("git", "read", "connect") is False
+    assert level_satisfies("filesystem", "view", "write") is False
+    assert level_satisfies("visual", "write", "view") is False
+    assert level_satisfies("host_bash", "ask", "write") is False
+    # ... control: the SAME pairs on the RIGHT grain do grant, so the denials
+    # above are about the grain and not about the comparison itself.
+    assert level_satisfies("mcp", "connect", "connect") is True
+    assert level_satisfies("git", "read", "write") is True
+    assert level_satisfies("visual", "view", "view") is True
+    assert level_satisfies("filesystem", "read", "write") is True
+
+    # (c) unknown tokens and unknown grains fail closed.
+    assert level_satisfies("git", "write", "bogus") is False
+    assert level_satisfies("git", "bogus", "write") is False
+    assert level_satisfies("git", "bogus", "bogus") is False
+    assert level_satisfies("bogus_grain", "read", "read") is False
+    assert level_satisfies("container", "write", "write") is False
+
+
+def test_level_satisfies_same_grain_parity_with_the_flat_shim():
+    """Parity oracle against the legacy flat rank comparator.
+
+    The legacy flat table (``GRANT_LEVEL_RANKS``, kept only as a shim) orders
+    each grain's own ladder monotonically, so restricting the comparison to one
+    grain's tiers changes NO same-grain answer.  This loop proves that: for
+    every (grain, required, allowed) triple drawn from that grain's own ladder
+    the per-grain comparator returns exactly what the pre-change flat
+    comparator returned.
+
+    The ONLY intended divergences are CROSS-GRAIN pairs, which the flat table
+    compared -- and could GRANT, because unrelated tokens shared a rank
+    (``read``/``connect`` at 1, ``write``/``use`` at 3, ``full``/``allow`` at
+    4).  They are asserted EXPLICITLY after the parity loop.
+    """
+    from security.permission_axis import level_satisfies
+    from security.resource_catalog import GRANT_LEVEL_RANKS, GRANT_LEVEL_TIERS
+
+    def legacy(required, allowed):
+        """The pre-change flat comparator, rebuilt from the shim ranks."""
+        if isinstance(allowed, bool):
+            return allowed is True
+        if required not in GRANT_LEVEL_RANKS or allowed not in GRANT_LEVEL_RANKS:
+            return False
+        req_rank = GRANT_LEVEL_RANKS[required]
+        allowed_rank = GRANT_LEVEL_RANKS[allowed]
+        if allowed == "ask" and req_rank > allowed_rank:
+            return "ASK"
+        return req_rank <= allowed_rank
+
+    pairs_checked = 0
+    for grain, tiers in GRANT_LEVEL_TIERS.items():
+        tokens = [token for tier in tiers for token in tier]
+        for required in tokens:
+            for allowed in tokens:
+                assert level_satisfies(grain, required, allowed) == legacy(
+                    required, allowed
+                ), (
+                    f"same-grain pair ({grain}, {required!r}, {allowed!r}) "
+                    "diverges from the legacy flat comparator"
+                )
+                pairs_checked += 1
+        # the boolean allowed side is unchanged for every grain
+        assert level_satisfies(grain, tokens[0], True) is True
+        assert level_satisfies(grain, tokens[0], False) is False
+    assert pairs_checked >= 90
+
+    # The intended divergences: CROSS-GRAIN pairs the flat table GRANTED and
+    # the per-grain comparator DENIES.
+    assert legacy("read", "connect") is True       # shared rank 1
+    assert level_satisfies("filesystem", "read", "connect") is False
+    assert legacy("write", "use") is True          # shared rank 3
+    assert level_satisfies("git", "write", "use") is False
+    assert legacy("ask", "view") is True           # 2 <= 2.5
+    assert level_satisfies("host_bash", "ask", "view") is False
+    assert legacy("full", "allow") is True         # shared rank 4
+    assert level_satisfies("mcp", "full", "allow") is False

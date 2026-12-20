@@ -2,11 +2,12 @@
 
 Phase-3 contract under test:
 
-* ``write_on_feature_branch`` ranks at the WRITE tier (3) in both
-  ``security.resource_catalog.GRANT_LEVEL_RANKS`` and
-  ``security.gate_helpers._value_satisfies``: the outer ``git:write``
-  category gate passes for a wofb session, while ``full`` (rank 4) stays
-  denied and the rank-3 tie with ``write`` is preserved.
+* ``write_on_feature_branch`` ranks at the WRITE tier (3) in the git grain's
+  tier list (``security.resource_catalog.GRANT_LEVEL_TIERS['git']``), which
+  ``security.permission_axis.level_satisfies`` compares against: the outer
+  ``git:write`` category gate passes for a wofb session, while ``full`` (not a
+  git tier at all) stays denied and the rank-3 tie with ``write`` is
+  preserved.
 * The feature-branch-only restriction lives in ``tools/git_write_tool.py``:
   ``_git_write_allowed`` admits the wofb grain, and ``_git_commit`` refuses
   commits when the current branch is protected (dev/master/main) or cannot
@@ -22,8 +23,8 @@ All git subprocess execution is mocked: no real git binary is required.
 import pytest
 from unittest import mock
 
-from security.gate_helpers import _value_satisfies
-from security.resource_catalog import GRANT_LEVEL_RANKS
+from security.permission_axis import level_satisfies
+from security.resource_catalog import GRANT_LEVEL_TIERS, tier_rank
 from security.security_gate import (
     check_required_categories,
     get_effective_permissions,
@@ -52,19 +53,18 @@ def _commit_tool(**params):
 # ── Gate level: wofb ranks at the write tier (rank 3) ─────────────────────
 
 def test_wofb_gate_ranks_at_write_tier():
-    """Phase-3 helper edit: _value_satisfies ranks write_on_feature_branch
-    at the write tier -- git:read AND git:write pass, full (rank 4) is
-    denied, and the rank-3 tie with ``write`` is preserved."""
-    assert _value_satisfies("read", "write_on_feature_branch") is True
-    assert _value_satisfies("write", "write_on_feature_branch") is True
-    assert _value_satisfies("banned", "write_on_feature_branch") is True
-    assert _value_satisfies("full", "write_on_feature_branch") is False
+    """``level_satisfies`` ranks write_on_feature_branch at the git write tier
+    -- git:read AND git:write pass, ``full`` (not a git tier) is denied, and
+    the rank-3 tie with ``write`` is preserved."""
+    assert level_satisfies("git", "read", "write_on_feature_branch") is True
+    assert level_satisfies("git", "write", "write_on_feature_branch") is True
+    assert level_satisfies("git", "banned", "write_on_feature_branch") is True
+    assert level_satisfies("git", "full", "write_on_feature_branch") is False
     # The rank-3 tie itself: this is the fact that makes a wofb grant satisfy a
     # ``write`` requirement above (``_min_permission`` no longer compares grant
     # levels -- it merges the workspace capability flags only).
-    assert (
-        GRANT_LEVEL_RANKS["write_on_feature_branch"] == GRANT_LEVEL_RANKS["write"]
-    )
+    assert "write_on_feature_branch" in GRANT_LEVEL_TIERS["git"][-1]
+    assert tier_rank("git", "write_on_feature_branch") == tier_rank("git", "write")
 
 
 def test_wofb_session_passes_git_write_category_gate():
@@ -185,9 +185,9 @@ def test_worker_ask_git_write_auto_denied():
 # ── vault_repair git-fold: ask ranks ABOVE read (canonical order) ─────────
 
 def test_merged_git_value_prefers_ask_over_read():
-    """``thoughtmachine.vault_repair._GIT_MERGE_RANK`` mirrors the canonical
-    ``security.resource_catalog.GRANT_LEVEL_RANKS`` order ``banned < read <
-    ask < write == write_on_feature_branch < full``.
+    """``thoughtmachine.vault_repair._GIT_MERGE_RANK`` mirrors the git grain's
+    own tier order ``banned < read < ask < write == write_on_feature_branch``
+    (``security.resource_catalog.GRANT_LEVEL_TIERS['git']``).
 
     Regression for the stale mirror that ranked ``ask`` BELOW ``read``: folding
     a legacy ``git_read`` value of ``'ask'`` against an existing ``git`` of
@@ -196,12 +196,13 @@ def test_merged_git_value_prefers_ask_over_read():
     """
     from thoughtmachine.vault_repair import _GIT_MERGE_RANK, _merged_git_value
 
-    # Canonical ordering, mirroring GRANT_LEVEL_RANKS.
+    # Canonical git order, mirroring GRANT_LEVEL_TIERS['git'].
     assert _GIT_MERGE_RANK["banned"] < _GIT_MERGE_RANK["read"]
     assert _GIT_MERGE_RANK["read"] < _GIT_MERGE_RANK["ask"]
     assert _GIT_MERGE_RANK["ask"] < _GIT_MERGE_RANK["write"]
     assert _GIT_MERGE_RANK["write"] == _GIT_MERGE_RANK["write_on_feature_branch"]
-    assert _GIT_MERGE_RANK["write_on_feature_branch"] < _GIT_MERGE_RANK["full"]
+    # ``full`` is not a git-grain tier, so it carries no git-fold rank.
+    assert "full" not in _GIT_MERGE_RANK
 
     # ask beats read regardless of which key carries which value.
     assert _merged_git_value({"git": "read", "git_read": "ask"}) == "ask"

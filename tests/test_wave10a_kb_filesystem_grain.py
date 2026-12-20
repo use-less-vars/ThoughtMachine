@@ -84,20 +84,28 @@ def test_workspace_refused_write_leaves_no_kb_skeleton(tmp_path):
     assert not kb.exists(), "a refused write must not create the KB skeleton"
 
 
-def test_workspace_read_and_write_allowed_when_filesystem_full(tmp_path):
+def test_workspace_read_and_write_denied_when_filesystem_full(tmp_path):
+    """``full`` is mcp's top tier, NOT a filesystem level (per-grain order).
+
+    A token that is no tier of the ``filesystem`` ladder satisfies nothing, so
+    a ``filesystem: "full"`` grant fails CLOSED: the read is refused naming
+    ``filesystem:read`` and the write naming ``filesystem:write``, with no
+    entry appended.
+    """
     _make_kb(tmp_path)
     read = _workspace_tool(
         tmp_path, mode="read", domain="notes",
         effective_permissions={"filesystem": "full"},
     ).execute()
-    assert MARKER in read
+    assert "filesystem:read" in read
+    assert MARKER not in read
 
     write = _workspace_tool(
         tmp_path, mode="append", domain="notes", entry=f"[MEASURED] {ENTRY}",
         effective_permissions={"filesystem": "full"},
     ).execute()
-    assert "appended" in write.lower()
-    assert ENTRY in _notes_file(tmp_path).read_text(encoding="utf-8")
+    assert "filesystem:write" in write
+    assert ENTRY not in _notes_file(tmp_path).read_text(encoding="utf-8")
 
 
 def test_workspace_allowed_when_filesystem_key_absent(tmp_path):

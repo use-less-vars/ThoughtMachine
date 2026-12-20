@@ -8,8 +8,8 @@ import subprocess
 import unicodedata
 from pathlib import Path
 from .base import ToolBase
+from security.permission_axis import level_satisfies
 from security.sandboxed_execution import SandboxedExecution
-from security.gate_helpers import _value_satisfies
 from agent.config.defaults import ALLOWED_GIT_PROTOCOLS
 from agent.config.resource_catalog import catalog_entry
 
@@ -2014,7 +2014,7 @@ class GitReadTool(ToolBase):
         fs = effective.get("filesystem")
         if fs is None:
             return True
-        result = _value_satisfies("read", fs)
+        result = level_satisfies("filesystem", "read", fs)
         return result is True or result == "ASK"
 
     def _filesystem_read_gate_error(self) -> str:

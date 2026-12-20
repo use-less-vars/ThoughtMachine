@@ -27,8 +27,11 @@ class TestCheckAtomicOperation:
     def test_bool_permission_false(self):
         assert check_atomic_operation("container:true", {"container": False}, "test") is False
 
-    def test_full_satisfies_write(self):
-        assert check_atomic_operation("filesystem:write", {"filesystem": "full"}, "test") is True
+    def test_full_is_not_a_filesystem_level_and_fails_closed(self):
+        # ``full`` is mcp's top tier under per-grain ordering, NOT a filesystem
+        # level: a token that is no tier of the filesystem ladder satisfies
+        # nothing, so the requirement fails closed.
+        assert check_atomic_operation("filesystem:write", {"filesystem": "full"}, "test") is False
 
     def test_network_outbound_denied_with_write_grant(self):
         # 'outbound' ranks above plain 'write' (3.5 > 3) on the shared grant

@@ -25,7 +25,7 @@ import os
 import subprocess
 from typing import Any, Dict, List, Optional
 
-from security.gate_helpers import _value_satisfies
+from security.permission_axis import level_satisfies
 
 # Shell metacharacters rejected when allow_shell=False.
 # '&&'/'||' are matched before their single-character components so an
@@ -166,7 +166,7 @@ class SandboxedExecution:
                 f"Permission denied: unknown or missing category {category!r}"
             )
         allowed = self.session_permissions.get(category)
-        result = _value_satisfies(required_level, allowed)
+        result = level_satisfies(category, required_level, allowed)
         if result is False or result == "ASK":
             # Function-level import: security_gate imports tools, which in
             # turn import this module -- a top-level import would be a

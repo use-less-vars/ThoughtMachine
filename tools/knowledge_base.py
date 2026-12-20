@@ -665,7 +665,7 @@ class KnowledgeBaseTool(ToolBase):
         # filesystem:read and append/update/create_domain/archive need
         # filesystem:write.
         if self.scope == "workspace":
-            from security.gate_helpers import _value_satisfies
+            from security.permission_axis import level_satisfies
             _kb_fs = (self.effective_permissions or {}).get("filesystem")
             if _kb_fs is not None:
                 _kb_level = (
@@ -673,7 +673,7 @@ class KnowledgeBaseTool(ToolBase):
                     else ("read" if mode in ("read", "search", "list", "summary", "status") else None)
                 )
                 if _kb_level is not None:
-                    _kb_result = _value_satisfies(_kb_level, _kb_fs)
+                    _kb_result = level_satisfies("filesystem", _kb_level, _kb_fs)
                     if not (_kb_result is True or _kb_result == "ASK"):
                         return json.dumps({
                             "error": (

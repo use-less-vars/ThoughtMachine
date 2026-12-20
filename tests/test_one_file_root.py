@@ -59,7 +59,7 @@ def _editor(root, worktree, filename="proof.txt", content="written\n"):
         content=content,
         workspace_path=str(root),
         worktree_root=str(worktree) if worktree is not None else None,
-        effective_permissions={"filesystem": "full"},
+        effective_permissions={"filesystem": "write"},
     )
 
 

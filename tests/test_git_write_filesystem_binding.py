@@ -100,9 +100,15 @@ def test_tool_allows_git_write_under_filesystem_write():
     stage.assert_called_once()
 
 
-def test_tool_allows_git_write_under_filesystem_full():
+def test_full_is_not_a_filesystem_level_and_fails_closed():
+    """``full`` is mcp's top tier, NOT a filesystem level.
+
+    Per-grain ordering: a token that is no tier of the ``filesystem`` ladder
+    satisfies nothing, so ``git:write`` under ``filesystem: "full"`` is
+    REFUSED (fail-closed) instead of being granted by a flat cross-grain rank.
+    """
     tool = _tool(effective_permissions={"git": "write", "filesystem": "full"})
-    assert tool._filesystem_write_allowed() is True
+    assert tool._filesystem_write_allowed() is False
 
 
 def test_tool_allows_git_write_under_filesystem_ask():
