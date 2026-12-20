@@ -49,6 +49,7 @@ from fastapi.testclient import TestClient
 
 from agent.config.resource_catalog import validate_workspace_permissions
 from agent.config.workspace_purpose import apply_purpose_preset
+from security.permission_axis import migrate_legacy_ask
 from security.resource_catalog import RESOURCE_CATALOG, coerce_resource_permissions
 from security.security_gate import apply_workspace_ceiling, get_effective_permissions
 from thoughtmachine.security import SessionPermissions
@@ -321,7 +322,13 @@ def test_filesystem_session_vocab_is_exactly_four_values():
 def test_filesystem_ask_survives_coercion(caplog):
     with caplog.at_level(logging.WARNING, logger=_CATALOG_LOGGER):
         clean = coerce_resource_permissions({"filesystem": "ask", "git": "read"})
-    assert clean == {"filesystem": "ask", "git": "read"}
+    # A legacy scalar ``ask`` is migrated to the two-axis pair by the catalog's
+    # own migration path; the expectation is that helper's output, never a
+    # hand-derived pair.
+    assert clean == {
+        "filesystem": migrate_legacy_ask("filesystem", "ask"),
+        "git": "read",
+    }
     assert "dropping invalid value" not in caplog.text
 
 
@@ -329,7 +336,7 @@ def test_filesystem_ask_survives_coercion(caplog):
 def test_filesystem_every_documented_level_roundtrips(level, caplog):
     with caplog.at_level(logging.WARNING, logger=_CATALOG_LOGGER):
         clean = coerce_resource_permissions({"filesystem": level})
-    assert clean == {"filesystem": level}
+    assert clean == {"filesystem": migrate_legacy_ask("filesystem", level)}
     assert "dropping invalid value" not in caplog.text
 
 
@@ -346,7 +353,7 @@ def test_filesystem_junk_value_lands_on_the_deny_token(caplog):
 
 def test_session_permissions_model_accepts_filesystem_ask():
     perms = SessionPermissions(filesystem="ask")
-    assert perms.filesystem == "ask"
+    assert perms.filesystem == migrate_legacy_ask("filesystem", "ask")
 
 
 # --------------------------------------------------------------------------
@@ -372,7 +379,7 @@ def test_session_permissions_git_rejects_full():
     "level", ["banned", "ask", "read", "write", "write_on_feature_branch"]
 )
 def test_session_permissions_git_accepts_every_canonical_level(level):
-    assert SessionPermissions(git=level).git == level
+    assert SessionPermissions(git=level).git == migrate_legacy_ask("git", level)
 
 
 def test_session_permissions_filesystem_rejects_full():
@@ -385,7 +392,9 @@ def test_session_permissions_filesystem_rejects_full():
 
 @pytest.mark.parametrize("level", ["banned", "read", "ask", "write"])
 def test_session_permissions_filesystem_accepts_every_canonical_level(level):
-    assert SessionPermissions(filesystem=level).filesystem == level
+    assert SessionPermissions(filesystem=level).filesystem == migrate_legacy_ask(
+        "filesystem", level
+    )
 
 
 def test_session_permissions_mcp_still_accepts_full():

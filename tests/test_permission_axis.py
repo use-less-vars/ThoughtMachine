@@ -27,6 +27,9 @@ import pytest
 
 from security.permission_axis import (
     DENY_LEVEL,
+    DISPOSITION_ALLOW,
+    DISPOSITION_DENY,
+    DISPOSITION_PROMPT,
     POLICIES,
     POLICY_ALLOW,
     POLICY_ASK,
@@ -63,6 +66,30 @@ def _rank(grain, level) -> float:
     rank = tier_rank(grain, level)
     assert rank is not None, (grain, level)
     return float(rank)
+
+
+def _top_requirement(grain: str) -> str:
+    """The ``"grain:level"`` requirement for *grain*'s TOP tier.
+
+    ``needs_prompt`` takes the same ``"grain:level"`` string the gate's
+    ``required`` list carries.  Derived from the catalog, so a new grain or
+    level extends these tests automatically.
+    """
+    tokens = [lv for lv in RESOURCE_CATALOG[grain] if isinstance(lv, str)]
+    if not tokens:
+        # The boolean ``container`` grain: 'write' is its grant requirement.
+        return f"{grain}:write"
+    best = max(tokens, key=lambda tok: tier_rank(grain, tok))
+    return f"{grain}:{best}"
+
+
+def _top_rank(grain: str) -> float:
+    """Tier index of *grain*'s top tier (the boolean grain's is 4.0)."""
+    tokens = [lv for lv in RESOURCE_CATALOG[grain] if isinstance(lv, str)]
+    if not tokens:
+        return 4.0
+    ranks = [r for r in (tier_rank(grain, tok) for tok in tokens) if r is not None]
+    return float(max(ranks))
 
 
 # ---------------------------------------------------------------------------
@@ -138,8 +165,18 @@ def test_scalar_ask_is_read_as_a_level_not_a_policy():
         "write",
         POLICY_ASK,
     )
-    # The level keeps its own prompting meaning (no silent widening).
-    assert needs_prompt(PROMPT_LEVEL, POLICY_ALLOW) is True
+    # The LEVEL keeps its own meaning on the ladder: it satisfies a read and
+    # refuses a write.  It does NOT prompt -- prompting is the policy axis's
+    # job now, and ``migrate_legacy_ask`` is what rewrites a stored scalar
+    # ``ask`` into ``{"level": ..., "policy": "ask"}``.
+    assert (
+        needs_prompt("filesystem:read", PROMPT_LEVEL, POLICY_ALLOW)
+        == DISPOSITION_ALLOW
+    )
+    assert (
+        needs_prompt("filesystem:write", PROMPT_LEVEL, POLICY_ALLOW)
+        == DISPOSITION_DENY
+    )
 
 
 def test_nested_form_without_policy_defaults_to_allow():
@@ -175,46 +212,98 @@ def test_deny_on_container_is_false_not_zero():
 def test_ask_over_a_denied_level_grants_nothing_and_offers_no_prompt(level):
     """The prompt is an ADDITIONAL gate: it cannot conjure authority.
 
-    RENAMED from ``test_ask_over_a_denied_level_grants_nothing``, which
-    asserted ``needs_prompt(...) is True`` here -- a prompt offered for a call
-    the level already forbids, i.e. exactly the false affordance
-    ``needs_prompt`` now refuses.  The assertion is INVERTED, not deleted: the
-    level stays denied AND no approval is offered.
+    ``ask`` never raises the LEVEL, and a grant whose level IS the deny token
+    never prompts -- that would be a false affordance.  The disposition is
+    the tri-state DENY, not merely "no prompt".
     """
     assert effective_level(level, POLICY_ASK) == level
-    assert needs_prompt(level, POLICY_ASK) is False
+    assert needs_prompt("filesystem:write", level, POLICY_ASK) == DISPOSITION_DENY
 
 
 def test_allow_never_prompts():
-    assert needs_prompt("write", POLICY_ALLOW) is False
-    assert needs_prompt(True, POLICY_ALLOW) is False
+    """``allow`` is silent at/below the granted level and REFUSES above it."""
+    assert needs_prompt("filesystem:write", "write", POLICY_ALLOW) == DISPOSITION_ALLOW
+    assert needs_prompt("filesystem:read", "write", POLICY_ALLOW) == DISPOSITION_ALLOW
+    assert needs_prompt("filesystem:write", "read", POLICY_ALLOW) == DISPOSITION_DENY
+    assert needs_prompt("container:write", True, POLICY_ALLOW) == DISPOSITION_ALLOW
+    assert needs_prompt("container:write", False, POLICY_ALLOW) == DISPOSITION_DENY
 
 
 @pytest.mark.parametrize("grain,level", ALL_LEVELS)
 def test_deny_policy_never_offers_a_prompt(grain, level):
-    """Case (a): ``deny`` refuses outright, so there is nothing to approve."""
-    assert needs_prompt(level, POLICY_DENY) is False
+    """Case (a): ``deny`` refuses outright, so there is nothing to approve.
+
+    The requirement asked for is the grain's TOP tier, so this also pins that
+    ``deny`` never prompts even where the level would have satisfied it.
+    """
+    assert (
+        needs_prompt(_top_requirement(grain), level, POLICY_DENY) == DISPOSITION_DENY
+    )
 
 
 @pytest.mark.parametrize("level", ["banned", False])
 def test_ask_never_offers_a_prompt_over_either_spelling_of_deny(level):
     """Case (b): ``banned`` (string grains) and ``False`` (container) alike."""
-    assert needs_prompt(level, POLICY_ASK) is False
+    assert (
+        needs_prompt(_top_requirement("filesystem"), level, POLICY_ASK)
+        == DISPOSITION_DENY
+    )
 
 
 def test_ask_policy_over_a_permitted_level_offers_a_prompt():
-    """Case (c): the ordinary case -- the call proceeds if approved."""
-    assert needs_prompt("write", POLICY_ASK) is True
+    """Case (c): the ordinary case -- the requirement sits ABOVE the level."""
+    assert needs_prompt("filesystem:write", "read", POLICY_ASK) == DISPOSITION_PROMPT
+    assert needs_prompt("git:write", "read", POLICY_ASK) == DISPOSITION_PROMPT
+    assert (
+        needs_prompt("network:outbound", "write", POLICY_ASK) == DISPOSITION_PROMPT
+    )
+    # ... while AT or BELOW the granted level an ``ask`` policy stays silent.
+    assert needs_prompt("filesystem:read", "read", POLICY_ASK) == DISPOSITION_ALLOW
+    assert needs_prompt("filesystem:read", "write", POLICY_ASK) == DISPOSITION_ALLOW
 
 
-def test_legacy_ask_level_still_offers_a_prompt():
-    """Case (d): the ``ask`` LEVEL keeps its own prompting meaning."""
-    assert needs_prompt(PROMPT_LEVEL, POLICY_ALLOW) is True
+def test_ask_at_the_top_tier_adds_nothing():
+    """``ask`` over the grain's TOP tier can never prompt: nothing is above it."""
+    assert needs_prompt("filesystem:write", "write", POLICY_ASK) == DISPOSITION_ALLOW
+    assert needs_prompt("network:outbound", "outbound", POLICY_ASK) == DISPOSITION_ALLOW
+    assert needs_prompt("container:write", True, POLICY_ASK) == DISPOSITION_ALLOW
 
 
-def test_legacy_ask_level_under_a_deny_policy_offers_no_prompt():
-    """Case (e): ``ask`` as a level, ``deny`` as the policy -- no affordance."""
-    assert needs_prompt(PROMPT_LEVEL, POLICY_DENY) is False
+def test_legacy_ask_level_is_silent_below_and_denies_above():
+    """Case (d): an UNMIGRATED scalar ``ask`` no longer prompts by itself.
+
+    Prompting is the policy axis's job now: ``migrate_legacy_ask`` rewrites a
+    stored scalar ``ask`` to ``{"level": <lowest tier>, "policy": "ask"}``.
+    Read as a bare LEVEL (policy ``allow``) it satisfies everything at or
+    below the ``ask`` tier silently and HARD DENIES above it -- it never
+    prompts.  The last line shows the contrast: the same requirement prompts
+    once the policy axis actually asks for it.
+    """
+    assert (
+        needs_prompt("filesystem:read", PROMPT_LEVEL, POLICY_ALLOW)
+        == DISPOSITION_ALLOW
+    )
+    assert (
+        needs_prompt("filesystem:ask", PROMPT_LEVEL, POLICY_ALLOW)
+        == DISPOSITION_ALLOW
+    )
+    assert (
+        needs_prompt("filesystem:write", PROMPT_LEVEL, POLICY_ALLOW)
+        == DISPOSITION_DENY
+    )
+    assert (
+        needs_prompt("filesystem:write", "read", POLICY_ASK) == DISPOSITION_PROMPT
+    )
+
+
+def test_legacy_ask_level_under_a_deny_policy_denies():
+    """Case (e): ``ask`` as a level, ``deny`` as the policy -- no prompt."""
+    assert (
+        needs_prompt("filesystem:read", PROMPT_LEVEL, POLICY_DENY) == DISPOSITION_DENY
+    )
+    assert (
+        needs_prompt("filesystem:write", PROMPT_LEVEL, POLICY_DENY) == DISPOSITION_DENY
+    )
 
 
 @pytest.mark.parametrize("policy", POLICIES)
@@ -224,24 +313,29 @@ def test_a_prompt_is_only_offered_where_the_call_could_proceed(
 ):
     """Case (f): the property this function exists to keep.
 
-    Over the full cross-product of grains x levels x policies: a prompt is
-    offered only where ``effective_level`` is NOT the grain's deny token.
-    A prompt over a denied call would promise an execution that the level
-    forbids -- a false affordance, so it must never be offered.
+    Over the full cross-product of grains x levels x policies, requiring the
+    grain's TOP tier: a PROMPT is returned only where the granted level is
+    neither the grain's deny token nor already above the requirement, and a
+    denied grant is DENIED (never a prompt, never an allow).
     """
     deny_token = False if grain == "container" else DENY_LEVEL
-    denied = effective_level(level, policy) == deny_token
-    prompts = needs_prompt(level, policy)
-    assert not (prompts and denied), (grain, level, policy)
-    if denied:
-        assert prompts is False, (grain, level, policy)
+    applied = effective_level(level, policy)
+    denied = applied == deny_token or applied is False
+    disposition = needs_prompt(_top_requirement(grain), level, policy)
+    assert not (disposition == DISPOSITION_PROMPT and denied), (grain, level, policy)
+    if denied or policy == POLICY_DENY:
+        assert disposition == DISPOSITION_DENY, (grain, level, policy)
+    if disposition == DISPOSITION_ALLOW:
+        # ALLOW for the top tier means the granted level IS the top tier.
+        assert _rank(grain, applied) >= _top_rank(grain), (grain, level, policy)
 
 
 def test_the_no_false_affordance_rule_is_not_vacuous():
-    """Both sides of case (f) are actually populated."""
-    assert needs_prompt("write", POLICY_ASK) is True
-    assert needs_prompt("write", POLICY_ALLOW) is False
-    assert needs_prompt("banned", POLICY_ASK) is False
+    """All three dispositions are actually reachable."""
+    assert needs_prompt("filesystem:write", "read", POLICY_ASK) == DISPOSITION_PROMPT
+    assert needs_prompt("filesystem:write", "write", POLICY_ASK) == DISPOSITION_ALLOW
+    assert needs_prompt("filesystem:write", "read", POLICY_ALLOW) == DISPOSITION_DENY
+    assert needs_prompt("filesystem:write", "banned", POLICY_ASK) == DISPOSITION_DENY
 
 
 # ---------------------------------------------------------------------------
@@ -323,7 +417,6 @@ def test_invalid_permission_error_is_a_value_error():
     "call",
     [
         lambda: effective_level("write", "maybe"),
-        lambda: needs_prompt("write", "maybe"),
         lambda: to_wire("write", "maybe"),
         lambda: clamp_to_ceiling({"level": "write", "policy": "maybe"}, True),
         lambda: clamp_to_ceiling("write", "ask"),
@@ -332,6 +425,21 @@ def test_invalid_permission_error_is_a_value_error():
 def test_unknown_tokens_are_refused_on_every_entry_point(call):
     with pytest.raises(InvalidPermissionError):
         call()
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda: needs_prompt("filesystem:write", "write", "maybe"),
+        lambda: needs_prompt("write", "write", POLICY_ASK),
+        lambda: needs_prompt("nosuchgrain:write", "write", POLICY_ASK),
+        lambda: needs_prompt("filesystem:write", "mega", POLICY_ASK),
+        lambda: needs_prompt("filesystem:write", "write", POLICY_ALLOW + "!"),
+    ],
+)
+def test_needs_prompt_fails_closed_to_deny(call):
+    """``needs_prompt`` never raises and never guesses: unknown is DENY."""
+    assert call() == DISPOSITION_DENY
 
 
 # ---------------------------------------------------------------------------

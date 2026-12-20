@@ -126,16 +126,27 @@ def test_workspace_ceiling_at_ask_caps_view_to_ask():
     none does (worker context).
     """
     capped = apply_workspace_ceiling({"visual": "ask"}, {"visual": "view"})
-    assert capped["visual"] == "ask"
+    # The cap carries the ask POLICY with the capped level: an ``ask`` ceiling
+    # means "usable, but only behind a prompt".
+    assert capped["visual"] == {"level": "ask", "policy": "ask"}
 
-    from security.permission_axis import level_satisfies
+    from security.permission_axis import (
+        DISPOSITION_PROMPT,
+        POLICY_ASK,
+        level_satisfies,
+        needs_prompt,
+    )
     from security.security_gate import check_required_categories
     from tools.visual_tool import VisualTool
 
-    # The capped value yields the ASK sentinel for a ``view`` requirement --
-    # not ``True`` -- so the decision cannot be a silent pass.
-    assert level_satisfies("visual", "view", capped["visual"]) == "ASK"
-    assert level_satisfies("visual", "view", capped["visual"]) is not True
+    # The capped pair does NOT satisfy a ``view`` requirement -- the pure level
+    # comparison is False and the tri-state disposition is PROMPT, never ALLOW
+    # -- so the decision cannot be a silent pass.
+    assert level_satisfies("visual", "view", capped["visual"]["level"]) is False
+    assert needs_prompt(
+        "visual:view", capped["visual"]["level"], capped["visual"]["policy"]
+    ) == DISPOSITION_PROMPT
+    assert needs_prompt("visual:view", "ask", POLICY_ASK) == DISPOSITION_PROMPT
 
     allowed, message = check_required_categories(
         VisualTool.required_categories,
@@ -167,11 +178,23 @@ def test_ask_is_not_silently_satisfied_by_the_view_rank():
     deny when no interactive user exists.  Pinning the tier ORDER (rather than
     a literal) is what stops a future reorder quietly restoring the no-op.
     """
-    from security.permission_axis import level_satisfies
+    from security.permission_axis import (
+        DISPOSITION_DENY,
+        DISPOSITION_PROMPT,
+        POLICY_ALLOW,
+        POLICY_ASK,
+        level_satisfies,
+        needs_prompt,
+    )
 
     assert tier_rank("visual", "view") > tier_rank("visual", "ask")
-    assert level_satisfies("visual", "view", "ask") == "ASK"
+    # ``level_satisfies`` is a PURE level comparison now (no "ASK" sentinel):
+    # the bare ``ask`` level does not reach ``view``, so it returns False, and
+    # the tri-state disposition is what decides prompt-versus-deny.
+    assert level_satisfies("visual", "view", "ask") is False
     assert level_satisfies("visual", "view", "ask") is not True
+    assert needs_prompt("visual:view", "ask", POLICY_ASK) == DISPOSITION_PROMPT
+    assert needs_prompt("visual:view", "ask", POLICY_ALLOW) == DISPOSITION_DENY
 
     # The rest of the visual scale is unchanged.
     assert level_satisfies("visual", "view", "view") is True

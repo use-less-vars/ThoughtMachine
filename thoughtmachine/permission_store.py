@@ -248,9 +248,9 @@ def _normalize_session_permissions(permissions: Dict[str, Any]) -> Dict[str, Any
        coerce_resource_permissions``: keys outside the catalog
        (``system``, ``execution``, ...) are dropped with a warning each,
        and a KNOWN catalog key whose value is unusable (nested parse
-       failure, refused nested ``ask``, or a level outside that grain's
-       vocabulary) is written as the grain's deny token (``'banned'``, or
-       ``False`` for ``container``) with a warning -- never dropped, since
+       failure, or a level outside that grain's vocabulary) is written as
+       the grain's deny token (``'banned'``, or ``False`` for
+       ``container``) with a warning -- never dropped, since
        the ``SessionPermissions`` default the drop would fall back to
        (``filesystem``/``git`` default to ``'read'``) can be WIDER than the
        stored value.

@@ -294,13 +294,16 @@ class TestSessionPermissionsRoutes:
         assert put.status_code == 200, put.text
         put_data = put.json()
 
+        # A stored flat ``ask`` migrates to the policy-axis pair (host_bash's
+        # lowest non-banned tier is ``ask`` itself): the prompt survives as the
+        # POLICY axis and the level never widens.
         expected_raw = dict(SAFE_DEFAULTS)
-        expected_raw.update(body)
+        expected_raw.update({"host_bash": {"level": "ask", "policy": "ask"}})
         expected_canonical = coerce_resource_permissions(dict(expected_raw))
         assert sorted(put_data["raw"].keys()) == SESSION_SCHEMA_KEYS
         assert put_data["raw"] == expected_raw
         assert put_data["effective"] == expected_raw
-        assert put_data["effective"]["host_bash"] == "ask"
+        assert put_data["effective"]["host_bash"] == {"level": "ask", "policy": "ask"}
 
         # Sidecar holds the canonical 6-grain map with the new host_bash level.
         sidecar = session_grants_path(vault, self.WS, self.SID)
@@ -308,7 +311,10 @@ class TestSessionPermissionsRoutes:
         assert (
             json.loads(sidecar.read_text(encoding="utf-8")) == expected_canonical
         )
-        assert json.loads(sidecar.read_text(encoding="utf-8"))["host_bash"] == "ask"
+        assert json.loads(sidecar.read_text(encoding="utf-8"))["host_bash"] == {
+            "level": "ask",
+            "policy": "ask",
+        }
 
         get = client.get(f"/api/session/{self.SID}/permissions")
         assert get.status_code == 200, get.text

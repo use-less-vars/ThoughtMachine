@@ -397,8 +397,12 @@ def coerce_resource_permissions(raw: dict) -> dict:
     """Return a clean copy of *raw* holding one usable value per catalog key.
 
     Unknown keys are dropped (one warning each) -- they name no grain.  A
+    LEGACY stored scalar ``"ask"`` is migrated FIRST, per grain, to the
+    two-axis pair ``{"level": <grain's lowest non-banned tier>,
+    "policy": "ask"}`` (:func:`security.permission_axis.migrate_legacy_ask`),
+    so the prompt policy survives storage without widening the old level.  A
     KNOWN catalog key whose value is unusable (the nested form does not
-    parse, its policy is the refused ``ask``, or the level is not in that
+    parse, or the level is not in that
     grain's vocabulary, ``container`` accepting only real booleans) KEEPS its
     key and is written as the grain's deny token (:func:`_deny_token`) with a
     warning: dropping the key would let ``SessionPermissions`` refill it from
@@ -423,18 +427,18 @@ def coerce_resource_permissions(raw: dict) -> dict:
                 key,
             )
             continue
+        # A legacy stored scalar ``"ask"`` is a LEVEL, not a policy: migrate
+        # it to the (lowest non-banned tier, policy=ask) pair BEFORE the
+        # validity check, so the prompt survives and the level never widens.
+        value = permission_axis.migrate_legacy_ask(key, value)
         if isinstance(value, dict):
             # The nested two-axis form: read by ``security.permission_axis``
             # (the SINGLE parser).  ``to_wire`` keeps a policy of ``allow``
-            # FLAT, so the only value that stays nested is a ``deny`` -- and
-            # an ``ask`` policy is refused BY NAME here (no prompt machinery
-            # exists) and lands on the grain's deny token like every other
-            # unusable value: an ``ask`` must never survive as authority.
+            # FLAT, so the only values that stay nested are the non-default
+            # policies -- ``ask`` (prompted above its level) and ``deny``
+            # (collapsed to the grain's deny token by ``effective_level``).
             try:
                 level, policy = permission_axis.parse_permission(value)
-                permission_axis.refuse_ask_policy(
-                    policy, "the stored session permission record"
-                )
             except permission_axis.InvalidPermissionError as exc:
                 deny = _deny_token(key)
                 logger.warning(
@@ -457,6 +461,29 @@ def coerce_resource_permissions(raw: dict) -> dict:
                     level,
                     key,
                     RESOURCE_CATALOG[key],
+                    deny,
+                )
+                clean[key] = deny
+                continue
+            # An ``ask`` POLICY is only expressible on a grain whose ladder
+            # carries an ``ask`` tier.  On a grain with no such tier (the
+            # boolean ``container`` grain, ``mcp``/``ci``/``credential``) the
+            # policy names nothing the gate could prompt for -- and a nested
+            # mapping is not even a value the model accepts there -- so it
+            # fails closed onto the grain's deny token instead of surviving
+            # as authority that ``SessionPermissions`` would reject outright.
+            if (
+                policy == permission_axis.POLICY_ASK
+                and tier_rank(key, permission_axis.PROMPT_LEVEL) is None
+            ):
+                deny = _deny_token(key)
+                logger.warning(
+                    "invalid session permission %r for key %r: an 'ask' "
+                    "policy needs an 'ask' tier on the grain's ladder, and "
+                    "this grain has none -- writing the deny token %r "
+                    "instead of dropping the key",
+                    value,
+                    key,
                     deny,
                 )
                 clean[key] = deny

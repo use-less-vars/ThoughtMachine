@@ -434,10 +434,19 @@ class TestWorkspaceCeilingIsBinary:
 
     @pytest.mark.trust_harness
     def test_nested_session_ask_policy_fails_closed(self):
+        # S2 lifted the pre-S2 ``refuse_ask_policy`` behaviour: the nested
+        # branch of apply_workspace_ceiling KEEPS the session policy and
+        # clamps ONLY the level, so a nested session ``ask`` under an EQUAL
+        # ceiling survives as the pair (level kept, policy ask) instead of
+        # collapsing to ``banned``.  The ceilings themselves stay binary: a
+        # nested value on the CEILING side still fails closed (see
+        # test_nested_ceiling_value_fails_closed_to_deny above).
         got = apply_workspace_ceiling(
             {"git": "write"}, {"git": {"level": "write", "policy": "ask"}}
         )
-        assert got["git"] == "banned"
+        level, policy = permission_axis.parse_permission(got["git"])
+        assert level == "write"
+        assert policy == permission_axis.POLICY_ASK
 
 
 # ---------------------------------------------------------------------------

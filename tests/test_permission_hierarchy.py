@@ -46,6 +46,13 @@ from security.resource_catalog import (
     WORKSPACE_CEILING_LEVELS_RANKS,
     WORKSPACE_CEILING_VOCAB,
 )
+from security.permission_axis import (
+    POLICY_ASK,
+    PROMPT_LEVEL,
+    migrate_legacy_ask,
+    parse_permission,
+    to_wire,
+)
 from security.security_gate import apply_workspace_ceiling, get_effective_permissions
 from thoughtmachine.security import SessionPermissions
 from thoughtmachine.workspace_capabilities import WorkspaceCapabilities
@@ -156,9 +163,47 @@ _CONTAINER_CASES = (
 )
 
 
+#: The STORED session value for one (grain, session) row.  A legacy scalar
+#: ``ask`` is rewritten onto the two axes by the same migration helper the
+#: session model itself calls (``migrate_legacy_ask``), so the test never
+#: hand-derives the stored form; any other level migrates to itself.
+_SESSION_STORED = {
+    (grain, session): migrate_legacy_ask(grain, session)
+    for grain in _GRAINS
+    for session in RESOURCE_CATALOG[grain]
+}
+
+
+def _level_of(value):
+    """The LEVEL a gate-emitted value carries (a policy pair carries 'level')."""
+    return value["level"] if isinstance(value, dict) else value
+
+
 def _expected(grain, session, ceiling):
-    """The matrix's expected effective value for one triple."""
-    return _MATRIX[(grain, session)][WORKSPACE_CEILING_VOCAB[grain].index(ceiling)]
+    """The matrix's expected effective value (WIRE form) for one triple.
+
+    The stored session value is ``_SESSION_STORED`` (i.e. the migration
+    helper's own output, never a hand-written pair).  Two rules, both the
+    gate's documented ones:
+
+    1. A session that CARRIES the ask policy and is NOT lowered by the ceiling
+       passes through UNCHANGED -- the expected value is that stored pair
+       itself (``/filesystem`` session ``ask`` is ``(read, ask)``, so an ask or
+       write ceiling leaves it ``(read, ask)``, not the pre-migration ``ask``).
+    2. Otherwise the LEVEL is ``_MATRIX``'s (the hierarchy is unchanged by the
+       policy axis), and the ask policy rides the output only when the ceiling
+       caps a more permissive session DOWN TO the prompt level ``ask``;
+       everything else serialises to the bare scalar level.
+    """
+    level = _MATRIX[(grain, session)][WORKSPACE_CEILING_VOCAB[grain].index(ceiling)]
+    stored = _SESSION_STORED[(grain, session)]
+    session_level, session_policy = parse_permission(stored)
+    lowered = _rank(grain, ceiling) < _rank(grain, session_level)
+    if session_policy == POLICY_ASK and not lowered:
+        return stored
+    if level == PROMPT_LEVEL and lowered:
+        return to_wire(level, POLICY_ASK)
+    return level
 
 
 @pytest.fixture
@@ -205,7 +250,9 @@ def test_matrix_covers_exactly_the_real_vocabularies():
 @pytest.mark.parametrize("grain,session,ceiling", _TRIPLES)
 def test_ceiling_matrix(grain, session, ceiling):
     """Ceiling × session -> the expected effective level, for every grain."""
-    got = apply_workspace_ceiling({grain: ceiling}, {grain: session})[grain]
+    got = apply_workspace_ceiling(
+        {grain: ceiling}, {grain: _SESSION_STORED[(grain, session)]}
+    )[grain]
     assert got == _expected(grain, session, ceiling)
 
 
@@ -217,11 +264,12 @@ def test_effective_never_exceeds_session_or_ceiling(grain, session, ceiling):
     """A ceiling only ever restricts: the effective grant ranks at or below
     BOTH the session grant and the ceiling -- the core deny > ask > allow
     invariant, asserted for both operands so neither direction can slip."""
-    got = apply_workspace_ceiling({grain: ceiling}, {grain: session})[grain]
-    assert _rank(grain, got) <= _rank(grain, session), (
+    stored = _SESSION_STORED[(grain, session)]
+    got = apply_workspace_ceiling({grain: ceiling}, {grain: stored})[grain]
+    assert _rank(grain, _level_of(got)) <= _rank(grain, _level_of(stored)), (
         "the ceiling RAISED the session grant"
     )
-    assert _rank(grain, got) <= _rank(grain, ceiling), (
+    assert _rank(grain, _level_of(got)) <= _rank(grain, ceiling), (
         "the effective grant exceeds the ceiling"
     )
 
@@ -233,8 +281,12 @@ def test_more_permissive_ceiling_is_never_stricter(grain, session):
     ceilings = sorted(
         WORKSPACE_CEILING_VOCAB[grain], key=lambda lvl, g=grain: _rank(g, lvl)
     )
+    stored = _SESSION_STORED[(grain, session)]
     effective_ranks = [
-        _rank(grain, apply_workspace_ceiling({grain: c}, {grain: session})[grain])
+        _rank(
+            grain,
+            _level_of(apply_workspace_ceiling({grain: c}, {grain: stored})[grain]),
+        )
         for c in ceilings
     ]
     assert effective_ranks == sorted(effective_ranks), (
@@ -272,7 +324,9 @@ def test_case_b_ask_ceiling_caps_a_more_permissive_session(grain):
     if grain == "host_bash":
         assert got == "banned", "an ask ceiling must never emit a prompt level"
     else:
-        assert got == "ask"
+        # A ceiling that caps TO the prompt level emits it on the two axes:
+        # the level is ``ask`` and the ask POLICY carries the prompt.
+        assert got == to_wire(PROMPT_LEVEL, POLICY_ASK)
 
 
 # ── The boolean grain ────────────────────────────────────────────────────────
@@ -321,7 +375,9 @@ def test_e2e_case_b_ask_ceiling(grain, host_resources_allowed):
         WorkspaceCapabilities(),
         {grain: "ask"},
     )
-    assert eff[grain] == ("banned" if grain == "host_bash" else "ask")
+    assert eff[grain] == (
+        "banned" if grain == "host_bash" else to_wire(PROMPT_LEVEL, POLICY_ASK)
+    )
 
 
 @pytest.mark.parametrize("ceiling,session,expected", _CONTAINER_CASES)

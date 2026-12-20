@@ -97,10 +97,13 @@ class TestNullEventBusIntegration:
 
     def test_ask_with_null_event_bus_returns_denied_instantly(self):
         """
-        effective=``{"network": "ask"}`` + ``event_bus=NullEventBus()``
-        → denied in under 1 second (no 120s wait).
+        effective=``{"network": {"level": "ask", "policy": "ask"}}`` +
+        ``event_bus=NullEventBus()`` → denied in under 1 second (no 120s wait).
+
+        The stored flat ``"ask"`` grant migrates to the policy-axis pair
+        (level ``ask``, policy ``ask``); the gate requires BOTH axes.
         """
-        eff = {"network": "ask"}
+        eff = {"network": {"level": "ask", "policy": "ask"}}
         bus = NullEventBus()
 
         start = time.perf_counter()
@@ -125,10 +128,10 @@ class TestNullEventBusIntegration:
 
     def test_ask_with_event_bus_none_returns_denied_instantly(self):
         """
-        effective=``{"network": "ask"}`` + ``event_bus=None``
-        → denied in under 1 second (same early-exit path).
+        effective=``{"network": {"level": "ask", "policy": "ask"}}`` +
+        ``event_bus=None`` → denied in under 1 second (same early-exit path).
         """
-        eff = {"network": "ask"}
+        eff = {"network": {"level": "ask", "policy": "ask"}}
 
         start = time.perf_counter()
         ok, msg = check_required_categories(
@@ -154,7 +157,10 @@ class TestNullEventBusIntegration:
         """
         Multiple 'ask' categories with NullEventBus → all denied immediately.
         """
-        eff = {"filesystem": "ask", "network": "ask"}
+        eff = {
+            "filesystem": {"level": "ask", "policy": "ask"},
+            "network": {"level": "ask", "policy": "ask"},
+        }
         bus = NullEventBus()
 
         start = time.perf_counter()

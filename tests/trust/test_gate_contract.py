@@ -104,18 +104,23 @@ class TestEffectivePermissionsEdgeValues:
             _make_session(filesystem="full")
 
     def test_filesystem_ask(self):
-        """filesystem='ask' passes through unchanged."""
+        """filesystem='ask' migrates to the policy-axis pair (level read + ask).
+
+        A legacy scalar ``"ask"`` names the prompt tier, not a level, so on the
+        policy axis it becomes ``{"level": "read", "policy": "ask"}``: the
+        emit level for filesystem is ``read`` and the prompt rides the policy.
+        """
         session = _make_session(filesystem="ask")
         workspace = _make_workspace(filesystem_write=True)
         eff = get_effective_permissions(session, workspace)
-        assert eff["filesystem"] == "ask"
+        assert eff["filesystem"] == {"level": "read", "policy": "ask"}
 
     def test_filesystem_ask_with_workspace_deny(self):
-        """filesystem='ask' stays 'ask' even when workspace denies write."""
+        """filesystem='ask' stays the ask pair when the workspace denies write."""
         session = _make_session(filesystem="ask")
         workspace = _make_workspace(filesystem_write=False)
         eff = get_effective_permissions(session, workspace)
-        assert eff["filesystem"] == "ask"
+        assert eff["filesystem"] == {"level": "read", "policy": "ask"}
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -672,7 +677,7 @@ class TestCheckRequiredCategoriesHasNoWorkerOverlay:
         """
         ok, msg = check_required_categories(
             ["filesystem:write"],
-            {"filesystem": "ask"},
+            {"filesystem": {"level": "read", "policy": "ask"}},
             "WriteTool",
             {},
             "",

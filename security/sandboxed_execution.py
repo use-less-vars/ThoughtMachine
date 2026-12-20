@@ -25,7 +25,7 @@ import os
 import subprocess
 from typing import Any, Dict, List, Optional
 
-from security.permission_axis import level_satisfies
+from security import permission_axis
 
 # Shell metacharacters rejected when allow_shell=False.
 # '&&'/'||' are matched before their single-character components so an
@@ -166,8 +166,21 @@ class SandboxedExecution:
                 f"Permission denied: unknown or missing category {category!r}"
             )
         allowed = self.session_permissions.get(category)
-        result = level_satisfies(category, required_level, allowed)
-        if result is False or result == "ASK":
+        try:
+            level, policy = permission_axis.parse_permission(allowed)
+        except permission_axis.InvalidPermissionError:
+            level, policy = (
+                permission_axis.DENY_LEVEL,
+                permission_axis.POLICY_ALLOW,
+            )
+        else:
+            level = permission_axis.effective_level(level, policy)
+        disposition = permission_axis.needs_prompt(
+            required_category, level, policy
+        )
+        # Only an unconditional ALLOW passes; a prompt (policy 'ask' above
+        # the granted level) has no user here, so it is denied like a refusal.
+        if disposition != permission_axis.DISPOSITION_ALLOW:
             # Function-level import: security_gate imports tools, which in
             # turn import this module -- a top-level import would be a
             # circular dependency.
@@ -196,9 +209,9 @@ class SandboxedExecution:
             # "session allows ...": the clause names the layer that actually
             # denies the call (see ``security_gate._denial_clause``).
             clause = _denial_clause(
-                category, allowed, self.session_permissions, note
+                category, level, self.session_permissions, note
             )
-            if note and not _is_refusal_grant(allowed):
+            if note and not _is_refusal_grant(level):
                 clause += f" (workspace ceiling: {note})"
             raise PermissionError(
                 f"Permission denied: requires {required_category}, {clause}"

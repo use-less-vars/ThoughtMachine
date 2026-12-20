@@ -245,7 +245,10 @@ def test_worker_context_ask_on_visual_is_denied():
             **kwargs,
         )
         assert allowed is False, f"visual:ask must not pass silently ({kwargs})"
-        assert "ask requires interactive approval" in message
+        # The denial names the requested view tier and the session's ask value
+        # (no prompt is possible on this path, so the ask cannot be honoured).
+        assert "Permission denied" in message
+        assert "session allows visual:ask" in message
         assert "visual:view" in message, "the denial must name the pending ask"
 
     # Control (i): ``view`` is still a silent allow in worker context.
@@ -261,7 +264,10 @@ def test_worker_context_ask_on_visual_is_denied():
         is_worker_context=True,
     )
     assert allowed is False
-    assert "ask requires interactive approval" in message
+    # The ask cannot be honoured on this path, so the denial names the
+    # requested tier and the session's ask value (as in the visual case).
+    assert "Permission denied" in message
+    assert "session allows network:ask" in message
 
 
 def test_view_container_and_filesystem_write_allow():

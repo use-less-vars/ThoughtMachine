@@ -184,18 +184,22 @@ class TestEffectivePermissionsMerge:
         assert eff["filesystem"] == "banned"
 
     def test_filesystem_ask_unchanged(self):
-        """Workspace filesystem_write=False leaves ask unchanged."""
+        """Workspace filesystem_write=False leaves ask unchanged.
+
+        A stored flat ``"ask"`` grant migrates to the policy-axis pair
+        (level ``ask``, policy ``ask``); the ceiling leaves it at that.
+        """
         session = SessionPermissions(filesystem="ask")
         workspace = WorkspaceCapabilities(filesystem_write=False)
         eff = get_effective_permissions(session, workspace)
-        assert eff["filesystem"] == "ask"
+        assert eff["filesystem"] == {"level": "read", "policy": "ask"}
 
     def test_git_ask_workspace_available(self):
-        """Session git='ask', workspace git_available=True → effective 'ask'."""
+        """Session git='ask', workspace git_available=True → effective ask pair."""
         session = SessionPermissions(git="ask")
         workspace = WorkspaceCapabilities(git_available=True)
         eff = get_effective_permissions(session, workspace)
-        assert eff["git"] == "ask"
+        assert eff["git"] == {"level": "read", "policy": "ask"}
 
     def test_git_workspace_denied(self):
         """Workspace git_available=False → effective banned."""
@@ -315,7 +319,7 @@ class TestCheckRequiredCategoriesDeny:
 class TestCheckRequiredCategoriesAsk:
     def test_ask_approved(self):
         """When effective is 'ask' and user approves, gate returns True."""
-        eff = {"network": "ask"}
+        eff = {"network": {"level": "ask", "policy": "ask"}}
         mock_event_bus = MagicMock()
 
         with patch("security.security_gate.queue.Queue") as mock_queue_cls:
@@ -344,7 +348,7 @@ class TestCheckRequiredCategoriesAsk:
 
     def test_ask_denied(self):
         """When effective is 'ask' and user denies, gate returns False."""
-        eff = {"network": "ask"}
+        eff = {"network": {"level": "ask", "policy": "ask"}}
 
         with patch("security.security_gate.queue.Queue") as mock_queue_cls:
             mock_q = MagicMock()
@@ -365,7 +369,7 @@ class TestCheckRequiredCategoriesAsk:
 
     def test_ask_timeout(self, monkeypatch):
         """When queue.get raises queue.Empty, gate returns timeout denial."""
-        eff = {"network": "ask"}
+        eff = {"network": {"level": "ask", "policy": "ask"}}
 
         # A sliced wait treats queue.Empty as "nothing in this slice", not as a
         # timeout, so the deadline must be small to reach the timeout path.
@@ -390,7 +394,10 @@ class TestCheckRequiredCategoriesAsk:
 
     def test_ask_multiple_categories(self):
         """Multiple 'ask' categories produce a single prompt with both."""
-        eff = {"filesystem": "ask", "network": "ask"}
+        eff = {
+            "filesystem": {"level": "ask", "policy": "ask"},
+            "network": {"level": "ask", "policy": "ask"},
+        }
 
         with patch("security.security_gate.queue.Queue") as mock_queue_cls:
             mock_q = MagicMock()
@@ -415,7 +422,7 @@ class TestCheckRequiredCategoriesAsk:
 
     def test_prompt_cleanup_after_approval(self):
         """_pending_security_requests entry is removed after the prompt resolves."""
-        eff = {"network": "ask"}
+        eff = {"network": {"level": "ask", "policy": "ask"}}
 
         from security.security_gate import _pending_security_requests
 
@@ -438,7 +445,7 @@ class TestCheckRequiredCategoriesAsk:
 
     def test_ask_publishes_event_with_description(self):
         """The SecurityPromptEvent includes the description string."""
-        eff = {"network": "ask"}
+        eff = {"network": {"level": "ask", "policy": "ask"}}
 
         with patch("security.security_gate.queue.Queue") as mock_queue_cls:
             mock_q = MagicMock()
@@ -565,7 +572,7 @@ class TestCheckRequiredCategoriesHostBash:
         assert ok is False
 
     def test_ask_grain_without_event_bus_denies_with_approval_hint(self):
-        eff = {"host_bash": "ask"}
+        eff = {"host_bash": {"level": "ask", "policy": "ask"}}
         ok, msg = check_required_categories(
             ["host_bash:allow"], eff, "TestTool", {}, "", None
         )

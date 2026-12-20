@@ -10,13 +10,13 @@ import logging
 import time
 import docker
 from pathlib import Path
-from typing import Optional, Dict, List, Any, Literal, Tuple
+from typing import Optional, Dict, List, Any, Literal, Tuple, Union
 from datetime import datetime
 import threading
 import queue
 import uuid
 
-from pydantic import BaseModel, Field, ConfigDict, field_validator
+from pydantic import BaseModel, Field, ConfigDict, field_validator, ValidationInfo
 
 from security.resource_catalog import RESOURCE_CATALOG
 from security import permission_axis
@@ -152,37 +152,38 @@ class SessionPermissions(BaseModel):
         default=False,
         description='May the tool spawn containers?',
     )
-    network: Literal['banned', 'ask', 'write', 'outbound'] = Field(
+    network: Union[Literal['banned', 'ask', 'write', 'outbound'], Dict[str, Any]] = Field(
         default='banned',
         description='Network access level for the session.',
     )
-    filesystem: Literal['banned', 'read', 'write', 'ask'] = Field(
+    filesystem: Union[Literal['banned', 'read', 'write', 'ask'], Dict[str, Any]] = Field(
         default='read',
         description='Filesystem access level for the session.',
     )
-    git: Literal[
-        'banned', 'read', 'write', 'ask', 'write_on_feature_branch',
+    git: Union[
+        Literal['banned', 'read', 'write', 'ask', 'write_on_feature_branch'],
+        Dict[str, Any],
     ] = Field(
         default='read',
         description='Git operations access level for the session.',
     )
-    mcp: Literal['banned', 'connect', 'full'] = Field(
+    mcp: Union[Literal['banned', 'connect', 'full'], Dict[str, Any]] = Field(
         default='banned',
         description='MCP server connection access level.',
     )
-    host_bash: Literal['banned', 'ask', 'allow'] = Field(
+    host_bash: Union[Literal['banned', 'ask', 'allow'], Dict[str, Any]] = Field(
         default='banned',
         description='Supervised host shell access level.',
     )
-    ci: Literal['banned', 'read'] = Field(
+    ci: Union[Literal['banned', 'read'], Dict[str, Any]] = Field(
         default='banned',
         description='CI monitoring (read-only) access level.',
     )
-    credential: Literal['banned', 'use'] = Field(
+    credential: Union[Literal['banned', 'use'], Dict[str, Any]] = Field(
         default='banned',
         description='Credential access level (use = inject values).',
     )
-    visual: Literal['banned', 'ask', 'view'] = Field(
+    visual: Union[Literal['banned', 'ask', 'view'], Dict[str, Any]] = Field(
         default='banned',
         description='Visual/render artifact access level (view = may render).',
     )
@@ -213,6 +214,41 @@ class SessionPermissions(BaseModel):
         if value == 'read':
             return 'banned'
         return value
+
+    @field_validator(
+        'network', 'filesystem', 'git', 'mcp', 'host_bash', 'ci',
+        'credential', 'visual', mode='before',
+    )
+    @classmethod
+    def normalize_policy_axis_pair(cls, value: Any, info: ValidationInfo) -> Any:
+        """Tolerate the nested two-axis pair ``{"level": L, "policy": P}``.
+
+        A legacy stored SCALAR ``"ask"`` is migrated here too, on the grain the
+        field name names (``security.permission_axis.migrate_legacy_ask``), so a
+        ``SessionPermissions`` built DIRECTLY behaves exactly like one built
+        through ``coerce_session_permissions``: the prompt survives, the level
+        never widens, and a grain whose ladder has no ``ask`` tier (or an
+        unknown grain) is left untouched so it fails closed on the grain's deny
+        token instead of being read as an implied grant.
+
+        The policy axis is CARRIED, not flattened: a policy of ``allow``
+        re-serialises to the flat scalar (``to_wire``), so only ``ask`` stays
+        nested -- the prompt the session asked for.  A ``deny`` policy carries
+        no authority, so it collapses to the grain's deny token.  An
+        unreadable pair fails closed: the ``ValueError`` makes validation
+        raise rather than guess a level.
+        """
+        value = permission_axis.migrate_legacy_ask(info.field_name, value)
+        if not isinstance(value, dict):
+            return value
+        try:
+            level, policy = permission_axis.parse_permission(value)
+        except permission_axis.InvalidPermissionError as exc:
+            raise ValueError(str(exc)) from exc
+        level = permission_axis.effective_level(level, policy)
+        if policy == permission_axis.POLICY_DENY:
+            policy = permission_axis.POLICY_ALLOW
+        return permission_axis.to_wire(level, policy)
 
     def to_dict(self) -> Dict[str, Any]:
         """Return permissions as a plain dict (for JSON serialization)."""
@@ -314,24 +350,32 @@ def coerce_session_permissions(
     cleaned: Dict[str, Any] = {}
     for key, valid_values in schema.items():
         value = raw_perms.get(key)
+        # A legacy stored scalar ``"ask"`` is a LEVEL, not a policy: migrate it
+        # to the (lowest non-banned tier, policy=ask) pair BEFORE the validity
+        # check, so the prompt survives storage and the level never widens.
+        value = permission_axis.migrate_legacy_ask(key, value)
         if isinstance(value, dict):
             # The nested two-axis form is read by ``security.permission_axis``
-            # (the SINGLE parser) and COLLAPSED to the level that actually
-            # applies (a ``deny`` collapses to the grain's deny token).  This
-            # function returns the LEVEL-ONLY profile SessionPermissions can
-            # represent; storing the nested form is the caller's business
-            # (``to_wire``).  An ``ask`` policy is refused BY NAME here (no
-            # prompt machinery exists) and falls back to the safe default.
+            # (the SINGLE parser) and the POLICY SURVIVES into the cleaned
+            # value through ``to_wire`` -- ``allow`` re-serialises FLAT (so
+            # only ``ask`` stays nested).  A ``deny`` policy collapses to the
+            # grain's deny token: enforcement is identical and it is what the
+            # flat SessionPermissions field expects.
             try:
                 level, policy = permission_axis.parse_permission(value)
-                permission_axis.refuse_ask_policy(
-                    policy, "the session permission coercion layer"
-                )
             except permission_axis.InvalidPermissionError:
                 cleaned[key] = defaults.get(key, value)
                 continue
             level = permission_axis.effective_level(level, policy)
-            cleaned[key] = level if level in valid_values else defaults.get(key, level)
+            if level not in valid_values:
+                cleaned[key] = defaults.get(key, level)
+                continue
+            if policy == permission_axis.POLICY_DENY or not isinstance(level, str):
+                # A deny policy carries no authority past the deny token, and a
+                # boolean grain's level has no string ladder to prompt on.
+                cleaned[key] = level
+                continue
+            cleaned[key] = permission_axis.to_wire(level, policy)
             continue
         if value in valid_values:
             cleaned[key] = value

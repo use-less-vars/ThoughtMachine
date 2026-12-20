@@ -189,6 +189,7 @@ class TestRoundTrip:
             read_session_permissions(hermetic_vault, "ws-t5", session.session_id)
 
     def test_ceiling_cap_lowers_keys_without_dropping_them(self):
+        from security.permission_axis import POLICY_ASK, PROMPT_LEVEL, to_wire
         from security.security_gate import apply_workspace_ceiling
 
         ceiling = {
@@ -202,8 +203,11 @@ class TestRoundTrip:
         capped = apply_workspace_ceiling(ceiling, dict(FULL_PERMS))
         assert capped["network"] == "banned"
         # An ask ceiling over the write grant caps to the ceiling level
-        # itself ('ask').
-        assert capped["filesystem"] == "ask"
+        # itself ('ask'), emitted on the two axes as (ask, POLICY_ASK): the
+        # ceiling says "usable only behind a prompt" and the ask policy carries
+        # that prompt.  The expectation is the gate's own serialiser, never a
+        # hand-written literal.
+        assert capped["filesystem"] == to_wire(PROMPT_LEVEL, POLICY_ASK)
         assert capped["git"] == "read"
         assert capped["container"] is False
         # Every stored key survives the cap (no partial collapse), and no
@@ -230,9 +234,13 @@ class TestRoundTrip:
 
 class TestToAgentConfigFold:
     def test_session_permissions_passthrough_no_legacy_invention(self):
+        from security.permission_axis import migrate_legacy_ask
+
         sc = SessionConfig(mode="agent", session_permissions={"network": "ask"})
         ac = sc.to_agent_config()
-        assert ac.session_permissions.network == "ask"
+        # A stored legacy scalar ``ask`` is migrated to the two-axis pair by the
+        # canonical migration helper -- the expectation is that helper's output.
+        assert ac.session_permissions.network == migrate_legacy_ask("network", "ask")
         assert ac.session_permissions.git == "read"  # canonical default, not invented
         # AgentConfig carries a SessionPermissions instance (exactly the six
         # canonical fields) — a legacy git_write grain cannot exist on it.

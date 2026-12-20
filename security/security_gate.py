@@ -373,8 +373,12 @@ def apply_workspace_ceiling(
           SESSION value is read through :mod:`security.permission_axis` and
           collapsed to the level that actually applies (a stored ``deny``
           collapses to the grain's deny token) before it is capped; a nested
-          ``ask`` policy is refused BY NAME (no prompt machinery exists here)
-          and likewise fails closed.
+          ``ask`` POLICY SURVIVES the cap (the ceiling clamps the LEVEL only
+          and never rewrites the session's own policy axis) and re-serialises
+          nested through ``to_wire``.  A ceiling that caps a session value TO
+          the prompt level ``ask`` emits ``(ask, POLICY_ASK)``: the ceiling
+          says "usable only behind a prompt", and the ask policy carries
+          that prompt without widening the capped level.
     """
     if not workspace_permissions:
         return dict(session_permissions)
@@ -429,19 +433,19 @@ def apply_workspace_ceiling(
             result[key] = _ceiling_fail_closed_value(key)
             continue
 
-        # A stored SESSION value may arrive in the nested two-axis form (the
-        # only nested form is a ``deny``).  Read it through
-        # :mod:`security.permission_axis` -- the SINGLE parser -- and collapse
-        # it to the level that ACTUALLY applies, so the cap below ranks a flat
-        # scalar.  An ``ask`` policy (or an unreadable nested value) is refused
-        # BY NAME and fails CLOSED.
+        # A stored SESSION value may arrive in the nested two-axis form.  Read
+        # it through :mod:`security.permission_axis` -- the SINGLE parser --
+        # and collapse it to the level that ACTUALLY applies, so the cap below
+        # ranks a flat scalar.  The ceiling is BINARY: it clamps the LEVEL
+        # only and never rewrites the session's own policy axis, so a stored
+        # ``ask`` policy SURVIVES the cap (an unreadable nested value fails
+        # CLOSED).  A stored ``deny`` policy collapses onto the grain's deny
+        # token below and needs no policy of its own afterwards.
+        session_policy = permission_axis.POLICY_ALLOW
         if isinstance(session_val, dict):
             try:
-                stored_level, stored_policy = permission_axis.parse_permission(
+                stored_level, session_policy = permission_axis.parse_permission(
                     session_val
-                )
-                permission_axis.refuse_ask_policy(
-                    stored_policy, "the workspace ceiling layer"
                 )
             except permission_axis.InvalidPermissionError as exc:
                 logger.warning(
@@ -454,10 +458,16 @@ def apply_workspace_ceiling(
                 )
                 result[key] = _ceiling_fail_closed_value(key)
                 continue
-            result[key] = permission_axis.effective_level(
-                stored_level, stored_policy
+            session_val = permission_axis.effective_level(
+                stored_level, session_policy
             )
-            session_val = result[key]
+            if session_policy == permission_axis.POLICY_DENY:
+                session_policy = permission_axis.POLICY_ALLOW
+            if session_val == permission_axis.DENY_LEVEL:
+                # No authority at all: a policy on top of the deny token
+                # carries no meaning, so the value stays a flat deny scalar.
+                session_policy = permission_axis.POLICY_ALLOW
+            result[key] = permission_axis.to_wire(session_val, session_policy)
 
         # host_bash ranks on its own scale -- banned < ask < allow -- which
         # is NOT part of _WORKSPACE_CEILING_LEVELS ('allow' is not a generic
@@ -510,7 +520,11 @@ def apply_workspace_ceiling(
                 # never emit 'ask' (prompts come only from genuine
                 # session-level 'ask' grants, which pass through at equal
                 # rank in the branch above).
-                result[key] = "banned"
+                # Capped to the deny token: no policy on top of "no authority"
+                # (``POLICY_ALLOW`` serialises it flat).
+                result[key] = permission_axis.to_wire(
+                    "banned", permission_axis.POLICY_ALLOW
+                )
             continue
 
         # Normalise the ceiling to a rank.  A KNOWN resource carrying an
@@ -613,7 +627,26 @@ def apply_workspace_ceiling(
             # ('write_feature_branches') must never reach the session profile
             # under its retired spelling, which SessionPermissions would
             # reject (killing the whole session).
-            result[key] = ceiling_lower
+            #
+            # A ceiling AT the prompt level (``ask``) means "usable, but only
+            # behind a prompt": the cap therefore carries the ask POLICY with
+            # the capped level, so the grain keeps its legacy prompt behaviour
+            # (silent at or below the ask tier, PROMPT above it) instead of
+            # collapsing to a bare level that an ``allow`` policy hard-denies.
+            # The policy only ever ADDS a gate -- the level is still clamped to
+            # the ceiling, so authority is never widened.
+            cap_policy = session_policy
+            if (
+                cap_policy == permission_axis.POLICY_ALLOW
+                and ceiling_lower == permission_axis.PROMPT_LEVEL
+            ):
+                cap_policy = permission_axis.POLICY_ASK
+            if ceiling_lower == permission_axis.DENY_LEVEL:
+                # Capped to the grain's DENY token: a policy on top of "no
+                # authority at all" carries no meaning, so the value collapses
+                # to the flat deny scalar instead of a nested pair.
+                cap_policy = permission_axis.POLICY_ALLOW
+            result[key] = permission_axis.to_wire(ceiling_lower, cap_policy)
     return result
 
 
@@ -926,9 +959,26 @@ def _merge_with_capabilities(
     """
 
     # ── Filesystem ──────────────────────────────────────────────────────
-    # Workspace filesystem_write caps write access; if False, downgrade to read.
-    fs = session.filesystem
-    if not workspace.filesystem_write and fs == "write":
+    # Workspace filesystem_write caps write access; if False, downgrade the
+    # LEVEL to read (the capability never touches the policy axis).
+    fs: Any = session.filesystem
+    fs_policy = permission_axis.POLICY_ALLOW
+    if isinstance(fs, dict):
+        try:
+            fs_level, fs_policy = permission_axis.parse_permission(fs)
+        except permission_axis.InvalidPermissionError:
+            fs_level, fs_policy = (
+                permission_axis.DENY_LEVEL,
+                permission_axis.POLICY_ALLOW,
+            )
+        else:
+            fs_level = permission_axis.effective_level(fs_level, fs_policy)
+            if fs_policy == permission_axis.POLICY_DENY:
+                fs_policy = permission_axis.POLICY_ALLOW
+        if not workspace.filesystem_write and fs_level == "write":
+            fs_level = "read"
+        fs = permission_axis.to_wire(fs_level, fs_policy)
+    elif not workspace.filesystem_write and fs == "write":
         fs = "read"  # downgrade write → read
     # (read / none / banned / ask pass through unchanged)
 
@@ -1239,12 +1289,13 @@ def _collapse_policy_axis(grants: Dict[str, Any], *, layer: str) -> Dict[str, An
     Every NESTED (two-axis) stored value is read through
     :mod:`security.permission_axis` -- the SINGLE parser -- and replaced by the
     level that actually applies: a ``policy: deny`` collapses to the grain's
-    deny token (``banned``, or ``False`` for ``container``).  The effective
-    profile stays the flat ``{grain: scalar}`` shape it has always been.
+    deny token (``banned``, or ``False`` for ``container``) and therefore
+    carries no policy of its own afterwards.
 
-    A nested ``ask`` policy (or a nested value that cannot be read at all) is
-    refused BY NAME at *layer* -- there is no prompt machinery here -- and the
-    grain fails CLOSED to its deny token.
+    A nested ``ask`` policy SURVIVES here, serialised back by ``to_wire`` as
+    the nested pair it arrived as: flattening it to a bare level would turn a
+    prompted grant into a silent one.  A nested value that cannot be read at
+    all fails CLOSED to the grain's deny token (and says so at *layer*).
 
     LEGACY SCALARS ARE PASSED THROUGH UNTOUCHED (byte-identical): they carry
     no policy, and every existing coercion/drop path downstream still governs
@@ -1257,7 +1308,6 @@ def _collapse_policy_axis(grants: Dict[str, Any], *, layer: str) -> Dict[str, An
             continue
         try:
             level, policy = permission_axis.parse_permission(value)
-            permission_axis.refuse_ask_policy(policy, layer)
         except permission_axis.InvalidPermissionError as exc:
             logger.warning(
                 "%s: session permission %r for %r: %s; failing CLOSED to the "
@@ -1273,7 +1323,10 @@ def _collapse_policy_axis(grants: Dict[str, Any], *, layer: str) -> Dict[str, An
                 else permission_axis.DENY_LEVEL
             )
             continue
-        collapsed[key] = permission_axis.effective_level(level, policy)
+        level = permission_axis.effective_level(level, policy)
+        if policy == permission_axis.POLICY_DENY:
+            policy = permission_axis.POLICY_ALLOW
+        collapsed[key] = permission_axis.to_wire(level, policy)
     return collapsed
 
 
@@ -1799,7 +1852,8 @@ def check_atomic_operation(
     """
     Synchronous in-tool re-check of an operation.
     Returns True if allowed, False if denied.
-    If the permission level is 'ask', treats it as DENIED (escalation not pre-approved).
+    A prompt-requiring disposition (a policy of 'ask' above the granted
+    level) is treated as DENIED: no escalation is pre-approved here.
     """
     parts = operation_required.split(":", 1)
     if len(parts) != 2:
@@ -1818,14 +1872,27 @@ def check_atomic_operation(
         )
         return False
 
-    result = level_satisfies(category, required_value, allowed)
-    if result == "ASK":
+    try:
+        level, policy = permission_axis.parse_permission(allowed)
+    except permission_axis.InvalidPermissionError as exc:
+        logger.warning(
+            "check_atomic_operation: unreadable permission %r for category "
+            "'%s' (%s) for %s — denying by policy",
+            allowed, category, exc, tool_name
+        )
+        return False
+    disposition = permission_axis.needs_prompt(
+        operation_required,
+        permission_axis.effective_level(level, policy),
+        policy,
+    )
+    if disposition == permission_axis.DISPOSITION_PROMPT:
         logger.warning(
             "check_atomic_operation: '%s' for %s would require user prompt (ASK) — denying by policy",
             operation_required, tool_name
         )
         return False
-    return bool(result)
+    return disposition == permission_axis.DISPOSITION_ALLOW
 
 
 def check_requires_resource(
@@ -1953,9 +2020,31 @@ def check_required_categories(
         if allowed is None:
             return False, f"Permission denied: Unknown category '{category}' required by tool."
 
-        result = level_satisfies(category, required_value, allowed)
+        try:
+            level, policy = permission_axis.parse_permission(allowed)
+        except permission_axis.InvalidPermissionError as exc:
+            logger.warning(
+                "check_required_categories: unreadable permission %r for "
+                "category '%s' (%s); failing CLOSED",
+                allowed, category, exc,
+            )
+            level, policy = (
+                permission_axis.DENY_LEVEL,
+                permission_axis.POLICY_ALLOW,
+            )
+        else:
+            level = permission_axis.effective_level(level, policy)
 
-        if result is False:
+        disposition = permission_axis.needs_prompt(req, level, policy)
+        if required_value != required_value.strip():
+            # A requirement value carrying whitespace (``"ci: read"``) is a
+            # MALFORMED requirement, not another spelling of the tier. The
+            # axis's token normalisation would fold it onto the trimmed
+            # spelling and silently GRANT it; a requirement no tool declares
+            # names no tier of the grain, so it fails CLOSED here.
+            disposition = permission_axis.DISPOSITION_DENY
+
+        if disposition == permission_axis.DISPOSITION_DENY:
             ceiling_level = _ceiling_denial_note(
                 category, required_value, effective
             )
@@ -1972,8 +2061,8 @@ def check_required_categories(
             # A refusal grant ("banned"/"none"/False) is never rendered as
             # "session allows ...": the clause names the layer that actually
             # denies the call (see ``_denial_clause``).
-            clause = _denial_clause(category, allowed, effective, ceiling_level)
-            if ceiling_level and not _is_refusal_grant(allowed):
+            clause = _denial_clause(category, level, effective, ceiling_level)
+            if ceiling_level and not _is_refusal_grant(level):
                 # The workspace permission ceiling is what blocks this call
                 # (the session grant alone would allow it) — name it so the
                 # denial explains why a permissive-looking session profile
@@ -1993,7 +2082,7 @@ def check_required_categories(
                 message = f"{message} (fail-closed: {fail_closed_reason})"
             return False, message
 
-        if result == "ASK":
+        if disposition == permission_axis.DISPOSITION_PROMPT:
             prompts_needed = True
             ask_categories.append(req)
 

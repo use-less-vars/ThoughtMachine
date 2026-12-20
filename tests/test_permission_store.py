@@ -33,6 +33,7 @@ from thoughtmachine.permission_store import (  # noqa: E402
     workspace_ceiling,
     write_session_permissions,
 )
+from security.permission_axis import migrate_legacy_ask  # noqa: E402
 from thoughtmachine.security import SessionPermissions  # noqa: E402
 
 
@@ -232,7 +233,11 @@ def test_git_write_migrates_to_git_write(tmp_path):
 def test_git_write_ask_migrates_to_git_ask(tmp_path):
     vault = tmp_path / "vault"
     write_session_permissions(vault, "ws-a", "sess-1", {"git_write": "ask"})
-    assert read_session_permissions(vault, "ws-a", "sess-1") == {"git": "ask"}
+    # A stored legacy scalar 'ask' migrates to the two-axis pair, never to a
+    # flat 'ask' level (see security.permission_axis.migrate_legacy_ask).
+    assert read_session_permissions(vault, "ws-a", "sess-1") == {
+        "git": migrate_legacy_ask("git", "ask")
+    }
 
 
 def test_git_write_unknown_value_fails_closed(tmp_path):
@@ -286,11 +291,14 @@ def test_write_stores_cleaned_canonical_payload_keeps_host_bash(tmp_path):
     stored = json.loads(
         session_grants_path(vault, "ws-a", "sess-1").read_text(encoding="utf-8")
     )
+    host_bash_ask = migrate_legacy_ask("host_bash", "ask")
     assert stored == {
-        "git": "write", "network": "write", "mcp": "connect", "host_bash": "ask",
+        "git": "write", "network": "write", "mcp": "connect",
+        "host_bash": host_bash_ask,
     }
     assert read_session_permissions(vault, "ws-a", "sess-1") == {
-        "git": "write", "network": "write", "mcp": "connect", "host_bash": "ask",
+        "git": "write", "network": "write", "mcp": "connect",
+        "host_bash": host_bash_ask,
     }
 
 

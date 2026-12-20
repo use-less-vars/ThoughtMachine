@@ -79,7 +79,7 @@ def _gate_call(bus=None):
     """One ASK-category call into the gate (the prompt wait is inside it)."""
     return check_required_categories(
         ["network:true"],
-        {"network": "ask"},
+        {"network": {"level": "ask", "policy": "ask"}},
         "NetworkTool",
         {"url": "http://example.com"},
         "Makes an outbound request",

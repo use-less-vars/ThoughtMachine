@@ -145,9 +145,13 @@ def test_level_satisfies_git_grain_truth_table_pinned():
     (not derived from the tables) so a silent reordering of the ladder fails
     here.  Rows are the ``allowed`` side, columns the ``required`` side.
     """
-    from security.permission_axis import level_satisfies
+    from security.permission_axis import (
+        DISPOSITION_DENY,
+        DISPOSITION_PROMPT,
+        level_satisfies,
+        needs_prompt,
+    )
 
-    ASK = "ASK"
     required_cols = ("banned", "read", "ask", "write",
                      "write_on_feature_branch")
     expected = {
@@ -157,7 +161,7 @@ def test_level_satisfies_git_grain_truth_table_pinned():
         "read": {"banned": True, "read": True, "ask": False,
                  "write": False, "write_on_feature_branch": False},
         "ask": {"banned": True, "read": True, "ask": True,
-                "write": ASK, "write_on_feature_branch": ASK},
+                "write": False, "write_on_feature_branch": False},
         "write": {"banned": True, "read": True, "ask": True,
                   "write": True, "write_on_feature_branch": True},
         "write_on_feature_branch": {"banned": True, "read": True,
@@ -172,6 +176,18 @@ def test_level_satisfies_git_grain_truth_table_pinned():
                 f"level_satisfies('git', {required!r}, {allowed!r}) == {got!r}, "
                 f"expected {row[required]!r}"
             )
+
+    # ``level_satisfies`` is a pure BOOL level comparison -- it carries no
+    # ``"ASK"`` sentinel any more.  The prompt question is now the tri-state
+    # disposition of ``needs_prompt``: an ``ask`` GRANT prompts for the levels
+    # ABOVE it only under an ``ask`` POLICY, and denies them under ``allow``.
+    for required in ("write", "write_on_feature_branch"):
+        assert needs_prompt(
+            f"git:{required}", "ask", "ask"
+        ) == DISPOSITION_PROMPT
+        assert needs_prompt(
+            f"git:{required}", "ask", "allow"
+        ) == DISPOSITION_DENY
 
     # Boolean allowed side: True satisfies everything, False satisfies nothing.
     for required in required_cols:
@@ -245,8 +261,9 @@ def test_level_satisfies_same_grain_parity_with_the_flat_shim():
             return False
         req_rank = GRANT_LEVEL_RANKS[required]
         allowed_rank = GRANT_LEVEL_RANKS[allowed]
-        if allowed == "ask" and req_rank > allowed_rank:
-            return "ASK"
+        # The legacy ``"ASK"`` sentinel for an ask grant BELOW the requirement
+        # is gone: ``level_satisfies`` answers the level question as a bool,
+        # and the prompt disposition lives in ``needs_prompt``'s tri-state.
         return req_rank <= allowed_rank
 
     pairs_checked = 0

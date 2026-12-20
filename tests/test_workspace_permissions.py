@@ -252,7 +252,10 @@ class TestApplyWorkspaceCeiling:
         # An ask ceiling caps a more-permissive session value to the ceiling
         # level itself -- 'ask' -- by ordering (write rank 3.0 -> ask rank 2.0).
         result = apply_workspace_ceiling({"filesystem": "ask"}, {"filesystem": "write"})
-        assert result == {"filesystem": "ask"}
+        # The cap carries the ask POLICY: an ask ceiling means "usable, but
+        # only behind a prompt" (a bare ``ask`` LEVEL under an ``allow``
+        # policy would hard-deny every write above it instead).
+        assert result == {"filesystem": {"level": "ask", "policy": "ask"}}
 
     def test_write_keeps_write(self):
         result = apply_workspace_ceiling({"filesystem": "write"}, {"filesystem": "write"})
@@ -381,7 +384,7 @@ class TestApplyWorkspaceCeiling:
 
     def test_git_ask_ceiling_caps_write_to_ask(self):
         result = apply_workspace_ceiling({"git": "ask"}, {"git": "write"})
-        assert result == {"git": "ask"}
+        assert result == {"git": {"level": "ask", "policy": "ask"}}
 
     def test_ask_ceiling_over_session_ask_stands(self):
         # A genuine session-level ask grant ranks AT the ask ceiling and
@@ -398,11 +401,11 @@ class TestApplyWorkspaceCeiling:
         # An ask ceiling caps a more-permissive network grant to the ceiling
         # level itself -- 'ask' -- by ordering (write rank 3.0 -> ask rank 2.0).
         result = apply_workspace_ceiling({"network": "ask"}, {"network": "write"})
-        assert result == {"network": "ask"}
+        assert result == {"network": {"level": "ask", "policy": "ask"}}
 
     def test_network_ask_ceiling_caps_outbound_to_ask(self):
         result = apply_workspace_ceiling({"network": "ask"}, {"network": "outbound"})
-        assert result == {"network": "ask"}
+        assert result == {"network": {"level": "ask", "policy": "ask"}}
 
     def test_host_bash_ask_ceiling_caps_allow_to_banned(self):
         # host_bash has no tier between banned and ask, so an ask ceiling
@@ -547,19 +550,19 @@ class TestEffectivePermissionsCeilingWiring:
         # level itself -- 'ask'.
         workspace = WorkspaceCapabilities()
         eff = get_effective_permissions(self._session(), workspace, {"git": "ask"})
-        assert eff["git"] == "ask"
+        assert eff["git"] == {"level": "ask", "policy": "ask"}
 
     def test_filesystem_ceiling_ask_caps_write_to_ask(self):
         workspace = WorkspaceCapabilities()
         eff = get_effective_permissions(self._session(), workspace, {"filesystem": "ask"})
-        assert eff["filesystem"] == "ask"
+        assert eff["filesystem"] == {"level": "ask", "policy": "ask"}
 
     def test_network_ceiling_ask_caps_write_to_ask(self):
         # The ask ceiling over the write grant caps network to the ceiling
         # level itself -- 'ask'.
         workspace = WorkspaceCapabilities()
         eff = get_effective_permissions(self._session(), workspace, {"network": "ask"})
-        assert eff["network"] == "ask"
+        assert eff["network"] == {"level": "ask", "policy": "ask"}
 
     def test_genuine_session_ask_git_preserved(self):
         # A session-level git ask grant ranks AT the ask ceiling and passes
@@ -572,7 +575,10 @@ class TestEffectivePermissionsCeilingWiring:
             git="ask",
         )
         eff = get_effective_permissions(session, workspace, {"git": "ask"})
-        assert eff["git"] == "ask"
+        # The stored legacy ``ask`` migrates to the grain's LOWEST usable tier
+        # (``read`` on git) plus the ask POLICY -- never widening, and the ask
+        # ceiling ranks above ``read`` so it does not cap it.
+        assert eff["git"] == {"level": "read", "policy": "ask"}
 
     def test_git_write_on_feature_branch_ceiling_wiring(self):
         # Normative DISPATCH-6 example end-to-end: ceiling wofb over a
@@ -616,7 +622,7 @@ class TestEffectivePermissionsCeilingWiring:
             git="write_on_feature_branch",
         )
         eff = get_effective_permissions(session, workspace, {"git": "ask"})
-        assert eff["git"] == "ask"
+        assert eff["git"] == {"level": "ask", "policy": "ask"}
 
     def test_network_write_ceiling_caps_outbound_grant_wiring(self):
         workspace = WorkspaceCapabilities()

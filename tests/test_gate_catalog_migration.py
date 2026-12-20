@@ -242,7 +242,9 @@ def test_disk_mode_host_bash_grant_capped_by_ceiling(hermetic_vault, monkeypatch
         session_id=sid,
         workspace_id=ws_id,
     )
-    assert eff["host_bash"] == "ask"
+    # The stored legacy ``ask`` migrates to (ask, POLICY_ASK) and the ``allow``
+    # ceiling does not cap it -- the prompt survives the ceiling.
+    assert eff["host_bash"] == {"level": "ask", "policy": "ask"}
 
     _write_config(hermetic_vault, ws_id, {"host_bash": "banned"})
     eff2 = get_effective_permissions(

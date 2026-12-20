@@ -41,6 +41,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import pytest
 
+from security.permission_axis import migrate_legacy_ask
 from web_ui.backend.bridge import WebAgentBridge
 from session.store import FileSystemSessionStore
 
@@ -111,11 +112,14 @@ def _effective_permissions(workspace_id, session_id):
 
 # Canonical resource-catalog shape (P1 store normalises legacy grains:
 # ``git_write`` collapses onto ``git``; ``system``/``execution`` are dropped).
+# ``network: ask`` is stored as the two-axis pair {'level': 'ask', 'policy':
+# 'ask'} by the SessionPermissions field validator, so the expected stored
+# value comes from the migration helper rather than a flat scalar literal.
 FULL_PERMS = {
     "filesystem": "write",
     "container": True,
     "git": "write",
-    "network": "ask",
+    "network": migrate_legacy_ask("network", "ask"),
 }
 
 TIGHTENED_CEILING = {
