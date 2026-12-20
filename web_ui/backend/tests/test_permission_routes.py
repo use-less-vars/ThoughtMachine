@@ -36,7 +36,6 @@ from web_ui.backend.server import app
 from thoughtmachine.permission_store import session_grants_path
 from thoughtmachine.security import PERMISSION_SCHEMA, SAFE_DEFAULTS
 from thoughtmachine.workspace_capabilities import DEFAULT_GIT_IDENTITY
-from agent.config.resource_catalog import catalog_default_permissions
 from agent.core.message import SYSTEM_NOTICE_PREFIX
 from security.resource_catalog import coerce_resource_permissions
 
@@ -44,10 +43,25 @@ client = TestClient(app)
 
 SESSION_SCHEMA_KEYS = sorted(PERMISSION_SCHEMA.keys())
 
-# The "general" purpose preset IS the catalog default map, so derive it from the
-# catalog instead of hand-copying the grain list: a literal here silently drifts
-# every time a grain is added (the `visual` grain broke exactly that way).
-CATALOG_DEFAULTS = catalog_default_permissions()
+# The ceiling a FRESH workspace is seeded with, pinned as a LITERAL on purpose:
+# an independent expectation, NOT derived from the production constant.  The
+# workspace ceiling is BINARY (design §4) -- true permits the grain, false
+# denies it -- so the seeded map is the binary base (git/filesystem permitted,
+# every other grain denied).  It is deliberately NOT the session-level
+# SAFE_DEFAULTS / catalog-defaults map (git/filesystem 'read', network 'banned'):
+# a level string is an inexpressible ceiling BOUND and would deny the grain for
+# every fresh workspace.
+FRESH_WORKSPACE_CEILING = {
+    "container": False,
+    "network": False,
+    "filesystem": True,
+    "git": True,
+    "mcp": False,
+    "host_bash": False,
+    "ci": False,
+    "credential": False,
+    "visual": False,
+}
 
 CODING_PRESET = {
     "container": False,
@@ -606,17 +620,19 @@ class TestWorkspacePermissionsRoutes:
     @pytest.mark.trust_harness
     def test_get_fresh_workspace_returns_safe_defaults(self, vault):
         # A fresh workspace is bootstrapped by ensure_workspace_dirs(), which
-        # seeds config.json['permissions'] with the safe-default map; the GET
-        # therefore returns exactly that stored map.
+        # seeds config.json['permissions'] with the BINARY ceiling base (the
+        # session-level safe defaults are NOT a ceiling: 'read'/'banned' would
+        # read as a level bound and deny the grain); the GET therefore returns
+        # exactly that stored map.
         resp = client.get(f"/api/workspace/{self.WS}/permissions")
         assert resp.status_code == 200, resp.text
         data = resp.json()
         assert data["workspace_id"] == self.WS
         assert data["purpose"] == "general"
         assert data["allow_host_resources"] is False
-        assert data["raw"] == CATALOG_DEFAULTS
-        assert data["permissions"] == CATALOG_DEFAULTS
-        assert data["declared_ceiling"] == CATALOG_DEFAULTS
+        assert data["raw"] == FRESH_WORKSPACE_CEILING
+        assert data["permissions"] == FRESH_WORKSPACE_CEILING
+        assert data["declared_ceiling"] == FRESH_WORKSPACE_CEILING
         _assert_iso_utc(data["resolved_at"])
 
     @pytest.mark.trust_harness

@@ -62,7 +62,7 @@ from security.security_gate import (
     ContainerConfigError,
     resolve_container_config,
 )
-from thoughtmachine.security import FRESH_WORKSPACE_DEFAULT_PERMISSIONS
+from thoughtmachine.security import SAFE_DEFAULTS
 
 from .api import RECORD_LABEL_KEY, append_event, read_event_log
 from .lifecycle_policy import normalise_restart_policy, policy_for
@@ -118,16 +118,26 @@ _IMAGE_AXES = ("image_ref", "image_hash")
 #: Key under which the live container id is stored in the ``live`` mapping.
 _LIVE_ID_KEY = "id"
 
-#: The framework-default grant the seeder writes for a FRESH workspace
-#: (``thoughtmachine.workspace_capabilities.ensure_workspace_dirs`` writes
-#: ``config.json['permissions']`` from :data:`FRESH_WORKSPACE_DEFAULT_PERMISSIONS`).
-#: A recorded grant equal to this carries no information beyond the framework
-#: default and is never reported as drift.  One fact, one owner: this
-#: REFERENCES ``thoughtmachine.security.FRESH_WORKSPACE_DEFAULT_PERMISSIONS``
-#: rather than hand-copying the map (it is no longer a description of what
-#: ``permissions={}`` resolves to -- an absent/explicit-empty ceiling now fails
-#: closed in the gate).
-_FRAMEWORK_DEFAULT_PERMISSIONS: dict = dict(FRESH_WORKSPACE_DEFAULT_PERMISSIONS)
+#: The SESSION-level framework-default grant -- what an EMPTY/absent grant map
+#: (``permissions={}``, the boot call shape) resolves to.  A current-side grant
+#: equal to this carries no information beyond the framework default and is
+#: never reported as drift.
+#:
+#: WHICH SIDE IS WHICH (two different shapes, one owner each):
+#:   * the EFFECTIVE / SESSION side compared here is a SESSION profile
+#:     (``filesystem``/``git`` levels, ``network``/``mcp``/``host_bash`` levels),
+#:     and its default sentinel is :data:`thoughtmachine.security.SAFE_DEFAULTS`;
+#:   * the workspace CEILING side is BINARY
+#:     (:data:`thoughtmachine.security.FRESH_WORKSPACE_DEFAULT_PERMISSIONS`,
+#:     the map the fresh-workspace seeder writes into ``config.json``) and NEVER
+#:     enters this comparison -- the ceiling caps a session grant, it is not a
+#:     session profile.
+#:
+#: Comparing the session profile against the ceiling map was a silent-mismatch
+#: bug: the two shapes can never be equal, so the guard below never matched and
+#: a spurious ``drift.permission_changed`` fired on the boot shape.  Pinned by
+#: ``tests/test_container_record_permission_drift.py``'s S3 regression test.
+_SESSION_DEFAULT_PERMISSIONS: dict = dict(SAFE_DEFAULTS)
 
 
 @dataclass(frozen=True)
@@ -260,9 +270,11 @@ def _permission_drift_finding(record: Any, config: Any) -> DriftFinding | None:
 
     Silent (``None``) when the record carries no recorded grant (``None``), the
     effective grant is unknown/non-mapping/empty, the effective grant equals
-    the framework default, or the two agree on every key the record recorded.
-    ``expected`` is the grant recorded on the record; ``actual`` is the
-    currently effective grant.
+    the SESSION-level framework default (:data:`_SESSION_DEFAULT_PERMISSIONS`,
+    i.e. what ``permissions={}`` resolves to), or the two agree on every key the
+    record recorded.  ``expected`` is the grant recorded on the record;
+    ``actual`` is the currently effective grant.  Both sides are SESSION
+    profiles; the BINARY workspace ceiling is never compared here.
 
     Tolerant read -- why this is an INTERSECTION and not a whole-dict ``==``
     -----------------------------------------------------------------------
@@ -303,7 +315,7 @@ def _permission_drift_finding(record: Any, config: Any) -> DriftFinding | None:
     if (
         not isinstance(effective, dict)
         or not effective
-        or effective == _FRAMEWORK_DEFAULT_PERMISSIONS
+        or effective == _SESSION_DEFAULT_PERMISSIONS
     ):
         return None
     # INTERSECTION comparison: only a grain the record recorded can drift.

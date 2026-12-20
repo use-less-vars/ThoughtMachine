@@ -44,6 +44,10 @@ from agent.config.defaults import CONTAINER_NAME_LABEL, CONTAINER_TYPE_LABEL
 from infra.container_manager import ContainerManager
 import security.security_gate as security_gate
 from security.security_gate import resolve_container_config
+from thoughtmachine.security import (
+    FRESH_WORKSPACE_DEFAULT_PERMISSIONS,
+    SAFE_DEFAULTS,
+)
 from thoughtmachine.container_record import (
     LIFECYCLE_EPHEMERAL,
     LIFECYCLE_PERSISTENT,
@@ -380,6 +384,51 @@ def test_detect_record_drift_quiet_when_current_unknown(caps, permissive_caps):
         record, _live(), permissions={}, capabilities=caps
     )
     assert findings == []
+
+
+def test_sentinel_is_the_session_default_never_the_ceiling_base(caps, permissive_caps):
+    """S3 regression: the "current side UNKNOWN" sentinel is ``SAFE_DEFAULTS``.
+
+    Both sides of the comparison are SESSION profiles.  The workspace CEILING
+    base ``FRESH_WORKSPACE_DEFAULT_PERMISSIONS`` is BINARY
+    (``{key: key in ("git", "filesystem")}``), so it can never equal a resolved
+    effective profile (and is not even a legal session grant map).  A sentinel
+    that had drifted onto it would silently stop matching the boot call shape
+    and fire ``drift.permission_changed`` on ``permissions={}``.
+    """
+    # (a) The sentinel IS the session default, and the boot call shape
+    #     (permissions={}) resolves to it under BOTH cap fixtures -> quiet.
+    assert drift._SESSION_DEFAULT_PERMISSIONS == dict(SAFE_DEFAULTS)
+    for cap_fixture in (caps, permissive_caps):
+        assert (
+            resolve_container_config({}, cap_fixture, "ephemeral").effective
+            == drift._SESSION_DEFAULT_PERMISSIONS
+        )
+        assert (
+            drift.detect_record_drift(
+                _record(docker_id="d1", permissions=dict(STORED_PERMS)),
+                _live(),
+                permissions={},
+                capabilities=cap_fixture,
+            )
+            == []
+        )
+
+    # (b) The binary ceiling base is NOT the sentinel, and it never silences a
+    #     genuinely drifted record.
+    assert FRESH_WORKSPACE_DEFAULT_PERMISSIONS != drift._SESSION_DEFAULT_PERMISSIONS
+    assert set(FRESH_WORKSPACE_DEFAULT_PERMISSIONS.values()) == {True, False}
+    _assert_axis_engaged(permissive_caps)
+    findings = drift.detect_record_drift(
+        _record(
+            docker_id="d1", permissions=dict(FRESH_WORKSPACE_DEFAULT_PERMISSIONS)
+        ),
+        _live(),
+        permissions=dict(CURRENT_PERMS),
+        capabilities=permissive_caps,
+    )
+    assert [f.drift_class for f in findings] == [drift.CLASS_PERMISSION]
+    assert findings[0].event_type == drift.EVENT_PERMISSION_CHANGED
 
 
 def test_detect_record_drift_quiet_when_recorded_unknown(permissive_caps):
