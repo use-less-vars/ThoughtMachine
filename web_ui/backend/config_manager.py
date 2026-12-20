@@ -1133,6 +1133,15 @@ class ConfigManager:
         Returns a flat dict keyed by the six canonical permission categories
         (``container`` / ``filesystem`` / ``git`` / ``host_bash`` / ``mcp`` /
         ``network``); each value is a string level or a bool.
+
+        The gate's profile carries the two-axis PAIR ``{"level": L, "policy":
+        P}`` for every grain whose policy is not ``allow``.  That pair is a
+        STORAGE / ENFORCEMENT shape; this method's contract is the FLAT map, so
+        the profile is projected through the SAME shared projection the REST
+        ``effective_permissions`` route uses (``session_routes._project_effective``)
+        -- the pair never reaches a WS config payload.  The policy axis is not
+        carried by this return shape (its callers embed the value verbatim as
+        the flat ``permissions`` map).
         """
         from security.security_gate import (
             get_effective_permissions as _gate_effective,
@@ -1150,27 +1159,35 @@ class ConfigManager:
             caps = load_workspace_capabilities(workspace_id)
             if caps is None:
                 caps = WorkspaceCapabilities.default()
-            return _gate_effective(
+            profile = _gate_effective(
                 SessionPermissions(),
                 caps,
                 session_id=session_id,
                 workspace_id=workspace_id,
             )
+        else:
+            # No (or only a partial) identifier: the vault store is unreachable
+            # and there is no in-memory projection to fall back to -> FAIL
+            # CLOSED.  Reuse the gate's canonical deny-all sentinels so the
+            # fail-closed shape cannot drift from the gate's own disk-failure
+            # profile.
+            from security.security_gate import (
+                _DISK_FAIL_CLOSED_CEILING as _deny_all_ceiling,
+                _DISK_FAIL_CLOSED_SESSION as _deny_all_session,
+            )
 
-        # No (or only a partial) identifier: the vault store is unreachable and
-        # there is no in-memory projection to fall back to -> FAIL CLOSED.
-        # Reuse the gate's canonical deny-all sentinels so the fail-closed shape
-        # cannot drift from the gate's own disk-failure profile.
-        from security.security_gate import (
-            _DISK_FAIL_CLOSED_CEILING as _deny_all_ceiling,
-            _DISK_FAIL_CLOSED_SESSION as _deny_all_session,
-        )
+            profile = _gate_effective(
+                _deny_all_session,
+                WorkspaceCapabilities.default(),
+                _deny_all_ceiling,
+            )
 
-        return _gate_effective(
-            _deny_all_session,
-            WorkspaceCapabilities.default(),
-            _deny_all_ceiling,
-        )
+        # Lazy import (import precedent: workspace_routes.py effective_permissions
+        # handler): ONE projection for every wire surface, never a second copy.
+        from web_ui.backend.session_routes import _project_effective
+
+        flat, _policies = _project_effective(profile)
+        return flat
 
     @staticmethod
     def extract_settings(frontend_config: Dict[str, Any]) -> Dict[str, Any]:

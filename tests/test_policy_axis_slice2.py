@@ -303,3 +303,158 @@ class TestUnreadableNestedValueLandsOnDeny:
         clean = coerce_resource_permissions({"container": {"level": True, "policy": "ask"}})
         assert clean == {"container": permission_axis.DENY_LEVEL_BOOLEAN}
         assert SessionPermissions(**clean).container is False
+
+
+# ---------------------------------------------------------------------------
+# (7) the REST wire form of the effective profile is FLAT
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def rest_vault(tmp_path, monkeypatch):
+    """Point the whole vault-backed permission chain at a temp vault."""
+    root = tmp_path / "vault"
+    root.mkdir()
+    monkeypatch.setenv("THOUGHTMACHINE_VAULT_ROOT", str(root))
+    return root
+
+
+class TestRestEffectivePermissionsProjectsThePair:
+    """GET ``/api/workspace/{ws}/effective_permissions`` must not leak the pair.
+
+    The gate's profile carries the two-axis PAIR (``{"level": "ask",
+    "policy": "ask"}`` for a network grant whose policy is not ``allow``).  The
+    REST ``effective_permissions`` map is the FLAT projection -- one token per
+    grain, which is what every consumer's select reads -- the policy axis
+    rides alongside in ``policies`` and ``raw`` echoes the pair verbatim.
+    """
+
+    WS = "ws-policy-axis-rest"
+    SID = "sess-policy-axis-rest"
+
+    @pytest.mark.trust_harness
+    def test_effective_permissions_is_flat_and_the_policy_rides_alongside(
+        self, rest_vault
+    ):
+        import json
+
+        from fastapi.testclient import TestClient
+
+        from thoughtmachine.permission_store import session_grants_path
+        from web_ui.backend.server import app
+
+        ws, sid = self.WS, self.SID
+        ws_dir = rest_vault / "workspaces" / ws
+        ws_dir.mkdir(parents=True, exist_ok=True)
+        # Capabilities MUST be permissive: a workspace with no capabilities.json
+        # fails CLOSED and the gate would deny network outright.
+        (ws_dir / "capabilities.json").write_text(
+            json.dumps(
+                {
+                    "allow_docker": True,
+                    "allow_network": True,
+                    "filesystem_write": True,
+                    "git_available": True,
+                }
+            ),
+            encoding="utf-8",
+        )
+        (ws_dir / "config.json").write_text(
+            json.dumps({"permissions": {"network": "write"}}), encoding="utf-8"
+        )
+        # The stored pair: a legacy flat ``network: "ask"`` migrates to
+        # ``{"level": "ask", "policy": "ask"}`` (network's lowest non-banned
+        # tier carries the legacy prompt policy).
+        sidecar = session_grants_path(rest_vault, ws, sid)
+        sidecar.parent.mkdir(parents=True, exist_ok=True)
+        sidecar.write_text(
+            json.dumps({"network": {"level": "ask", "policy": "ask"}}),
+            encoding="utf-8",
+        )
+
+        resp = TestClient(app).get(
+            f"/api/workspace/{ws}/effective_permissions",
+            params={"session_id": sid},
+        )
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        # The FLAT projection: one token per grain, never the nested pair.
+        assert data["effective_permissions"]["network"] == "ask"
+        for grain, value in data["effective_permissions"].items():
+            assert not isinstance(value, dict), f"{grain} leaked a pair: {value!r}"
+        # The policy axis rides alongside ...
+        assert data["policies"]["network"] == "ask"
+        # ... and the unprojected pair is still echoed verbatim in ``raw``.
+        assert data["raw"]["network"] == {"level": "ask", "policy": "ask"}
+
+
+# ---------------------------------------------------------------------------
+# (8) the WS push form of the effective profile is FLAT too
+# ---------------------------------------------------------------------------
+
+
+class TestResolveEffectivePermissionsProjectsThePair:
+    """``ConfigManager.resolve_effective_permissions`` must not leak the pair.
+
+    Its return value is embedded VERBATIM as the ``permissions`` key of every
+    WS ``config_changed`` / ``session_loaded`` payload, so it has no place to
+    carry a ``policies`` sidecar and MUST be the flat map -- the same shared
+    projection the REST route uses.
+    """
+
+    WS = "ws-policy-axis-ws"
+    SID = "sess-policy-axis-ws"
+
+    @pytest.mark.trust_harness
+    def test_effective_map_is_flat_for_a_stored_ask_pair(self, rest_vault):
+        import json
+
+        from thoughtmachine.permission_store import session_grants_path
+        from web_ui.backend.config_manager import ConfigManager
+
+        ws, sid = self.WS, self.SID
+        ws_dir = rest_vault / "workspaces" / ws
+        ws_dir.mkdir(parents=True, exist_ok=True)
+        # Capabilities MUST be permissive: a workspace with no capabilities.json
+        # fails CLOSED and the gate would deny network outright.
+        (ws_dir / "capabilities.json").write_text(
+            json.dumps(
+                {
+                    "allow_docker": True,
+                    "allow_network": True,
+                    "filesystem_write": True,
+                    "git_available": True,
+                }
+            ),
+            encoding="utf-8",
+        )
+        (ws_dir / "config.json").write_text(
+            json.dumps({"permissions": {"network": "write"}}), encoding="utf-8"
+        )
+        sidecar = session_grants_path(rest_vault, ws, sid)
+        sidecar.parent.mkdir(parents=True, exist_ok=True)
+        sidecar.write_text(
+            json.dumps({"network": {"level": "ask", "policy": "ask"}}),
+            encoding="utf-8",
+        )
+
+        eff = ConfigManager.resolve_effective_permissions(None, sid, ws)
+        # The FLAT projection: one token per grain, never the nested pair.
+        assert eff["network"] == "ask"
+        assert eff["network"] != {"level": "ask", "policy": "ask"}
+        for grain, value in eff.items():
+            assert not isinstance(value, dict), f"{grain} leaked a pair: {value!r}"
+
+    def test_the_fail_closed_profile_is_flat_as_well(self, rest_vault):
+        from web_ui.backend.config_manager import ConfigManager
+
+        # No identifiers -> the vault store is unreachable -> deny-all, and the
+        # deny-all profile is projected FLAT too (never a nested pair).
+        eff = ConfigManager.resolve_effective_permissions(None, None, None)
+        assert eff
+        for grain, value in eff.items():
+            assert not isinstance(value, dict), f"{grain} leaked a pair: {value!r}"
+        assert eff["network"] == "banned"
+        assert eff["git"] == "banned"
+        assert eff["container"] is False
+
