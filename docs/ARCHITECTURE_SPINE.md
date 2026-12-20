@@ -6,7 +6,7 @@
 
 **The one rule.** A claim without a cite is a hypothesis, not knowledge. `[MEASURED]` means a command was run and its output is quoted, or a `file:line` was read. `[INFERRED]` means derived from something measured but not itself observed. `[UNVERIFIED]` means believed and not checked — say so. `[REFUTED]` means this repository measured it FALSE; the refuted belief stays written down, because a refutation that is not recorded gets re-invented. `[PLAN]` means intent, not fact.
 
-**Provenance of this revision.** All `[MEASURED]` line numbers were taken on dev tip `0210bb60` (plus one diff against branch commit `747fd992`). Line numbers drift between trees and between commits: re-verify a cite before relying on it, and never copy a cite from a different worktree — this repository has been bitten by exactly that, `tools/kb_size_ratchet.py`'s `_is_archived` sits at `:50-52` in one tree and `:115-117` in another.
+**Provenance of this revision.** All `[MEASURED]` line numbers were taken on dev tip `0210bb60` (plus one diff against branch commit `747fd992`, plus `:127` and `:137` alone re-measured on dev tip `c0ec9cda` — no other line in this file was re-measured). Line numbers drift between trees and between commits: re-verify a cite before relying on it, and never copy a cite from a different worktree — this repository has been bitten by exactly that, `tools/kb_size_ratchet.py`'s `_is_archived` sits at `:50-52` in one tree and `:115-117` in another.
 
 ---
 
@@ -124,7 +124,7 @@
 
 [MEASURED] archive: destination is `_archive/{rel_path}` under the KB root (`tools/knowledge_base.py:1636-1637`), default age `_KB_ARCHIVE_DEFAULT_DAYS = 30` (`:71`), applied at `:1567`. The destination is a **top-level** `_archive/` prefix, which is why the size ratchet's `_is_archived` predicate (`tools/kb_size_ratchet.py:50-52` on dev tip) is a bare `startswith("_archive/")`: literal, case-sensitive, top level only. Archiving into a nested `project/archive/` does **not** exempt a file.
 
-[MEASURED] the size ratchet defines exactly one numeric ceiling: `KB_MAX_NEW_FILE_BYTES = 65536` (`tools/kb_size_ratchet.py:44-47`), and it applies to a `.md` with **no** baseline entry. Per-file limits are not constants — they are data recorded per path in the baseline JSON's `files` map, resolved at `:247` as `limit = KB_MAX_NEW_FILE_BYTES if max_new is None else int(max_new)`. Other module constants are not ceilings: `BASELINE_VERSION = 1` (`:41`), `MARKDOWN_SUFFIX = ".md"` (`:42`).
+[MEASURED, re-measured on dev tip `c0ec9cda`] the size ratchet defines exactly one numeric ceiling: `KB_MAX_NEW_FILE_BYTES = 16384` (`tools/kb_size_ratchet.py:71`), and it applies to a `.md` with **no** baseline entry. Per-file limits are not constants — they are data recorded per path in the baseline JSON's `files` map, resolved at `:585` (in `evaluate`, `:560`) and again at `:811` (in `record`) as `limit = KB_MAX_NEW_FILE_BYTES if max_new is None else int(max_new)`. Other module constants are not ceilings: `BASELINE_VERSION = 1` (`:62`), `MARKDOWN_SUFFIX = ".md"` (`:63`).
 
 [MEASURED] `scripts/kb_audit.py:552-565` accepts exactly these ratchet/baseline flags: `--baseline`, `--update-baseline`, `--ratchet-record`, `--ratchet-bless`, `--ratchet-force`, `--ratchet-down`; `--update-baseline` and `--ratchet-record` are two spellings of one `dest`, on the same `add_argument` call.
 
@@ -134,7 +134,7 @@
 
 [MEASURED] known defect, documented at the code site and not fixed: `scripts/kb_audit.py:1529-1536` (KNOWN DEFECT comment) sits immediately above the `_resolve_kb_root(...)` call at `:1538` in `main()`. `tools/kb_size_ratchet.py` never resolves a root — every entry point takes `root: Path`. Practical consequence: `--ratchet-record` and `--ratchet-bless` are unrunnable from a linked worktree, and per-checkout local-baseline semantics are unsatisfiable in this layout.
 
-[MEASURED] the split: 45 tracked KB documents are baselined; roughly 95 gitignored local-half documents sit beside them. `pytest -k kb` on this tree: 354 passed, 5 skipped. Never run the bare suite (10,371 tests).
+[MEASURED] the split: 160 tracked KB documents are baselined (measured on dev tip `c0ec9cda`); roughly 95 gitignored local-half documents sit beside them. `pytest -k kb` on this tree: 354 passed, 5 skipped. Never run the bare suite (10,371 tests).
 
 [UNVERIFIED] roughly 100 of ~140 KB documents carry no `last_verified`, so staleness badges report `unknown` almost everywhere. Backfilling from git history is mechanical and honest; asserting each document is expensive and real. Not started.
 
