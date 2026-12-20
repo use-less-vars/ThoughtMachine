@@ -119,7 +119,7 @@ def _inject_raw_session_permissions(sid, ws_id):
 def test_effective_permissions_without_session_reflects_workspace_ceiling(env):
     client, tmp_home, stop_fn = env
     ws = harness.create_workspace(client, tmp_home, name="pr_a")
-    harness.put_permissions(client, ws["workspace_id"], {"filesystem": "banned"})
+    harness.put_permissions(client, ws["workspace_id"], {"filesystem": False})
 
     ep = harness.get_effective_permissions(client, ws["workspace_id"])
     actual = ep["effective_permissions"]["filesystem"]
@@ -137,7 +137,7 @@ def test_effective_permissions_without_session_reflects_workspace_ceiling(env):
 def test_effective_permissions_caps_session_grant_by_ceiling(env):
     client, tmp_home, stop_fn = env
     ws = harness.create_workspace(client, tmp_home, name="pr_b")
-    harness.put_permissions(client, ws["workspace_id"], {"filesystem": "banned"})
+    harness.put_permissions(client, ws["workspace_id"], {"filesystem": False})
     sid = harness.create_session(client, workspace_path=ws["root"])
 
     _inject_raw_session_permissions(sid, ws["workspace_id"])
@@ -160,7 +160,7 @@ def test_effective_permissions_caps_session_grant_by_ceiling(env):
 def test_effective_permissions_capped_after_restart(env):
     client, tmp_home, stop_fn = env
     ws = harness.create_workspace(client, tmp_home, name="pr_c")
-    harness.put_permissions(client, ws["workspace_id"], {"filesystem": "banned"})
+    harness.put_permissions(client, ws["workspace_id"], {"filesystem": False})
 
     client2 = _restart(tmp_home, stop_fn)
     ep = harness.get_effective_permissions(client2, ws["workspace_id"])
@@ -180,7 +180,7 @@ def test_same_process_ws_reconnect_live_state_is_ceiled(env):
     client, tmp_home, stop_fn = env
     ws = harness.create_workspace(client, tmp_home, name="pr_e")
     harness.put_permissions(
-        client, ws["workspace_id"], {"filesystem": "banned", "git": "read"}
+        client, ws["workspace_id"], {"filesystem": False, "git": False}
     )
     sid = harness.create_session(client, workspace_path=ws["root"])
 
@@ -235,7 +235,7 @@ def test_workspace_permission_persists_across_full_process_restart():
         "    client = make_client(app)\n"
         "    ws = create_workspace(client, tmp_home, name=\"pr_d\")\n"
         "    put_permissions(client, ws[\"workspace_id\"], "
-        "{\"filesystem\": \"banned\"})\n"
+        "{\"filesystem\": False})\n"
         "    with open(%r, \"w\") as fh:\n"
         "        fh.write(ws[\"workspace_id\"])\n"
         "finally:\n"
@@ -269,7 +269,7 @@ def test_workspace_permission_persists_across_full_process_restart():
 
         s = harness.get_summary(client, ws_id)
         disk_actual = s["permissions"]["filesystem"]
-        assert disk_actual == "banned", (
+        assert disk_actual is False, (
             f"persisted ceiling lost on disk after process restart; "
             f"actual filesystem={disk_actual!r}; summary={s}"
         )

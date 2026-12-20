@@ -360,7 +360,7 @@ class TestRestEffectivePermissionsProjectsThePair:
             encoding="utf-8",
         )
         (ws_dir / "config.json").write_text(
-            json.dumps({"permissions": {"network": "write"}}), encoding="utf-8"
+            json.dumps({"permissions": {"network": True}}), encoding="utf-8"
         )
         # The stored pair: a legacy flat ``network: "ask"`` migrates to
         # ``{"level": "ask", "policy": "ask"}`` (network's lowest non-banned
@@ -385,6 +385,101 @@ class TestRestEffectivePermissionsProjectsThePair:
         # The policy axis rides alongside ...
         assert data["policies"]["network"] == "ask"
         # ... and the unprojected pair is still echoed verbatim in ``raw``.
+        assert data["raw"]["network"] == {"level": "ask", "policy": "ask"}
+
+
+# ---------------------------------------------------------------------------
+# (7b) the payload the Permissions tab ACTUALLY reads
+# ---------------------------------------------------------------------------
+
+
+class TestSessionPermissionsPayloadThePanelReads:
+    """GET ``/api/session/{sid}/permissions`` -- the payload the tab reads/echoes.
+
+    This is the request the e2e tab-switch round-trip broke on.  After Apply,
+    leaving the Permissions tab and coming back re-reads ``raw`` from disk
+    (ConfigPanel.jsx loadSessionPermissions), and the store holds the two-axis
+    PAIR for any grain whose policy is not ``allow`` --
+    ``{"level": "ask", "policy": "ask"}``, the mirror of
+    ``security.permission_axis.to_wire``, which serialises ONLY
+    ``policy='allow'`` flat.  So:
+
+    * ``effective`` must stay FLAT (one token per grain, never a dict): it is
+      the map every ``<select>`` value/option compare reads, and a nested
+      value stringifies to ``"[object Object]"``, which matches no option;
+    * ``raw`` must keep the pair VERBATIM: it is the storage shape the panel
+      PUTs back, and flattening it here would write the bare ``level`` back
+      with an implied ``policy='allow'`` -- silently dropping the prompt.
+
+    The pair that does reach the tab through ``raw`` is unwrapped on the read
+    path by ``grainLevel`` (web_ui/frontend/src/data/permissionVocab.js).
+    """
+
+    WS = "ws-policy-axis-panel"
+    SID = "sess-policy-axis-panel"
+
+    @pytest.mark.trust_harness
+    def test_effective_is_flat_and_raw_keeps_the_pair(self, rest_vault, monkeypatch):
+        import json
+
+        from fastapi.testclient import TestClient
+
+        from thoughtmachine.permission_store import session_grants_path
+        from web_ui.backend import session_routes
+        from web_ui.backend.server import app
+
+        ws, sid = self.WS, self.SID
+        ws_dir = rest_vault / "workspaces" / ws
+        ws_dir.mkdir(parents=True, exist_ok=True)
+        # Capabilities MUST be permissive: a workspace with no capabilities.json
+        # fails CLOSED and the gate would deny network outright.
+        (ws_dir / "capabilities.json").write_text(
+            json.dumps(
+                {
+                    "allow_docker": True,
+                    "allow_network": True,
+                    "filesystem_write": True,
+                    "git_available": True,
+                }
+            ),
+            encoding="utf-8",
+        )
+        (ws_dir / "config.json").write_text(
+            json.dumps({"permissions": {"network": True}}), encoding="utf-8"
+        )
+        # The stored pair: a legacy flat ``network: "ask"`` migrates to
+        # ``{"level": "ask", "policy": "ask"}``.  This is what is ON DISK when
+        # the tab is entered a second time.
+        sidecar = session_grants_path(rest_vault, ws, sid)
+        sidecar.parent.mkdir(parents=True, exist_ok=True)
+        sidecar.write_text(
+            json.dumps({"network": {"level": "ask", "policy": "ask"}}),
+            encoding="utf-8",
+        )
+
+        class _FakeSession:
+            session_id = sid
+            workspace_id = ws
+
+        class _StubStore:
+            def load_session(self, session_id, workspace_id=None):
+                return _FakeSession() if session_id == sid else None
+
+        # Only the session LOOKUP is stubbed (isolation, as in
+        # tests/test_two_axis_policy_deny_wire.py); the payload builder itself
+        # -- sidecar read, gate computation, projection -- is the real code.
+        monkeypatch.setattr(session_routes, "_get_store", lambda: _StubStore())
+
+        resp = TestClient(app).get(f"/api/session/{sid}/permissions")
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        # The map the <select> reads: FLAT, one token per grain, never a pair.
+        assert data["effective"]["network"] == "ask"
+        for grain, value in data["effective"].items():
+            assert not isinstance(value, dict), f"{grain} leaked a pair: {value!r}"
+        # The policy axis rides alongside in its own map ...
+        assert data["policies"]["network"] == "ask"
+        # ... and the pair is confined to the STORAGE key the panel PUTs back.
         assert data["raw"]["network"] == {"level": "ask", "policy": "ask"}
 
 
@@ -429,7 +524,7 @@ class TestResolveEffectivePermissionsProjectsThePair:
             encoding="utf-8",
         )
         (ws_dir / "config.json").write_text(
-            json.dumps({"permissions": {"network": "write"}}), encoding="utf-8"
+            json.dumps({"permissions": {"network": True}}), encoding="utf-8"
         )
         sidecar = session_grants_path(rest_vault, ws, sid)
         sidecar.parent.mkdir(parents=True, exist_ok=True)

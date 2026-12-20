@@ -99,30 +99,32 @@ def test_ui_flow_apply_restart_reload_persists(env):
     assert isinstance(summary["permissions"], dict) and summary["permissions"], (
         summary
     )
-    assert summary["permissions"]["filesystem"] == "read", summary["permissions"]
+    # The summary serves the BINARY workspace ceiling (design §4): a fresh
+    # workspace defaults to git/filesystem permitted.
+    assert summary["permissions"]["filesystem"] is True, summary["permissions"]
 
     # Mirror the UI handleApply payload: full map from the summary, one change.
     payload = dict(summary["permissions"])
-    payload["filesystem"] = "banned"
+    payload["filesystem"] = False
     put = harness.put_permissions(client, ws["workspace_id"], payload)
-    assert put["permissions"]["filesystem"] == "banned", put
+    assert put["permissions"]["filesystem"] is False, put
     # Other permission keys are preserved (merged, not replaced).
     for key, value in payload.items():
         if key != "filesystem":
             assert put["permissions"].get(key) == value, (key, put["permissions"])
 
     summary2 = harness.get_summary(client, ws["workspace_id"])
-    assert summary2["permissions"]["filesystem"] == "banned", summary2["permissions"]
+    assert summary2["permissions"]["filesystem"] is False, summary2["permissions"]
 
     # Simulate the browser reload after a backend restart.
     client2 = _restart(tmp_home, stop_fn)
     summary3 = harness.get_summary(client2, ws["workspace_id"])
-    assert summary3["permissions"]["filesystem"] == "banned", summary3["permissions"]
+    assert summary3["permissions"]["filesystem"] is False, summary3["permissions"]
 
     saved = client2.get(f"/api/workspace/{ws['workspace_id']}/permissions")
     assert saved.status_code == 200, saved.text
     saved_map = saved.json()["permissions"]
-    assert saved_map["filesystem"] == "banned", saved_map
+    assert saved_map["filesystem"] is False, saved_map
 
     ep = harness.get_effective_permissions(client2, ws["workspace_id"])
     assert ep["effective_permissions"]["filesystem"] == "banned", ep
@@ -132,7 +134,7 @@ def test_ui_flow_apply_restart_reload_persists(env):
 def test_session_grants_capped_after_restart(env):
     client, tmp_home, stop_fn = env
     ws = _create_research_workspace(client, tmp_home, name="ui_ceiling_ws")
-    harness.put_permissions(client, ws["workspace_id"], {"filesystem": "banned"})
+    harness.put_permissions(client, ws["workspace_id"], {"filesystem": False})
 
     client2 = _restart(tmp_home, stop_fn)
     sid = harness.create_session(client2, workspace_path=ws["root"])

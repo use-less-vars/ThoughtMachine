@@ -304,6 +304,17 @@ describe('deny axis vocabulary', () => {
     expect(grainLevel(false)).toBe(false);
   });
 
+  // A policy='ask' pair arrives NESTED from storage exactly like a deny pair
+  // (only policy='allow' serialises flat -- mirror of permission_axis.to_wire),
+  // so it must unwrap to its LEVEL too: an unwrapped object would render the
+  // select as '[object Object]' (the e2e tab-switch round-trip failure).
+  it('grainLevel unwraps an ask pair to its level, and it is not a denial', () => {
+    expect(grainLevel({ level: 'ask', policy: 'ask' })).toBe('ask');
+    expect(grainLevel({ level: 'read', policy: 'ask' })).toBe('read');
+    expect(grainLevel({ level: false, policy: 'ask' })).toBe(false);
+    expect(isDeniedValue({ level: 'ask', policy: 'ask' })).toBe(false);
+  });
+
   it('serializeGrain keeps the legacy scalar unless the deny toggle is on', () => {
     expect(serializeGrain('write', true)).toEqual({ level: 'write', policy: 'deny' });
     expect(serializeGrain('write', false)).toBe('write');

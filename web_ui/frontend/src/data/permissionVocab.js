@@ -103,23 +103,30 @@ export function effectivePermissionLabel(value) {
   return token.toLowerCase() === 'banned' ? 'Disabled' : token;
 }
 
-// ── The deny axis (a second, independent axis) ─────────────────────
+// ── The policy axis (a second, independent axis) ───────────────────
 // A session grain's stored value is EITHER a legacy level scalar (a string
 // like 'write'/'banned', or a boolean for container) OR the two-axis object
-// { level, policy: 'deny' }. The LEVEL says how much the grain would allow;
-// the POLICY says whether it is hard-blocked regardless of that level. Deny
-// is the ONLY policy: it is never an "ask", and a denied grain grants
-// nothing, whatever its level says.
+// { level, policy }. The LEVEL says how much the grain would allow; the
+// POLICY says how that authority is exercised: 'allow', 'ask' (an extra
+// interactive prompt on top of the level) or 'deny' (hard-blocked whatever
+// the level says). This mirrors security/permission_axis.py, where
+// from_wire() accepts both shapes and to_wire() re-serialises ONLY
+// policy='allow' to the flat scalar: a policy='ask' pair therefore arrives
+// NESTED from the stored sidecar exactly as a 'deny' pair does. Deny stays
+// the one policy isDeniedValue() answers for: an 'ask' grain still carries
+// its level, gated, so only 'deny' is a hard block.
 export const DENY_POLICY = 'deny';
 
 export function isDeniedValue(value) {
   return !!value && typeof value === 'object' && value.policy === DENY_POLICY;
 }
 
-// The level a grain carries, whether it arrived as a scalar or wrapped in the
-// deny object. Callers that need a <select> value use this, never the raw.
+// The level a grain carries, whether it arrived as a scalar or wrapped in a
+// two-axis object ({ level, policy } — ANY policy, 'ask' as well as 'deny').
+// Callers that need a <select> value use this, never the raw: String() on an
+// unwrapped object yields '[object Object]', which matches no <option>.
 export function grainLevel(value) {
-  return isDeniedValue(value) ? value.level : value;
+  return value && typeof value === 'object' && 'level' in value ? value.level : value;
 }
 
 // Build the value that is stored / PUT for a grain: the legacy scalar while
