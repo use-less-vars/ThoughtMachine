@@ -279,7 +279,18 @@ class EventForwarder:
         PUT returned -- ``permissions`` is the *effective* set the backend will
         enforce, not the raw overlay -- so the pill cannot render a permission
         the ceiling already revoked. Silence with no bridges.
+
+        ``host_bash_state`` rides along as a TOP-LEVEL sibling of
+        ``permissions`` (never inside it): the badge state the UI renders for
+        the host shell -- ``live`` / ``armed`` / ``off`` -- decided by the gate
+        (``security.security_gate.host_bash_state``) so no client re-derives it
+        from ``permissions["host_bash"]``, which reads ``banned`` both when the
+        grant never allowed the host shell and when the workspace switch vetoed
+        it.
         """
+        # Lazy gate import (precedent: session_routes._ceiling_provenance):
+        # event_forwarder stays free of a module-scope security import.
+        from security.security_gate import host_bash_state
         # The registry is a process-wide singleton owned by
         # ``web_ui.tab_registry``, so a reload of THIS module cannot orphan it:
         # tabs registered through an older module object are still reachable
@@ -300,6 +311,7 @@ class EventForwarder:
                         "permissions": effective,
                         "raw": raw,
                         "resolved_at": resolved_at,
+                        "host_bash_state": host_bash_state(effective),
                     },
                 )
             except Exception as exc:  # noqa: BLE001 - a dead socket must not fail the write

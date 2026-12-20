@@ -457,6 +457,17 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
           permissions: data && typeof data.effective === 'object' && data.effective !== null ? data.effective : null,
           raw,
           resolved_at: data?.resolved_at ?? null,
+          // The server-decided host_bash badge state ('live' | 'armed' | 'off')
+          // rides as a TOP-LEVEL sibling of the effective dict, exactly like a
+          // permissions_changed frame. This GET echo is the FIRST PAINT of the
+          // header badge on a fresh tab, so dropping the sibling would leave
+          // that tab on the grant-only fallback until some frame arrived.
+          // `?? undefined` states the intent: an absent key stays ABSENT so
+          // the store KEEPS the state it already knows, while a present key
+          // wins. (The store's writer coalesces on `??`, so a null would not
+          // clear the state today either -- absence is spelled out, not relied
+          // on.)
+          host_bash_state: data?.host_bash_state ?? undefined,
         });
         // Baseline is the canonical projection, never the full raw map: see
         // canonicalPermKeySubset.
@@ -669,6 +680,11 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
       permissions: data && typeof data.effective === 'object' && data.effective !== null ? data.effective : null,
       raw: data?.raw ?? payload,
       resolved_at: data?.resolved_at ?? null,
+      // Same TOP-LEVEL sibling as the GET echo and the permissions_changed
+      // frame: the PUT response carries the recomputed host_bash_state, so
+      // forward it. `?? undefined` keeps an absent key absent -> the store
+      // keeps the state it already knows; a present key wins.
+      host_bash_state: data?.host_bash_state ?? undefined,
     })
     // The sidecar is now exactly what we PUT (full replace): keep the
     // tab-switch reset baseline in sync so returning to the tab shows this.

@@ -167,6 +167,13 @@ from thoughtmachine.container_record.lifecycle_policy import (
     REMOVABLE_LIFECYCLE_CLASSES as _CONTAINER_REMOVE_ALLOWED_CLASSES,
 )
 
+# ONE server-side verdict for the host_bash badge, emitted as a TOP-LEVEL
+# sibling of ``permissions`` in every permissions-carrying payload so the
+# client never derives the state itself: ``live`` (grant enabled, no veto) |
+# ``armed`` (grant enabled but the workspace host-execution switch vetoed it) |
+# ``off`` (grant not enabled).
+from security.security_gate import host_bash_state
+
 # ── Shared session store singleton ────────────────────────────────────────────
 # All WebSocket connections and bridges share ONE FileSystemSessionStore so that
 # the in-memory list_sessions() cache is coherent across concurrent connections.
@@ -2353,6 +2360,7 @@ async def websocket_endpoint(ws: WebSocket, project: Optional[str] = None):
                         "config": fe_config,
                         "settings": settings,
                         "permissions": permissions,
+                        "host_bash_state": host_bash_state(permissions),
                         "merged_config": fe_config,
                         "effective_config": config_manager.get_effective_config(
                             bridge,
@@ -2750,6 +2758,7 @@ async def websocket_endpoint(ws: WebSocket, project: Optional[str] = None):
                                     "config": fe_config,
                                     "settings": settings,
                                     "permissions": permissions,
+                                    "host_bash_state": host_bash_state(permissions),
                                     "merged_config": fe_config,
                                     "effective_config": config_manager.get_effective_config(
                                         bridge,
@@ -3588,6 +3597,7 @@ async def websocket_endpoint(ws: WebSocket, project: Optional[str] = None):
                             "config": fe_config,
                             "settings": settings,
                             "permissions": permissions,
+                            "host_bash_state": host_bash_state(permissions),
                             "merged_config": fe_config,
                             "effective_config": config_manager.get_effective_config(
                                 bridge,
@@ -4190,6 +4200,7 @@ async def websocket_endpoint(ws: WebSocket, project: Optional[str] = None):
                         "config": fe_config,
                         "settings": settings,
                         "permissions": permissions,
+                        "host_bash_state": host_bash_state(permissions),
                         "merged_config": fe_config,
                         "effective_config": config_manager.get_effective_config(
                             bridge,
@@ -4415,6 +4426,7 @@ async def websocket_endpoint(ws: WebSocket, project: Optional[str] = None):
                         "config": fe_config,
                         "settings": settings,
                         "permissions": permissions,
+                        "host_bash_state": host_bash_state(permissions),
                         "merged_config": fe_config,
                         "effective_config": config_manager.get_effective_config(
                             bridge,

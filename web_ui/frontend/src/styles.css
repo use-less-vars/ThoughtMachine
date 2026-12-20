@@ -1960,6 +1960,15 @@ body {
   cursor: help;
 }
 
+/* ARMED variant: the session grant is enabled but the workspace host-execution
+   switch is OFF, so host calls are refused. Amber (--warning, the same colour
+   as .ws-risk.medium) instead of red, and the chip TEXT says 'switch off' so
+   the state is never carried by colour alone. The red chip above is unchanged. */
+.session-header-host-bash-badge--armed {
+  background: var(--warning, #f9e2af);
+  color: #1e1e2e;
+}
+
 .session-header-spacer {
   flex: 1;
 }

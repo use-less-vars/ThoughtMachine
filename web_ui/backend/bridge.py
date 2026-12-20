@@ -2818,6 +2818,7 @@ class WebAgentBridge:
         log("INFO", "server.bridge", "Config applied and persisted via apply_config")
 
         # Step 6: Build enhanced result with settings, permissions, and merged_config
+        from security.security_gate import host_bash_state
         settings = self._config_manager.extract_settings(frontend_result)
         permissions = self._config_manager.resolve_effective_permissions(
             self._session_config,
@@ -2829,6 +2830,7 @@ class WebAgentBridge:
             "config": frontend_result,
             "settings": settings,
             "permissions": permissions,
+            "host_bash_state": host_bash_state(permissions),
             "merged_config": frontend_result,
         }
 

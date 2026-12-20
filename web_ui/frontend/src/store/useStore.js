@@ -229,7 +229,7 @@ const initialState = {
   tabRunningStates: {},    // { [sessionId]: status string ('RUNNING' | 'PAUSED' | ...) }
   tabIsRunning: {},        // { [sessionId]: bool } backend's is_running (controller busy)
   pauseIntent: {},         // { [sessionId]: 'pending' | null } pause sent, outcome unknown
-  sessionConfigs: {},      // { [sessionId]: { config, permissions, providers, tools, isLoaded } }
+  sessionConfigs: {},      // { [sessionId]: { config, permissions, hostBashState, providers, tools, isLoaded } }
   sessionMessages: {},     // { [sessionId]: [messages] }
   sessionStates: {},       // { [sessionId]: { isRunning, state, contextLength, tokensIn, tokensOut } }
   sessionErrors: {},        // { [sessionId]: last error message string }
@@ -352,6 +352,11 @@ const useStore = create((set) => ({
         [sessionId]: {
           config: payload?.config ?? null,
           permissions: payload?.permissions ?? null,
+          // session_loaded carries NO host_bash_state (the badge is lit by
+          // config_changed / permissions_changed), so a (re)load RESETS it to
+          // null exactly like the permissions it describes -- a state from a
+          // previous snapshot must not outlive the snapshot it belonged to.
+          hostBashState: payload?.host_bash_state ?? null,
           providers: payload?.providers || [],
           tools: normalizeTools(payload?.tools),
           // The LIVE workspace binding: session_loaded carries the top-level
@@ -396,6 +401,12 @@ const useStore = create((set) => ({
           [sessionId]: {
             config: payload?.config ?? null,
             permissions: payload?.permissions ?? null,
+            // The server-decided host_bash badge state ('live' | 'armed' |
+            // 'off'), a TOP-LEVEL sibling of `permissions` -- NEVER a key
+            // inside it (that dict is the permission vocabulary and is
+            // iterated).  An ABSENT key keeps the known state: an older
+            // producer must not clear it.
+            hostBashState: payload?.host_bash_state ?? existing.hostBashState ?? null,
             providers: payload?.providers || existing.providers || [],
             tools: payload?.tools !== undefined ? normalizeTools(payload.tools) : (existing.tools ?? []),
             // Never drop the live binding on a partial config_changed: keep the
@@ -411,11 +422,14 @@ const useStore = create((set) => ({
   // `permissions_changed` frame to EVERY connected tab (agent bridge or not),
   // so a pill already on screen learns about a change made elsewhere.
   // This is a PATCH, never a replacement: the frame carries only the
-  // permissions/raw/resolved_at triple, so config / providers / tools /
+  // permissions/raw/resolved_at triple (plus the top-level `host_bash_state`
+  // sibling the header badge reads), so config / providers / tools /
   // workspace_path / isLoaded must survive it.  It also never NULLS a known
   // set out -- a frame without `permissions` keeps the previous grants, since
   // an absent field is not a revocation (same reasoning as providers/tools in
-  // receiveConfigChanged above).
+  // receiveConfigChanged above), and for the same reason an absent
+  // `host_bash_state` keeps the state already known: an older producer does
+  // not get to clear it.
   // It NEVER CREATES, either: a `permissions_changed` frame -- or the GET echo
   // ConfigPanel feeds through this same writer -- for a session the store never
   // registered describes a phantom's permission set, so an absent entry leaves
@@ -432,6 +446,9 @@ const useStore = create((set) => ({
           [sessionId]: {
             ...existing,
             permissions: payload?.permissions ?? existing.permissions ?? null,
+            // Server-decided badge state ('live' | 'armed' | 'off'), a
+            // TOP-LEVEL sibling of `permissions`; absent -> keep what we know.
+            hostBashState: payload?.host_bash_state ?? existing.hostBashState ?? null,
             raw: payload?.raw ?? existing.raw ?? null,
             permissionsResolvedAt: payload?.resolved_at ?? existing.permissionsResolvedAt ?? null,
           },

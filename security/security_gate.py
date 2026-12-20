@@ -748,26 +748,46 @@ class _HostResourceVetoDict(dict):
 
     Identical to a normal dict for equality, iteration, indexing, ``len``,
     membership and JSON serialisation; it additionally carries
-    ``_host_resource_veto`` (always ``True``) and -- when the pre-veto mapping
-    was a :class:`_CeilingAnnotatedDict` -- a copy of that mapping's
-    ``_ceiling_annotations``, so wrapping never loses ceiling provenance.
+    ``_host_resource_veto`` (always ``True``), the PRE-veto ``host_bash``
+    grant the policy overrode (``_host_resource_veto_grant``) and -- when the
+    pre-veto mapping was a :class:`_CeilingAnnotatedDict` -- a copy of that
+    mapping's ``_ceiling_annotations``, so wrapping never loses ceiling
+    provenance.
+
+    ``_host_resource_veto_grant`` is the ONLY record of what the session had
+    been granted before the veto overwrote ``host_bash`` with ``banned``: a
+    ``banned`` value on a veto carrier therefore means "granted, then refused
+    by the operator's switch" (an ARMED host shell) or "never allowed in the
+    first place" depending entirely on this slot.
 
     Only built when the veto actually CHANGED ``host_bash`` (a session grant
     that was already ``banned`` refuses the category on its own and keeps the
     blame), so the ordinary resolution path stays a plain ``dict``.
     """
 
-    __slots__ = ("_host_resource_veto", "_ceiling_annotations")
+    __slots__ = (
+        "_host_resource_veto",
+        "_host_resource_veto_grant",
+        "_ceiling_annotations",
+    )
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self._host_resource_veto = True
+        self._host_resource_veto_grant: Any = None
         self._ceiling_annotations: Dict[str, Dict[str, Any]] = {}
 
 
 def _mark_host_resource_veto(result: Dict[str, Any]) -> Dict[str, Any]:
-    """Return *result* carrying the host-resource-policy veto provenance."""
+    """Return *result* carrying the host-resource-policy veto provenance.
+
+    The caller overwrites ``host_bash`` with ``banned`` immediately after this
+    call, so the PRE-veto grant is recorded here -- as it was on *result* --
+    before that overwrite happens.  No signature change: the pre-veto grant is
+    read off the mapping being wrapped.
+    """
     wrapped = _HostResourceVetoDict(result)
+    wrapped._host_resource_veto_grant = result.get("host_bash")
     annotations = getattr(result, "_ceiling_annotations", None)
     if annotations:
         wrapped._ceiling_annotations = dict(annotations)
@@ -797,6 +817,48 @@ def _is_refusal_grant(value: Any) -> bool:
     if isinstance(value, str):
         return value.strip().lower() in _REFUSAL_GRANT_VALUES
     return False
+
+
+def host_bash_grant_enabled(value: Any) -> bool:
+    """True when *value* GRANTS the host shell (``host_bash`` == ``allow``).
+
+    The single owner of "is this host_bash grant ENABLED", shared by
+    :func:`host_bash_state` so the caller (and therefore the UI badge) never
+    re-derives it.  ``allow`` is the only enabled level in the host_bash
+    vocabulary (``banned`` refuses, ``ask`` would only prompt -- neither grants
+    the host shell); a bare ``True`` (boolean spelling) is accepted as
+    ``allow``.  Everything else, including ``None``, is NOT enabled.
+    """
+    if value is True:
+        return True
+    if isinstance(value, str):
+        return value.strip().lower() == "allow"
+    return False
+
+
+def host_bash_state(effective: Dict[str, Any]) -> str:
+    """Return the host-shell state of *effective*: ``live`` / ``armed`` / ``off``.
+
+    ``live``   -- the grant enables the host shell and the workspace
+                  host-resource policy does not veto it (the RED chip).
+    ``armed``  -- the grant enables the host shell but the workspace
+                  host-execution switch is OFF, so the veto forced ``host_bash``
+                  to ``banned`` anyway (the AMBER chip: permitted by the grant,
+                  refused today).
+    ``off``    -- the grant does not enable the host shell, so there is nothing
+                  to badge -- whether or not the policy veto fired.
+
+    Server-authoritative on purpose.  ``effective["host_bash"]`` alone cannot
+    tell ``armed`` from ``off`` -- the veto overwrites it with ``banned`` in
+    BOTH cases -- so the pre-veto grant recorded on the veto carrier is the
+    only distinction, and it lives here, not in the client.
+    """
+    if _host_resource_veto_of(effective):
+        grant = getattr(effective, "_host_resource_veto_grant", None)
+        return "armed" if host_bash_grant_enabled(grant) else "off"
+    if host_bash_grant_enabled(effective.get("host_bash")):
+        return "live"
+    return "off"
 
 
 def _denial_layer_label(effective: Dict[str, Any], ceiling_level: str) -> str:

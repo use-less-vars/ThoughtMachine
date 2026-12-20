@@ -445,16 +445,34 @@ def _ceiling_provenance(effective: Dict[str, Any]) -> Dict[str, Any]:
     annotations are only READ here -- never altered.  On ImportError both keys
     degrade to empty/neutral values (no silent fallback of the permissions
     themselves).
+
+    ``host_bash_state`` also rides here -- a TOP-LEVEL sibling of ``effective``,
+    never a key inside it -- because the PUT response and the GET echo are how a
+    tab learns the host-shell badge state (``live`` / ``armed`` / ``off``).  It
+    is decided by the gate (``host_bash_state``) and is NOT derivable from
+    ``effective["host_bash"]``, which reads ``banned`` both when the grant never
+    allowed the host shell (``off``) and when the workspace host-execution
+    switch vetoed an ``allow`` grant (``armed``).  On ImportError the neutral
+    value is ``"off"``: no chip is painted for a state that cannot be proven.
     """
     try:
-        from security.security_gate import ceiling_contradictions, ceiling_levels
+        from security.security_gate import (
+            ceiling_contradictions,
+            ceiling_levels,
+            host_bash_state,
+        )
 
         return {
             "workspace_ceiling": ceiling_levels(effective),
             "contradictions": ceiling_contradictions(effective),
+            "host_bash_state": host_bash_state(effective),
         }
     except ImportError:
-        return {"workspace_ceiling": {}, "contradictions": []}
+        return {
+            "workspace_ceiling": {},
+            "contradictions": [],
+            "host_bash_state": "off",
+        }
 
 
 @router.get("/{session_id}/permissions")
