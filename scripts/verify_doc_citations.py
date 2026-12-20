@@ -186,7 +186,6 @@ RUNTIME_ARTEFACTS = {"command.json", "context.json", "status.json", "heartbeat.j
 LEGACY_RED_DOCS: dict[str, int] = {
     "docs/design-worker-lifecycle.md": 9,
     "docs/MACHINE_INVARIANTS_AND_LORE.md": 32,
-    "docs/ARCHITECTURE_SPINE.md": 3,
     "docs/engineer-plan-2026-12-18-resource-arc.md": 2,
 }
 
