@@ -11,6 +11,8 @@
 
 ## 2. Today, measured
 
+> **SUPERSEDED (2026-12-19: the async door has both hooks, and the bus exists).** The table row "`host_run_async` carries NEITHER hook", I6, the residual in step 5 and the "no `signal_bus` in this tree" note no longer hold: #783 `1a77c238` gave `host_run_async` both `pause_event` and `stop_event` and landed `tools/signal_bus.py`, so the residual this design closes is already closed. See docs/engineer-plan-2026-12-18-resource-arc.md.
+
 | Claim | Cite |
 | --- | --- |
 | `sleep` refuses a request over a 300 s cap rather than clamping it | `tools/sleep_tool.py:47`, `tools/sleep_tool.py:153` |

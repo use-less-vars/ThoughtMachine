@@ -28,7 +28,7 @@ With those answered, the plan page becomes the implementation map for the resour
 ### Strand A — Resources & the scope ladder (W11) — the next product arc
 *What "attach a resource safely" actually is.*
 - **Definition/registry**: global resource definitions (executable + arg schema, man page/`--help`, placement, credential refs, network policy, grain) → workspace imports by reference → session grant beneath ceiling; effective = min; global revoke propagates; fail-closed on change/remove.
-- **First resource**: solver slice 1 exists (`host_solver_tool`, frozen `SolverDefinition`, `host_run_async`, job-id + waiter, session-close teardown). Landed since (measured at dev@6b33ebbd): async **pause/stop** on `host_run_async` (#783 `1a77c238`) and the async pipe drain (#803 `5ffe81d3`). Next: credential refs, detach/join/wait, "sleep = join with user/signal".
+- **First resource**: solver slice 1 exists (`host_solver_tool`, frozen `SolverDefinition`, `host_run_async`, job-id + waiter, session-close teardown). Landed since (measured at dev@6b33ebbd): async **pause/stop** on `host_run_async` (#783 `1a77c238`) and a non-blocking stdio for the async child (#803 `5ffe81d3`: the solver passes `stdio="discard"`, `tools/host_solver_tool.py:692`, so nothing is piped; the only pipe drain is still `_reap_in_background` called at `host_port.py:1504`, on `host_run`'s pause path). Next: credential refs, detach/join/wait, "sleep = join with user/signal".
 - **Placement tiers**: containerized / host-sandboxed (bubblewrap/seatbelt) / host-trusted — middle tier later; today containerized and host-trusted.
 - **Contract shape per resource**: definition → gate → port → audit → job → receipt → residual, recorded as a KB contract entry.
 
@@ -59,7 +59,7 @@ Pause is a signal; sleep is a join with user/signal. Pieces exist:
 - Paused vs Idle UX: after the resume re-announce fix, show draft/turn in Paused, hide Resume in Idle.
 
 ### Strand G — Truthfulness leftovers / tooling
-- abandoned-handle audit row; worker-lost-spawn note (spawn may have mutated tree — check status before re-dispatch); token-cap auto-checkpoint [PLAN]; worktree_remove guard; worker `query` after completed ("not running") fix or doc; timeouts envelope fix (600 default) merged; `host_run_async` pipe drain done (#803 `5ffe81d3`); check_ignore/worktree_list/branch_delete done.
+- abandoned-handle audit row; worker-lost-spawn note (spawn may have mutated tree — check status before re-dispatch); token-cap auto-checkpoint [PLAN]; worktree_remove guard; worker `query` after completed ("not running") fix or doc; timeouts envelope fix (600 default) merged; async child on a non-blocking stdio done (#803 `5ffe81d3`: the solver passes `stdio="discard"`, `tools/host_solver_tool.py:692`, so nothing is piped; the only pipe drain is still `_reap_in_background` called at `host_port.py:1504`, on `host_run`'s pause path); check_ignore/worktree_list/branch_delete done.
 
 ## 3. Suggested next-sprint order
 

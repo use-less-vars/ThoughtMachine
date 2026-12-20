@@ -99,15 +99,15 @@ jobs:
           echo "CONTRACT_GATE_SECONDS=${seconds}" >> "$GITHUB_ENV"
           exit $status
 
-      # The citation checker is wired over docs/CONTRACTS.md ONLY. It also parses
-      # docs/design-worker-lifecycle.md, which is knowingly red today: 76 failing
-      # citations (1 missing file, 20 out-of-bounds line numbers, 55 shorthand
-      # references that name no file in their own section). Gating it here would
-      # add a permanently failing step -- worse than no gate, because a red run
-      # that nobody can fix trains readers to ignore the gate. That spec is a
-      # tracked known gap, not a silent omission.
-      - name: "Citation check (only docs/CONTRACTS.md; the design spec is a known gap)"
-        run: python scripts/verify_doc_citations.py --doc docs/CONTRACTS.md
+      # The citation checker runs in PR-DIFF GATE mode: docs/CONTRACTS.md on every run,
+      # plus every *.md under docs/ that this PR touched (git diff BASE...HEAD, BASE =
+      # the pull-request base sha, present here only because the checkout above is
+      # fetch-depth: 0 -- a shallow clone lacks it and the gate would fall open every
+      # run). Touched docs are judged against LEGACY_RED_DOCS in the checker, a register
+      # that may only shrink and whose entries must be DELETED at 0 failures. With no
+      # base sha (workflow_dispatch) the gate fails OPEN, loudly, to docs/CONTRACTS.md.
+      - name: "Citation check (docs/CONTRACTS.md always + every doc this PR touched)"
+        run: python scripts/verify_doc_citations.py --gate-changed "${{ github.event.pull_request.base.sha || github.event.before }}"
 
       # data/model_catalogue.json is committed data that the loader degrades
       # over silently when it is broken, so its bytes are compared with the pin

@@ -240,7 +240,7 @@ name, and `Contract gate (docs/CONTRACTS.md)`, whose parenthetical is part of th
 
 ## How the names were measured
 
-Every `X.yml:NN` citation in this file names `.github/workflows/X.yml`; the directory
+Every `X.yml:NN` citation in this file names `.github/workflows/<workflow>.yml`; the directory
 is dropped because each of those basenames is unique in the tree, which is also why
 `scripts/verify_doc_citations.py` can resolve them.
 
