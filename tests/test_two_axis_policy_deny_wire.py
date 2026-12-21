@@ -465,12 +465,11 @@ class TestSessionPermissionsRouteTwoAxis:
                 "guidance": "Correct either the workspace ceiling or the session grant.",
                 "reason": "session_exceeds_workspace_ceiling",
                 "resource": "git",
-                "session_value": {
-                    "commit_all_branches": "allow",
-                    "commit_on_feature_branches": "allow",
-                    "push": "deny",
-                    "read": "allow",
-                },
+                # SUPERSEDED PIN: ``session_value`` used to be the raw
+                # pre-ceiling ENTRY MAP; it is now that grant's readable
+                # GRANT-LEVEL LABEL -- both commit entries + read allow with
+                # push DENY IS the legacy ``git: write`` level.
+                "session_value": "write",
                 "workspace_value": "false",
             }
         ]

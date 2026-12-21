@@ -718,6 +718,56 @@ def _lookup_expansion(resource: str, legacy_value: Any) -> Optional[Dict[str, st
     return rows.get(key)
 
 
+def _compact_grant_label(entry_map: Dict[str, str]) -> str:
+    """Render an entry map that matches NO legacy row as a readable string.
+
+    The fallback for a profile shape the legacy vocabulary has no level token
+    for (``ee_solver``, or a partially granted map): a plain ``entry:policy``
+    list -- never the raw mapping, so an operator-facing message or audit
+    record can never render a dict.
+    """
+    return ", ".join(
+        f"{entry}:{policy}" for entry, policy in sorted(entry_map.items())
+    )
+
+
+def entry_map_label(resource: Any, value: Any) -> Any:
+    """Render a SESSION GRANT value as a readable GRANT-LEVEL LABEL.
+
+    The inverse of :data:`LEGACY_ENTRY_EXPANSION` over *resource*'s declared
+    entries: the level token whose expansion is exactly this entry map, with an
+    ABSENT entry read as ``deny`` (nothing is implied by silence).  This is the
+    vocabulary the operator-facing message and the audit record speak --
+    ``{"read": "allow", "write": "deny"}`` is ``read`` and
+    ``{"read": "allow", "write": "allow"}`` is ``write`` -- so a grant is
+    never rendered as a raw mapping.
+
+    Rules:
+
+    * a value that is not a mapping is ALREADY its own label (a legacy scalar
+      ``"write"`` stays ``"write"``, ``True``/``False`` stay booleans).
+    * a mapping is matched against every row of its resource's expansion table
+      after normalising both sides to the full entry map; the FIRST matching
+      row wins, so the canonical ``write`` beats the ``outbound`` alias.
+    * a boolean row keeps the boolean label (``container``: ``{use: allow}``
+      is ``True``), every other row yields its token.
+    * a mapping no row spells (``ee_solver``, a partially granted map) falls
+      back to a readable ``entry:policy`` string -- never to the mapping.
+    """
+    if not isinstance(value, dict):
+        return value
+    entries = ENTRY_VOCAB.get(resource) if isinstance(resource, str) else None
+    if entries is None:
+        return _compact_grant_label({str(k): str(v) for k, v in value.items()})
+
+    granted = normalize_session_grant(resource, value)
+    full = {entry: granted.get(entry, "deny") for entry in entries}
+    for token, expansion in (LEGACY_ENTRY_EXPANSION.get(resource) or {}).items():
+        if {entry: expansion.get(entry, "deny") for entry in entries} == full:
+            return token if isinstance(token, bool) else str(token)
+    return _compact_grant_label(full)
+
+
 def coerce_resource_permissions(raw: dict) -> dict:
     """Return a clean copy of *raw* holding one ENTRY MAP per catalog key.
 

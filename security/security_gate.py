@@ -43,6 +43,7 @@ from security.resource_catalog import (
     _deny_entries,
     _is_entry_map,
     coerce_resource_permissions,
+    entry_map_label,
     normalize_session_grant,
 )
 from security import permission_axis
@@ -854,7 +855,16 @@ def _ceiling_denial_note(
     annotation = annotations.get(category)
     if annotation is None:
         return ""
-    if level_satisfies(category, required_value, annotation["pre"]) is not True:
+    pre = annotation["pre"]
+    if isinstance(pre, dict):
+        # ``pre`` is the pre-ceiling ENTRY MAP on the current profile, while
+        # the level comparison below is SCALAR: compare the grant's readable
+        # GRANT-LEVEL LABEL instead ({"read": "allow",
+        # "commit_on_feature_branches": "allow", "commit_all_branches":
+        # "allow", "push": "deny"} -> "write"), so removing the ceiling is
+        # still what flips this denial into an allow.
+        pre = entry_map_label(category, pre)
+    if level_satisfies(category, required_value, pre) is not True:
         # The session grant alone was already insufficient — the denial is
         # not caused by the workspace ceiling.
         return ""
@@ -901,7 +911,10 @@ def _ceiling_contradiction_for(
         return None
     return {
         "resource": session_key,
-        "session_value": pre,
+        # The session's pre-ceiling grant as a readable GRANT-LEVEL LABEL
+        # (never a raw entry map), so the human sentence and the REST contract
+        # speak the same operator vocabulary.
+        "session_value": entry_map_label(session_key, pre),
         "workspace_value": level,
         "reason": REASON_SESSION_EXCEEDS_WORKSPACE_CEILING,
         "guidance": SESSION_EXCEEDS_WORKSPACE_CEILING_GUIDANCE,

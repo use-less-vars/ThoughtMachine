@@ -120,6 +120,26 @@ except ImportError:
     _DISK_FAIL_CLOSED_SESSION = None
 
 
+def _grant_label(grain: str, value: Any) -> Any:
+    """Render one observed permission value as its readable GRANT-LEVEL LABEL.
+
+    The effective profile carries an ENTRY MAP per category
+    (``{"read": "allow", "write": "deny"}``), which is not a level token and
+    cannot be ranked or read by an operator.  ``entry_map_label`` (the
+    resource-catalog vocabulary's own inverse of its legacy expansion table) is
+    the ONE renderer: the map above reads ``read``, ``{"read": "allow",
+    "write": "allow"}`` reads ``write``.  A value that is not a mapping is
+    already its own label and is returned untouched.
+    """
+    if not isinstance(value, dict):
+        return value
+    try:
+        from security.resource_catalog import entry_map_label
+    except ImportError:
+        return value
+    return entry_map_label(grain, value)
+
+
 def _permission_rank(grain: str, value: Any) -> Optional[float]:
     """Rank one permission value on its OWN grain's grant-level tier list.
 
@@ -1195,7 +1215,11 @@ class ToolExecutor:
             for category, new_value in current.items():
                 if category not in previous:
                     continue
-                old_value = previous[category]
+                # Both sides are rendered as their readable GRANT-LEVEL LABEL
+                # first: the profile stores an ENTRY MAP per category, and the
+                # rank comparison -- like the audit payload -- speaks levels.
+                old_value = _grant_label(category, previous[category])
+                new_value = _grant_label(category, new_value)
                 old_rank = _permission_rank(category, old_value)
                 new_rank = _permission_rank(category, new_value)
                 if old_rank is None or new_rank is None:

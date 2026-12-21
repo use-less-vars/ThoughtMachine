@@ -116,10 +116,15 @@ class TestCeilingCausedFilesystemDenial:
         )
         # The reason is first-class (structured), not a string match: the same
         # provenance yields the canonical reason payload.
+        # SUPERSEDED PIN: ``session_value`` used to be the raw pre-ceiling
+        # ENTRY MAP.  A mapping is not operator vocabulary, so the payload now
+        # carries the grant's readable GRANT-LEVEL LABEL -- this session grant
+        # (read+write allow) IS the legacy ``filesystem: write`` level.  The
+        # annotation ``pre`` above stays the entry map.
         assert ceiling_contradictions(eff) == [
             {
                 "resource": "filesystem",
-                "session_value": {"read": "allow", "write": "allow"},
+                "session_value": "write",
                 "workspace_value": "false",
                 "reason": "session_exceeds_workspace_ceiling",
                 "guidance": "Correct either the workspace ceiling or the session grant.",
@@ -142,10 +147,13 @@ class TestCeilingCausedFilesystemDenial:
             "pre": {"read": "allow", "write": "allow"},
             "level": "false",
         }
+        # SUPERSEDED PIN: ``session_value`` is the readable GRANT-LEVEL LABEL
+        # of the pre-ceiling entry map (see the sibling test above); the
+        # annotation ``pre`` stays the entry map.
         assert ceiling_contradictions(eff) == [
             {
                 "resource": "filesystem",
-                "session_value": {"read": "allow", "write": "allow"},
+                "session_value": "write",
                 "workspace_value": "false",
                 "reason": "session_exceeds_workspace_ceiling",
                 "guidance": "Correct either the workspace ceiling or the session grant.",
@@ -372,12 +380,12 @@ class TestGitCeilingDenials:
         assert ceiling_contradictions(eff) == [
             {
                 "resource": "git",
-                "session_value": {
-                    "read": "allow",
-                    "commit_on_feature_branches": "allow",
-                    "commit_all_branches": "allow",
-                    "push": "deny",
-                },
+                # SUPERSEDED PIN: ``session_value`` used to be the raw
+                # pre-ceiling ENTRY MAP; it is now that grant's readable
+                # GRANT-LEVEL LABEL -- read + both commit entries allow with
+                # push DENY IS the legacy ``git: write`` level.  The
+                # annotation ``pre`` above stays the entry map.
+                "session_value": "write",
                 "workspace_value": "false",
                 "reason": "session_exceeds_workspace_ceiling",
                 "guidance": "Correct either the workspace ceiling or the session grant.",
