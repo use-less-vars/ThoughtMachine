@@ -41,10 +41,18 @@ from security.security_gate import get_effective_permissions
 # merge never downgrades beyond what the disk ceiling/grants dictate.
 _FULL_CAPS = WorkspaceCapabilities()
 
-# The fail-closed seven-key shape produced by a deny-all session + deny-all
-# ceiling merged with the fully-permissive workspace caps.
+# The fail-closed shape of ``_DISK_FAIL_CLOSED_SESSION.model_dump()``: all ten
+# catalog resources, every one denying.
+#
+# SUPERSEDES the nine-key legacy scalar literal (``container: False``,
+# ``network: "banned"``, ... and no ``ee_solver``).  This is the SESSION MODEL
+# dump, not an effective profile: ``container`` (``{use: deny}``) and
+# ``ee_solver`` (``{use: deny}``) are entry maps because those two fields are
+# normalised on input, while the other eight fields keep the legacy deny token
+# the sentinel was constructed with.  Both shapes deny every entry of the
+# resource when read through ``normalize_session_grant``.
 ALL_BANNED = {
-    "container": False,
+    "container": {"use": "deny"},
     "network": "banned",
     "filesystem": "banned",
     "git": "banned",
@@ -53,6 +61,7 @@ ALL_BANNED = {
     "ci": "banned",
     "visual": "banned",
     "credential": "banned",
+    "ee_solver": {"use": "deny"},
 }
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -88,12 +97,19 @@ def test_disk_ids_win_over_populated_workspace_permissions(hermetic_vault):
         session_id=sid,
         workspace_id=ws_id,
     )
-    assert eff["filesystem"] == "write"  # disk wins
-    assert eff["git"] == "write"
-    assert eff["container"] is False
-    assert eff["network"] == "banned"
-    assert eff["mcp"] == "banned"
-    assert eff["host_bash"] == "banned"
+    # The effective profile is an ENTRY MAP per resource; the stored legacy
+    # ``write`` grants migrate on read and never widen (``git:push`` denies).
+    assert eff["filesystem"] == {"read": "allow", "write": "allow"}  # disk wins
+    assert eff["git"] == {
+        "read": "allow",
+        "commit_on_feature_branches": "allow",
+        "commit_all_branches": "allow",
+        "push": "deny",
+    }
+    assert eff["container"] == {"use": "deny"}
+    assert eff["network"] == {"use": "deny"}
+    assert eff["mcp"] == {"connect": "deny", "call": "deny"}
+    assert eff["host_bash"] == {"use": "deny"}
 
 
 def test_no_ids_honours_explicit_workspace_permissions(hermetic_vault):
@@ -106,9 +122,14 @@ def test_no_ids_honours_explicit_workspace_permissions(hermetic_vault):
         # session grant then stands untouched)
         {"filesystem": False, "git": True},
     )
-    assert eff["filesystem"] == "banned"
-    assert eff["git"] == "write"
-    assert eff["container"] is False
+    assert eff["filesystem"] == {"read": "deny", "write": "deny"}
+    assert eff["git"] == {
+        "read": "allow",
+        "commit_on_feature_branches": "allow",
+        "commit_all_branches": "allow",
+        "push": "deny",
+    }
+    assert eff["container"] == {"use": "deny"}
 
 
 def test_ids_with_none_workspace_permissions_use_disk(hermetic_vault):
@@ -130,8 +151,13 @@ def test_ids_with_none_workspace_permissions_use_disk(hermetic_vault):
         session_id=sid,
         workspace_id=ws_id,
     )
-    assert eff["filesystem"] == "write"
-    assert eff["git"] == "write"
+    assert eff["filesystem"] == {"read": "allow", "write": "allow"}
+    assert eff["git"] == {
+        "read": "allow",
+        "commit_on_feature_branches": "allow",
+        "commit_all_branches": "allow",
+        "push": "deny",
+    }
 
 
 def test_fail_closed_sentinels_intact_and_still_imported():
@@ -153,6 +179,7 @@ def test_fail_closed_sentinels_intact_and_still_imported():
         "ci": False,
         "visual": False,
         "credential": False,
+        "ee_solver": False,
     }
 
     # config_manager must still import both sentinels from security.security_gate
@@ -193,5 +220,8 @@ def test_output_invariant_to_workspace_permissions_when_ids_supplied(hermetic_va
     )
 
     assert with_none == with_override  # output no longer depends on the arg
-    assert with_override["filesystem"] == "write"  # disk wins, not "read"
-    assert with_none["filesystem"] == "write"
+    assert with_override["filesystem"] == {
+        "read": "allow",
+        "write": "allow",
+    }  # disk wins, not "read"
+    assert with_none["filesystem"] == {"read": "allow", "write": "allow"}

@@ -2,12 +2,16 @@
 Hermetic unit tests for the canonical resource permission catalog
 (security/resource_catalog.py).
 
-The catalog is the single source of truth for the resource keys and levels a
-session permission grant may carry.  ``coerce_resource_permissions`` is
-applied by ``thoughtmachine/permission_store`` on every session-grant write
-and read; these tests pin the catalog contents and the coercion rules
-(unknown-key dropping, invalid-value denial onto the grain's deny token, the
-container bool-only rule, and warning logging).
+The catalog is the single source of truth for the resource keys a session
+permission grant may carry.  ``coerce_resource_permissions`` is applied by
+``thoughtmachine/permission_store`` on every session-grant write and read;
+these tests pin the catalog contents and the coercion rules (unknown-key
+dropping, invalid-value denial written as an explicit ``deny`` on every entry
+of the resource, the container bool-only rule, and warning logging).
+
+Since the entry-policy model the coercion RETURNS an entry map
+``{resource: {entry: policy}}`` per catalog key: the legacy scalar spellings
+used as INPUT below are migrated on input and never widen.
 """
 
 import logging
@@ -35,7 +39,7 @@ def test_canonical_resource_keys_match_catalog():
     assert canonical_resource_keys == set(RESOURCE_CATALOG)
     assert canonical_resource_keys == {
         "git", "filesystem", "container", "network", "mcp", "host_bash",
-        "ci", "credential", "visual",
+        "ci", "credential", "visual", "ee_solver",
     }
 
 
@@ -65,7 +69,7 @@ def test_coerce_drops_unknown_key_and_logs_warning(caplog):
     raw = {"system": "read", "filesystem": "read"}
     with caplog.at_level(logging.WARNING, logger="security.resource_catalog"):
         clean = coerce_resource_permissions(raw)
-    assert clean == {"filesystem": "read"}
+    assert clean == {"filesystem": {"read": "allow"}}
     assert any("system" in record.message for record in caplog.records)
 
 
@@ -73,7 +77,7 @@ def test_coerce_logs_one_warning_per_unknown_key(caplog):
     raw = {"system": "read", "execution": "banned", "git": "read"}
     with caplog.at_level(logging.WARNING, logger="security.resource_catalog"):
         clean = coerce_resource_permissions(raw)
-    assert clean == {"git": "read"}
+    assert clean == {"git": {"read": "allow"}}
     messages = [record.message for record in caplog.records]
     assert sum("system" in m for m in messages) == 1
     assert sum("execution" in m for m in messages) == 1
@@ -86,9 +90,12 @@ def test_coerce_invalid_level_lands_on_the_deny_token(caplog):
     raw = {"filesystem": "full", "git": "read"}
     with caplog.at_level(logging.WARNING, logger="security.resource_catalog"):
         clean = coerce_resource_permissions(raw)
-    assert clean == {"filesystem": "banned", "git": "read"}
+    assert clean == {
+        "filesystem": {"read": "deny", "write": "deny"},
+        "git": {"read": "allow"},
+    }
     assert any("full" in record.message for record in caplog.records)
-    assert any("deny token" in record.message for record in caplog.records)
+    assert any("denying every entry" in record.message for record in caplog.records)
 
 
 # ---------------------------------------------------------------------------
@@ -98,15 +105,26 @@ def test_coerce_invalid_level_lands_on_the_deny_token(caplog):
 
 def test_coerce_container_accepts_only_real_bools():
     """Only the two real booleans are accepted; every other value is written
-    as the container grain's deny token (``False``) rather than dropped, so an
-    unusable stored grant denies instead of reverting to a model default."""
-    assert coerce_resource_permissions({"container": True}) == {"container": True}
-    assert coerce_resource_permissions({"container": False}) == {"container": False}
+    as an explicit ``deny`` on the container's only entry rather than dropped,
+    so an unusable stored grant denies instead of reverting to a model
+    default."""
+    assert coerce_resource_permissions({"container": True}) == {
+        "container": {"use": "allow"}
+    }
+    assert coerce_resource_permissions({"container": False}) == {
+        "container": {"use": "deny"}
+    }
     # Non-bool ints are invalid (False == 0 / True == 1 membership pitfall);
-    # invalid => the boolean deny token, not an absent key.
-    assert coerce_resource_permissions({"container": 1}) == {"container": False}
-    assert coerce_resource_permissions({"container": 0}) == {"container": False}
-    assert coerce_resource_permissions({"container": "ask"}) == {"container": False}
+    # invalid => an explicit deny on the entry, not an absent key.
+    assert coerce_resource_permissions({"container": 1}) == {
+        "container": {"use": "deny"}
+    }
+    assert coerce_resource_permissions({"container": 0}) == {
+        "container": {"use": "deny"}
+    }
+    assert coerce_resource_permissions({"container": "ask"}) == {
+        "container": {"use": "deny"}
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -123,7 +141,17 @@ def test_coerce_preserves_valid_entries_in_order():
         "mcp": "connect",
         "host_bash": "allow",
     }
-    assert coerce_resource_permissions(raw) == raw
+    # Each legacy scalar expands to EXACTLY what it granted today (never
+    # wider: ``push`` and ``commit_all_branches`` stay absent/deny here) and
+    # the resource KEYS keep their input order.
+    assert coerce_resource_permissions(raw) == {
+        "git": {"read": "allow", "commit_on_feature_branches": "allow"},
+        "filesystem": {"read": "deny", "write": "deny"},
+        "container": {"use": "allow"},
+        "network": {"use": "allow"},
+        "mcp": {"connect": "allow"},
+        "host_bash": {"use": "allow"},
+    }
 
 
 def test_coerce_empty_dict_returns_empty():
