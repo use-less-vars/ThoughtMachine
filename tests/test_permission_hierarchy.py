@@ -13,12 +13,19 @@ grain is a two-step one:
                           same policy -- an ``ask`` policy survives), never
                           raised and never reduced.
 
+Sections 1-3 pin that two-step hierarchy on ``apply_workspace_ceiling``, on the
+LEGACY per-grain scalar vocabulary.  Section 4 pins the SAME hierarchy one
+layer up, at ``get_effective_permissions``, where the N+1 entry-policy model
+lives: every resource resolves to a COMPLETE entry map, and the binary ceiling
+acts on the whole map (see property 4 below).
+
 Everything is expressed on the REAL vocabularies
 (``security.resource_catalog.WORKSPACE_CEILING_VOCAB`` /
-``RESOURCE_CATALOG``) instead of hand-rolled tokens, so a token or grain added
-to the catalog without a matching verdict fails
-``test_ceiling_tokens_cover_exactly_the_real_vocabularies`` rather than being
-silently skipped.
+``RESOURCE_CATALOG`` / ``ENTRY_VOCAB`` / ``ENTRY_POLICIES``) instead of
+hand-rolled tokens, so a token or grain added to the catalog without a matching
+verdict fails ``test_ceiling_tokens_cover_exactly_the_real_vocabularies`` (or
+``test_e2e_entry_tables_cover_exactly_the_real_entry_vocabulary``) rather than
+being silently skipped.
 
 Properties under test
 ---------------------
@@ -34,11 +41,32 @@ Properties under test
 3. ORDER -- a denying ceiling is never more permissive than a permitting one,
    and a ceiling only ever restricts.
 4. END TO END -- ``get_effective_permissions`` (the real resolution entry
-   point, non-disk branch) returns exactly the matrix values, so the cap
-   reaches consumers and not merely ``apply_workspace_ceiling``.
+   point, non-disk branch) is ENTRY-MAP NATIVE (design N+1): it returns one
+   key per resource of ``security.resource_catalog.ENTRY_VOCAB``, each holding
+   that resource's COMPLETE entry map.  The binary ceiling keeps the same
+   two-step shape on top of the map:
 
-The boolean ``container`` grain keeps its own cases below (its vocabulary is
-``[True, False]``, so it is compared as a bool and never on a tier ladder).
+       a DENYING ceiling  -> the resource's EXPLICIT deny map (every declared
+                             entry ``deny``), whatever the session granted;
+       a PERMITTING ceiling -> the session's entry map VERBATIM, entry by
+                             entry and policy by policy (a per-entry ``ask``
+                             survives; an entry the session never granted stays
+                             ``deny`` -- a ceiling never widens).
+
+5. LEGACY SCALARS -- a session that still stores a legacy SCALAR grant (the
+   pre-N+1 spelling) is expanded to an entry map at the same entry point: the
+   legacy level's own table says which entries it GRANTED, and every entry the
+   level never mentioned stays ``deny``.  A resource with no legacy stored
+   spelling (``ee_solver``) fails CLOSED to its deny map, visibly.
+
+The boolean ``container`` grain keeps its own cases below (its SESSION
+vocabulary is ``[True, False]``, so ``apply_workspace_ceiling`` compares it as
+a bool and never on a tier ladder).  NOTE (N+1): ONE LAYER UP, at
+``get_effective_permissions``, ``container`` is an ENTRY MAP like every other
+resource -- ``eff["container"] == {"use": "allow"}`` / ``{"use": "deny"}``,
+never a bare bool -- so ``test_e2e_container_boolean_ceiling`` asserts that map.
+The bool contract itself stays pinned where it belongs, on
+``apply_workspace_ceiling`` (``test_container_boolean_hierarchy``).
 """
 
 import logging
@@ -46,6 +74,8 @@ import logging
 import pytest
 
 from security.resource_catalog import (
+    ENTRY_POLICIES,
+    ENTRY_VOCAB,
     RESOURCE_CATALOG,
     WORKSPACE_CEILING_ALLOW_TOKENS,
     WORKSPACE_CEILING_VOCAB,
@@ -86,6 +116,13 @@ _ALLOWED_CEILING_TOKENS = {
     "ci": ("read",),
     "credential": ("use",),
     "visual": ("view",),
+    # N+1: the two resources with NO legacy ceiling-vocabulary row.  The
+    # ``container`` ceiling still permits on its own top tokens (``write`` and
+    # the retired ``full`` spelling).  ``ee_solver`` has neither a ceiling
+    # vocabulary nor an allowing token at all, so ONLY an honest bool ``True``
+    # permits it: every stored token denies, and says so in a report line.
+    "container": ("write", "full"),
+    "ee_solver": (),
 }
 
 #: The stored ceiling tokens that honestly DENY their grain (no report line).
@@ -155,6 +192,205 @@ _CONTAINER_CASES = (
     ("banned", True, False),
     ("not_a_level", True, False),
 )
+
+# ── N+1: the entry-policy tables the end-to-end section asserts against ────
+
+#: Every resource of the canonical ENTRY vocabulary, in catalog order.
+_RESOURCES = tuple(ENTRY_VOCAB)
+
+#: The EXPLICIT deny map of every resource: one ``deny`` per entry that
+#: resource declares.  Spelled out LITERALLY (never derived from the reader /
+#: ``_deny_entries``): this is the design, and a resource that gains an entry
+#: must gain it here too or the integrity test below fails.
+_DENY_MAPS = {
+    "git": {
+        "read": "deny",
+        "commit_on_feature_branches": "deny",
+        "commit_all_branches": "deny",
+        "push": "deny",
+    },
+    "filesystem": {"read": "deny", "write": "deny"},
+    "container": {"use": "deny"},
+    "network": {"use": "deny"},
+    "host_bash": {"use": "deny"},
+    "ee_solver": {"use": "deny"},
+    "mcp": {"connect": "deny", "call": "deny"},
+    "ci": {"read": "deny"},
+    "credential": {"use": "deny"},
+    "visual": {"view": "deny"},
+}
+
+#: The FULLY-GRANTED map of every resource: one ``allow`` per declared entry.
+#: Literal for the same reason (the session grant that a permitting ceiling must
+#: hand back unchanged, and that a denying ceiling must collapse completely).
+_ALLOW_MAPS = {
+    "git": {
+        "read": "allow",
+        "commit_on_feature_branches": "allow",
+        "commit_all_branches": "allow",
+        "push": "allow",
+    },
+    "filesystem": {"read": "allow", "write": "allow"},
+    "container": {"use": "allow"},
+    "network": {"use": "allow"},
+    "host_bash": {"use": "allow"},
+    "ee_solver": {"use": "allow"},
+    "mcp": {"connect": "allow", "call": "allow"},
+    "ci": {"read": "allow"},
+    "credential": {"use": "allow"},
+    "visual": {"view": "allow"},
+}
+
+#: Ceiling values exercised for ``container``, which has no legacy ceiling
+#: vocabulary row: both honest bools, its two permitting top tokens, the honest
+#: deny tokens, the retired spellings and one outright unknown token.
+_CONTAINER_CEILING_TOKENS = (
+    True,
+    False,
+    "write",
+    "full",
+    "read",
+    "ask",
+    "banned",
+    "deny",
+    "none",
+    "false",
+    _UNKNOWN_TOKEN,
+)
+
+#: Ceiling values exercised for ``ee_solver``, which has NEITHER a ceiling
+#: vocabulary NOR an allowing token: only the honest bool ``True`` permits it.
+_EE_SOLVER_CEILING_TOKENS = (
+    True,
+    False,
+    "banned",
+    "deny",
+    "none",
+    "false",
+    "use",
+    "ask",
+    _UNKNOWN_TOKEN,
+)
+
+#: The ceiling values exercised for EVERY resource of the ENTRY vocabulary.
+_ENTRY_CEILING_TOKENS = {
+    resource: (
+        _CEILING_TOKENS[resource]
+        if resource in _CEILING_TOKENS
+        else _CONTAINER_CEILING_TOKENS
+        if resource == "container"
+        else _EE_SOLVER_CEILING_TOKENS
+    )
+    for resource in _RESOURCES
+}
+
+#: Every real (resource, entry, policy, ceiling) row of the end-to-end matrix.
+_ENTRY_ROWS = [
+    (resource, entry, policy, ceiling)
+    for resource in _RESOURCES
+    for entry in ENTRY_VOCAB[resource]
+    for policy in ENTRY_POLICIES
+    for ceiling in _ENTRY_CEILING_TOKENS[resource]
+]
+
+#: Every ordered (resource, other resource) pair of the ENTRY vocabulary.
+_RESOURCE_PAIRS = [
+    (resource, other)
+    for resource in _RESOURCES
+    for other in _RESOURCES
+    if other != resource
+]
+
+#: ``(legacy scalar session grant, expected entry map under a PERMITTING
+#: ceiling)`` for ``git``.  Literal: a legacy level says which entries it
+#: GRANTED and every entry it never mentioned stays ``deny`` -- in particular
+#: ``write`` (which does grant commits) never implies ``push``.
+_LEGACY_GIT_ENTRIES = (
+    (
+        "banned",
+        {
+            "read": "deny",
+            "commit_on_feature_branches": "deny",
+            "commit_all_branches": "deny",
+            "push": "deny",
+        },
+    ),
+    (
+        "ask",
+        {
+            "read": "ask",
+            "commit_on_feature_branches": "deny",
+            "commit_all_branches": "deny",
+            "push": "deny",
+        },
+    ),
+    (
+        "read",
+        {
+            "read": "allow",
+            "commit_on_feature_branches": "deny",
+            "commit_all_branches": "deny",
+            "push": "deny",
+        },
+    ),
+    (
+        "write",
+        {
+            "read": "allow",
+            "commit_on_feature_branches": "allow",
+            "commit_all_branches": "allow",
+            "push": "deny",
+        },
+    ),
+    (
+        "write_on_feature_branch",
+        {
+            "read": "allow",
+            "commit_on_feature_branches": "allow",
+            "commit_all_branches": "deny",
+            "push": "deny",
+        },
+    ),
+)
+
+#: ``(resource, legacy scalar session grant, expected entry map under a
+#: PERMITTING ceiling)`` for every OTHER resource of the ENTRY vocabulary.
+#: ``ee_solver`` carries BOTH of its catalog scalars and both DENY: it has no
+#: legacy stored spelling, so a legacy scalar for it fails closed, visibly.
+_LEGACY_SCALAR_ENTRIES = (
+    ("filesystem", "banned", {"read": "deny", "write": "deny"}),
+    ("filesystem", "ask", {"read": "ask", "write": "deny"}),
+    ("filesystem", "read", {"read": "allow", "write": "deny"}),
+    ("filesystem", "write", {"read": "allow", "write": "allow"}),
+    ("container", True, {"use": "allow"}),
+    ("container", False, {"use": "deny"}),
+    ("network", "banned", {"use": "deny"}),
+    ("network", "ask", {"use": "ask"}),
+    ("network", "write", {"use": "allow"}),
+    ("network", "outbound", {"use": "allow"}),
+    ("mcp", "banned", {"connect": "deny", "call": "deny"}),
+    ("mcp", "connect", {"connect": "allow", "call": "deny"}),
+    ("mcp", "full", {"connect": "allow", "call": "allow"}),
+    ("host_bash", "banned", {"use": "deny"}),
+    ("host_bash", "ask", {"use": "ask"}),
+    ("host_bash", "allow", {"use": "allow"}),
+    ("ci", "banned", {"read": "deny"}),
+    ("ci", "read", {"read": "allow"}),
+    ("credential", "banned", {"use": "deny"}),
+    ("credential", "use", {"use": "allow"}),
+    ("visual", "banned", {"view": "deny"}),
+    ("visual", "ask", {"view": "ask"}),
+    ("visual", "view", {"view": "allow"}),
+    ("ee_solver", "banned", {"use": "deny"}),
+    ("ee_solver", "use", {"use": "deny"}),
+)
+
+
+def _session_grant_map(resource, entry, policy):
+    """The session entry map used for one matrix row: *policy* on *entry*,
+    ``allow`` on every OTHER entry the resource declares (a MIXED map, so a
+    policy that leaked onto a sibling entry would show up at once)."""
+    return {e: (policy if e == entry else "allow") for e in _ALLOW_MAPS[resource]}
 
 #: The STORED session value for one (grain, session) row.  A legacy scalar
 #: ``ask`` is rewritten onto the two axes by the same migration helper the
@@ -404,48 +640,277 @@ def test_container_boolean_hierarchy(ceiling, session, expected):
     assert got is expected
 
 
-# ── 4. End to end through get_effective_permissions ──────────────────────────
+# ── 4. End to end through get_effective_permissions (entry maps) ────────────
 
 
+def test_e2e_entry_tables_cover_exactly_the_real_entry_vocabulary():
+    """Explicit and complete: one literal map per resource of the ENTRY
+    vocabulary, one key per entry that resource declares, and every value the
+    literal policy the design names -- so an entry added to the catalog cannot
+    silently drop out of the end-to-end matrix."""
+    assert set(_DENY_MAPS) == set(ENTRY_VOCAB)
+    assert set(_ALLOW_MAPS) == set(ENTRY_VOCAB)
+    assert set(_RESOURCES) == set(ENTRY_VOCAB)
+    assert set(_ENTRY_CEILING_TOKENS) == set(ENTRY_VOCAB)
+    for resource in _RESOURCES:
+        entries = set(ENTRY_VOCAB[resource])
+        assert set(_DENY_MAPS[resource]) == entries, resource
+        assert set(_ALLOW_MAPS[resource]) == entries, resource
+        assert set(_DENY_MAPS[resource].values()) == {"deny"}, resource
+        assert set(_ALLOW_MAPS[resource].values()) == {"allow"}, resource
+        tokens = _ENTRY_CEILING_TOKENS[resource]
+        assert True in tokens and False in tokens, resource
+        assert all(isinstance(token, (bool, str)) for token in tokens), resource
 
-@pytest.mark.parametrize("grain,session,ceiling", _TRIPLES)
-def test_e2e_effective_permissions_honours_the_ceiling(
-    grain, session, ceiling, host_resources_allowed
+
+def test_e2e_entry_matrix_covers_every_resource_entry_and_policy():
+    """One row per (resource, entry, policy, ceiling), no duplicates: every
+    ENTRY_POLICIES token is exercised on EVERY entry of EVERY resource, and
+    every ordered (resource, other resource) pair is covered."""
+    assert len(_ENTRY_ROWS) == len(set(_ENTRY_ROWS))
+    for resource in _RESOURCES:
+        for entry in ENTRY_VOCAB[resource]:
+            exercised = {
+                policy
+                for (r, e, policy, _ceiling) in _ENTRY_ROWS
+                if r == resource and e == entry
+            }
+            assert exercised == set(ENTRY_POLICIES), (resource, entry)
+    assert len(_RESOURCE_PAIRS) == len(_RESOURCES) * (len(_RESOURCES) - 1)
+
+
+def test_e2e_profile_names_exactly_the_entry_vocabulary(host_resources_allowed):
+    """The resolved profile carries one key per ENTRY resource and nothing
+    else, each holding a COMPLETE entry map: no absent entry for a wider
+    default to refill, no legacy grain left behind."""
+    eff = get_effective_permissions(SessionPermissions(), WorkspaceCapabilities(), {})
+    assert set(eff) == set(ENTRY_VOCAB)
+    for resource in _RESOURCES:
+        assert set(eff[resource]) == set(ENTRY_VOCAB[resource]), resource
+        assert all(policy in ENTRY_POLICIES for policy in eff[resource].values())
+    # The container value is the entry map, never a bare bool.
+    assert eff["container"] == {"use": "deny"}
+
+
+@pytest.mark.parametrize("resource,entry,policy,ceiling", _ENTRY_ROWS)
+def test_e2e_entry_policy_matrix(
+    resource, entry, policy, ceiling, host_resources_allowed
 ):
-    """The resolved profile handed to tools carries exactly the matrix value."""
+    """The resolved profile entry by entry.  A PERMITTING ceiling hands back
+    the session's entry map EXACTLY as granted -- the row's policy on its own
+    entry, ``allow`` (or the row's own ``ask``) on every sibling, so the policy
+    neither leaked nor vanished.  A DENYING ceiling collapses the whole
+    resource to its literal deny map."""
+    grant = _session_grant_map(resource, entry, policy)
     eff = get_effective_permissions(
-        SessionPermissions(**{grain: session}),
+        SessionPermissions(**{resource: grant}),
         WorkspaceCapabilities(),
-        {grain: ceiling},
+        {resource: ceiling},
     )
-    assert eff[grain] == _expected(grain, session, ceiling)
+    if _permits(resource, ceiling):
+        assert eff[resource] == grant, (
+            f"{resource}: permitting ceiling {ceiling!r} changed the session grant"
+        )
+        assert eff[resource][entry] == policy
+    else:
+        assert eff[resource] == _DENY_MAPS[resource], (
+            f"{resource}: ceiling {ceiling!r} did not deny every entry"
+        )
 
 
-@pytest.mark.parametrize("grain", _GRAINS)
-def test_e2e_case_a_denied_ceiling(grain, host_resources_allowed):
+@pytest.mark.parametrize("resource", _RESOURCES)
+def test_e2e_case_a_denied_ceiling(resource, host_resources_allowed):
+    """Case A -- ceiling ``False`` over the resource's FULLY-granted entry map
+    resolves to the explicit deny map, entry for entry."""
     eff = get_effective_permissions(
-        SessionPermissions(**{grain: _MOST_PERMISSIVE[grain]}),
+        SessionPermissions(**{resource: dict(_ALLOW_MAPS[resource])}),
         WorkspaceCapabilities(),
-        {grain: False},
+        {resource: False},
     )
-    assert eff[grain] == "banned"
+    assert eff[resource] == _DENY_MAPS[resource]
 
 
-@pytest.mark.parametrize("grain", _GRAINS)
-def test_e2e_case_b_permitting_ceiling(grain, host_resources_allowed):
+@pytest.mark.parametrize("resource", _RESOURCES)
+def test_e2e_case_b_permitting_ceiling(resource, host_resources_allowed):
+    """Case B -- ceiling ``True`` leaves the fully-granted entry map standing,
+    VERBATIM, entry for entry."""
     eff = get_effective_permissions(
-        SessionPermissions(**{grain: _MOST_PERMISSIVE[grain]}),
+        SessionPermissions(**{resource: dict(_ALLOW_MAPS[resource])}),
         WorkspaceCapabilities(),
-        {grain: True},
+        {resource: True},
     )
-    assert eff[grain] == _MOST_PERMISSIVE[grain]
+    assert eff[resource] == _ALLOW_MAPS[resource]
 
 
-@pytest.mark.parametrize("ceiling,session,expected", _CONTAINER_CASES)
-def test_e2e_container_boolean_ceiling(ceiling, session, expected):
+@pytest.mark.parametrize("resource", _RESOURCES)
+def test_e2e_a_permitting_ceiling_never_adds_an_entry(
+    resource, host_resources_allowed
+):
+    """A ceiling only ever RESTRICTS.  An EMPTY session grant stays the
+    explicit deny map under a permitting ceiling (the ceiling fills nothing
+    in), and a single-entry grant resolves to exactly that one entry."""
+    empty = get_effective_permissions(
+        SessionPermissions(**{resource: {}}),
+        WorkspaceCapabilities(),
+        {resource: True},
+    )
+    assert empty[resource] == _DENY_MAPS[resource]
+
+    for entry in ENTRY_VOCAB[resource]:
+        single = get_effective_permissions(
+            SessionPermissions(**{resource: {entry: "allow"}}),
+            WorkspaceCapabilities(),
+            {resource: True},
+        )
+        assert single[resource] == {**_DENY_MAPS[resource], entry: "allow"}, entry
+        assert single[resource][entry] == "allow"
+
+
+@pytest.mark.parametrize("resource,other", _RESOURCE_PAIRS)
+def test_e2e_denying_ceiling_for_one_resource_leaves_the_other_untouched(
+    resource, other, host_resources_allowed
+):
+    """A denying ceiling is scoped to ITS resource: both resources are fully
+    granted and only *resource* is denied, so *other* must come back verbatim."""
+    both = {
+        resource: dict(_ALLOW_MAPS[resource]),
+        other: dict(_ALLOW_MAPS[other]),
+    }
+    eff = get_effective_permissions(
+        SessionPermissions(**both),
+        WorkspaceCapabilities(),
+        {resource: False},
+    )
+    assert eff[resource] == _DENY_MAPS[resource]
+    assert eff[other] == _ALLOW_MAPS[other]
+
+
+#: ``(ceiling, session, expected entry map)`` for ``container`` ONE LAYER UP.
+#: ``get_effective_permissions`` is entry-map native, so ``container`` resolves
+#: to ``{"use": ...}`` like every other resource; the bool contract itself is
+#: pinned one layer down, on ``apply_workspace_ceiling``, by
+#: ``test_container_boolean_hierarchy``.
+_CONTAINER_ENTRY_CASES = (
+    (True, True, {"use": "allow"}),
+    (False, True, {"use": "deny"}),
+    (True, False, {"use": "deny"}),
+    (False, False, {"use": "deny"}),
+    # The grain's top/unrestricted tokens permit the grant; anything else
+    # denies it.
+    ("write", True, {"use": "allow"}),
+    ("full", True, {"use": "allow"}),
+    ("read", True, {"use": "deny"}),
+    ("ask", True, {"use": "deny"}),
+    ("banned", True, {"use": "deny"}),
+    (_UNKNOWN_TOKEN, True, {"use": "deny"}),
+)
+
+
+@pytest.mark.parametrize("ceiling,session,expected", _CONTAINER_ENTRY_CASES)
+def test_e2e_container_boolean_ceiling(
+    ceiling, session, expected, host_resources_allowed
+):
+    """``container`` at the resolution entry point: the effective value is the
+    ``{"use": ...}`` ENTRY MAP (never a bare bool), permitting on the honest
+    ``True`` and on the grain's top tokens, denying on anything else.  The
+    entry-map shape asserted here is the N+1 model; the boolean contract on
+    ``apply_workspace_ceiling`` is unchanged and pinned by
+    ``test_container_boolean_hierarchy``."""
     eff = get_effective_permissions(
         SessionPermissions(container=session),
         WorkspaceCapabilities(),
         {"container": ceiling},
     )
-    assert eff["container"] is expected
+    assert eff["container"] == expected
+    assert isinstance(eff["container"], dict)
+
+
+# ── 5. Legacy SCALAR session grants at the same entry point ────────────────
+
+
+@pytest.mark.parametrize("session,expected", _LEGACY_GIT_ENTRIES)
+def test_e2e_legacy_git_scalar_expands_to_its_entries(
+    session, expected, host_resources_allowed
+):
+    """A legacy ``git`` scalar expands to the entries its level GRANTED and
+    denies every other one -- under a permitting ceiling, which changes none
+    of it."""
+    eff = get_effective_permissions(
+        SessionPermissions(git=session),
+        WorkspaceCapabilities(),
+        {"git": True},
+    )
+    assert eff["git"] == expected
+
+
+@pytest.mark.parametrize("session,expected", _LEGACY_GIT_ENTRIES)
+def test_e2e_legacy_git_scalar_never_survives_a_denying_ceiling(
+    session, expected, host_resources_allowed
+):
+    """... and a denying ceiling denies the whole map, whatever the legacy
+    level granted."""
+    eff = get_effective_permissions(
+        SessionPermissions(git=session),
+        WorkspaceCapabilities(),
+        {"git": False},
+    )
+    assert eff["git"] == _DENY_MAPS["git"]
+
+
+def test_e2e_legacy_git_write_never_implies_push(host_resources_allowed):
+    """The ``write`` legacy level grants commits -- ALL of them, on any branch
+    -- and NEVER a push: pushing stays an explicit entry of its own, so a
+    legacy grant can never widen into it."""
+    eff = get_effective_permissions(
+        SessionPermissions(git="write"),
+        WorkspaceCapabilities(),
+        {"git": True},
+    )
+    assert eff["git"]["read"] == "allow"
+    assert eff["git"]["commit_on_feature_branches"] == "allow"
+    assert eff["git"]["commit_all_branches"] == "allow"
+    assert eff["git"]["push"] == "deny"
+
+
+@pytest.mark.parametrize("resource,session,expected", _LEGACY_SCALAR_ENTRIES)
+def test_e2e_legacy_scalar_expands_to_its_entries(
+    resource, session, expected, host_resources_allowed
+):
+    """Every other resource's legacy scalar level expands the same way."""
+    eff = get_effective_permissions(
+        SessionPermissions(**{resource: session}),
+        WorkspaceCapabilities(),
+        {resource: True},
+    )
+    assert eff[resource] == expected
+
+
+@pytest.mark.parametrize("resource,session,expected", _LEGACY_SCALAR_ENTRIES)
+def test_e2e_legacy_scalar_denies_under_a_denying_ceiling(
+    resource, session, expected, host_resources_allowed
+):
+    """... and a denying ceiling collapses it to the explicit deny map."""
+    eff = get_effective_permissions(
+        SessionPermissions(**{resource: session}),
+        WorkspaceCapabilities(),
+        {resource: False},
+    )
+    assert eff[resource] == _DENY_MAPS[resource]
+
+
+@pytest.mark.parametrize("session", ("banned", "use"))
+def test_e2e_legacy_ee_solver_scalar_fails_closed_visibly(
+    session, host_resources_allowed, caplog
+):
+    """``ee_solver`` has NO legacy stored spelling, so a legacy scalar session
+    grant for it is NOT expanded: it fails closed to the explicit deny map AND
+    names itself in a report line instead of vanishing."""
+    with caplog.at_level(logging.WARNING):
+        eff = get_effective_permissions(
+            SessionPermissions(ee_solver=session),
+            WorkspaceCapabilities(),
+            {"ee_solver": True},
+        )
+    assert eff["ee_solver"] == _DENY_MAPS["ee_solver"]
+    messages = [record.getMessage() for record in caplog.records]
+    assert any("ee_solver" in message for message in messages), messages
