@@ -111,13 +111,31 @@ Per-worker runtime artefacts written under the vault worker dir (``command.json`
 ``context.json``, ``status.json``, ``heartbeat.json``) are named in the prose but
 are never repo files, so the existence check does not apply to them.
 
+A citation whose path sits in checkout-local, gitignored scratch space -- the
+vault's ``.thoughtmachine/tmp/``, an embedded container worktree under
+``.worktrees/``, or the short ``wt/`` spelling of the same thing -- is a LOCAL
+RECEIPT, not a failure. ``.gitignore`` excludes all three (the ``tmp/`` rule
+covers ``.thoughtmachine/tmp/`` at any depth, and ``.worktrees/`` and the
+root-anchored ``/wt/`` cover the nested checkouts), so such a file can exist in
+the checkout that wrote the document and in NO clone: this gate can neither
+confirm nor refute it, and reporting ``file not found in worktree`` would be the
+checker blaming an honest document for the tree it happens to run in. A
+local-receipt citation is therefore COUNTED and NAMED -- per citation site, in a
+``local receipts`` bucket of its own, with a ``LOCAL RECEIPTS`` block in the
+report -- and is never a failure and never a silent drop. It is also never a
+pass: it is UNVERIFIED BY THIS GATE, and is not counted in ``clean``. Everything
+else keeps the semantics above unchanged: a missing TRACKED path is a failure,
+and the changed-doc gate still fails on every failure it measures.
+
 Usage:  python3 scripts/verify_doc_citations.py [-v] [--doc PATH]...
         python3 scripts/verify_doc_citations.py --gate-changed BASE
         ``--doc`` is repeatable and accepts both ``--doc PATH`` and
         ``--doc=PATH``; with no ``--doc`` the script checks
         ``docs/design-worker-lifecycle.md``. Every named document is reported
         separately and the exit code is 1 if ANY of them fails, 0 only when all
-        of them are clean.
+        of them are clean. A local-receipt citation (see above) is NAMED in its
+        own bucket and never changes that exit code -- it is unverified by this
+        gate, not verified.
 
         ``--gate-changed BASE`` is the pull-request gate, not a report. It gates
         ``docs/CONTRACTS.md`` on every run, plus every ``*.md`` under ``docs/``
@@ -162,6 +180,28 @@ SKIP_DIRS = {".git", "node_modules", ".worktrees", "__pycache__", ".mypy_cache",
 # Per-worker runtime artefacts written under the vault worker dir -- named in the
 # prose but never repo files, so a repo-existence check does not apply to them.
 RUNTIME_ARTEFACTS = {"command.json", "context.json", "status.json", "heartbeat.json"}
+
+#: Checkout-local, gitignored scratch prefixes -- the vault's tmp dir, the
+#: embedded container worktrees, and their root-anchored short spelling. Every
+#: one of them is excluded by .gitignore (``tmp/`` matches `.thoughtmachine/tmp/`
+#: at any depth; ``.worktrees/`` and ``/wt/`` cover the nested checkouts), so a
+#: file under one of them can exist in THIS checkout and in no clone. A citation
+#: of such a path is a LOCAL RECEIPT: named in its own non-failing bucket, and
+#: never verified -- see the module docstring.
+LOCAL_RECEIPT_PREFIXES = (".thoughtmachine/tmp/", ".worktrees/", "wt/")
+
+
+def is_local_receipt(path: str) -> bool:
+    """True when *path* lies in checkout-local, gitignored scratch space.
+
+    A leading ``./`` is stripped before the comparison and NOTHING else: a
+    ``lstrip("./")`` would eat the dot of ``.thoughtmachine`` and turn every
+    vault-tmp receipt back into a tracked-looking path.
+    """
+    rel = path.replace("\\", "/")
+    while rel.startswith("./"):
+        rel = rel[2:]
+    return rel.startswith(LOCAL_RECEIPT_PREFIXES)
 
 # --- the known-red register ---------------------------------------------------
 #
@@ -233,6 +273,7 @@ class Citation:
     n_lines: int = 0
     in_bounds: bool = True
     note: str = ""
+    local_receipt: bool = False   # checkout-local gitignored path: NOT verified
 
 
 @dataclass
@@ -249,6 +290,7 @@ class DocResult:
     out_of_bounds: list = field(default_factory=list)
     unresolved: list = field(default_factory=list)
     excluded: list = field(default_factory=list)
+    local_receipts: list = field(default_factory=list)
     bare_outside_code: list = field(default_factory=list)
 
     @property
@@ -257,7 +299,9 @@ class DocResult:
 
     @property
     def clean(self) -> int:
-        return len(self.cites) - len(self.failures) - len(self.excluded)
+        # A local receipt is UNVERIFIED, so it is neither a failure nor clean.
+        return (len(self.cites) - len(self.failures) - len(self.excluded)
+                - len(self.local_receipts))
 
     @property
     def ok(self) -> bool:
@@ -507,6 +551,17 @@ def verify(cites: list, basenames: dict, root: Path = ROOT) -> None:
             c.in_bounds = True
             c.resolved = "(runtime artefact)"
             continue
+        if is_local_receipt(target):
+            # Gitignored checkout-local scratch: the file may exist in the checkout
+            # that wrote the document and in no clone. Neither an existence nor a
+            # bounds claim can be made from here, so the citation is NAMED in its
+            # own bucket and counted as neither clean nor a failure -- and it is
+            # never silently dropped. No ``exists``/``in_bounds`` verdict is set.
+            c.local_receipt = True
+            c.resolved = target
+            c.note = ("local receipt (checkout-local gitignored path) -- "
+                      "NOT verified by this gate")
+            continue
         candidates = [root / target]
         if "/" not in target:
             candidates = basenames.get(target, [])
@@ -568,8 +623,10 @@ def check_doc(doc: Path, root: Path = ROOT) -> DocResult:
     """Extract and verify every citation in one document.
 
     Returns a ``DocResult`` carrying the citation list plus the ``missing``,
-    ``out_of_bounds``, ``unresolved`` and ``excluded`` buckets, and the bare
-    references that were rejected for sitting outside an inline code span.
+    ``out_of_bounds``, ``unresolved``, ``excluded`` and ``local_receipts`` buckets,
+    and the bare references that were rejected for sitting outside an inline code
+    span. A local receipt is a checkout-local gitignored path this gate cannot
+    verify: it lands in ``local_receipts``, never in ``missing``.
     """
     doc_lines = doc.read_text(encoding="utf-8").splitlines()
     cites, bare_outside = extract(doc_lines, _code_spans(doc_lines))
@@ -577,12 +634,15 @@ def check_doc(doc: Path, root: Path = ROOT) -> DocResult:
 
     unresolved = [c for c in cites if c.kind == "SHORT" and not c.target]
     excluded = [c for c in cites if c.note.startswith("runtime artefact")]
+    local_receipts = [c for c in cites if c.local_receipt]
     # The note prefix separates "this symbol does not exist" from a pinned line
     # range that lies outside an existing symbol, which is an ordinary bounds
     # failure and must keep failing as one.
     symbol_missing = [c for c in cites
                       if c.kind == "SYMBOL" and c.exists and c.note.startswith("symbol")]
-    missing = [c for c in cites if not c.exists and c not in unresolved and c not in excluded]
+    missing = [c for c in cites
+               if not c.exists and not c.local_receipt
+               and c not in unresolved and c not in excluded]
     out_of_bounds = [c for c in cites
                      if c.exists and not c.in_bounds and c not in symbol_missing]
 
@@ -597,16 +657,22 @@ def check_doc(doc: Path, root: Path = ROOT) -> DocResult:
         out_of_bounds=out_of_bounds,
         unresolved=unresolved,
         excluded=excluded,
+        local_receipts=local_receipts,
         bare_outside_code=bare_outside,
     )
 
 
 def _show(c: Citation) -> str:
     lines = ",".join(str(n) for n in c.lines) if c.lines else "-"
+    # A local receipt carries NO exists/in_bounds verdict: the gate did not look,
+    # and printing "exists=N in_bounds=Y" would be a claim it never made.
+    state = ("local-receipt=UNVERIFIED" if c.local_receipt
+             else f"exists={'Y' if c.exists else 'N'} "
+                  f"in_bounds={'Y' if c.in_bounds else 'N'}")
     return (
         f"[{c.kind:6}] doc:{c.doc_line:<4} {c.raw:<52} -> {c.resolved or c.target:<58} "
         f"lines={lines:<12} file_lines={c.n_lines:<6} "
-        f"exists={'Y' if c.exists else 'N'} in_bounds={'Y' if c.in_bounds else 'N'}"
+        + state
         + (f"  # {c.note}" if c.note else "")
     )
 
@@ -637,7 +703,15 @@ def _report_doc(result: DocResult, verbose: bool) -> None:
     print(f"  lines out of bounds: {len(result.out_of_bounds)}")
     print(f"  unresolved shorthand: {len(result.unresolved)}")
     print(f"  excluded (runtime) : {len(result.excluded)}")
+    print(f"  local receipts     : {len(result.local_receipts)}")
     print(f"  clean              : {result.clean}")
+    if result.local_receipts:
+        print("-" * 160)
+        print("LOCAL RECEIPTS -- checkout-local gitignored paths, NOT verified by this "
+              "gate (not failures, and not clean either)")
+        for c in result.local_receipts:
+            print(f"  doc:{c.doc_line}: {c.raw}   -- {c.note}")
+            print(f"      | {result.doc_lines[c.doc_line - 1].strip()}")
     if result.failures:
         print("-" * 160)
         print("FAILURES (verbatim)")
@@ -645,6 +719,11 @@ def _report_doc(result: DocResult, verbose: bool) -> None:
             print(f"  doc:{c.doc_line}: {c.raw}   -- {c.note}"
                   + (f" (file has {c.n_lines} lines)" if c.n_lines else "")
                   + f"\n      | {result.doc_lines[c.doc_line - 1].strip()}")
+    elif result.local_receipts:
+        print(f"RESULT: OK ({result.label}) -- every TRACKED citation resolves to an "
+              f"existing file with in-bounds lines, and every SYMBOL to a symbol that "
+              f"file defines; {len(result.local_receipts)} local receipt citation(s) are "
+              f"named above and NOT verified by this gate")
     else:
         print(f"RESULT: OK ({result.label}) -- every citation resolves to an existing "
               f"file with in-bounds lines, and every SYMBOL to a symbol that file defines")
@@ -927,6 +1006,10 @@ def main(argv: list | None = None) -> int:
     failures = sum(len(r.failures) for r in results if r is not None)
     failures += sum(1 for r in results if r is None)
     print(f"AGGREGATE: documents={len(results)} citations={total} failures={failures}")
+    receipts = sum(len(r.local_receipts) for r in results if r is not None)
+    if receipts:
+        print(f"LOCAL RECEIPTS: {receipts} citation(s) of checkout-local gitignored paths -- "
+              f"NAMED per document above, NOT verified by this gate, and NOT failures")
     if failures:
         print("RESULT: FAIL")
         return 1

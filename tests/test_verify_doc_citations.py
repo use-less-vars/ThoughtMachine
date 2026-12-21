@@ -22,7 +22,11 @@ rules that are there because the naive implementation got them wrong:
     against a line number, so refactoring above the definition cannot break it;
     an optional pinned ``:line`` must fall INSIDE the symbol, because the pin is
     there to be narrower than the symbol, and a SYMBOL naming a non-Python file
-    is a failure rather than a skip (there is no AST to look the name up in).
+    is a failure rather than a skip (there is no AST to look the name up in);
+  * a citation of a checkout-local GITIGNORED path (``.thoughtmachine/tmp/``,
+    ``.worktrees/``, ``wt/``) is a LOCAL RECEIPT: named in its own bucket, never a
+    failure -- and never verified either, so it is not counted as clean and
+    cannot launder a genuinely missing tracked path.
 
 Fixtures live under ``tmp_path`` and the checker is pointed at that directory as
 its ``root``: the real documents change constantly and a test that asserted
@@ -386,6 +390,114 @@ def test_a_dot_directory_full_citation_sets_the_short_baseline(tmp_path):
     assert not result.failures, [(c.raw, c.note) for c in result.failures]
     assert [c.target for c in shorts(result)] == [".github/workflows/ci.yml"] * 2
     assert all(c.in_bounds for c in shorts(result))
+
+
+# --- local receipts -----------------------------------------------------------
+#
+# A document may honestly cite a receipt that exists only in the checkout that
+# wrote it -- the vault's tmp dir, or a sibling container worktree. `.gitignore`
+# excludes both (`tmp/` matches `.thoughtmachine/tmp/` at any depth, `.worktrees/`
+# and the root-anchored `/wt/` cover the nested checkouts), so the file is in no
+# clone. "file not found in worktree" on such a path made the gate red for an
+# honest doc, and the escape hatch people used was a LEGACY_RED_DOCS entry, which
+# is why the bucket below exists: named and counted, never a failure -- and never
+# a pass either.
+
+
+def test_a_local_receipt_citation_is_named_not_failed(tmp_path):
+    # The bug this bucket kills: the receipt is deliberately ABSENT from the
+    # fixture tree (it lives in the author's checkout, in no clone).
+    doc = "# Sec\n\nsee `.thoughtmachine/tmp/sweep.md:12` for the receipt\n"
+    result = check(tmp_path, doc)
+    assert not result.failures, [(c.raw, c.note) for c in result.failures]
+    assert result.ok
+    assert [c.raw for c in result.local_receipts] == [".thoughtmachine/tmp/sweep.md:12"]
+    assert not result.missing
+    assert "NOT verified" in result.local_receipts[0].note
+    assert result.clean == 0, "a citation the gate did not verify is not a clean one"
+
+
+def test_a_bare_local_receipt_in_a_code_span_is_a_local_receipt(tmp_path):
+    doc = "# Sec\n\nwritten to `.thoughtmachine/tmp/gate_log.txt` by the sweep\n"
+    result = check(tmp_path, doc)
+    assert not result.failures, [(c.raw, c.note) for c in result.failures]
+    assert [(c.kind, c.raw) for c in result.local_receipts] == [
+        ("BARE", ".thoughtmachine/tmp/gate_log.txt")
+    ]
+
+
+def test_a_worktree_receipt_is_a_local_receipt_not_a_failure(tmp_path):
+    # `.worktrees/` is gitignored too, so a doc may cite a sibling checkout's log.
+    # The SHORT inherits the receipt path and is a receipt as well -- the bucket
+    # follows the inherited target, it is not decided by how the path was written.
+    doc = "# Sec\n\n- Files: `.worktrees/kb-doc-lift/log.txt:2` (the line beside `:3`)\n"
+    result = check(tmp_path, doc)
+    assert not result.failures, [(c.raw, c.note) for c in result.failures]
+    assert [c.raw for c in result.local_receipts] == [
+        ".worktrees/kb-doc-lift/log.txt:2",
+        ":3",
+    ]
+    assert [c.target for c in shorts(result)] == [".worktrees/kb-doc-lift/log.txt"]
+
+
+def test_a_missing_tracked_path_still_fails_beside_a_local_receipt(tmp_path):
+    # The bucket must not launder an ordinary broken citation that happens to sit
+    # on the same line as a receipt.
+    doc = (
+        "# Sec\n\n"
+        "the receipt is `.thoughtmachine/tmp/sweep.md:3` and the source is `ghost.py:2`\n"
+    )
+    result = check(tmp_path, doc)
+    assert [c.raw for c in result.local_receipts] == [".thoughtmachine/tmp/sweep.md:3"]
+    assert [c.raw for c in result.missing] == ["ghost.py:2"]
+    assert not result.ok
+
+
+def test_a_local_receipt_that_exists_locally_is_still_not_verified(tmp_path):
+    # The receipt IS here in this checkout, with a line the file does not have.
+    # The gate makes no claim either way: "exists in MY checkout" is not "exists
+    # in a clone", so it is neither a failure nor clean.
+    result = _check(
+        tmp_path,
+        {**FILES, ".thoughtmachine/tmp/x.md": "one\ntwo\n"},
+        "# Sec\n\nsee `.thoughtmachine/tmp/x.md:99` for the detail\n",
+    )
+    assert not result.failures, [(c.raw, c.note) for c in result.failures]
+    assert not result.out_of_bounds
+    assert [c.raw for c in result.local_receipts] == [".thoughtmachine/tmp/x.md:99"]
+    assert result.local_receipts[0].n_lines == 0, "the file was never read"
+
+
+def test_the_local_receipt_predicate_is_prefix_exact():
+    # Prefix-exact, NOT `lstrip("./")`: that would eat the dot of `.thoughtmachine`
+    # and turn every vault-tmp receipt back into a tracked-looking path.
+    assert CHECKER.is_local_receipt(".thoughtmachine/tmp/x.md")
+    assert CHECKER.is_local_receipt("./.thoughtmachine/tmp/x.md")
+    assert CHECKER.is_local_receipt(".worktrees/y/log.txt")
+    assert CHECKER.is_local_receipt("wt/y/log.txt")
+    assert not CHECKER.is_local_receipt("thoughtmachine/tmp/x.md")
+    assert not CHECKER.is_local_receipt(".thoughtmachine/notes.md")
+    assert not CHECKER.is_local_receipt("docs/CONTRACTS.md")
+
+
+def test_the_cli_names_the_local_receipt_bucket_and_exits_zero(tmp_path, monkeypatch, capsys):
+    # Never silently dropped: the bucket is counted in the TOTAL block, its
+    # citation sites are listed, and the run still exits 0.
+    _write_tree(tmp_path, FILES)
+    doc = tmp_path / "docs" / "spec.md"
+    doc.parent.mkdir(parents=True, exist_ok=True)
+    doc.write_text(
+        "# Sec\n\nsee `.thoughtmachine/tmp/x.md:12` for the receipt\n", encoding="utf-8"
+    )
+    real = CHECKER.check_doc
+    monkeypatch.setattr(CHECKER, "check_doc", lambda d, root=None: real(d, tmp_path))
+    assert CHECKER.main(["--doc", str(doc)]) == 0
+    out = capsys.readouterr().out
+    assert "local receipts     : 1" in out
+    assert "LOCAL RECEIPTS" in out
+    assert ".thoughtmachine/tmp/x.md:12" in out
+    assert "NOT verified by this gate" in out
+    assert "RESULT: OK" in out
 
 
 # --- the changed-doc gate (--gate-changed) ----------------------------------
