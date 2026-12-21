@@ -115,10 +115,13 @@ def test_ci_read_requirement_denied_without_grant():
     )
     assert ok is False
     # The refusal grant ("banned") is never described as "session allows":
-    # the denial names the layer that actually denies the call.
+    # the denial names the layer that actually denies the call.  Old pin: the
+    # flat scalar-grant wording "... but the effective grant is ci:banned
+    # (denied by: session grant)"; the entry-policy gate names the session
+    # entry policy instead.
     assert msg == (
         "Permission denied: Tool requires ci:read, "
-        "but the effective grant is ci:banned (denied by: session grant)"
+        "ci:read is denied by the session entry policy."
     )
 
 
@@ -131,8 +134,11 @@ def test_ci_requirement_splits_on_first_colon_only():
         ["ci: read"], eff, "CiReadTool", {}, "d", event_bus=None
     )
     assert ok is False
+    # Old pin: "... but session allows ci:read"; the entry-policy gate now
+    # rejects the whitespace entry by name.
     assert msg == (
-        "Permission denied: Tool requires ci: read, but session allows ci:read"
+        "Permission denied: Tool requires ci: read, Unknown entry ' read' "
+        "for resource 'ci' (valid entries: read)."
     )
 
 
