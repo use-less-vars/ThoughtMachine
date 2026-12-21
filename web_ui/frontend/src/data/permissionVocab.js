@@ -98,6 +98,11 @@ export function getPill(key) {
 export function effectivePermissionLabel(value) {
   if (value === null || value === undefined) return '—';
   if (typeof value === 'boolean') return value ? 'Enabled' : 'Disabled';
+  // An ENTRY MAP carries no single word: it holds one policy PER ENTRY. Print
+  // the entries it names together with their policies (the honest read) rather
+  // than String()ing the map into '[object Object]', which states nothing.
+  const summary = entryMapSummary(value);
+  if (summary) return summary;
   const token = String(value);
   // A level-axis denial is the same state as a boolean-axis denial.
   return token.toLowerCase() === 'banned' ? 'Disabled' : token;
@@ -125,7 +130,11 @@ export function isDeniedValue(value) {
 // two-axis object ({ level, policy } — ANY policy, 'ask' as well as 'deny').
 // Callers that need a <select> value use this, never the raw: String() on an
 // unwrapped object yields '[object Object]', which matches no <option>.
+// An ENTRY MAP has no level at all (it holds one policy per entry) and there
+// is no <option> that could represent it, so it answers `undefined` here and
+// callers fall back to their own default -- never '[object Object]'.
 export function grainLevel(value) {
+  if (isEntryMap(value)) return undefined;
   return value && typeof value === 'object' && 'level' in value ? value.level : value;
 }
 
@@ -134,4 +143,34 @@ export function grainLevel(value) {
 // shape it always did), the two-axis object only when it is on.
 export function serializeGrain(level, denied) {
   return denied ? { level, policy: DENY_POLICY } : level;
+}
+
+// ── The ENTRY-MAP axis (one policy per entry) ────────────────────────
+// The security gate now serves a grain as an ENTRY MAP: a dict of
+// entry -> policy, e.g. filesystem { read: 'allow', write: 'deny' } or git
+// { read, commit_on_feature_branches, commit_all_branches, push }. It is a
+// THIRD shape, distinct from BOTH earlier ones:
+//   - a legacy level scalar / boolean   ('read', 'banned', true)
+//   - a two-axis pair                   ({ level, policy })  -- has a `level`
+//   - an entry map                      ({ read: 'allow', write: 'deny' })
+// The pair is recognised by reference to level/policy; the entry map by its
+// values ALL being policies from ENTRY_POLICIES (mirrors
+// security/resource_catalog.py ENTRY_POLICIES).
+export const ENTRY_POLICIES = ['deny', 'ask', 'allow'];
+
+// True only for an entry map. A two-axis pair is NOT one (it has a `level` or
+// a `policy` key), and neither is an empty object.
+export function isEntryMap(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  if ('level' in value || 'policy' in value) return false;
+  const entries = Object.entries(value);
+  return entries.length > 0 && entries.every(([, policy]) => ENTRY_POLICIES.includes(policy));
+}
+
+// The honest read of an entry map: every entry it names with its policy, in
+// the order the map was served ('read: allow, write: deny'). Returns null for
+// every other shape so callers can fall back to their own formatting.
+export function entryMapSummary(value) {
+  if (!isEntryMap(value)) return null;
+  return Object.entries(value).map(([entry, policy]) => `${entry}: ${policy}`).join(', ');
 }
