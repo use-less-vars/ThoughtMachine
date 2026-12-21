@@ -15,8 +15,11 @@ Coverage:
 * (d) a ``git:read`` operation is still ALLOWED under ``filesystem:read``
   (reads carry no filesystem:write requirement).
 * ``get_required_categories`` now advertises ``filesystem:write`` for every
-  write op (and keeps the legacy ``["git:write"]`` default when params are
-  falsy).
+  write op alongside the git ENTRY that op spends (design §1.4: the flat
+  ``git:write`` requirement is retired -- a write op requires
+  ``git:commit_all_branches``, and the params-falsy default is the entry
+  expansion of the old ``git:write``: read + commit_on_feature_branches +
+  commit_all_branches).
 
 All git subprocess execution is mocked/absent: no real git binary is required.
 """
@@ -50,20 +53,29 @@ def _tool(**params):
 )
 def test_get_required_categories_requires_filesystem_write(op):
     cats = GitWriteTool.get_required_categories({"operation": op})
-    assert "git:write" in cats
+    # SUPERSEDES the legacy flat ``git:write`` requirement: under N+1 each
+    # requirement names ONE entry of the git grain, so a plain write op
+    # requires ``git:commit_all_branches``.
+    assert "git:commit_all_branches" in cats
     assert "filesystem:write" in cats
 
 
 def test_get_required_categories_clone_requires_filesystem_and_network():
     assert GitWriteTool.get_required_categories({"operation": "clone"}) == [
-        "git:write", "filesystem:write", "network:outbound",
+        "git:read", "filesystem:write", "network:use",
     ]
 
 
 def test_get_required_categories_legacy_default_when_params_falsy():
-    # Existing behaviour preserved when params are falsy.
-    assert GitWriteTool.get_required_categories() == ["git:write"]
-    assert GitWriteTool.get_required_categories({}) == ["git:write"]
+    # Existing behaviour preserved when params are falsy: the requirement is
+    # the ENTRY expansion of the retired ``git:write`` (read +
+    # commit_on_feature_branches + commit_all_branches, never push).
+    assert GitWriteTool.get_required_categories() == [
+        "git:read", "git:commit_on_feature_branches", "git:commit_all_branches",
+    ]
+    assert GitWriteTool.get_required_categories({}) == [
+        "git:read", "git:commit_on_feature_branches", "git:commit_all_branches",
+    ]
 
 
 # --- (a)/(b)/(c) tool-level filesystem grain gate ------------------------
@@ -127,9 +139,20 @@ def test_tool_allows_git_write_under_filesystem_ask():
 
 def test_gate_refuses_git_write_under_filesystem_read():
     """(a)+(c): the outer gate refuses and names the missing grain."""
+    # SUPERSEDES the legacy ``git:write`` requirement + flat scalar grants:
+    # the requirement is the git ENTRY the write spends and the effective
+    # profile is the per-entry policy map (design §1.4).
     ok, msg = check_required_categories(
-        ["git:write", "filesystem:write"],
-        {"git": "write", "filesystem": "read"},
+        ["git:commit_all_branches", "filesystem:write"],
+        {
+            "git": {
+                "read": "allow",
+                "commit_on_feature_branches": "allow",
+                "commit_all_branches": "allow",
+                "push": "deny",
+            },
+            "filesystem": {"read": "allow", "write": "deny"},
+        },
         "GitWriteTool", {}, "write git", event_bus=None,
     )
     assert ok is False
@@ -139,8 +162,16 @@ def test_gate_refuses_git_write_under_filesystem_read():
 def test_gate_allows_git_write_under_filesystem_write():
     """(b): the outer gate allows when both grains are write-capable."""
     ok, msg = check_required_categories(
-        ["git:write", "filesystem:write"],
-        {"git": "write", "filesystem": "write"},
+        ["git:commit_all_branches", "filesystem:write"],
+        {
+            "git": {
+                "read": "allow",
+                "commit_on_feature_branches": "allow",
+                "commit_all_branches": "allow",
+                "push": "deny",
+            },
+            "filesystem": {"read": "allow", "write": "allow"},
+        },
         "GitWriteTool", {}, "write git", event_bus=None,
     )
     assert ok is True and msg == ""

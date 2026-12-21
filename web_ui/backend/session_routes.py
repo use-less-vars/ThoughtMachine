@@ -19,7 +19,7 @@ import logging
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, ValidationError
@@ -435,49 +435,6 @@ def _compute_effective_session_permissions(
     )
 
 
-def _project_effective(
-    effective: Dict[str, Any],
-) -> Tuple[Dict[str, Any], Dict[str, str]]:
-    """Project the gate's effective profile onto the FLAT, UI-visible wire form.
-
-    The gate's profile carries the two-axis PAIR (``{"level": L, "policy": P}``)
-    for every grain whose policy is not ``allow``.  That pair is a STORAGE /
-    ENFORCEMENT shape; every consumer of the REST ``effective`` map -- the
-    ConfigPanel selects, the session pills, the e2e tab-switch round-trip --
-    reads ONE FLAT TOKEN per grain.  So each grain is projected through
-    :func:`security.permission_axis.effective_level` (the level that actually
-    applies under its policy), and the policy axis rides ALONGSIDE in a second
-    map holding ONLY the grains whose policy is not ``allow`` (a default
-    profile therefore reports ``{}``).
-
-    ``raw`` is NOT projected: the pair round-trips through storage and PUT
-    untouched.  An unreadable nested value fails CLOSED to the grain's deny
-    token (never the unparsed object) and reports its policy as ``deny``.
-    """
-    from security import permission_axis as _axis
-
-    flat: Dict[str, Any] = {}
-    policies: Dict[str, str] = {}
-    for grain, value in effective.items():
-        if not isinstance(value, dict):
-            flat[grain] = value
-            continue
-        try:
-            level, policy = _axis.parse_permission(value)
-        except _axis.InvalidPermissionError:
-            flat[grain] = (
-                False
-                if isinstance(value.get("level"), bool)
-                else _axis.DENY_LEVEL
-            )
-            policies[grain] = _axis.POLICY_DENY
-            continue
-        flat[grain] = _axis.effective_level(level, policy)
-        if policy != _axis.POLICY_ALLOW:
-            policies[grain] = policy
-    return flat, policies
-
-
 def _ceiling_provenance(effective: Dict[str, Any]) -> Dict[str, Any]:
     """Extract the workspace-ceiling provenance for a REST response (additive).
 
@@ -523,6 +480,10 @@ async def get_session_permissions(session_id: str) -> Dict[str, Any]:
     """Return the session's stored (raw) and computed (effective) permissions:
     {"raw": <dict>, "effective": <dict>, "resolved_at": <ISO-8601 UTC>}.
 
+    effective is the security gate's effective profile VERBATIM: the entry map
+    ``{resource: {entry: policy}}``.  It is NOT re-projected or re-derived
+    here -- the served payload is the enforced profile.
+
     raw is the uncapped grant map read from the vault permission-store sidecar
     <vault>/workspaces/<ws>/sessions/<sid>/permissions.json with legacy
     fallback to metadata.session_config.session_permissions in the session
@@ -551,11 +512,9 @@ async def get_session_permissions(session_id: str) -> Dict[str, Any]:
                 detail=f"permission store read failed: {exc}",
             )
         effective = _compute_effective_session_permissions(ws_id, session_id)
-        flat_effective, policies = _project_effective(effective)
         return {
             "raw": raw,
-            "effective": flat_effective,
-            "policies": policies,
+            "effective": effective,
             "resolved_at": datetime.now(timezone.utc).isoformat(),
             **_ceiling_provenance(effective),
         }
@@ -607,10 +566,12 @@ def _session_resource_rows(
     it (``banned`` / ``False`` on ``container``, policy ``deny``).
 
     ``workspace_ceiling`` is the RAW ceiling value for that resource (``None``
-    when the ceiling has no entry for it) and ``effective_level`` is the
-    gate's own resolved value, so the row never advertises more than the
-    runtime gate grants.  An unusable row (a deny token) is LISTED, not
-    filtered out.
+    when the ceiling has no entry for it) and ``effective_level`` is the gate's
+    own effective value for that resource, taken VERBATIM from the effective
+    profile -- the entry map ``{entry: policy}`` the gate resolved for it --
+    with NO second projection applied here, so the row never advertises more
+    than the runtime gate grants.  An unusable row (a deny entry map) is
+    LISTED, not filtered out.
 
     ``source`` names the layer that decided ``effective_level``, in the gate's
     refusal vocabulary: the host-resource policy veto (``host_bash`` only),
@@ -637,11 +598,6 @@ def _session_resource_rows(
     ceiling_labels = ceiling_levels(effective)
     vetoed = _host_resource_veto_of(effective)
     defaults = SessionPermissions().model_dump()
-
-    # The REST row's ``effective_level`` is the FLAT, UI-visible token: the same
-    # projection the GET/PUT handlers apply to their ``effective`` map (the raw
-    # pair stays in ``session_level`` / ``session_policy`` beside it).
-    flat_effective, _policies = _project_effective(effective)
 
     rows: List[Dict[str, Any]] = []
     for name in sorted((set(grants) | set(ceiling_by_key)) & set(RESOURCE_CATALOG)):
@@ -674,7 +630,7 @@ def _session_resource_rows(
                 "session_level": session_level,
                 "session_policy": session_policy,
                 "workspace_ceiling": ceiling_by_key.get(name),
-                "effective_level": flat_effective.get(name),
+                "effective_level": effective.get(name),
                 "source": source,
             }
         )
@@ -950,11 +906,9 @@ async def put_session_permissions(
         EventForwarder.broadcast_permissions_changed(
             session_id, effective, normalized, resolved_at
         )
-        flat_effective, policies = _project_effective(effective)
         return {
             "raw": normalized,
-            "effective": flat_effective,
-            "policies": policies,
+            "effective": effective,
             "resolved_at": resolved_at,
             **_ceiling_provenance(effective),
         }
