@@ -48,7 +48,10 @@ class TestContainerRestartToolRegistration:
         assert ContainerRestartTool.model_fields["tool"].default == "ContainerRestartTool"
 
     def test_required_categories(self):
-        assert ContainerRestartTool.required_categories == ["container:true"]
+        # Old pin: ["container:true"] -- the legacy boolean category spelling.
+        # In the ENTRY-POLICY model a requirement is ONE declared
+        # ``resource:entry`` and ``container``'s only entry is ``use``.
+        assert ContainerRestartTool.required_categories == ["container:use"]
 
     def test_container_id_required(self):
         with pytest.raises(ValidationError):

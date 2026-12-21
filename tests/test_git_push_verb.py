@@ -152,11 +152,18 @@ def test_push_requires_branch_name():
 
 
 def test_push_requires_git_write_category():
-    """``push`` advertises git:write + filesystem:write + network:outbound."""
+    """``push`` advertises git:push + filesystem:write + network:use.
+
+    Old pin: ``["git:write", "filesystem:write", "network:outbound"]`` -- the
+    legacy LEVEL spelling of each grain.  In the ENTRY-POLICY model a
+    requirement is ONE declared ``resource:entry``: ``push`` is git's own
+    ``push`` entry (``git:write`` is not an entry of git at all) and
+    ``network``'s only entry is ``use``.
+    """
     assert GitWriteTool.get_required_categories({"operation": "push"}) == [
-        "git:write",
+        "git:push",
         "filesystem:write",
-        "network:outbound",
+        "network:use",
     ]
 
 

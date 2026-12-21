@@ -254,7 +254,11 @@ def test_normal_agent_session_registers_stdio_tool_class(mcp_config, fake_port):
     )
 
     tool_class = tools_pkg.get_tool_class(_TOOL_CLASS_NAME)
-    assert tool_class.required_categories == ["mcp:connect"]
+    # Old pin: ["mcp:connect"] -- the single legacy category.  In the
+    # ENTRY-POLICY model a requirement is ONE declared ``resource:entry`` and
+    # the generated stdio tool class declares BOTH of mcp's entries: it
+    # connects to the server and calls its tools.
+    assert tool_class.required_categories == ["mcp:connect", "mcp:call"]
     assert tool_class.pinned_workspace_id is True
     # The instance carries the pair the stdio client lookup is keyed on.
     assert set(tool_class.model_fields) >= {"workspace_id", "session_id"}

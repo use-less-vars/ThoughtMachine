@@ -24,9 +24,11 @@ Three pins:
   workspace CAPABILITY merge, the only merge the gate performs now that the
   worker footprint is gone.
 * (C) the end-to-end receipt through the real ``check_required_categories``:
-  a session ``host_bash: ask`` reaches the prompt branch (the rank table is
-  what makes ``host_bash:allow`` resolve above the ask tier) and is DENIED in
-  worker context, where an ``ask`` can never be answered.
+  the tool declares the ENTRY requirement ``host_bash:use`` and a session
+  ``host_bash: ask`` grant is DENIED in worker context.  Under the
+  entry-policy model ``use`` is not an ask-meaningful entry
+  (``ENTRY_VOCAB['host_bash']['use']['ask_meaningful'] is False``), so the ask
+  can never reach a prompt -- it is refused outright, worker or not.
 """
 
 import pytest
@@ -132,19 +134,19 @@ def test_min_permission_capability_flag_contract():
 def test_worker_ask_grant_is_denied_end_to_end():
     """A session ``host_bash: ask`` is denied in worker context.
 
-    ``host_bash:allow`` is the top of the grain's scale, so a request for it
-    against an ``ask`` grant lands on the ask tier -- which in worker context
-    (``is_worker_context=True``) can never be answered and therefore denies
-    instead of executing on the host unprompted.  The gate no longer merges a
-    worker footprint, so it must also leave the caller's effective dict
-    exactly as it received it.
+    ``host_bash`` declares ONE entry (``use``), so the tool's requirement is
+    ``host_bash:use`` and the grant is an entry map ``{"use": "ask"}``.  An
+    ``ask`` POLICY on that entry refuses outright -- ``use`` is not an
+    ask-meaningful entry (``ask_meaningful: False``), so no prompt can ever be
+    shown for it -- and it therefore denies instead of executing on the host
+    unprompted.  The gate no longer merges a worker footprint, so it must also
+    leave the caller's effective dict exactly as it received it.
     """
     # A stored legacy ``ask`` reaches the gate MIGRATED (the session model and
-    # every coerce boundary rewrite it): the grain's lowest usable tier --
-    # ``ask`` on host_bash -- plus the ask POLICY.
-    effective = {"host_bash": {"level": "ask", "policy": "ask"}}
+    # every coerce boundary rewrite it) to the entry map below.
+    effective = {"host_bash": {"use": "ask"}}
     ok, msg = check_required_categories(
-        ["host_bash:allow"],
+        ["host_bash:use"],
         dict(effective),
         "HostBashTool",
         {"command": "echo hi"},
@@ -154,14 +156,23 @@ def test_worker_ask_grant_is_denied_end_to_end():
     )
 
     assert ok is False
-    assert "interactive approval" in msg
+    # Old pin: the legacy LEVEL requirement ``host_bash:allow`` against the
+    # policy pair ``{"level": "ask", "policy": "ask"}``, with the message
+    # pinned only by the ``"interactive approval" in msg`` substring (that
+    # spelling of the requirement is now a VOCAB refusal, not an ask).
+    assert msg == (
+        "Permission denied: Tool requires host_bash:use, host_bash:use is set "
+        "to 'ask' but ask is not meaningful for this entry "
+        "(ask_meaningful:false) \u2014 no prompt can be shown for it; refused."
+    )
+    assert "interactive approval" not in msg
 
     # The same denial, and an UNMIGRATED scalar ``ask`` is a bare LEVEL with no
-    # policy axis: ``host_bash:allow`` is strictly above it under an ``allow``
-    # policy, so that form hard-denies WITHOUT ever offering a prompt.
+    # policy axis: that form hard-denies through the legacy scalar branch
+    # WITHOUT ever offering a prompt.
     raw = {"host_bash": "ask"}
     ok_raw, msg_raw = check_required_categories(
-        ["host_bash:allow"],
+        ["host_bash:use"],
         raw,
         "HostBashTool",
         {"command": "echo hi"},
@@ -171,4 +182,8 @@ def test_worker_ask_grant_is_denied_end_to_end():
     )
     assert raw == {"host_bash": "ask"}
     assert ok_raw is False
+    assert msg_raw == (
+        "Permission denied: Tool requires host_bash:use, "
+        "but session allows host_bash:ask"
+    )
     assert "interactive approval" not in msg_raw
