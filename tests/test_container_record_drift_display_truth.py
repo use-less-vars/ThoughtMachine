@@ -20,21 +20,34 @@ from thoughtmachine.workspace_capabilities import WorkspaceCapabilities
 
 #: A grant wide enough to resolve to "bridge" / "rw" (needs permissive caps).
 #:
-#: Deliberately the SEVEN-grain shape a record written before the ``credential``
-#: grain stores: the permission axis compares only the grains a record actually
-#: recorded (see ``drift._permission_drift_finding``), which is exactly why the
-#: honoured-record case below is quiet against today's eight-key effective
+#: Written as the literal COMPLETE entry map a record stores at create time:
+#: the permission axis compares the recorded grant VERBATIM against the
+#: resolved effective profile, so both sides are canonical entry maps (a stored
+#: snapshot has to be in already-resolved form to agree grain-for-grain).  Old
+#: pin: the flat scalar tokens this file used before the entry vocabulary
+#: (``"write"`` / ``True`` / ``"connect"`` / ``"banned"``).
+#:
+#: Deliberately the SEVEN-resource shape a record written before the
+#: ``credential``/``ee_solver`` resources stores: the permission axis compares
+#: only the grains a record actually recorded (see
+#: ``drift._permission_drift_finding``), which is exactly why the
+#: honoured-record case below is quiet against today's ten-key effective
 #: profile.  Leaving it at seven keys keeps this file on the legacy path; the
-#: full eight-key / re-write path is pinned in
+#: full ten-key / re-write path is pinned in
 #: ``tests/test_container_record_permission_drift.py``.
 WIDE_PERMS = {
-    "filesystem": "write",
-    "network": "write",
-    "container": True,
-    "git": "write",
-    "mcp": "connect",
-    "host_bash": "banned",
-    "ci": "banned",
+    "filesystem": {"read": "allow", "write": "allow"},
+    "network": {"use": "allow"},
+    "container": {"use": "allow"},
+    "git": {
+        "read": "allow",
+        "commit_on_feature_branches": "allow",
+        "commit_all_branches": "allow",
+        "push": "deny",
+    },
+    "mcp": {"connect": "allow", "call": "deny"},
+    "host_bash": {"use": "deny"},
+    "ci": {"read": "deny"},
 }
 
 
@@ -148,8 +161,8 @@ def test_record_permissions_reads_every_record_shape():
 
     # The result is a copy: mutating it must not mutate the record's grant.
     copy = drift.record_permissions(_record(permissions=grants))
-    copy["network"] = "banned"
-    assert grants["network"] == "write"
+    copy["network"] = {"use": "deny"}
+    assert grants["network"] == {"use": "allow"}
 
 
 # -- The emission order the display relies on --------------------------------

@@ -76,7 +76,9 @@ def test_visual_in_workspace_ceiling_vocab():
 
 def test_visual_in_session_model_and_safe_defaults():
     assert set(SAFE_DEFAULTS) == set(RESOURCE_CATALOG)
-    assert SAFE_DEFAULTS["visual"] == "banned"
+    # ``SAFE_DEFAULTS`` is in entry-map shape: the visual grain's single
+    # ``view`` entry defaults to ``deny``.
+    assert SAFE_DEFAULTS["visual"] == {"view": "deny"}
     assert SessionPermissions().visual == "banned"
 
 
@@ -88,7 +90,7 @@ def test_effective_permissions_expose_visual():
     eff = get_effective_permissions(
         SessionPermissions(visual="view"), WorkspaceCapabilities()
     )
-    assert eff["visual"] == "view"
+    assert eff["visual"] == {"view": "allow"}
 
 
 # ---------------------------------------------------------------------------
