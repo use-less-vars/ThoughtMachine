@@ -31,6 +31,7 @@ _EXPECTED_NAMES = {
     "ci",
     "credential",
     "visual",
+    "ee_solver",
 }
 _EXECUTION_MODES = {"container", "host"}
 

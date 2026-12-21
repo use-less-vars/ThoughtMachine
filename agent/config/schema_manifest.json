@@ -271,6 +271,24 @@
           "risk_level": "medium",
           "ui_category": "sandbox",
           "required_workspace_switch": "allow_docker"
+        },
+        {
+          "name": "ee_solver",
+          "display_name": "EE Solver",
+          "description": "Start a declared EE solver job on the host machine via the host_solver tool; the gate requires the ee_solver:use entry.",
+          "permission_grain_set": [
+            "banned",
+            "use"
+          ],
+          "execution_mode": "host",
+          "container_image": null,
+          "dockerfile_reference": null,
+          "tools": [
+            "host_solver"
+          ],
+          "risk_level": "high",
+          "ui_category": "host",
+          "required_workspace_switch": "allow_host_resources"
         }
       ],
       "root_type": "list",
@@ -323,7 +341,7 @@
         "session_permissions": {
           "type": "dict",
           "required": false,
-          "description": "Session permission profile: one level per grain, for all nine grains of security/resource_catalog.py:141 RESOURCE_CATALOG (identical key set to thoughtmachine/security.py:107 SessionPermissions). Grains and levels: git (banned|ask|read|write|write_on_feature_branch), filesystem (banned|ask|read|write), container (true|false), network (banned|ask|write|outbound), mcp (banned|connect|full), host_bash (banned|ask|allow), ci (banned|read), credential (banned|use), visual (banned|ask|view).",
+          "description": "Session permission profile: one level per grain, for all ten grains of security/resource_catalog.py:141 RESOURCE_CATALOG (identical key set to thoughtmachine/security.py:107 SessionPermissions). Grains and levels: git (banned|ask|read|write|write_on_feature_branch), filesystem (banned|ask|read|write), container (true|false), network (banned|ask|write|outbound), mcp (banned|connect|full), host_bash (banned|ask|allow), ci (banned|read), credential (banned|use), visual (banned|ask|view), ee_solver (banned|use).",
           "fields": {
             "git": {
               "type": "string",
@@ -360,6 +378,10 @@
             "visual": {
               "type": "string",
               "description": "Visual render grain: banned|ask|view."
+            },
+            "ee_solver": {
+              "type": "string",
+              "description": "EE solver grain: banned|use."
             }
           }
         },
@@ -1084,7 +1106,7 @@
         "session_permissions": {
           "type": "dict",
           "required": false,
-          "description": "Session-level permission overrides: one level per grain, for all nine grains of security/resource_catalog.py:141 RESOURCE_CATALOG (identical key set to thoughtmachine/security.py:107 SessionPermissions). Grains and levels: git (banned|ask|read|write|write_on_feature_branch), filesystem (banned|ask|read|write), container (true|false), network (banned|ask|write|outbound), mcp (banned|connect|full), host_bash (banned|ask|allow), ci (banned|read), credential (banned|use), visual (banned|ask|view).",
+          "description": "Session-level permission overrides: one level per grain, for all ten grains of security/resource_catalog.py:141 RESOURCE_CATALOG (identical key set to thoughtmachine/security.py:107 SessionPermissions). Grains and levels: git (banned|ask|read|write|write_on_feature_branch), filesystem (banned|ask|read|write), container (true|false), network (banned|ask|write|outbound), mcp (banned|connect|full), host_bash (banned|ask|allow), ci (banned|read), credential (banned|use), visual (banned|ask|view), ee_solver (banned|use).",
           "fields": {
             "git": {
               "type": "string",
@@ -1121,6 +1143,10 @@
             "visual": {
               "type": "string",
               "description": "Visual render grain override: banned|ask|view."
+            },
+            "ee_solver": {
+              "type": "string",
+              "description": "EE solver grain override: banned|use."
             }
           }
         },
