@@ -187,7 +187,7 @@ def test_host_bash_ceiling_allow_without_grant_stays_banned():
     eff = get_effective_permissions(
         SessionPermissions(), _FULL_CAPS, {"host_bash": "allow"}
     )
-    assert eff["host_bash"] == "banned"
+    assert eff["host_bash"] == {"use": "deny"}
 
 
 def test_host_bash_grant_allow_without_ceiling_passes(monkeypatch):
@@ -209,14 +209,14 @@ def test_host_bash_grant_allow_without_ceiling_passes(monkeypatch):
     eff = get_effective_permissions(
         SessionPermissions(host_bash="allow"), _FULL_CAPS
     )
-    assert eff["host_bash"] == "allow"
+    assert eff["host_bash"] == {"use": "allow"}
 
 
 def test_default_session_effective_contains_host_bash_banned():
     """A default session carries host_bash 'banned' in its effective
     profile (safe pydantic default: no accidental host-shell grant)."""
     eff = get_effective_permissions(SessionPermissions(), _FULL_CAPS)
-    assert eff["host_bash"] == "banned"
+    assert eff["host_bash"] == {"use": "deny"}
 
 
 def test_host_bash_denied_without_host_resource_optin():
@@ -226,7 +226,7 @@ def test_host_bash_denied_without_host_resource_optin():
     eff = get_effective_permissions(
         SessionPermissions(host_bash="allow"), _FULL_CAPS
     )
-    assert eff["host_bash"] == "banned"
+    assert eff["host_bash"] == {"use": "deny"}
 
 
 def test_disk_mode_host_bash_grant_capped_by_ceiling(hermetic_vault, monkeypatch):
@@ -249,9 +249,9 @@ def test_disk_mode_host_bash_grant_capped_by_ceiling(hermetic_vault, monkeypatch
         session_id=sid,
         workspace_id=ws_id,
     )
-    # The stored legacy ``ask`` migrates to (ask, POLICY_ASK) and the ``allow``
-    # ceiling does not cap it -- the prompt survives the ceiling.
-    assert eff["host_bash"] == {"level": "ask", "policy": "ask"}
+    # The stored ``ask`` policy survives as the ``use`` entry's own policy and
+    # the ``allow`` ceiling does not cap it -- the prompt survives the ceiling.
+    assert eff["host_bash"] == {"use": "ask"}
 
     _write_config(hermetic_vault, ws_id, {"host_bash": "banned"})
     eff2 = get_effective_permissions(
@@ -260,7 +260,7 @@ def test_disk_mode_host_bash_grant_capped_by_ceiling(hermetic_vault, monkeypatch
         session_id=sid,
         workspace_id=ws_id,
     )
-    assert eff2["host_bash"] == "banned"
+    assert eff2["host_bash"] == {"use": "deny"}
 
 
 # ── write_on_feature_branch vs ceilings (E3/E4 gap #2 fix) ───────────────
@@ -323,31 +323,56 @@ def test_effective_branch_write_session_grains():
     ``split_git_permission`` (consumed by the git tools), never as
     effective keys."""
     eff = _branch_write_eff()
-    assert eff["git"] == "write_on_feature_branch"
-    assert split_git_permission(eff["git"]) == (
-        "read",
-        "write_on_feature_branch",
-    )
-    assert set(eff) == {"filesystem", "network", "container", "git", "mcp", "host_bash", "ci", "credential", "visual"}
+    assert eff["git"] == {
+        "read": "allow",
+        "commit_on_feature_branches": "allow",
+        "commit_all_branches": "deny",
+        "push": "deny",
+    }
+    assert set(eff) == {"filesystem", "network", "container", "git", "mcp", "host_bash", "ci", "credential", "visual", "ee_solver"}
 
 
 def test_outer_gate_branch_write_allows_write_and_read():
-    """'write_on_feature_branch' sits on the same git tier as 'write' in
-    the per-grain comparator (``permission_axis.level_satisfies``) —
-    git:read AND git:write pass the outer gate (the tool-side commit gate
-    enforces the branch restriction)."""
+    """The branch-write session grant admits git:read AND
+    git:commit_on_feature_branches at the outer gate; git:commit_all_branches
+    stays out of reach (the tool-side commit gate enforces the branch
+    restriction)."""
     eff = _branch_write_eff()
     assert check_atomic_operation("git:read", eff, "GitReadTool") is True
     assert check_atomic_operation("git:write", eff, "GitWriteTool") is True
+    assert (
+        check_atomic_operation(
+            "git:commit_on_feature_branches", eff, "GitWriteTool"
+        )
+        is True
+    )
+    assert (
+        check_atomic_operation("git:commit_all_branches", eff, "GitWriteTool")
+        is False
+    )
 
     ok, msg = check_required_categories(
         ["git:read"], dict(eff), "GitReadTool", {}, "read git", event_bus=None
     )
     assert ok is True and msg == ""
     ok, msg = check_required_categories(
-        ["git:write"], dict(eff), "GitWriteTool", {}, "write git", event_bus=None
+        ["git:commit_on_feature_branches"],
+        dict(eff),
+        "GitWriteTool",
+        {},
+        "write git",
+        event_bus=None,
     )
     assert ok is True and msg == ""
+    ok, msg = check_required_categories(
+        ["git:commit_all_branches"],
+        dict(eff),
+        "GitWriteTool",
+        {},
+        "write git",
+        event_bus=None,
+    )
+    assert ok is False and msg != ""
 
 
 def test_branch_write_grant_is_not_capped_by_a_worker_footprint():
@@ -381,7 +406,12 @@ def test_branch_write_grant_is_not_capped_by_a_worker_footprint():
     )
     assert ok is True
     ok, msg = check_required_categories(
-        ["git:write"], dict(eff), "GitWriteTool", {}, "write git", event_bus=None,
+        ["git:commit_on_feature_branches"],
+        dict(eff),
+        "GitWriteTool",
+        {},
+        "write git",
+        event_bus=None,
     )
     assert ok is True and msg == ""
 
@@ -407,8 +437,13 @@ def test_disk_mode_branch_write_grant_capped_by_ceiling(hermetic_vault):
         session_id=sid,
         workspace_id=ws_id,
     )
-    assert eff["git"] == "banned"
-    assert set(eff) == {"filesystem", "network", "container", "git", "mcp", "host_bash", "ci", "credential", "visual"}
+    assert eff["git"] == {
+        "read": "deny",
+        "commit_on_feature_branches": "deny",
+        "commit_all_branches": "deny",
+        "push": "deny",
+    }
+    assert set(eff) == {"filesystem", "network", "container", "git", "mcp", "host_bash", "ci", "credential", "visual", "ee_solver"}
 
     # Control: a write-level ceiling leaves the branch-write grant standing.
     _write_config(hermetic_vault, ws_id, {"git": "write"})
@@ -418,11 +453,12 @@ def test_disk_mode_branch_write_grant_capped_by_ceiling(hermetic_vault):
         session_id=sid,
         workspace_id=ws_id,
     )
-    assert eff2["git"] == "write_on_feature_branch"
-    assert split_git_permission(eff2["git"]) == (
-        "read",
-        "write_on_feature_branch",
-    )
+    assert eff2["git"] == {
+        "read": "allow",
+        "commit_on_feature_branches": "allow",
+        "commit_all_branches": "deny",
+        "push": "deny",
+    }
 
 
 def test_disk_mode_non_catalog_grant_keys_dropped(
@@ -452,15 +488,22 @@ def test_disk_mode_non_catalog_grant_keys_dropped(
     # The effective dict carries only the seven canonical keys; the dropped
     # system/stray grants leave the pydantic defaults standing.
     assert eff == {
-        "filesystem": "read",  # session default
-        "network": "banned",  # session default
-        "container": False,  # session default
-        "git": "banned",  # legacy read CEILING bound -> denied (binary ceiling)
-        "mcp": "banned",  # session default
-        "host_bash": "banned",  # session default
-        "ci": "banned",  # session default
-        "visual": "banned",  # session default
-        "credential": "banned",  # session default
+        "filesystem": {"read": "allow", "write": "deny"},  # session default
+        "network": {"use": "deny"},  # session default
+        "container": {"use": "deny"},  # session default
+        # read-grain CEILING bound -> the entry map is denied (binary ceiling)
+        "git": {
+            "read": "deny",
+            "commit_on_feature_branches": "deny",
+            "commit_all_branches": "deny",
+            "push": "deny",
+        },
+        "mcp": {"connect": "deny", "call": "deny"},  # session default
+        "host_bash": {"use": "deny"},  # session default
+        "ci": {"read": "deny"},  # session default
+        "visual": {"view": "deny"},  # session default
+        "credential": {"use": "deny"},  # session default
+        "ee_solver": {"use": "deny"},  # session default
     }
     assert "system" not in eff
     assert "execution" not in eff

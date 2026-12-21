@@ -507,13 +507,13 @@ def test_host_bash_effective_grain_ignores_session_mirror(tmp_path):
     assert result_allow["permission_level"] == "allow"
     mock_host_run.assert_called_once()
 
-    assert HostBashTool.required_categories == ["host_bash:allow"]
+    assert HostBashTool.required_categories == ["host_bash:use"]
 
 
 def test_host_bash_required_categories_use_value_form():
     """The declared gate category must carry a ``:value`` -- a bare category is skipped by the gate."""
     reqs = HostBashTool.required_categories
-    assert reqs == ["host_bash:allow"]
+    assert reqs == ["host_bash:use"]
     assert all(":" in c for c in reqs)
 
 # ---------------------------------------------------------------------------

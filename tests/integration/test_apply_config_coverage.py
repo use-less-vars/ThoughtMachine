@@ -414,6 +414,31 @@ _NEW_PERMISSIONS = {
     "execution": "write",
 }
 
+# The fail-closed DEFAULT effective profile the gate serves for a session whose
+# grants sidecar is EMPTY, under the fresh-workspace BINARY ceiling
+# (git=True, filesystem=True, every other grain False).  The profile is
+# ENTRY-MAP NATIVE (design §1): every catalog resource is present and carries
+# its COMPLETE entry map, the session's read-only defaults (`filesystem:read`,
+# `git:read`) are the ONLY allowed entries, and every other entry is an
+# explicit `deny`.
+_DEFAULT_PERMS = {
+    "container": {"use": "deny"},
+    "filesystem": {"read": "allow", "write": "deny"},
+    "git": {
+        "read": "allow",
+        "commit_on_feature_branches": "deny",
+        "commit_all_branches": "deny",
+        "push": "deny",
+    },
+    "host_bash": {"use": "deny"},
+    "mcp": {"connect": "deny", "call": "deny"},
+    "network": {"use": "deny"},
+    "ci": {"read": "deny"},
+    "visual": {"view": "deny"},
+    "credential": {"use": "deny"},
+    "ee_solver": {"use": "deny"},
+}
+
 
 _WS_PATH_CACHE: dict = {}
 
@@ -478,15 +503,12 @@ def test_case1_permissions_change(contract_server, workspace_type):
             # NOTE: the `custom` variant SWITCHES workspace; the switch now seeds
             # an EMPTY grants sidecar for this reused session in the new
             # workspace, so the gate serves the capped-by-ceiling DEFAULTS
-            # (filesystem/git 'read', network 'banned') -- still no grant.
+            # (filesystem {read: allow, write: deny}, git {read: allow, ...},
+            # network {use: deny}) -- still no grant.
             if workspace_type == "custom":
-                assert evt["permissions"]["filesystem"] == "read"
-                assert evt["permissions"]["git"] == "read"
-                assert evt["permissions"]["network"] == "banned"
+                assert evt["permissions"] == _DEFAULT_PERMS
             else:
-                assert evt["permissions"]["filesystem"] == "read"
-                assert evt["permissions"]["git"] == "read"
-                assert evt["permissions"]["network"] == "banned"
+                assert evt["permissions"] == _DEFAULT_PERMS
             assert not (evt["config"] or {}).get("session_permissions"), (
                 f"apply_config payload must not surface a session_permissions "
                 f"grant; got {evt['config'].get('session_permissions')!r}"
@@ -508,23 +530,21 @@ def test_case1_permissions_change(contract_server, workspace_type):
             # Session still alive; permissions unchanged (payload cannot grant).
             probe = _get_config(ws, label)
             if workspace_type == "custom":
-                assert probe["permissions"]["filesystem"] == "read"
+                assert probe["permissions"] == _DEFAULT_PERMS
             else:
-                assert probe["permissions"]["filesystem"] == "read"
+                assert probe["permissions"] == _DEFAULT_PERMS
             proj_sp = (probe["config"] or {}).get("session_permissions") or {}
             # The REST probe's canonical projection must never surface the
             # payload's requested grant and must equal the fail-closed
-            # canonical/defaults set (filesystem read, network banned, git read,
-            # container off).
+            # canonical/defaults ENTRY-MAP profile (filesystem read allow, git
+            # read allow, every other grain/entry deny).
             assert proj_sp != _NEW_PERMISSIONS, (
                 f"probe must not surface the payload's requested grant; got {proj_sp!r}"
             )
-            assert (
-                proj_sp.get("filesystem") == "read"
-                and proj_sp.get("network") == "banned"
-                and proj_sp.get("git") == "read"
-                and proj_sp.get("container") is False
-            ), f"probe session_permissions must equal canonical/defaults; got {proj_sp!r}"
+            assert proj_sp == _DEFAULT_PERMS, (
+                f"probe session_permissions must equal canonical/defaults; "
+                f"got {proj_sp!r}"
+            )
 
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -556,13 +576,9 @@ def test_fresh_workspace_apply_defaults_not_deny_all(contract_server, workspace_
             # `custom` variant switches workspace, which now seeds an EMPTY
             # sidecar → the gate serves the capped-by-ceiling DEFAULTS.
             if workspace_type == "custom":
-                assert evt["permissions"]["filesystem"] == "read"
-                assert evt["permissions"]["git"] == "read"
-                assert evt["permissions"]["network"] == "banned"
+                assert evt["permissions"] == _DEFAULT_PERMS
             else:
-                assert evt["permissions"]["filesystem"] == "read"
-                assert evt["permissions"]["git"] == "read"
-                assert evt["permissions"]["network"] == "banned"
+                assert evt["permissions"] == _DEFAULT_PERMS
             assert not (evt["config"] or {}).get("session_permissions"), (
                 f"apply_config payload must not surface a session_permissions "
                 f"grant; got {evt['config'].get('session_permissions')!r}"
@@ -592,10 +608,15 @@ def test_new_session_handshake_default_permissions(contract_server, workspace_ty
             _loaded, events = _new_session(ws, label)
             cc = next(e for e in events if e.get("type") == "config_changed")
             perms = cc["permissions"]
-            assert perms["filesystem"] == "read"
-            assert perms["git"] == "read"
-            assert perms["network"] == "banned"
-            assert perms["container"] is False
+            assert perms["filesystem"] == {"read": "allow", "write": "deny"}
+            assert perms["git"] == {
+                "read": "allow",
+                "commit_on_feature_branches": "deny",
+                "commit_all_branches": "deny",
+                "push": "deny",
+            }
+            assert perms["network"] == {"use": "deny"}
+            assert perms["container"] == {"use": "deny"}
 
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -886,11 +907,9 @@ def test_case7_permission_only_apply_keeps_session(contract_server, workspace_ty
             # sidecar → the gate serves the capped-by-ceiling DEFAULTS; `default`
             # stays at the same fail-closed defaults.
             if workspace_type == "custom":
-                assert evt["permissions"]["filesystem"] == "read"
-                assert evt["permissions"]["git"] == "read"
+                assert evt["permissions"] == _DEFAULT_PERMS
             else:
-                assert evt["permissions"]["filesystem"] == "read"
-                assert evt["permissions"]["git"] == "read"
+                assert evt["permissions"] == _DEFAULT_PERMS
             assert not (evt["config"] or {}).get("session_permissions"), (
                 f"apply_config payload must not surface a session_permissions "
                 f"grant; got {evt['config'].get('session_permissions')!r}"
@@ -916,23 +935,21 @@ def test_case7_permission_only_apply_keeps_session(contract_server, workspace_ty
             # Session is usable; permissions unchanged (payload cannot grant).
             probe = _get_config(ws, label)
             if workspace_type == "custom":
-                assert probe["permissions"]["filesystem"] == "read"
+                assert probe["permissions"] == _DEFAULT_PERMS
             else:
-                assert probe["permissions"]["filesystem"] == "read"
+                assert probe["permissions"] == _DEFAULT_PERMS
             proj_sp = (probe["config"] or {}).get("session_permissions") or {}
             # The REST probe's canonical projection must never surface the
             # payload's requested grant and must equal the fail-closed
-            # canonical/defaults set (filesystem read, network banned, git read,
-            # container off).
+            # canonical/defaults ENTRY-MAP profile (filesystem read allow, git
+            # read allow, every other grain/entry deny).
             assert proj_sp != _NEW_PERMISSIONS, (
                 f"probe must not surface the payload's requested grant; got {proj_sp!r}"
             )
-            assert (
-                proj_sp.get("filesystem") == "read"
-                and proj_sp.get("network") == "banned"
-                and proj_sp.get("git") == "read"
-                and proj_sp.get("container") is False
-            ), f"probe session_permissions must equal canonical/defaults; got {proj_sp!r}"
+            assert proj_sp == _DEFAULT_PERMS, (
+                f"probe session_permissions must equal canonical/defaults; "
+                f"got {proj_sp!r}"
+            )
 
 
 # ════════════════════════════════════════════════════════════════════════════
@@ -986,7 +1003,7 @@ def test_case8_same_workspace_trailing_slash_no_replacement(contract_server):
             # This test SWITCHED workspace during setup, which now seeds an EMPTY
             # sidecar → the gate serves the capped-by-ceiling DEFAULTS (the
             # payload still cannot grant).
-            assert evt["permissions"]["filesystem"] == "read"
+            assert evt["permissions"] == _DEFAULT_PERMS
             # config_changed reflects the NORMALIZED path, not the raw form.
             assert Path(evt["config"]["workspace_path"]).resolve() == Path(ws_path).resolve(), (
                 f"expected normalized workspace_path {ws_path!r}, got "
@@ -1005,7 +1022,7 @@ def test_case8_same_workspace_trailing_slash_no_replacement(contract_server):
 
             probe = _get_config(ws, label)
             # Workspace was switched during setup → no seeded sidecar → deny-all.
-            assert probe["permissions"]["filesystem"] == "read"
+            assert probe["permissions"] == _DEFAULT_PERMS
 
 
 
@@ -1163,8 +1180,7 @@ def test_case10_busy_config_queued_then_deferred_apply(contract_server):
                 assert evt_d["config"]["model"] == "roundk-c10-queued"
                 # This test SWITCHED workspace during setup, which now seeds an
                 # EMPTY sidecar → the gate serves the capped-by-ceiling DEFAULTS.
-                assert evt_d["permissions"]["filesystem"] == "read"
-                assert evt_d["permissions"]["git"] == "read"
+                assert evt_d["permissions"] == _DEFAULT_PERMS
                 assert Path(evt_d["config"]["workspace_path"]).resolve() == Path(ws_path).resolve(), (
                     f"deferred config_changed must carry the normalized "
                     f"workspace_path, got {evt_d['config'].get('workspace_path')!r}"
@@ -1423,9 +1439,7 @@ def test_config_change_guarantee_while_busy(contract_server):
                 # The deferred broadcast reflects the fail-closed DEFAULT set:
                 # the payload's session_permissions is NOT a grant source.
                 assert evt_d["config"]["model"] == "roundk-guard-queued"
-                assert evt_d["permissions"]["filesystem"] == "read"
-                assert evt_d["permissions"]["git"] == "read"
-                assert evt_d["permissions"]["network"] == "banned"
+                assert evt_d["permissions"] == _DEFAULT_PERMS
                 assert not (evt_d["config"] or {}).get("session_permissions"), (
                     f"apply_config payload must not surface a session_permissions "
                     f"grant; got {evt_d['config'].get('session_permissions')!r}"
@@ -1447,7 +1461,7 @@ def test_config_change_guarantee_while_busy(contract_server):
 
                 # The (unchanged) permissions are still visible to get_config.
                 probe = _get_config(ws, label)
-                assert probe["permissions"]["filesystem"] == "read"
+                assert probe["permissions"] == _DEFAULT_PERMS
             finally:
                 controller.agent = orig_agent
                 controller.thread = orig_thread
@@ -1675,17 +1689,9 @@ def test_apply_config_payload_cannot_write_grants(contract_server):
             )
 
             # (i) the payload cannot grant: emitted effective perms stay DEFAULT.
-            assert evt["permissions"]["filesystem"] == "read", (
-                f"apply_config payload must not grant filesystem; got "
-                f"{evt['permissions'].get('filesystem')!r}"
-            )
-            assert evt["permissions"]["git"] == "read", (
-                f"apply_config payload must not grant git; got "
-                f"{evt['permissions'].get('git')!r}"
-            )
-            assert evt["permissions"]["network"] == "banned", (
-                f"apply_config payload must not grant network; got "
-                f"{evt['permissions'].get('network')!r}"
+            assert evt["permissions"] == _DEFAULT_PERMS, (
+                f"apply_config payload must not grant any entry; got "
+                f"{evt['permissions']!r}"
             )
             # NOTE: the payload's ``session_permissions`` block IS echoed back
             # inside ``config_changed['config']`` as a SessionConfig REQUEST

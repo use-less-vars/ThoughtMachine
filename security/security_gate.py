@@ -100,6 +100,7 @@ _DISK_FAIL_CLOSED_CEILING: Dict[str, Any] = {
     "ci": False,
     "credential": False,
     "visual": False,
+    "ee_solver": False,
 }
 
 

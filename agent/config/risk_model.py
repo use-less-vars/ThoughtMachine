@@ -14,10 +14,12 @@ is truthy (``True``).  A denied ceiling (``False``) and the legacy deny token
 
 - a granted catalog resource with ``risk_level == "high"`` adds +25;
 - a granted catalog resource with ``risk_level == "medium"`` adds +8;
-- the ``git`` resource granted at the legacy level ``write`` or
-  ``write_on_feature_branch`` adds +10 (repo mutation).  A binary ``git:
-  True`` ceiling permits the git grain but names no level, so the level --
-  and the +10 -- is decided by the SESSION grant, not by the ceiling;
+- the ``git`` resource carrying repository-MUTATION authority -- a git ENTRY
+  MAP with ``commit_on_feature_branches`` or ``commit_all_branches`` at
+  ``allow``, which is also what the retired ``write`` /
+  ``write_on_feature_branch`` scalars expand to -- adds +10.  A binary ``git:
+  True`` ceiling permits the git grain but names no entry, so the entry (and
+  the +10) is decided by the SESSION grant, not by the ceiling;
 - ``allow_host_resources=True`` adds +20;
 - every granted permission adds +1.
 
@@ -68,6 +70,33 @@ def _entry_granted(name: str, level: Any) -> bool:
         return True
     entries = normalize_session_grant(name, level)
     return any(policy in ("allow", "ask") for policy in entries.values())
+
+
+def _git_commit_authority(level: Any) -> bool:
+    """True when the git *level* confers repository-MUTATION authority.
+
+    The +10 bonus names the authority to MUTATE the repository, which under the
+    entry vocabulary is ``git:commit_on_feature_branches`` or
+    ``git:commit_all_branches`` granted at ``allow`` -- ``git:push`` alone is
+    not a repository mutation, and an ``ask`` policy is not an authority.  The
+    value is read through ``normalize_session_grant`` (THE single session-grant
+    reader), so the canonical entry map and the retired scalars agree:
+    ``write`` expands to both commit entries at ``allow``, ``read`` and ``ask``
+    expand to ``read`` alone and score no bonus.
+
+    A binary ceiling ``True`` grants the grain without naming an entry (and no
+    longer names a level either), so it carries no mutation bonus of its own --
+    the bonus is decided by the session grant, exactly as before.
+    """
+    from security.resource_catalog import normalize_session_grant
+
+    if level is True:
+        return False
+    entries = normalize_session_grant("git", level)
+    return any(
+        entries.get(entry) == "allow"
+        for entry in ("commit_on_feature_branches", "commit_all_branches")
+    )
 
 
 def _resolve_permissions(
@@ -125,14 +154,14 @@ def compute_workspace_risk(
                     "reason": f"medium-risk resource '{name}' granted ({level})",
                 }
             )
-        if name == "git" and level in ("write", "write_on_feature_branch"):
+        if name == "git" and _git_commit_authority(level):
             score += 10
             factors.append(
                 {
                     "resource": name,
                     "level": level,
                     "weight": 10,
-                    "reason": "git write grants repository mutation",
+                    "reason": "git commit authority grants repository mutation",
                 }
             )
     if allow_host_resources:

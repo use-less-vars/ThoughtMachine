@@ -10,9 +10,9 @@ Dual-mode contract (security/security_gate.py):
   None.  The grant profile is read from the vault permission store
   (``<vault>/workspaces/<ws>/sessions/<sid>/permissions.json``) and the
   workspace ceiling from ``<vault>/workspaces/<ws>/config.json``.  Disk
-  mode fails CLOSED: missing/corrupt store state yields the all-banned
-  six-key result shape (``container: False``, every string category
-  ``banned``), never default grants.
+  mode fails CLOSED: missing/corrupt store state yields the all-denied
+  result shape (canonical ENTRY MAPS: every catalog resource present, every
+  entry ``deny``), never default grants.
 
 The ``hermetic_vault`` fixture (tests/conftest.py) monkeypatches
 ``thoughtmachine.vault.vault_root()`` to a temp vault, which the gate's
@@ -30,19 +30,39 @@ from security.security_gate import get_effective_permissions
 # merge below never downgrades beyond what the disk ceiling/grants dictate.
 _FULL_CAPS = WorkspaceCapabilities()
 
-# The fail-closed seven-key shape produced by a deny-all session + deny-all
-# ceiling merged with the fully-permissive workspace caps.
+# The fail-closed shape produced by a deny-all session + deny-all ceiling
+# merged with the fully-permissive workspace caps: the CANONICAL ENTRY-MAP
+# profile -- every catalog resource present, every entry denied.
 ALL_BANNED = {
-    "container": False,
-    "network": "banned",
-    "filesystem": "banned",
-    "git": "banned",
-    "mcp": "banned",
-    "host_bash": "banned",
-    "ci": "banned",
-    "visual": "banned",
-    "credential": "banned",
+    "ci": {"read": "deny"},
+    "container": {"use": "deny"},
+    "credential": {"use": "deny"},
+    "ee_solver": {"use": "deny"},
+    "filesystem": {"read": "deny", "write": "deny"},
+    "git": {
+        "read": "deny",
+        "commit_on_feature_branches": "deny",
+        "commit_all_branches": "deny",
+        "push": "deny",
+    },
+    "host_bash": {"use": "deny"},
+    "mcp": {"call": "deny", "connect": "deny"},
+    "network": {"use": "deny"},
+    "visual": {"view": "deny"},
 }
+
+#: git with only the feature-branch commit entry granted (the disk
+#: ``git: write`` grant maps onto the branch-write ENTRY, never onto push or
+#: the all-branches commit).
+_GIT_BRANCH_WRITE = {
+    "read": "allow",
+    "commit_on_feature_branches": "allow",
+    "commit_all_branches": "allow",
+    "push": "deny",
+}
+
+_FS_ALLOW_ALL = {"read": "allow", "write": "allow"}
+_GIT_ALL_DENY = ALL_BANNED["git"]
 
 
 def _write_config(vault, ws_id, permissions):
@@ -83,12 +103,12 @@ def test_disk_mode_grant_wider_than_ceiling_is_capped(hermetic_vault):
         session_id=sid,
         workspace_id=ws_id,
     )
-    assert eff["filesystem"] == "banned"  # capped by the binary ceiling
-    assert eff["git"] == "banned"
-    assert eff["container"] is False  # session default (no grant)
-    assert eff["network"] == "banned"  # session default (no grant)
-    assert eff["mcp"] == "banned"
-    assert eff["host_bash"] == "banned"
+    assert eff["filesystem"] == {"read": "deny", "write": "deny"}  # capped by the ceiling
+    assert eff["git"] == _GIT_ALL_DENY
+    assert eff["container"] == {"use": "deny"}  # session default (no grant)
+    assert eff["network"] == {"use": "deny"}  # session default (no grant)
+    assert eff["mcp"] == {"call": "deny", "connect": "deny"}
+    assert eff["host_bash"] == {"use": "deny"}
 
 
 def test_disk_mode_compatible_grants_pass_ceiling(hermetic_vault):
@@ -118,12 +138,12 @@ def test_disk_mode_compatible_grants_pass_ceiling(hermetic_vault):
         session_id=sid,
         workspace_id=ws_id,
     )
-    assert eff["filesystem"] == "write"
-    assert eff["git"] == "write"
-    assert eff["network"] == "banned"  # legacy "write" bound refused
-    assert eff["container"] is True
-    assert eff["mcp"] == "banned"
-    assert eff["host_bash"] == "banned"
+    assert eff["filesystem"] == _FS_ALLOW_ALL
+    assert eff["git"] == _GIT_BRANCH_WRITE
+    assert eff["network"] == {"use": "deny"}  # legacy "write" bound refused
+    assert eff["container"] == {"use": "allow"}
+    assert eff["mcp"] == {"call": "deny", "connect": "deny"}
+    assert eff["host_bash"] == {"use": "deny"}
 
 
 def test_disk_mode_missing_session_record_fails_closed(hermetic_vault):
@@ -263,10 +283,10 @@ def test_disk_mode_equals_legacy_explicit_args(hermetic_vault):
     # Sanity on the shared shape: the legacy read git ceiling and the legacy
     # network "write" bound are both DENIED by the binary ceiling, while
     # filesystem "write" is its grain's own top token (a permit).
-    assert legacy["git"] == "banned"
-    assert legacy["filesystem"] == "write"
-    assert legacy["network"] == "banned"
-    assert legacy["container"] is True
+    assert legacy["git"] == _GIT_ALL_DENY
+    assert legacy["filesystem"] == _FS_ALLOW_ALL
+    assert legacy["network"] == {"use": "deny"}
+    assert legacy["container"] == {"use": "allow"}
 
 
 def test_disk_ids_win_over_explicit_workspace_permissions(hermetic_vault):
@@ -293,9 +313,9 @@ def test_disk_ids_win_over_explicit_workspace_permissions(hermetic_vault):
         session_id=sid,
         workspace_id=ws_id,
     )
-    assert eff["filesystem"] == "write"  # disk wins, NOT the explicit "read"
-    assert eff["git"] == "write"
-    assert eff["container"] is False
+    assert eff["filesystem"] == _FS_ALLOW_ALL  # disk wins, NOT the explicit "read"
+    assert eff["git"] == _GIT_BRANCH_WRITE
+    assert eff["container"] == {"use": "deny"}
 
     # Control: with NO ids the in-memory path still governs, so the explicit
     # read ceilings apply as before -- and, being legacy BOUNDS, they DENY.
@@ -304,8 +324,8 @@ def test_disk_ids_win_over_explicit_workspace_permissions(hermetic_vault):
         _FULL_CAPS,
         {"filesystem": "read", "git": "read"},
     )
-    assert legacy["filesystem"] == "banned"
-    assert legacy["git"] == "banned"
+    assert legacy["filesystem"] == {"read": "deny", "write": "deny"}
+    assert legacy["git"] == _GIT_ALL_DENY
 
 
 def test_disk_mode_schema_invalid_ceiling_fails_closed(hermetic_vault, monkeypatch):
