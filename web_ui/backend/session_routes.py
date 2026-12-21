@@ -51,7 +51,11 @@ from thoughtmachine.security import (
     coerce_session_permissions,
 )
 from security import permission_axis
-from security.resource_catalog import RESOURCE_CATALOG
+from security.resource_catalog import (
+    RESOURCE_CATALOG,
+    entry_map_label,
+    normalize_session_grant,
+)
 from thoughtmachine.vault import vault_root
 from thoughtmachine.workspace_registry import WorkspaceRegistry
 # ``WorkspaceCapabilities`` / ``load_workspace_capabilities`` are no longer
@@ -558,12 +562,18 @@ def _session_resource_rows(
     ``_WORKSPACE_RESOURCE_MAP``.  A key that is not a ``RESOURCE_CATALOG``
     resource -- and any resource present in NEITHER map -- is ABSENT.
 
-    ``session_level`` / ``session_policy`` are the two axes of the STORED grant
-    (``security.permission_axis.parse_permission``); a resource with no stored
-    grant reports the ``SessionPermissions`` default the gate fills the absent
-    key with, read as a legacy scalar (policy ``allow``).  A stored value the
-    axis parser cannot read reports the deny-token collapse the gate applies to
-    it (``banned`` / ``False`` on ``container``, policy ``deny``).
+    ``session_level`` / ``session_policy`` are the two axes of the STORED grant,
+    which is an ENTRY MAP ``{entry: policy}``.  It is read through the ONE owner
+    of that shape, ``security.resource_catalog.normalize_session_grant`` --
+    never the legacy two-axis ``permission_axis.parse_permission`` parser, which
+    cannot read an entry map at all.  ``session_level`` is ``entry_map_label``
+    over the entries the grant NAMES, read policy-agnostically (the level whose
+    expansion is exactly that entry set, so a stored ``deny`` keeps the level it
+    denies instead of collapsing BOTH axes to ``banned``), and ``session_policy``
+    is the strictest policy the grant applies to those entries (``deny`` before
+    ``ask`` before ``allow``; an empty entry set is ``deny``).  A resource with
+    no stored grant reports the ``SessionPermissions`` default the gate fills the
+    absent key with, read as a legacy scalar (policy ``allow``).
 
     ``workspace_ceiling`` is the RAW ceiling value for that resource (``None``
     when the ceiling has no entry for it) and ``effective_level`` is the gate's
@@ -602,17 +612,23 @@ def _session_resource_rows(
     rows: List[Dict[str, Any]] = []
     for name in sorted((set(grants) | set(ceiling_by_key)) & set(RESOURCE_CATALOG)):
         if name in grants:
-            try:
-                session_level, session_policy = permission_axis.parse_permission(
-                    grants[name]
-                )
-            except permission_axis.InvalidPermissionError:
-                session_level = (
-                    permission_axis.DENY_LEVEL_BOOLEAN
-                    if name == "container"
-                    else permission_axis.DENY_LEVEL
-                )
+            # The stored grant is an ENTRY MAP, not the legacy two-axis pair.
+            # ``normalize_session_grant`` is its single reader; the LEVEL leg is
+            # ``entry_map_label``'s inverse lookup of the expansion table over
+            # the entries the grant NAMES (spelled ``allow`` only to name the
+            # set -- the policy axis is reported separately), and the POLICY leg
+            # is the strictest policy the grant applies to them.
+            entries = normalize_session_grant(name, grants[name])
+            session_level = entry_map_label(
+                name, {entry: permission_axis.POLICY_ALLOW for entry in entries}
+            )
+            policies = set(entries.values())
+            if permission_axis.POLICY_DENY in policies or not policies:
                 session_policy = permission_axis.POLICY_DENY
+            elif permission_axis.POLICY_ASK in policies:
+                session_policy = permission_axis.POLICY_ASK
+            else:
+                session_policy = permission_axis.POLICY_ALLOW
         else:
             session_level = defaults.get(name)
             session_policy = permission_axis.POLICY_ALLOW
