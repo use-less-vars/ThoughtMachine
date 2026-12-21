@@ -794,3 +794,13 @@ web_ui/frontend/.dist-build-stamp
 # on the next clone -- while every pointer to it survives. This line must stay AFTER
 # the `docs/*` rule.
 !docs/signal-wait-design-2026-12-18.md
+
+# Tracked sweep-receipts totals for the entry-policy N+1 engineer report.
+# `docs/*` above excludes the `docs/receipts/` DIRECTORY itself, and git cannot
+# re-include a file beneath an excluded directory, so the directory negation is
+# required alongside the file negation; `docs/receipts/*` keeps any sibling file
+# ignored. Load-bearing: these lines must stay AFTER the `docs/*` rule.
+!docs/receipts/
+docs/receipts/*
+!docs/receipts/entry-policy-n1-sweeps.md
+

@@ -14,10 +14,10 @@ Every line below is a real pytest run recorded on disk; the summary files live u
 
 | Run | HEAD | Instrument | Result | Artifact |
 |---|---|---|---|---|
-| Sharded sweep (22 shards, 760 files) | not cited in the summary line | per-shard `pytest tests -q` | **276 failed** / 12303 passed / 87 skipped / 6 xfailed; 276 distinct ids across 67 files; 0 pytest errors | `n1-sweep-summary.md` |
-| Same 67 files on the base | `dev` = `f7e44ceb` | one `pytest` over that file list | **0 failed** — all 276 are REGRESSION, none pre-existing | `n1-sweep-baseline.md` |
-| Sweep 2 (full) | `dca4ad12` | `PYTHONPATH=$PWD python3 -m pytest tests -q -p no:warnings --tb=no -rf` | 46 failed / 13083 passed / 87 skipped / 1 xfailed / 17 subtests passed in 719.76 s | `n1-sweep2-summary.md`; `n1-sweep2-full.txt:424` |
-| **Sweep 3 (FINAL)** | **`909a8a87`**, tree clean | same command, container `n1-sweep3` (`2db7736d…ddc4a`), launched 15:15:42 UTC, finished 15:27:42 UTC | **3 failed** / 13126 passed / 87 skipped / 1 xfailed / 17 subtests passed in 719.80 s | `n1-sweep3-summary.md`; `n1-sweep3-full.txt:384` |
+| Sharded sweep (22 shards, 760 files) | not cited in the summary line | per-shard `pytest tests -q` | **276 failed** / 12303 passed / 87 skipped / 6 xfailed; 276 distinct ids across 67 files; 0 pytest errors | n1-sweep-summary.md |
+| Same 67 files on the base | `dev` = `f7e44ceb` | one `pytest` over that file list | **0 failed** — all 276 are REGRESSION, none pre-existing | n1-sweep-baseline.md |
+| Sweep 2 (full) | `dca4ad12` | `PYTHONPATH=$PWD python3 -m pytest tests -q -p no:warnings --tb=no -rf` | 46 failed / 13083 passed / 87 skipped / 1 xfailed / 17 subtests passed in 719.76 s | n1-sweep2-summary.md; n1-sweep2-full.txt (line 424) |
+| **Sweep 3 (FINAL)** | **`909a8a87`**, tree clean | same command, container `n1-sweep3` (`2db7736d…ddc4a`), launched 15:15:42 UTC, finished 15:27:42 UTC | **3 failed** / 13126 passed / 87 skipped / 1 xfailed / 17 subtests passed in 719.80 s | n1-sweep3-summary.md; n1-sweep3-full.txt (line 384) |
 | Isolation re-run | `909a8a87` | the 2 failing files, same container, foreground | `26 passed, 2 skipped in 15.48s` | orchestrator re-run |
 
 The ladder is 276 → 46 → 3 failing tests, with the base-line run establishing that the starting 276 were ours. `87 skipped` and `1 xfailed` are constant across sweeps 2 and 3, i.e. nothing was parked to make the number move.
@@ -28,12 +28,13 @@ The ladder is 276 → 46 → 3 failing tests, with the base-line run establishin
 
 | Artifact | Path | What it proves |
 |---|---|---|
-| Sharded sweep summary | `.thoughtmachine/tmp/n1-sweep-summary.md` (workspace root) | 276 ids across 67 files at the first measured point |
-| Base-line summary | `.thoughtmachine/tmp/n1-sweep-baseline.md` (workspace root) | those same 67 files: 0 failures on `dev` `f7e44ceb` |
-| Sweep 2 summary | `.thoughtmachine/tmp/n1-sweep2-summary.md` (workspace root) | 46 failed, 30 files, HEAD `dca4ad12` |
-| Sweep 2 full log | `.worktrees/entry-policy-n1/.thoughtmachine/tmp/n1-sweep2-full.txt:424` | the totals line itself |
-| Sweep 3 summary | `.thoughtmachine/tmp/n1-sweep3-summary.md` (workspace root) | 3 failed, 2 files, HEAD `909a8a87` |
-| Sweep 3 full log | `.worktrees/entry-policy-n1/.thoughtmachine/tmp/n1-sweep3-full.txt:384` | the totals line itself |
+| Sharded sweep summary | .thoughtmachine/tmp/n1-sweep-summary.md (workspace root) | 276 ids across 67 files at the first measured point |
+| Base-line summary | .thoughtmachine/tmp/n1-sweep-baseline.md (workspace root) | those same 67 files: 0 failures on `dev` `f7e44ceb` |
+| Sweep 2 summary | .thoughtmachine/tmp/n1-sweep2-summary.md (workspace root) | 46 failed, 30 files, HEAD `dca4ad12` |
+| Sweep 2 full log | .worktrees/entry-policy-n1/.thoughtmachine/tmp/n1-sweep2-full.txt (line 424) | the totals line itself |
+| Sweep 3 summary | .thoughtmachine/tmp/n1-sweep3-summary.md (workspace root) | 3 failed, 2 files, HEAD `909a8a87` |
+| Sweep 3 full log | .worktrees/entry-policy-n1/.thoughtmachine/tmp/n1-sweep3-full.txt (line 384) | the totals line itself |
+| Tracked sweep totals | `docs/receipts/entry-policy-n1-sweeps.md` | the durable copy of the five sweep totals and the FAILED-list md5; the full logs and per-shard summaries stay workspace-local (gitignored) |
 | Progress log | `.thoughtmachine/tmp/n1-progress.md` (workspace root, 78 lines) | the per-batch ledger in §4 and the probes below |
 
 Note the split: the summaries are in the workspace root's `tmp`, the full logs are in the worktree's `tmp`, and the worktree's own copy of `n1-progress.md` is a stale 21064-byte version of the 29575-byte root file. Read the root copy.
@@ -111,7 +112,7 @@ Two earlier observations agree. Batch #6 saw `tests/test_server_import_no_signal
 | **BASE sweep** | **`f7e44ceb`** (`dev`; detached worktree `.worktrees/base-f7e44ceb`, no source file edited) | same command as sweep 3, launched 16:02:14 UTC, finished ~16:14 UTC | **3 failed** / 12380 passed / 87 skipped / 1 xfailed / 17 subtests passed in 762.11 s |
 | Sweep 3 (this branch) | `909a8a87` | same command | **3 failed** / 13126 passed / 87 skipped / 1 xfailed / 17 subtests passed in 719.80 s |
 
-The two `-rf` FAILED lists are **byte-identical** (both md5 `0499459113a567cf41b0a79f4b842299`; `diff` of the two lists is empty) — the same **3 ids on the same 2 files**. **All three failures therefore reproduce on the BASE commit: this is a pre-existing full-sweep ordering hazard, NOT introduced by this branch.** The +746 passed is the tests this branch adds. Receipt: `.thoughtmachine/tmp/n1-base-sweep-summary.md`; full log `.worktrees/base-f7e44ceb/.thoughtmachine/tmp/base-sweep-full.txt`.
+The two `-rf` FAILED lists are **byte-identical** (both md5 `0499459113a567cf41b0a79f4b842299`; `diff` of the two lists is empty) — the same **3 ids on the same 2 files**. **All three failures therefore reproduce on the BASE commit: this is a pre-existing full-sweep ordering hazard, NOT introduced by this branch.** The +746 passed is the tests this branch adds. Receipt: .thoughtmachine/tmp/n1-base-sweep-summary.md; full log .worktrees/base-f7e44ceb/.thoughtmachine/tmp/base-sweep-full.txt.
 
 **Addendum 2026-12-21 (base receipt):** the receipt above closes the "**not proven**" caveat two paragraphs up: the pre-existing reading is now measured, not inferred. The report's pin is unchanged — every claim about the branch is still pinned to `feat/entry-policy-n1` = `909a8a87`; the base sweep is a separate measurement on base `dev` = `f7e44ceb`, not a re-pin.
 
@@ -120,7 +121,7 @@ The two `-rf` FAILED lists are **byte-identical** (both md5 `0499459113a567cf41b
 1. **Frontend (S7) not migrated.** `web_ui/frontend/src/components/SessionResourceList.jsx` still reads `row.session_level`, `row.session_policy` and `row.effective_level` and still branches on the `'banned'` token (lines 14–27, 54–82). The backend now serves an entry map, so this panel is reading a shape that no longer exists for any row whose grant was stored in the new form. It is the single largest known hole.
 2. **Dead-but-present code (N+1b).** `infra/resource_container_manager.py:1274` (instance) and `:1941` (module-level) both define `_container_policy_denied`; a search over `infra/`, 235 non-test files and 775 test files finds **no caller for either**, and the probe in §3 section 4 explains why nobody noticed: at every call site it would have returned the same fail-closed string regardless of the grant. The N+1b names also still sit in `security/permission_axis.py` (import at `:77`, `PROMPT_LEVEL = "ask"` at `:110`, `lowest_non_banned_tier` at `:312`). Two of the N+1b helpers are live on the legacy scalar branch (§3), so this is a per-symbol cleanup, not a module delete.
 3. **Cosmetic legacy readers** — warning logs in `container_manager`, message text in `visual_tool`, display helpers in `check_system`, the `effective_level` display in `session_routes`, UI labels in `config_manager`/`server`, and the `container:write` atomic spelling in `server.py`. **NOT VERIFIED** line-by-line this session; carried from the plan of record.
-4. **Vault `resources.json` (S4) and S5** are untouched. **NOT VERIFIED** beyond being absent from every commit on the branch.
+4. **The vault resources.json (S4) and S5** are untouched. **NOT VERIFIED** beyond being absent from every commit on the branch.
 
 ## 7. Asks of the engineer
 
