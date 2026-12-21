@@ -6,7 +6,7 @@ Dated 2026-12-21 (UTC 14:00–15:30). Pinned to `feat/entry-policy-n1` = `909a8a
 
 ## 1. What the branch does
 
-The stored session grant changed shape from a flat scalar `level` to an entry map — one entry per resource, each `{policy, level}` — so that "allowed" and "denied" stop being spelled by a single token. This branch (`git_read log`, `git status`: clean) is **24 commits** since `dev` = `f7e44ceb`, of which **23 are after `8d3576c2`**. The rounds are: 12 code commits (the defect board, §3), 11 test-migration commits, and `8d3576c2` itself as the first step. `origin/feat/entry-policy-n1` does not exist (`git_read rev_parse` returns "unknown revision"), so **nothing is pushed and no PR body exists yet**.
+The stored session grant changed shape from a flat scalar `level` to an entry map — `{resource: {entry: policy}}`, where the VALUE IS THE POLICY STRING itself (one of `deny|ask|allow`, `ENTRY_POLICIES` at `security/resource_catalog.py:220`), an ABSENT entry means deny, and no entry map carries a `level` (the `{level, policy}` two-axis pair is the LEGACY shape, read only through `LEGACY_ENTRY_EXPANSION`) — e.g. `{"git": {"read": "allow", "commit_on_feature_branches": "allow", "commit_all_branches": "allow", "push": "deny"}}` (`normalize_session_grant`, `security/resource_catalog.py:582`, returns `{entry: policy}` and is THE single reader of a stored grant; consumers read `.get(entry, "deny")`, e.g. `tools/git_info_tool.py:2021`) — so that "allowed" and "denied" stop being spelled by a single token. This branch (`git_read log`, `git status`: clean) is **24 commits** since `dev` = `f7e44ceb`, of which **23 are after `8d3576c2`**. The rounds are: 12 code commits (the defect board, §3), 11 test-migration commits, and `8d3576c2` itself as the first step. `origin/feat/entry-policy-n1` does not exist (`git_read rev_parse` returns "unknown revision"), so **nothing is pushed and no PR body exists yet**.
 
 ## 2. Test evidence, in the order it happened
 
@@ -104,7 +104,16 @@ Both files pass when run alone in the same container against the same tree (`26 
 
 Two earlier observations agree. Batch #6 saw `tests/test_server_import_no_signal_hijack.py` give `6 failed, 2 passed` in a 4-file baseline while its two sweep ids passed in isolation and in the combined 4-file run, and left the file untouched as order-dependent. Batch #9 saw `tests/test_tm_witness.py` green in its 6-file baseline and green in isolation (`24 passed, 2 skipped in 14.55s`), and left it untouched for the same reason. Both decisions were reasonable on the evidence available; both are now open again, and the `ee_solver` manifest change (`2f958497`) landed after those diffs, which is the one thing that changed between sweep 2 and sweep 3.
 
-**NOT VERIFIED:** whether these two files also fail on `dev` `f7e44ceb` under a full sweep. No full-suite run on the base exists for this branch, so the "pre-existing" reading is inference from the diff, not a receipt.
+**BASE SWEEP RECEIPT (answers, and replaces, the NOT VERIFIED line that stood here):** a full single-invocation sweep on a DETACHED worktree at the base commit `f7e44ceb`, same command as sweep 3 (`PYTHONPATH=$PWD python3 -m pytest tests -q -p no:warnings --tb=no -rf`, same persistent container `n1-sweep3`):
+
+| Run | HEAD | Instrument | Result |
+|---|---|---|---|
+| **BASE sweep** | **`f7e44ceb`** (`dev`; detached worktree `.worktrees/base-f7e44ceb`, no source file edited) | same command as sweep 3, launched 16:02:14 UTC, finished ~16:14 UTC | **3 failed** / 12380 passed / 87 skipped / 1 xfailed / 17 subtests passed in 762.11 s |
+| Sweep 3 (this branch) | `909a8a87` | same command | **3 failed** / 13126 passed / 87 skipped / 1 xfailed / 17 subtests passed in 719.80 s |
+
+The two `-rf` FAILED lists are **byte-identical** (both md5 `0499459113a567cf41b0a79f4b842299`; `diff` of the two lists is empty) — the same **3 ids on the same 2 files**. **All three failures therefore reproduce on the BASE commit: this is a pre-existing full-sweep ordering hazard, NOT introduced by this branch.** The +746 passed is the tests this branch adds. Receipt: `.thoughtmachine/tmp/n1-base-sweep-summary.md`; full log `.worktrees/base-f7e44ceb/.thoughtmachine/tmp/base-sweep-full.txt`.
+
+**Addendum 2026-12-21 (base receipt):** the receipt above closes the "**not proven**" caveat two paragraphs up: the pre-existing reading is now measured, not inferred. The report's pin is unchanged — every claim about the branch is still pinned to `feat/entry-policy-n1` = `909a8a87`; the base sweep is a separate measurement on base `dev` = `f7e44ceb`, not a re-pin.
 
 ## 6. What is still legacy on this branch
 
@@ -116,7 +125,7 @@ Two earlier observations agree. Batch #6 saw `tests/test_server_import_no_signal
 ## 7. Asks of the engineer
 
 1. Push `feat/entry-policy-n1` (`909a8a87`) and open the PR against `dev`; no body has been written yet.
-2. Decide the two §5 signal failures before merge: either they are a pre-existing ordering hazard (then run the same full sweep on `f7e44ceb` to say so with a receipt) or they are ours (then they are the only real red left).
+2. Decide the two §5 signal failures before merge: either they are a pre-existing ordering hazard (then run the same full sweep on `f7e44ceb` to say so with a receipt) or they are ours (then they are the only real red left). **Update 2026-12-21 (base receipt): the receipt is now in — the same 3 ids fail on `f7e44ceb` under the same full sweep (§5), so the merge gate is satisfied on this point and the ask reduces to an engineer-side acknowledgement that these 3 reds are pre-existing.**
 3. S7 — the frontend panel. Until it lands the UI is reporting a shape the backend stopped serving.
 4. Confirm the N+1b cleanup scope as per-symbol, given the two live call sites above.
 5. The KB branch `chore/kb-night-shift-friction-2026-12-20` is `cc6459f5bbb18555faf9a1ced23c5284473a458a` (`git_read rev_parse`); it is not part of this branch and nothing in this report depends on merging it.
@@ -174,4 +183,4 @@ Two earlier observations agree. Batch #6 saw `tests/test_server_import_no_signal
 
 ## 11. Nothing in this report is a substitute for these measurements
 
-**NOT VERIFIED:** any browser click-through of the session-resource panel after the shape change; a full-suite sweep on `dev` `f7e44ceb`; the line numbers of the cosmetic legacy readers in §6.3; whether the two §5 files fail on the base; and the 276 / 46 / 3 sweep totals are transcribed from the summary files, not re-run in this turn. Everything in §2 and §3 was re-read from disk (summary files, full logs, `git log`, `git_read diff`), not recalled.
+**NOT VERIFIED:** any browser click-through of the session-resource panel after the shape change; the line numbers of the cosmetic legacy readers in §6.3; and the 276 / 46 / 3 sweep totals are transcribed from the summary files, not re-run in this turn. Everything in §2 and §3 was re-read from disk (summary files, full logs, `git log`, `git_read diff`), not recalled.
