@@ -21,18 +21,47 @@ from thoughtmachine.security import (
 )
 from session.lock import FileLock, FileLockTimeoutError
 
+# ── N+1 entry-policy literals ──────────────────────────────────────────────
+#
+# The coercion returns an ENTRY map: ``{resource: {entry: policy}}`` over the
+# canonical 10-resource ENTRY vocabulary (design §4).  The maps below are
+# spelled out LITERALLY -- they are the design, never a value derived from the
+# function under test.
+
+#: Every entry of every canonical resource denied (the fail-closed base).
+_DENY_ALL_EFFECTIVE = {
+    "ci": {"read": "deny"},
+    "container": {"use": "deny"},
+    "credential": {"use": "deny"},
+    "ee_solver": {"use": "deny"},
+    "filesystem": {"read": "deny", "write": "deny"},
+    "git": {
+        "read": "deny",
+        "commit_on_feature_branches": "deny",
+        "commit_all_branches": "deny",
+        "push": "deny",
+    },
+    "host_bash": {"use": "deny"},
+    "mcp": {"connect": "deny", "call": "deny"},
+    "network": {"use": "deny"},
+    "visual": {"view": "deny"},
+}
+
 
 class TestCoerceSessionPermissions:
     """Tests for coerce_session_permissions()."""
 
     def test_valid_permissions_pass_through(self):
         """All valid values should pass through unchanged."""
-        # The canonical permission schema has exactly six keys
-        # (container/network/filesystem/git/mcp/host_bash). The legacy
+        # The canonical permission schema has ten resources.  The legacy
         # ``system``/``execution`` categories and the split
         # ``git_read``/``git_write`` grains no longer exist as permission
         # resources, so keys absent from raw are filled with SAFE_DEFAULTS
         # and unknown legacy keys are dropped, never carried through.
+        #
+        # Coercion returns an ENTRY map (design §4): each resource maps to the
+        # entries its legacy value GRANTS, and the resources the input never
+        # named keep their safe-default entry map.
         raw = {
             "network": "write",
             "filesystem": "read",
@@ -42,17 +71,26 @@ class TestCoerceSessionPermissions:
             "host_bash": "ask",
         }
         result = coerce_session_permissions(raw)
-        # S2 (policy axis): a scalar ``"ask"`` on a grain whose ladder carries
-        # an ``ask`` tier is a LEGACY LEVEL, not a policy.  Coercion migrates it
-        # to the two-axis pair (lowest non-banned tier, policy=ask) so the
-        # prompt survives storage and the migration never widens authority.
-        # Every other value still passes through FLAT (a policy of ``allow``
-        # re-serialises to the bare level).
-        expected = dict(raw)
-        expected["host_bash"] = {"level": "ask", "policy": "ask"}
-        for key, value in expected.items():
-            assert result[key] == value, f"Expected {key}={value!r}, got {result[key]!r}"
-        # The normalized result carries exactly the six canonical schema keys
+        # Every legacy value migrates to the entry map it GRANTS and never
+        # widens it: ``network write`` -> ``{use: allow}``, ``container True`` ->
+        # ``{use: allow}``, ``mcp connect`` -> ``{connect: allow}`` with NO
+        # ``call`` entry, ``host_bash ask`` -> ``{use: ask}`` (the prompt is the
+        # POLICY, never an allow).  The resources the input never named keep
+        # their safe-default entry map.
+        expected = {
+            "ci": {"read": "deny"},
+            "container": {"use": "allow"},
+            "credential": {"use": "deny"},
+            "ee_solver": {"use": "deny"},
+            "filesystem": {"read": "allow"},
+            "git": {"read": "allow"},
+            "host_bash": {"use": "ask"},
+            "mcp": {"connect": "allow"},
+            "network": {"use": "allow"},
+            "visual": {"view": "deny"},
+        }
+        assert result == expected
+        # The normalized result carries exactly the ten canonical schema keys
         # (never legacy sub-grains such as git_read/git_write):
         assert set(result.keys()) == set(PERMISSION_SCHEMA.keys())
         assert set(result.keys()) == set(SAFE_DEFAULTS.keys())
@@ -78,7 +116,7 @@ class TestCoerceSessionPermissions:
         }
         result = coerce_session_permissions(raw)
         assert "invalid_extra" not in result
-        assert result["network"] == "write"
+        assert result["network"] == {"use": "allow"}
 
     def test_missing_key_gets_default(self):
         """A key that is in the schema but missing from raw should get the default."""
@@ -87,7 +125,7 @@ class TestCoerceSessionPermissions:
         for key, default in SAFE_DEFAULTS.items():
             if key != "network":
                 assert result[key] == default, f"Expected {key}={default}, got {result[key]}"
-        assert result["network"] == "write"
+        assert result["network"] == {"use": "allow"}
 
     def test_non_dict_input_returns_defaults(self):
         """If raw_perms is not a dict, return a copy of defaults."""
@@ -101,7 +139,13 @@ class TestCoerceSessionPermissions:
         assert result == SAFE_DEFAULTS
 
     def test_custom_schema_and_defaults(self):
-        """Custom schema/defaults parameters should be respected."""
+        """A caller-supplied schema/defaults cannot authorise a resource.
+
+        N+1: the canonical ENTRY vocabulary is the ONLY authority.  A key
+        outside it (here a custom ``level`` resource) is dropped from the
+        grants -- it can never be coerced to an ``allow`` -- and every
+        canonical resource comes back fully denied.
+        """
         custom_schema = {"level": ("low", "high")}
         custom_defaults = {"level": "low"}
         result = coerce_session_permissions(
@@ -109,22 +153,32 @@ class TestCoerceSessionPermissions:
             schema=custom_schema,
             defaults=custom_defaults,
         )
-        assert result["level"] == "low"
+        assert result.get("level", {}) == {}
+        assert {k: v for k, v in result.items() if k in _DENY_ALL_EFFECTIVE} == (
+            _DENY_ALL_EFFECTIVE
+        )
 
         result = coerce_session_permissions(
             {"level": "high"},
             schema=custom_schema,
             defaults=custom_defaults,
         )
-        assert result["level"] == "high"
+        assert result.get("level", {}) == {}
+        assert {k: v for k, v in result.items() if k in _DENY_ALL_EFFECTIVE} == (
+            _DENY_ALL_EFFECTIVE
+        )
 
     def test_boolean_container_coercion(self):
         """container=True/False should pass through, invalid becomes default."""
-        assert coerce_session_permissions({"container": True})["container"] is True
-        assert coerce_session_permissions({"container": False})["container"] is False
-        # "true" string is NOT in (True, False) — gets default
+        assert coerce_session_permissions({"container": True})["container"] == {
+            "use": "allow"
+        }
+        assert coerce_session_permissions({"container": False})["container"] == {
+            "use": "deny"
+        }
+        # "true" string is NOT a granting value — gets the safe default
         result = coerce_session_permissions({"container": "true"})
-        assert result["container"] is False  # default
+        assert result["container"] == {"use": "deny"}  # default
 
     def test_none_value_gets_default(self):
         """None for a schema key should be replaced by the default."""

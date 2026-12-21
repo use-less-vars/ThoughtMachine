@@ -218,22 +218,53 @@ def test_summary_reports_saved_capabilities_file(tmp_path, monkeypatch):
 
 # ── GET /api/workspace/{ws_id}/effective_permissions ────────────────────────
 
-# ``git_available=False`` bans git and ``allow_network=False`` bans network.
-# A capability deny on a LEVEL axis is spelled in that axis's own vocabulary
-# ("banned"), never as a boolean False; ``container`` is a genuine boolean
-# axis, so its deny stays False.  (With the permissive default both axes
-# would read "read" / "banned" -- i.e. a WIDER profile than the gate
-# enforces.)
+# The effective profile is the canonical ENTRY MAP (design §4):
+# ``{resource: {entry: policy}}`` over all ten canonical resources, spelled
+# LITERALLY here (this is the design, never a value derived from the code
+# under test).  A capability deny on an axis is a deny of the ENTRIES it
+# covers, never a blanket token and never a boolean: ``git_available=False``
+# denies EVERY git entry and ``filesystem_write=False`` denies the ``write``
+# entry while ``read`` keeps the out-of-the-box session grant.  (With the
+# permissive default ``git.read`` would read ``allow`` -- a WIDER profile
+# than the gate enforces.)
 EFFECTIVE_FAIL_CLOSED = {
-    "filesystem": "read",
-    "network": "banned",
-    "container": False,
-    "git": "banned",
-    "mcp": "banned",
-    "host_bash": "banned",
-    "ci": "banned",
-    "visual": "banned",
-    "credential": "banned",
+    "ci": {"read": "deny"},
+    "container": {"use": "deny"},
+    "credential": {"use": "deny"},
+    "ee_solver": {"use": "deny"},
+    "filesystem": {"read": "allow", "write": "deny"},
+    "git": {
+        "read": "deny",
+        "commit_on_feature_branches": "deny",
+        "commit_all_branches": "deny",
+        "push": "deny",
+    },
+    "host_bash": {"use": "deny"},
+    "mcp": {"connect": "deny", "call": "deny"},
+    "network": {"use": "deny"},
+    "visual": {"view": "deny"},
+}
+
+# With a SAVED permissive capabilities file the capability axis denies
+# nothing, so the display settles on the workspace's own (absent) session
+# grants plus the binary ceiling: ``git.read`` widens back to ``allow``, no
+# write/commit/push entry is granted anywhere.
+EFFECTIVE_PERMISSIVE = {
+    "ci": {"read": "deny"},
+    "container": {"use": "deny"},
+    "credential": {"use": "deny"},
+    "ee_solver": {"use": "deny"},
+    "filesystem": {"read": "allow", "write": "deny"},
+    "git": {
+        "read": "allow",
+        "commit_on_feature_branches": "deny",
+        "commit_all_branches": "deny",
+        "push": "deny",
+    },
+    "host_bash": {"use": "deny"},
+    "mcp": {"connect": "deny", "call": "deny"},
+    "network": {"use": "deny"},
+    "visual": {"view": "deny"},
 }
 
 
@@ -249,8 +280,13 @@ def test_effective_permissions_missing_capabilities_file_is_fail_closed(
     )
 
     assert result["effective_permissions"] == EFFECTIVE_FAIL_CLOSED
-    assert result["effective_permissions"]["git"] == "banned"
-    assert result["effective_permissions"]["network"] == "banned"
+    assert result["effective_permissions"]["git"] == {
+        "read": "deny",
+        "commit_on_feature_branches": "deny",
+        "commit_all_branches": "deny",
+        "push": "deny",
+    }
+    assert result["effective_permissions"]["network"] == {"use": "deny"}
 
 
 def test_effective_permissions_reports_saved_capabilities_file(
@@ -265,35 +301,73 @@ def test_effective_permissions_reports_saved_capabilities_file(
         workspace_routes.get_effective_permissions(WS_ID, session_id=None)
     )
 
-    assert result["effective_permissions"]["git"] == "read"
-    assert result["effective_permissions"]["network"] == "banned"
+    assert result["effective_permissions"] == EFFECTIVE_PERMISSIVE
+    assert result["effective_permissions"]["git"]["read"] == "allow"
+    assert result["effective_permissions"]["network"] == {"use": "deny"}
 
 
 # ── GET /api/sessions/{session_id}/permissions ──────────────────────────────
 
 # Disk mode with a readable grants sidecar (filesystem/git = write) and a
-# permissive ceiling: with the permissive capability default the helper
-# reported "write"/"write"; the gate enforces read/banned because the workspace
-# has no capabilities file.
+# permissive BINARY ceiling: with the permissive capability default the helper
+# reported "write"/"write"; the gate denies every git entry (and the
+# filesystem write entry) because the workspace has no capabilities file.
 SESSION_FAIL_CLOSED = {
-    "filesystem": "read",
-    "network": "banned",
-    "container": False,
-    "git": "banned",
-    "mcp": "banned",
-    "host_bash": "banned",
-    "ci": "banned",
-    "visual": "banned",
-    "credential": "banned",
+    "ci": {"read": "deny"},
+    "container": {"use": "deny"},
+    "credential": {"use": "deny"},
+    "ee_solver": {"use": "deny"},
+    "filesystem": {"read": "allow", "write": "deny"},
+    "git": {
+        "read": "deny",
+        "commit_on_feature_branches": "deny",
+        "commit_all_branches": "deny",
+        "push": "deny",
+    },
+    "host_bash": {"use": "deny"},
+    "mcp": {"connect": "deny", "call": "deny"},
+    "network": {"use": "deny"},
+    "visual": {"view": "deny"},
+}
+
+# The same session once a permissive capabilities file is saved: the grants
+# reach the display (read + write on filesystem, read + both commit entries on
+# git -- ``push`` is never granted by this grant).
+SESSION_PERMISSIVE = {
+    "ci": {"read": "deny"},
+    "container": {"use": "deny"},
+    "credential": {"use": "deny"},
+    "ee_solver": {"use": "deny"},
+    "filesystem": {"read": "allow", "write": "allow"},
+    "git": {
+        "read": "allow",
+        "commit_on_feature_branches": "allow",
+        "commit_all_branches": "allow",
+        "push": "deny",
+    },
+    "host_bash": {"use": "deny"},
+    "mcp": {"connect": "deny", "call": "deny"},
+    "network": {"use": "deny"},
+    "visual": {"view": "deny"},
 }
 
 
 def _session_store(vault: Path):
+    # The workspace ceiling is BINARY (design §4: ``True`` permits a resource
+    # without widening the session's own grant) and the session grants are the
+    # canonical SPARSE entry maps.
     _write_json(
         _ws_dir(vault) / "config.json",
-        {"purpose": "coding", "permissions": {"filesystem": "write", "git": "write"}},
+        {"purpose": "coding", "permissions": {"filesystem": True, "git": True}},
     )
-    _write_grants_sidecar(vault, {"filesystem": "write", "git": "write"})
+    _write_grants_sidecar(vault, {
+        "filesystem": {"read": "allow", "write": "allow"},
+        "git": {
+            "read": "allow",
+            "commit_on_feature_branches": "allow",
+            "commit_all_branches": "allow",
+        },
+    })
 
 
 def test_session_permissions_missing_capabilities_file_is_fail_closed(
@@ -305,9 +379,15 @@ def test_session_permissions_missing_capabilities_file_is_fail_closed(
     effective = dict(_effective(WS_ID, SESSION_ID))
 
     assert effective == SESSION_FAIL_CLOSED
-    # The pre-fix over-claim, stated explicitly:
-    assert effective["filesystem"] == "read"
-    assert effective["git"] == "banned"
+    # The pre-fix over-claim, stated explicitly: the session's filesystem/git
+    # write grants must NOT reach the display.
+    assert effective["filesystem"] == {"read": "allow", "write": "deny"}
+    assert effective["git"] == {
+        "read": "deny",
+        "commit_on_feature_branches": "deny",
+        "commit_all_branches": "deny",
+        "push": "deny",
+    }
 
 
 def test_session_permissions_reports_saved_capabilities_file(tmp_path, monkeypatch):
@@ -318,8 +398,7 @@ def test_session_permissions_reports_saved_capabilities_file(tmp_path, monkeypat
 
     effective = dict(_effective(WS_ID, SESSION_ID))
 
-    assert effective["filesystem"] == "write"
-    assert effective["git"] == "write"
+    assert effective == SESSION_PERMISSIVE
 
 
 # ── the two constants themselves ────────────────────────────────────────────

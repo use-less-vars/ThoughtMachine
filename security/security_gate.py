@@ -633,20 +633,28 @@ def _is_refusal_grant(value: Any) -> bool:
 
 
 def host_bash_grant_enabled(value: Any) -> bool:
-    """True when *value* GRANTS the host shell (``host_bash`` == ``allow``).
+    """True when *value* GRANTS the host shell (the ``use`` entry is ``allow``).
 
     The single owner of "is this host_bash grant ENABLED", shared by
     :func:`host_bash_state` so the caller (and therefore the UI badge) never
-    re-derives it.  ``allow`` is the only enabled level in the host_bash
-    vocabulary (``banned`` refuses, ``ask`` would only prompt -- neither grants
-    the host shell); a bare ``True`` (boolean spelling) is accepted as
-    ``allow``.  Everything else, including ``None``, is NOT enabled.
+    re-derives it.  ``allow`` on the ``host_bash:use`` entry is the only
+    enabled policy in the host_bash vocabulary (``deny`` refuses, ``ask`` would
+    only prompt -- and ask is not meaningful for host_bash, so it refuses;
+    neither grants the host shell).  Everything else, including ``None``, an
+    absent/empty map and any unreadable value, is NOT enabled.
+
+    The decision is the ONE session-grant reader's
+    (:func:`security.resource_catalog.normalize_session_grant`), so the entry
+    map ``{"use": "allow"}``, the legacy scalar ``"allow"`` and the boolean
+    spelling ``True`` agree BY CONSTRUCTION -- there is no hand-rolled dict
+    branch here.
     """
+    # ``True`` is the retained boolean spelling of the legacy ``allow`` level:
+    # the ``host_bash`` row of ``LEGACY_ENTRY_EXPANSION`` has no ``True`` key,
+    # and that expansion table is the normalizer's, not ours to extend here.
     if value is True:
-        return True
-    if isinstance(value, str):
-        return value.strip().lower() == "allow"
-    return False
+        value = "allow"
+    return normalize_session_grant("host_bash", value).get("use") == "allow"
 
 
 def host_bash_state(effective: Dict[str, Any]) -> str:

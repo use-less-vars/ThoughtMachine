@@ -54,6 +54,7 @@ from typing import Any, ClassVar, Dict, List, Literal, Optional
 
 from pydantic import Field
 
+from security.resource_catalog import normalize_session_grant
 from thoughtmachine.host_port import host_run
 
 from .base import ToolBase
@@ -283,13 +284,15 @@ class HostBashTool(ToolBase):
     def execute(self) -> str:
         cmd = (self.command or "").strip()
 
-        def denied_json(message: str, grain: Optional[str], outcome: str = "denied") -> str:
+        def denied_json(
+            message: str, permission_level: Optional[str], outcome: str = "denied"
+        ) -> str:
             return json.dumps(
                 {
                     "success": False,
                     "error": message,
                     "command": cmd,
-                    "permission_level": grain,
+                    "permission_level": permission_level,
                     "outcome": outcome,
                 },
                 default=str,
@@ -321,6 +324,15 @@ class HostBashTool(ToolBase):
         grain = (self.effective_permissions or {}).get("host_bash")
         if grain is None:
             grain = "banned"
+        # The effective grant is an ENTRY MAP (``{"use": <policy>}``) in the
+        # canonical profile and a legacy scalar in an older one.  It is read
+        # through THE session-grant reader, so the entry map and the legacy
+        # scalar resolve to ONE policy token; ``use_policy`` is the only thing
+        # the gate below tests.
+        use_policy = normalize_session_grant("host_bash", grain).get("use", "deny")
+        # ``permission_level`` is reported as a SCALAR: a legacy value is echoed
+        # untouched, an entry map as its ``use`` policy.
+        grain_label = grain if isinstance(grain, str) else use_policy
         ws_id = self._workspace_id()
         if ws_id:
             try:
@@ -332,18 +344,18 @@ class HostBashTool(ToolBase):
             if not ws_ok:
                 msg = "Host execution is disabled for this workspace (allow_host_resources=false)"
                 self._audit_log("deny", msg, cmd)
-                return denied_json(msg, grain)
-        if grain not in ("ask", "allow"):
+                return denied_json(msg, grain_label)
+        if use_policy not in ("ask", "allow"):
             self._audit_log(
                 "deny",
-                f"host_bash permission level '{grain}' not allowed (requires ask or allow)",
+                f"host_bash permission level '{grain_label}' not allowed (requires ask or allow)",
                 cmd,
             )
             return denied_json(
-                f"host_bash permission level '{grain}' not allowed (requires ask or allow)",
-                grain,
+                f"host_bash permission level '{grain_label}' not allowed (requires ask or allow)",
+                grain_label,
             )
-        if grain == "ask":
+        if use_policy == "ask":
             if self.is_worker_context:
                 # Worker context: no interactive operator exists to answer a
                 # SecurityPromptEvent, so asking would strand the request or
@@ -352,14 +364,14 @@ class HostBashTool(ToolBase):
                 # gate uses for category-gated tools.
                 msg = "host_bash: ask requires interactive approval; not available in worker context"
                 self._audit_log("deny", msg, cmd)
-                return denied_json(msg, grain)
+                return denied_json(msg, grain_label)
             decision = self._request_approval(cmd)
             if decision == "denied":
                 self._audit_log("deny", "host_bash: command rejected by user", cmd)
-                return denied_json("host_bash: command rejected by user", grain)
+                return denied_json("host_bash: command rejected by user", grain_label)
             if decision == "timeout":
                 self._audit_log("deny", "host_bash: security approval timed out", cmd)
-                return denied_json("host_bash: security approval timed out", grain, outcome="approval_timeout")
+                return denied_json("host_bash: security approval timed out", grain_label, outcome="approval_timeout")
 
         timeout = int(os.environ.get("HOST_BASH_TIMEOUT", str(HOST_BASH_TIMEOUT)))
         # Execution is delegated to the shared host port
@@ -401,7 +413,7 @@ class HostBashTool(ToolBase):
                         "stdout": "",
                         "stderr": "",
                         "exit_code": result.exit_code,
-                        "permission_level": grain,
+                        "permission_level": grain_label,
                         "outcome": "stopped",
                         "message": STOPPED_MESSAGE,
                     },
@@ -419,7 +431,7 @@ class HostBashTool(ToolBase):
                         "stdout": result.stdout or "",
                         "stderr": result.stderr or "",
                         "exit_code": None,
-                        "permission_level": grain,
+                        "permission_level": grain_label,
                         "outcome": "paused",
                         "message": PAUSED_MESSAGE,
                     },
@@ -435,7 +447,7 @@ class HostBashTool(ToolBase):
                         "stdout": result.stdout or "",
                         "stderr": result.stderr or "",
                         "exit_code": None,
-                        "permission_level": grain,
+                        "permission_level": grain_label,
                         "outcome": "error",
                     },
                     default=str,
@@ -448,7 +460,7 @@ class HostBashTool(ToolBase):
                     "stdout": result.stdout or "",
                     "stderr": result.stderr or "",
                     "exit_code": result.exit_code,
-                    "permission_level": grain,
+                    "permission_level": grain_label,
                     "outcome": "executed",
                 },
                 default=str,
@@ -456,7 +468,7 @@ class HostBashTool(ToolBase):
         except PermissionError as exc:
             msg = f"host_bash: host port refused execution: {exc}"
             self._audit_log("deny", msg, cmd)
-            return denied_json(msg, grain)
+            return denied_json(msg, grain_label)
         except Exception as exc:
             self._audit_log("allow", f"execution error: {exc}", cmd)
             return json.dumps(
@@ -464,7 +476,7 @@ class HostBashTool(ToolBase):
                     "success": False,
                     "error": f"host_bash: execution error: {exc}",
                     "command": cmd,
-                    "permission_level": grain,
+                    "permission_level": grain_label,
                     "outcome": "error",
                 },
                 default=str,

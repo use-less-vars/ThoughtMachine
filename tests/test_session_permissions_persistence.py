@@ -39,14 +39,24 @@ from web_ui.backend import workspace_routes
 from web_ui.backend.config_manager import ConfigManager
 from web_ui.backend.session_manager import SessionManager
 
-#: Valid SessionPermissions grains (must round-trip through the sidecar).
+#: The canonical session-grant ENTRY MAP (design §4):
+#: ``{resource: {entry: policy}}``, written LITERALLY (this is the design, never
+#: a value read back from the code under test).  A grant that GRANTS is SPARSE
+#: -- it names the entries it allows and an ABSENT entry is deny, so ``git``
+#: carries no ``push`` entry and push is denied -- while a resource that grants
+#: nothing is spelled as its explicit deny map.  This is the exact shape the
+#: sidecar stores and reads back: no legacy level survives the round-trip.
 GRANTS = {
-    "container": False,
-    "network": "banned",
-    "filesystem": "write",
-    "git": "write",
-    "mcp": "banned",
-    "host_bash": "banned",
+    "container": {"use": "deny"},
+    "network": {"use": "deny"},
+    "filesystem": {"read": "allow", "write": "allow"},
+    "git": {
+        "read": "allow",
+        "commit_on_feature_branches": "allow",
+        "commit_all_branches": "allow",
+    },
+    "mcp": {"connect": "deny", "call": "deny"},
+    "host_bash": {"use": "deny"},
 }
 
 
@@ -160,12 +170,20 @@ def test_session_permissions_roundtrip_with_ceiling_reapplication(
         vault, "ws-1", {"filesystem": False, "git": True}
     )
     grants = {
-        "container": False,
-        "network": "banned",
-        "filesystem": "write",  # DENIED by the ceiling
-        "git": "write",         # permitted by the ceiling
-        "mcp": "banned",
-        "host_bash": "banned",
+        "container": {"use": "deny"},
+        "network": {"use": "deny"},
+        # DENIED by the ceiling: the binary ceiling denies the RESOURCE, so
+        # both of its entries are refused even though the grant allows them.
+        "filesystem": {"read": "allow", "write": "allow"},
+        # permitted by the ceiling: the ceiling never widens, so only the
+        # entries the grant actually allows survive (no push).
+        "git": {
+            "read": "allow",
+            "commit_on_feature_branches": "allow",
+            "commit_all_branches": "allow",
+        },
+        "mcp": {"connect": "deny", "call": "deny"},
+        "host_bash": {"use": "deny"},
     }
     store, manager = _make_manager(tmp_path)
     session_id, _ = manager.create_session(mode="agent")
@@ -178,17 +196,38 @@ def test_session_permissions_roundtrip_with_ceiling_reapplication(
     loaded = manager2.load_session(session_id)
     assert loaded is not None
 
-    # Raw sidecar grants are uncapped...
+    # Raw sidecar grants are uncapped, and SPARSE: only the entries the grant
+    # allowed are named (``git`` has no ``push`` entry).
     assert read_session_permissions(vault, "ws-1", session_id) == grants
-    assert read_session_permissions(vault, "ws-1", session_id)["filesystem"] == "write"
+    assert read_session_permissions(vault, "ws-1", session_id)["filesystem"] == {
+        "read": "allow",
+        "write": "allow",
+    }
 
-    # ...and the ceiling is re-applied by the runtime resolver.
+    # ...and the ceiling is re-applied by the runtime resolver, which returns
+    # the COMPLETE entry map over all ten canonical resources.
     sp = ConfigManager.resolve_effective_permissions(
         None, session_id=session_id, workspace_id="ws-1"
     )
-    assert sp["filesystem"] == "banned"  # denied by the saved workspace ceiling
-    assert sp["git"] == "write"          # permitted ceiling never widens
-    assert sp["network"] == "banned"
+    assert sp == {
+        "ci": {"read": "deny"},
+        "container": {"use": "deny"},
+        "credential": {"use": "deny"},
+        "ee_solver": {"use": "deny"},
+        # denied by the saved BINARY workspace ceiling: every entry refused
+        "filesystem": {"read": "deny", "write": "deny"},
+        # permitted ceiling never widens: exactly the granted entries survive
+        "git": {
+            "read": "allow",
+            "commit_on_feature_branches": "allow",
+            "commit_all_branches": "allow",
+            "push": "deny",
+        },
+        "host_bash": {"use": "deny"},
+        "mcp": {"connect": "deny", "call": "deny"},
+        "network": {"use": "deny"},
+        "visual": {"view": "deny"},
+    }
 
 
 # ── workspace_routes._load_session_permissions (the legacy fallback) ─────────
@@ -223,10 +262,10 @@ def test_effective_permissions_restores_grants_after_restart(
     """Full route round-trip: grants saved before a restart are returned by the
     effective-permissions endpoint afterwards (not the safe defaults)."""
     vault = hermetic_vault
-    # Permissive ceiling so the raw grants (write/write) survive uncapped,
-    # preserving the original endpoint assertions.
+    # Permissive BINARY ceiling (design §4: ``True`` permits a resource without
+    # widening the session's own grant) so the saved grants survive uncapped.
     _write_workspace_config(
-        vault, "ws-1", {"filesystem": "write", "git": "write"}
+        vault, "ws-1", {"filesystem": True, "git": True}
     )
     _write_permissive_capabilities(vault, "ws-1")
     store, manager = _make_manager(tmp_path)
@@ -247,9 +286,22 @@ def test_effective_permissions_restores_grants_after_restart(
         workspace_routes.get_effective_permissions("ws-1", session_id=session_id)
     )
     eff = result["effective_permissions"]
-    # Pre-fix these would be the safe defaults (read / read / banned).
-    assert eff["filesystem"] == "write"
-    assert eff["git"] == "write"
-    assert eff["network"] == "banned"
-    assert eff["mcp"] == "banned"
-    assert eff["host_bash"] == "banned"
+    # Pre-fix these would be the safe defaults (filesystem read-only, git
+    # read-only, network/mcp/host_bash denied).
+    assert eff == {
+        "ci": {"read": "deny"},
+        "container": {"use": "deny"},
+        "credential": {"use": "deny"},
+        "ee_solver": {"use": "deny"},
+        "filesystem": {"read": "allow", "write": "allow"},
+        "git": {
+            "read": "allow",
+            "commit_on_feature_branches": "allow",
+            "commit_all_branches": "allow",
+            "push": "deny",
+        },
+        "host_bash": {"use": "deny"},
+        "mcp": {"connect": "deny", "call": "deny"},
+        "network": {"use": "deny"},
+        "visual": {"view": "deny"},
+    }

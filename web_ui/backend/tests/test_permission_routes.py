@@ -37,7 +37,6 @@ from thoughtmachine.permission_store import session_grants_path
 from thoughtmachine.security import PERMISSION_SCHEMA, SAFE_DEFAULTS
 from thoughtmachine.workspace_capabilities import DEFAULT_GIT_IDENTITY
 from agent.core.message import SYSTEM_NOTICE_PREFIX
-from security.resource_catalog import coerce_resource_permissions
 
 client = TestClient(app)
 
@@ -60,6 +59,7 @@ FRESH_WORKSPACE_CEILING = {
     "host_bash": False,
     "ci": False,
     "credential": False,
+    "ee_solver": False,
     "visual": False,
 }
 
@@ -71,6 +71,81 @@ CODING_PRESET = {
     "mcp": "banned",
     "network": "ask",
 }
+
+# ── N+1 entry-policy literals ──────────────────────────────────────────────
+#
+# A session grant map is an ENTRY map: ``{resource: {entry: policy}}`` over the
+# canonical 10-resource ENTRY vocabulary (design §4).  The stored (``raw``)
+# map is SPARSE -- only the entries a grant names are present -- while the
+# resolved ``effective`` map is COMPLETE: EVERY entry its resource declares is
+# present and carries its policy.
+#
+# The shapes below are spelled out LITERALLY on purpose.  They are the design,
+# NOT a value computed by the gate / catalog code under test, so a wrong default
+# shows up as a diff instead of agreeing with itself.
+
+#: The COMPLETE effective profile of a fresh session: the safe defaults grant
+#: ``filesystem.read`` and ``git.read`` and deny every other entry.
+_FRESH_EFFECTIVE = {
+    "ci": {"read": "deny"},
+    "container": {"use": "deny"},
+    "credential": {"use": "deny"},
+    "ee_solver": {"use": "deny"},
+    "filesystem": {"read": "allow", "write": "deny"},
+    "git": {
+        "read": "allow",
+        "commit_on_feature_branches": "deny",
+        "commit_all_branches": "deny",
+        "push": "deny",
+    },
+    "host_bash": {"use": "deny"},
+    "mcp": {"connect": "deny", "call": "deny"},
+    "network": {"use": "deny"},
+    "visual": {"view": "deny"},
+}
+
+#: The COMPLETE deny-all effective profile (the fail-closed sentinel): every
+#: entry of every resource denied.
+_DENY_ALL_EFFECTIVE = {
+    "ci": {"read": "deny"},
+    "container": {"use": "deny"},
+    "credential": {"use": "deny"},
+    "ee_solver": {"use": "deny"},
+    "filesystem": {"read": "deny", "write": "deny"},
+    "git": {
+        "read": "deny",
+        "commit_on_feature_branches": "deny",
+        "commit_all_branches": "deny",
+        "push": "deny",
+    },
+    "host_bash": {"use": "deny"},
+    "mcp": {"connect": "deny", "call": "deny"},
+    "network": {"use": "deny"},
+    "visual": {"view": "deny"},
+}
+
+
+def _effective(**overrides) -> dict:
+    """``_FRESH_EFFECTIVE`` with whole per-resource entry maps replaced."""
+    merged = {
+        resource: dict(entries) for resource, entries in _FRESH_EFFECTIVE.items()
+    }
+    merged.update(overrides)
+    return merged
+
+
+def _raw(**overrides) -> dict:
+    """The safe-default STORED grant map with per-resource maps replaced.
+
+    A session's stored map starts from ``SAFE_DEFAULTS``; a PUT body replaces
+    the entry map of every resource it names and the resources it does not name
+    keep their safe-default entry map.
+    """
+    merged = {
+        resource: dict(entries) for resource, entries in SAFE_DEFAULTS.items()
+    }
+    merged.update(overrides)
+    return merged
 
 
 def _write_json(path: Path, data) -> None:
@@ -262,29 +337,51 @@ class TestSessionPermissionsRoutes:
         assert put.status_code == 200, put.text
         put_data = put.json()
 
-        expected_raw = dict(SAFE_DEFAULTS)
-        expected_raw.update(body)
-        expected_canonical = coerce_resource_permissions(dict(expected_raw))
+        # The STORED map is the safe defaults with the body's five resources
+        # replaced by the entry map each legacy value migrates to: a legacy
+        # scalar mints ONLY the entries it grants (sparse -- ``mcp`` gains
+        # ``connect`` but no ``call``).
+        expected_raw = _raw(
+            filesystem={"read": "allow", "write": "allow"},
+            network={"use": "allow"},
+            container={"use": "allow"},
+            git={"read": "allow"},
+            mcp={"connect": "allow"},
+        )
+        # The EFFECTIVE map is COMPLETE: the same policies, with every entry
+        # each resource declares present (``git`` spells out its three denials,
+        # ``mcp`` its denied ``call``).
+        expected_effective = _effective(
+            filesystem={"read": "allow", "write": "allow"},
+            network={"use": "allow"},
+            container={"use": "allow"},
+            git={
+                "read": "allow",
+                "commit_on_feature_branches": "deny",
+                "commit_all_branches": "deny",
+                "push": "deny",
+            },
+            mcp={"connect": "allow", "call": "deny"},
+        )
         assert sorted(put_data["raw"].keys()) == SESSION_SCHEMA_KEYS
         assert put_data["raw"] == expected_raw
-        assert put_data["effective"] == expected_raw
+        assert put_data["effective"] == expected_effective
         _assert_iso_utc(put_data["resolved_at"])
         # The session responses are raw/effective/resolved_at only.
         for forbidden in ("live_ok", "restart_required", "message"):
             assert forbidden not in put_data
 
-        # Sidecar persisted atomically under the temp vault.
+        # Sidecar persisted atomically under the temp vault: it holds the STORED
+        # (raw) grant map, never the resolved one.
         sidecar = session_grants_path(vault, self.WS, self.SID)
         assert sidecar.exists()
-        assert (
-            json.loads(sidecar.read_text(encoding="utf-8")) == expected_canonical
-        )
+        assert json.loads(sidecar.read_text(encoding="utf-8")) == expected_raw
 
         get = client.get(f"/api/session/{self.SID}/permissions")
         assert get.status_code == 200, get.text
         get_data = get.json()
-        assert get_data["raw"] == expected_canonical
-        assert get_data["effective"] == expected_raw
+        assert get_data["raw"] == expected_raw
+        assert get_data["effective"] == expected_effective
         _assert_iso_utc(get_data["resolved_at"])
 
     @pytest.mark.trust_harness
@@ -308,43 +405,34 @@ class TestSessionPermissionsRoutes:
         assert put.status_code == 200, put.text
         put_data = put.json()
 
-        # A stored flat ``ask`` migrates to the policy-axis pair (host_bash's
-        # lowest non-banned tier is ``ask`` itself): the prompt survives as the
-        # POLICY axis and the level never widens.
-        expected_raw = dict(SAFE_DEFAULTS)
-        expected_raw.update({"host_bash": {"level": "ask", "policy": "ask"}})
-        expected_canonical = coerce_resource_permissions(dict(expected_raw))
+        # A stored flat ``ask`` migrates to the entry map ``{use: ask}``: the
+        # prompt survives as the host_bash POLICY and never widens to ``allow``.
+        expected_raw = _raw(host_bash={"use": "ask"})
         assert sorted(put_data["raw"].keys()) == SESSION_SCHEMA_KEYS
         assert put_data["raw"] == expected_raw
 
-        # The REST ``effective`` map is FLAT (one token per grain: the level that
-        # actually applies once the grain's policy is folded in) -- that is what
-        # the UI selects render.  The policy axis rides ALONGSIDE in ``policies``
-        # (only for grains whose policy is not ``allow``), while the nested PAIR
-        # stays the storage/raw shape asserted above.
-        expected_effective = dict(SAFE_DEFAULTS)
-        expected_effective["host_bash"] = "ask"
+        # The REST ``effective`` map is the SAME entry map: design §4 carries the
+        # policy AS the value, so there is no flat projection and no separate
+        # ``policies`` key riding alongside it.
+        expected_effective = _effective(host_bash={"use": "ask"})
         assert put_data["effective"] == expected_effective
-        assert put_data["effective"]["host_bash"] == "ask"
-        assert put_data["policies"] == {"host_bash": "ask"}
+        assert put_data["effective"]["host_bash"] == {"use": "ask"}
+        assert "policies" not in put_data
 
-        # Sidecar holds the canonical 6-grain map with the new host_bash level.
+        # Sidecar holds the stored grant map with the new host_bash entry.
         sidecar = session_grants_path(vault, self.WS, self.SID)
         assert sidecar.exists()
-        assert (
-            json.loads(sidecar.read_text(encoding="utf-8")) == expected_canonical
-        )
+        assert json.loads(sidecar.read_text(encoding="utf-8")) == expected_raw
         assert json.loads(sidecar.read_text(encoding="utf-8"))["host_bash"] == {
-            "level": "ask",
-            "policy": "ask",
+            "use": "ask"
         }
 
         get = client.get(f"/api/session/{self.SID}/permissions")
         assert get.status_code == 200, get.text
         get_data = get.json()
-        assert get_data["raw"] == expected_canonical
+        assert get_data["raw"] == expected_raw
         assert get_data["effective"] == expected_effective
-        assert get_data["policies"] == {"host_bash": "ask"}
+        assert "policies" not in get_data
 
     @pytest.mark.trust_harness
     def test_put_get_permissions_host_bash_allow_roundtrip(self, vault, stub_store):
@@ -367,30 +455,26 @@ class TestSessionPermissionsRoutes:
         assert put.status_code == 200, put.text
         put_data = put.json()
 
-        expected_raw = dict(SAFE_DEFAULTS)
-        expected_raw.update(body)
-        expected_canonical = coerce_resource_permissions(dict(expected_raw))
+        expected_raw = _raw(host_bash={"use": "allow"})
         assert sorted(put_data["raw"].keys()) == SESSION_SCHEMA_KEYS
         assert put_data["raw"] == expected_raw
-        assert put_data["effective"] == expected_raw
-        assert put_data["effective"]["host_bash"] == "allow"
+        expected_effective = _effective(host_bash={"use": "allow"})
+        assert put_data["effective"] == expected_effective
+        assert put_data["effective"]["host_bash"] == {"use": "allow"}
 
-        # Sidecar holds the canonical 6-grain map with the new host_bash level.
+        # Sidecar holds the stored grant map with the new host_bash entry.
         sidecar = session_grants_path(vault, self.WS, self.SID)
         assert sidecar.exists()
-        assert (
-            json.loads(sidecar.read_text(encoding="utf-8")) == expected_canonical
-        )
-        assert (
-            json.loads(sidecar.read_text(encoding="utf-8"))["host_bash"]
-            == "allow"
-        )
+        assert json.loads(sidecar.read_text(encoding="utf-8")) == expected_raw
+        assert json.loads(sidecar.read_text(encoding="utf-8"))["host_bash"] == {
+            "use": "allow"
+        }
 
         get = client.get(f"/api/session/{self.SID}/permissions")
         assert get.status_code == 200, get.text
         get_data = get.json()
-        assert get_data["raw"] == expected_canonical
-        assert get_data["effective"] == expected_raw
+        assert get_data["raw"] == expected_raw
+        assert get_data["effective"] == expected_effective
 
     @pytest.mark.trust_harness
     def test_put_host_bash_write_422(self, vault, stub_store):
@@ -407,9 +491,8 @@ class TestSessionPermissionsRoutes:
 
     @pytest.mark.trust_harness
     def test_put_accepts_nested_pair_body(self, vault, stub_store):
-        # PUT takes BOTH a legacy scalar and the two-axis nested pair: the pair
-        # is the storage shape, so a nested body round-trips into ``raw`` and is
-        # projected to the FLAT ``effective`` token with its policy alongside.
+        # PUT takes BOTH a legacy scalar and the legacy two-axis nested pair:
+        # either is coerced to the entry map the store holds.
         self._register(stub_store)
         _write_ceiling(
             vault,
@@ -430,13 +513,12 @@ class TestSessionPermissionsRoutes:
         )
         assert resp.status_code == 200, resp.text
         data = resp.json()
-        # The nested PAIR was ACCEPTED and canonicalised to the flat storage
-        # token (a pair only survives in ``raw`` when its policy is not
-        # ``allow``).  The wire ``effective`` stays FLAT too, and an ``allow``
-        # policy adds no entry to ``policies``.
-        assert data["raw"]["network"] == "write"
-        assert data["effective"]["network"] == "write"
-        assert data["policies"] == {}
+        # The nested PAIR was ACCEPTED and coerced to the entry map: the stored
+        # ``raw`` carries ``{use: allow}`` and the resolved ``effective`` carries
+        # the same entry, with no separate ``policies`` key alongside them.
+        assert data["raw"]["network"] == {"use": "allow"}
+        assert data["effective"]["network"] == {"use": "allow"}
+        assert "policies" not in data
 
     @pytest.mark.trust_harness
     def test_put_non_object_body_422(self, vault, stub_store):
@@ -467,7 +549,9 @@ class TestSessionPermissionsRoutes:
         data = resp.json()
         assert data["raw"] == SAFE_DEFAULTS
         assert sorted(data["raw"].keys()) == SESSION_SCHEMA_KEYS
-        assert data["effective"] == SAFE_DEFAULTS
+        # ``raw`` is the SPARSE stored map while ``effective`` is COMPLETE: the
+        # same safe-default policies with every declared entry materialised.
+        assert data["effective"] == _FRESH_EFFECTIVE
 
     # --- workspace ceiling capping ----------------------------------------
 
@@ -489,19 +573,25 @@ class TestSessionPermissionsRoutes:
         assert put.status_code == 200, put.text
         data = put.json()
         # Raw grants are stored uncapped ...
-        assert data["raw"]["filesystem"] == "write"
-        assert data["raw"]["network"] == "write"
-        assert data["raw"]["container"] is True
+        assert data["raw"]["filesystem"] == {"read": "allow", "write": "allow"}
+        assert data["raw"]["network"] == {"use": "allow"}
+        assert data["raw"]["container"] == {"use": "allow"}
         # ... while effective permissions are capped by the workspace ceiling.
-        # The ceiling is BINARY: a denied (False) ceiling grain denies the grant
-        # outright, it never widens or trims it to a lower level.
-        assert data["effective"]["filesystem"] == "banned"
-        assert data["effective"]["network"] == "banned"
-        assert data["effective"]["container"] is False
+        # The ceiling is BINARY: a denied (False) ceiling grain denies EVERY
+        # entry the resource declares, it never widens or trims a policy.
+        assert data["effective"]["filesystem"] == {
+            "read": "deny",
+            "write": "deny",
+        }
+        assert data["effective"]["network"] == {"use": "deny"}
+        assert data["effective"]["container"] == {"use": "deny"}
         # GET reflects the same capped effective profile.
         get = client.get(f"/api/session/{self.SID}/permissions")
         assert get.status_code == 200, get.text
-        assert get.json()["effective"]["filesystem"] == "banned"
+        assert get.json()["effective"]["filesystem"] == {
+            "read": "deny",
+            "write": "deny",
+        }
         # The ceiling config was written (atomic workspace config write).
         config_path = vault / "workspaces" / self.WS / "config.json"
         assert config_path.exists()
@@ -526,22 +616,43 @@ class TestSessionPermissionsRoutes:
         )
         assert put.status_code == 200, put.text
         data = put.json()
-        assert data["raw"]["git"] == "write"
-        assert data["effective"]["git"] == "banned"
+        # The stored grant is the migration of the legacy ``write`` level: read
+        # plus both commit entries, and NO ``push`` (legacy git write never
+        # pushed), so the stored map stays sparse.
+        assert data["raw"]["git"] == {
+            "read": "allow",
+            "commit_on_feature_branches": "allow",
+            "commit_all_branches": "allow",
+        }
+        assert data["effective"]["git"] == {
+            "read": "deny",
+            "commit_on_feature_branches": "deny",
+            "commit_all_branches": "deny",
+            "push": "deny",
+        }
 
     @pytest.mark.trust_harness
     def test_no_ceiling_fails_closed_to_banned(self, vault, stub_store):
         # With no saved workspace ceiling the disk-mode gate fails closed: the
-        # raw session grant is stored uncapped but the effective value is
-        # denied (banned), never passed through raw.
+        # raw session grant is stored uncapped but every effective entry is
+        # denied, never passed through raw.
         self._register(stub_store)
         put = client.put(
             f"/api/session/{self.SID}/permissions", json={"git": "write"}
         )
         assert put.status_code == 200, put.text
         data = put.json()
-        assert data["raw"]["git"] == "write"
-        assert data["effective"]["git"] == "banned"
+        assert data["raw"]["git"] == {
+            "read": "allow",
+            "commit_on_feature_branches": "allow",
+            "commit_all_branches": "allow",
+        }
+        assert data["effective"]["git"] == {
+            "read": "deny",
+            "commit_on_feature_branches": "deny",
+            "commit_all_branches": "deny",
+            "push": "deny",
+        }
 
     @pytest.mark.trust_harness
     def test_put_git_write_on_feature_branch_persists(self, vault, stub_store):
@@ -566,13 +677,32 @@ class TestSessionPermissionsRoutes:
         )
         assert put.status_code == 200, put.text
         data = put.json()
-        assert data["raw"]["git"] == "write_on_feature_branch"
-        assert data["effective"]["git"] == "write_on_feature_branch"
+        # ``write_on_feature_branch`` migrates to a SPARSE stored entry map: the
+        # feature-branch commit entry is granted, the all-branches one is not.
+        assert data["raw"]["git"] == {
+            "read": "allow",
+            "commit_on_feature_branches": "allow",
+        }
+        # ``effective`` is COMPLETE: the same two allows plus the two denies.
+        assert data["effective"]["git"] == {
+            "read": "allow",
+            "commit_on_feature_branches": "allow",
+            "commit_all_branches": "deny",
+            "push": "deny",
+        }
 
         get = client.get(f"/api/session/{self.SID}/permissions")
         assert get.status_code == 200, get.text
-        assert get.json()["raw"]["git"] == "write_on_feature_branch"
-        assert get.json()["effective"]["git"] == "write_on_feature_branch"
+        assert get.json()["raw"]["git"] == {
+            "read": "allow",
+            "commit_on_feature_branches": "allow",
+        }
+        assert get.json()["effective"]["git"] == {
+            "read": "allow",
+            "commit_on_feature_branches": "allow",
+            "commit_all_branches": "deny",
+            "push": "deny",
+        }
 
     # --- legacy record fallback / corruption ------------------------------
 
@@ -817,7 +947,7 @@ class TestWorkspaceEffectivePermissionsRoutes:
         )
         assert resp.status_code == 200, resp.text
         effective = resp.json()["effective_permissions"]
-        assert effective["filesystem"] == "write"
+        assert effective["filesystem"] == {"read": "allow", "write": "allow"}
 
     @pytest.mark.trust_harness
     def test_effective_sidecar_supersedes_stale_metadata(self, vault):
@@ -838,14 +968,19 @@ class TestWorkspaceEffectivePermissionsRoutes:
             },
         )
         sidecar = session_grants_path(vault, self.WS, self.SID)
-        _write_json(sidecar, {"filesystem": "write"})
+        _write_json(
+            sidecar, {"filesystem": {"read": "allow", "write": "allow"}}
+        )
 
         resp = client.get(
             f"/api/workspace/{self.WS}/effective_permissions",
             params={"session_id": self.SID},
         )
         assert resp.status_code == 200, resp.text
-        assert resp.json()["effective_permissions"]["filesystem"] == "write"
+        assert resp.json()["effective_permissions"]["filesystem"] == {
+            "read": "allow",
+            "write": "allow",
+        }
 
         sidecar.unlink()
         resp = client.get(
@@ -853,14 +988,17 @@ class TestWorkspaceEffectivePermissionsRoutes:
             params={"session_id": self.SID},
         )
         assert resp.status_code == 200, resp.text
-        assert resp.json()["effective_permissions"]["filesystem"] == "banned"
+        assert resp.json()["effective_permissions"]["filesystem"] == {
+            "read": "deny",
+            "write": "deny",
+        }
 
     @pytest.mark.trust_harness
     def test_effective_unknown_session_returns_deny_all(self, vault):
         # An unknown session id has BOTH ids present, so the grants sidecar is
         # the sole source: its absence is an UNREADABLE grants path, and the
-        # effective read fail-closes to the deny-all sentinel (all six
-        # categories banned) -- never the permissive read-only default (R1:
+        # effective read fail-closes to the deny-all sentinel (every entry of
+        # every resource denied) -- never the permissive read-only default (R1:
         # deny-all is the fail-closed direction).
         resp = client.get(
             f"/api/workspace/{self.WS}/effective_permissions",
@@ -868,12 +1006,18 @@ class TestWorkspaceEffectivePermissionsRoutes:
         )
         assert resp.status_code == 200, resp.text
         effective = resp.json()["effective_permissions"]
-        assert effective["container"] is False
-        assert effective["filesystem"] == "banned"
-        assert effective["git"] == "banned"
-        assert effective["host_bash"] == "banned"
-        assert effective["mcp"] == "banned"
-        assert effective["network"] == "banned"
+        assert effective == _DENY_ALL_EFFECTIVE
+        assert effective["container"] == {"use": "deny"}
+        assert effective["filesystem"] == {"read": "deny", "write": "deny"}
+        assert effective["git"] == {
+            "read": "deny",
+            "commit_on_feature_branches": "deny",
+            "commit_all_branches": "deny",
+            "push": "deny",
+        }
+        assert effective["host_bash"] == {"use": "deny"}
+        assert effective["mcp"] == {"connect": "deny", "call": "deny"}
+        assert effective["network"] == {"use": "deny"}
 
 
 
@@ -1021,7 +1165,10 @@ class TestSessionPermissionsNotice:
             f"/api/session/{self.SID}/permissions", json={"filesystem": "write"}
         )
         assert put.status_code == 200, put.text
-        assert put.json()["raw"]["filesystem"] == "write"
+        assert put.json()["raw"]["filesystem"] == {
+            "read": "allow",
+            "write": "allow",
+        }
         assert session_grants_path(vault, self.WS, self.SID).exists()
 
     @pytest.mark.trust_harness
@@ -1085,7 +1232,7 @@ class TestSessionPermissionsChangedBroadcast:
         )
         assert put.status_code == 200, put.text
         payload = put.json()
-        assert payload["effective"]["host_bash"] == "banned"
+        assert payload["effective"]["host_bash"] == {"use": "deny"}
 
         frames = self._frames(bridge)
         assert len(frames) == 1
@@ -1129,7 +1276,10 @@ class TestSessionPermissionsChangedBroadcast:
             f"/api/session/{self.SID}/permissions", json={"filesystem": "write"}
         )
         assert put.status_code == 200, put.text
-        assert put.json()["raw"]["filesystem"] == "write"
+        assert put.json()["raw"]["filesystem"] == {
+            "read": "allow",
+            "write": "allow",
+        }
 
     @pytest.mark.trust_harness
     def test_publish_survives_a_module_reload_that_rebinds_the_registry(
@@ -1455,7 +1605,7 @@ class TestHostBashState:
     ``allow_host_resources`` policy lets it run), ``armed`` (the grant is
     intact and is refused ONLY by that operator policy, so one policy flip
     enables it), ``off`` (no grant).  A client re-deriving the badge from
-    ``effective["host_bash"]`` would render ``banned`` for both ``armed`` and
+    ``effective["host_bash"]`` would render ``deny`` for both ``armed`` and
     ``off`` and could not tell the user their grant is one policy flip from
     working.
 
@@ -1490,7 +1640,7 @@ class TestHostBashState:
         )
         assert put.status_code == 200, put.text
         put_data = put.json()
-        assert put_data["effective"]["host_bash"] == "allow"
+        assert put_data["effective"]["host_bash"] == {"use": "allow"}
         assert put_data["host_bash_state"] == "live"
 
         get = client.get(f"/api/session/{self.SID}/permissions")
@@ -1502,7 +1652,7 @@ class TestHostBashState:
         self, vault, stub_store
     ):
         # The ceiling is BINARY: a DENIED host_bash ceiling grain revokes the
-        # session's grant outright, so the effective value is ``banned`` and the
+        # session's grant outright, so the effective entry is ``deny`` and the
         # badge reports ``off`` (nothing granted -- the session's own ask never
         # reaches the gate).
         stub_store.register(self.SID, self.WS)
@@ -1518,7 +1668,7 @@ class TestHostBashState:
         )
         assert put.status_code == 200, put.text
         put_data = put.json()
-        assert put_data["effective"]["host_bash"] == "banned"
+        assert put_data["effective"]["host_bash"] == {"use": "deny"}
         assert put_data["host_bash_state"] == "off"
 
         get = client.get(f"/api/session/{self.SID}/permissions")
@@ -1540,9 +1690,9 @@ class TestHostBashState:
         )
         assert put.status_code == 200, put.text
         put_data = put.json()
-        # Enforced: the veto still bans it.
-        assert put_data["effective"]["host_bash"] == "banned"
-        assert put_data["raw"]["host_bash"] == "allow"
+        # Enforced: the veto still denies it.
+        assert put_data["effective"]["host_bash"] == {"use": "deny"}
+        assert put_data["raw"]["host_bash"] == {"use": "allow"}
         # ... but the badge is told the grant is one policy flip away.
         assert put_data["host_bash_state"] == "armed"
 
@@ -1591,3 +1741,101 @@ class TestHostBashState:
         data = frames[0][2]
         assert data["host_bash_state"] == "live"
         assert "host_bash_state" not in data["permissions"]
+
+    # --- entry-map native grants (the authoritative stored shape) ----------
+
+    def _seed_sidecar(self, vault, host_bash):
+        """Write a session grants sidecar carrying *host_bash* VERBATIM.
+
+        The sidecar is the authoritative stored shape (one entry map per
+        resource), so a hand-written literal here is the only way to pin the
+        reader against values the PUT normalizer would have rewritten.
+        """
+        _write_json(
+            session_grants_path(vault, self.WS, self.SID),
+            _raw(host_bash=host_bash),
+        )
+
+    @pytest.mark.trust_harness
+    def test_hand_written_entry_map_allow_reads_live(self, vault, stub_store):
+        stub_store.register(self.SID, self.WS)
+        _write_ceiling(
+            vault, self.WS, dict(self.CEILING), allow_host_resources=True
+        )
+        self._seed_sidecar(vault, {"use": "allow"})
+
+        get = client.get(f"/api/session/{self.SID}/permissions")
+        assert get.status_code == 200, get.text
+        data = get.json()
+        assert data["effective"]["host_bash"] == {"use": "allow"}
+        assert data["host_bash_state"] == "live"
+
+    @pytest.mark.trust_harness
+    def test_hand_written_entry_map_deny_reads_off(self, vault, stub_store):
+        stub_store.register(self.SID, self.WS)
+        _write_ceiling(
+            vault, self.WS, dict(self.CEILING), allow_host_resources=True
+        )
+        self._seed_sidecar(vault, {"use": "deny"})
+
+        get = client.get(f"/api/session/{self.SID}/permissions")
+        assert get.status_code == 200, get.text
+        data = get.json()
+        assert data["effective"]["host_bash"] == {"use": "deny"}
+        assert data["host_bash_state"] == "off"
+
+    @pytest.mark.trust_harness
+    def test_hand_written_entry_map_ask_reads_off(self, vault, stub_store):
+        # ``ask`` is not meaningful for host_bash: it refuses, so it never
+        # counts as a granted host shell and the badge stays ``off``.
+        stub_store.register(self.SID, self.WS)
+        _write_ceiling(
+            vault, self.WS, dict(self.CEILING), allow_host_resources=True
+        )
+        self._seed_sidecar(vault, {"use": "ask"})
+
+        get = client.get(f"/api/session/{self.SID}/permissions")
+        assert get.status_code == 200, get.text
+        data = get.json()
+        assert data["effective"]["host_bash"] == {"use": "ask"}
+        assert data["host_bash_state"] == "off"
+
+    @pytest.mark.trust_harness
+    def test_hand_written_legacy_scalar_allow_reads_live(
+        self, vault, stub_store
+    ):
+        # The legacy scalar spelling must read the SAME as its entry map.
+        stub_store.register(self.SID, self.WS)
+        _write_ceiling(
+            vault, self.WS, dict(self.CEILING), allow_host_resources=True
+        )
+        _write_json(
+            session_grants_path(vault, self.WS, self.SID),
+            {"host_bash": "allow"},
+        )
+
+        get = client.get(f"/api/session/{self.SID}/permissions")
+        assert get.status_code == 200, get.text
+        data = get.json()
+        assert data["effective"]["host_bash"] == {"use": "allow"}
+        assert data["host_bash_state"] == "live"
+
+    def test_host_bash_grant_enabled_reads_every_grant_spelling(self):
+        """The ONE reader: entry map, legacy scalar and boolean agree."""
+        from security.security_gate import host_bash_grant_enabled
+
+        # Enabled spellings.
+        assert host_bash_grant_enabled({"use": "allow"}) is True
+        assert host_bash_grant_enabled("allow") is True
+        assert host_bash_grant_enabled(True) is True
+        # A non-empty TRUTHY deny map must NOT read as enabled (a bare
+        # truthiness test would wrongly grant it).
+        assert host_bash_grant_enabled({"use": "deny"}) is False
+        assert host_bash_grant_enabled({"use": "ask"}) is False
+        assert host_bash_grant_enabled("ask") is False
+        assert host_bash_grant_enabled("banned") is False
+        assert host_bash_grant_enabled(False) is False
+        # Absent / unreadable values fail closed.
+        assert host_bash_grant_enabled(None) is False
+        assert host_bash_grant_enabled({}) is False
+        assert host_bash_grant_enabled(object()) is False
