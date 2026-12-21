@@ -517,16 +517,24 @@ class TestCeilingStillWins:
                 is_worker,
                 result["result"],
             )
-            # The gate reports this as the dedicated exceeds-ceiling denial
-            # (not the plain ``filesystem:write`` category denial), and it is
-            # identical for a worker and for a main agent.
-            assert "exceeds the ceiling" in result["result"], result["result"]
+            # The refusal comes from the gate's CEILING layer: the workspace
+            # ceiling is BINARY per resource, so the legacy ceiling level
+            # string seeded above is DENIED outright (never capped to a
+            # level), and the wording is the ceiling layer's -- identical for
+            # a worker and for a main agent.
+            assert "refused by the workspace ceiling" in result["result"], (
+                result["result"]
+            )
             assert "filesystem" in result["result"], result["result"]
 
     def test_ceiling_read_caps_session_write_for_a_worker(
         self, gate_env, tmp_path, monkeypatch
     ):
-        """A read ceiling caps a write grant to read -- for a worker too."""
+        """A ceiling below the session grant still denies -- for a worker too.
+
+        The ceiling is BINARY per resource, so a legacy level-string ceiling
+        does not cap the session down to that level: it denies outright.
+        """
         _seed_vault(
             monkeypatch, tmp_path, WORKSPACE, SESSION, "write", ceiling_level="read"
         )
@@ -535,5 +543,7 @@ class TestCeilingStillWins:
         )
         result = _run_write_tool(executor)
         assert "Permission denied" in result["result"], result["result"]
-        assert "exceeds the ceiling" in result["result"], result["result"]
+        assert "refused by the workspace ceiling" in result["result"], (
+            result["result"]
+        )
         assert "filesystem" in result["result"], result["result"]

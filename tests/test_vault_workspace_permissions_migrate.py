@@ -31,6 +31,9 @@ from agent.config.workspace_purpose import apply_purpose_preset  # noqa: E402
 
 #: The all-denied block the script must write when no purpose preset applies.
 #: The workspace ceiling is BINARY, so a deny is ``False`` on every grain.
+#: SUPERSEDES the legacy 9-key literal: the script derives the keys from
+#: ``security.resource_catalog.RESOURCE_CATALOG`` (see ``all_banned_block``), and
+#: the catalog now carries the ``ee_solver`` axis too, so the block is 10 keys.
 ALL_DENIED = {
     "git": False,
     "filesystem": False,
@@ -41,6 +44,7 @@ ALL_DENIED = {
     "ci": False,
     "visual": False,
     "credential": False,
+    "ee_solver": False,
 }
 
 BACKUP_RE = re.compile(r"^config\.json\.bak-(\d{14})$")

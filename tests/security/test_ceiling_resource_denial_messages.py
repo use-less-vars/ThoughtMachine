@@ -63,9 +63,25 @@ def _ceiling_banned_git_eff():
         _PERMISSIVE_CAPS,
         {"git": "banned"},
     )
-    assert eff["git"] == "banned"
+    # SUPERSEDES the legacy scalar assertion eff["git"] == "banned": the
+    # effective grant is an ENTRY MAP, and a banned git resource denies all
+    # four of its entries.
+    assert eff["git"] == {
+        "read": "deny",
+        "commit_on_feature_branches": "deny",
+        "commit_all_branches": "deny",
+        "push": "deny",
+    }
+    # SUPERSEDES the legacy scalar annotation pre == "write": the recorded
+    # pre-ceiling value is the PRE-CEILING ENTRY MAP the session grant
+    # git:"write" resolves to (both commit entries allow, push still deny).
     assert getattr(eff, "_ceiling_annotations", {}).get("git") == {
-        "pre": "write",
+        "pre": {
+            "read": "allow",
+            "commit_on_feature_branches": "allow",
+            "commit_all_branches": "allow",
+            "push": "deny",
+        },
         "level": "false",
     }
     return eff
