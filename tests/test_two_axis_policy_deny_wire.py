@@ -235,8 +235,15 @@ class TestSessionPermissionsRouteTwoAxis:
         # below holds the entry map (the echo/sidecar disagreement is the N+1b
         # cleanup; no grant is widened by it: the stored record denies git).
         assert data["raw"]["git"] == {"level": "write", "policy": "deny"}
-        # The EFFECTIVE profile collapses the deny to the grain's deny token.
-        assert data["effective"]["git"] == "banned"
+        # SUPERSEDES the deny collapse: the EFFECTIVE profile is the entry map the
+        # gate resolved -- the stored deny is spelled across every git entry
+        # (including the ``push`` entry the stored record never had to name).
+        assert data["effective"]["git"] == {
+            "commit_all_branches": "deny",
+            "commit_on_feature_branches": "deny",
+            "push": "deny",
+            "read": "deny",
+        }
         assert sorted(data["raw"].keys()) == SESSION_SCHEMA_KEYS
 
         # The sidecar holds the per-ENTRY deny map: all three git entries denied.
@@ -259,8 +266,9 @@ class TestSessionPermissionsRouteTwoAxis:
             "visual": {"view": "deny"},
         }
 
-        # The GET reads the stored per-entry deny back and still collapses it
-        # (the GET never sees the retired pair the PUT echo carried).
+        # The GET reads the stored per-entry deny back as-is (the GET never sees
+        # the retired pair the PUT echo carried) and its effective profile is the
+        # entry map the gate resolved -- every git entry denied.
         get = client.get(f"/api/session/{self.SID}/permissions")
         assert get.status_code == 200, get.text
         get_data = get.json()
@@ -269,7 +277,12 @@ class TestSessionPermissionsRouteTwoAxis:
             "commit_on_feature_branches": "deny",
             "read": "deny",
         }
-        assert get_data["effective"]["git"] == "banned"
+        assert get_data["effective"]["git"] == {
+            "commit_all_branches": "deny",
+            "commit_on_feature_branches": "deny",
+            "push": "deny",
+            "read": "deny",
+        }
 
     @pytest.mark.trust_harness
     def test_stored_deny_round_trips_losslessly_through_the_route(
@@ -312,8 +325,14 @@ class TestSessionPermissionsRouteTwoAxis:
             "commit_on_feature_branches": "deny",
             "read": "deny",
         }
-        # ... and the EFFECTIVE value still collapses to the deny token.
-        assert get_data["effective"]["git"] == "banned"
+        # SUPERSEDES the deny collapse: the EFFECTIVE value is the entry map the
+        # gate resolved -- every git entry denied, nothing widened by the read.
+        assert get_data["effective"]["git"] == {
+            "commit_all_branches": "deny",
+            "commit_on_feature_branches": "deny",
+            "push": "deny",
+            "read": "deny",
+        }
 
     @pytest.mark.trust_harness
     def test_nested_deny_on_the_container_grain_collapses_to_false(
@@ -329,11 +348,10 @@ class TestSessionPermissionsRouteTwoAxis:
         # The stored record keeps the ORIGINAL boolean level (True) ...
         assert data["raw"]["container"] == {"level": True, "policy": "deny"}
         assert permission_axis.from_wire(data["raw"]["container"]) == (True, "deny")
-        # Old pin: the EFFECTIVE value collapsed to the boolean deny token
-        # (``is False``).  Entry policy + BUG-2 remainder: the flat projection
-        # reads only the retired pair, so it reports "banned" for the entry map
-        # (N+1b retires that projection; the STORED record below still denies).
-        assert data["effective"]["container"] == "banned"
+        # SUPERSEDES the boolean deny collapse (``is False``): the EFFECTIVE
+        # value is the entry map the gate resolved, and container has ONE entry
+        # -- so the deny is that single entry, not a scalar and not "banned".
+        assert data["effective"]["container"] == {"use": "deny"}
         # Old pin: the sidecar held the nested pair.  Entry policy: container has
         # ONE entry ("use"), so the deny map is the single-entry map below.
         assert _sidecar(vault, self.WS, self.SID)["container"] == {"use": "deny"}
@@ -361,13 +379,18 @@ class TestSessionPermissionsRouteTwoAxis:
             "commit_on_feature_branches": "allow",
             "read": "allow",
         }
-        # Old pin: effective filesystem/git == "write".  BUG-2 remainder: the
-        # flat projection still reads only the retired pair, so it reports the
-        # deny token for an entry map (N+1b retires the projection).  The
-        # PERMITTING ceiling is attested by the empty contradictions list: the
-        # ceiling did not deny anything here.
-        assert data["effective"]["filesystem"] == "banned"
-        assert data["effective"]["git"] == "banned"
+        # SUPERSEDES the flat ``effective == "write"``: the EFFECTIVE profile is
+        # the entry map the gate resolved (the ceiling permits, so the stored
+        # grant survives; git's undeclared ``push`` entry is denied).
+        assert data["effective"]["filesystem"] == {"read": "allow", "write": "allow"}
+        assert data["effective"]["git"] == {
+            "commit_all_branches": "allow",
+            "commit_on_feature_branches": "allow",
+            "push": "deny",
+            "read": "allow",
+        }
+        # The PERMITTING ceiling is attested by the empty contradictions list:
+        # the ceiling did not restrict anything here.
         assert data["contradictions"] == []
         assert data["workspace_ceiling"] == {}
         sidecar = _sidecar(vault, self.WS, self.SID)
@@ -473,11 +496,14 @@ class TestSessionPermissionsRouteTwoAxis:
                 "workspace_value": "false",
             }
         ]
-        # Old pin: effective["git"] == "banned".  Still "banned", but now for
-        # BOTH reasons at once (the ceiling deny AND the BUG-2 remainder in the
-        # flat projection) -- hence the contradiction literal above as the
-        # assertion that actually pins the ceiling denial.
-        assert data["effective"]["git"] == "banned"
+        # SUPERSEDES the deny collapse: the ceiling's binary deny forces every
+        # git entry to deny in the effective entry map.
+        assert data["effective"]["git"] == {
+            "commit_all_branches": "deny",
+            "commit_on_feature_branches": "deny",
+            "push": "deny",
+            "read": "deny",
+        }
 
 
 # ---------------------------------------------------------------------------
@@ -640,7 +666,17 @@ class TestHostPortRefusesNestedValues:
         message = host_sandbox.refusal(
             host_bash={"level": "allow", "policy": "ask"}
         )
-        assert permission_axis.ASK_POLICY_REFUSAL.format(layer="the host port") in message
+        # SUPERSEDES ``permission_axis.ASK_POLICY_REFUSAL``: its only production
+        # caller is now the session permission route.  The host port authorizes
+        # by ENTRY POLICY -- ``ask`` never authorizes there -- and refuses by
+        # name, naming the ask grant as the thing this port cannot honour.
+        assert message == (
+            "permission grain 'host_bash' is not authorized for host execution: "
+            "the effective grant is {'level': 'allow', 'policy': 'ask'} "
+            "(entry policies {'use': 'ask'}) but this port requires one of "
+            "['use'] to be 'allow'. this port cannot prompt (no event bus, "
+            "queue or interactive user), so an 'ask' grant has nowhere to go"
+        )
         assert "not authorized for host execution" in message
         assert "host_bash" in message
 

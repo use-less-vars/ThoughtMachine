@@ -426,16 +426,25 @@ def test_gate_with_a_denying_binary_ceiling_annotates_and_denies():
     effective = get_effective_permissions(
         session, WorkspaceCapabilities(), {"git": False, "container": False}
     )
+    # SUPERSEDES the legacy scalar profile: the gate's effective profile is the
+    # ENTRY MAP ``{resource: {entry: policy}}`` -- a denied grain spells its
+    # deny across every declared entry, a granted one its expansion.
     assert effective == {
-        "filesystem": "write",
-        "network": "outbound",
-        "container": False,
-        "git": "banned",
-        "mcp": "banned",
-        "host_bash": "allow",
-        "ci": "banned",
-        "credential": "banned",
-        "visual": "banned",
+        "filesystem": {"read": "allow", "write": "allow"},
+        "network": {"use": "allow"},
+        "container": {"use": "deny"},
+        "git": {
+            "read": "deny",
+            "commit_on_feature_branches": "deny",
+            "commit_all_branches": "deny",
+            "push": "deny",
+        },
+        "mcp": {"connect": "deny", "call": "deny"},
+        "host_bash": {"use": "allow"},
+        "ci": {"read": "deny"},
+        "credential": {"use": "deny"},
+        "visual": {"view": "deny"},
+        "ee_solver": {"use": "deny"},
     }
     assert ceiling_levels(effective) == {"container": "false", "git": "false"}
     assert {
@@ -452,8 +461,14 @@ def test_gate_with_a_permitting_binary_ceiling_restricts_nothing():
     effective = get_effective_permissions(
         session, WorkspaceCapabilities(), {"git": True, "container": True}
     )
-    assert effective["git"] == "write"
-    assert effective["container"] is True
+    # SUPERSEDES the legacy scalar profile: the entry map the grant expands to.
+    assert effective["git"] == {
+        "read": "allow",
+        "commit_on_feature_branches": "allow",
+        "commit_all_branches": "allow",
+        "push": "deny",
+    }
+    assert effective["container"] == {"use": "allow"}
     assert ceiling_levels(effective) == {}
     assert ceiling_contradictions(effective) == []
     assert sg._ceiling_annotations_of(effective) == {}
