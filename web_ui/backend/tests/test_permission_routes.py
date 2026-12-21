@@ -1839,3 +1839,172 @@ class TestHostBashState:
         assert host_bash_grant_enabled(None) is False
         assert host_bash_grant_enabled({}) is False
         assert host_bash_grant_enabled(object()) is False
+
+
+class TestPutEntryMapSpelling:
+    """PUT accepts the ENTRY-MAP spelling (the canonical stored shape).
+
+    Before the fix the body dict was fed straight to the legacy two-axis
+    parser, so a perfectly canonical ``{"git": {"read": "allow"}}`` was
+    refused 422.  The map is now validated PER ENTRY (naming the vocab layer
+    and the valid entries / policies) and stored through
+    ``normalize_session_grant`` with NO widening: an entry the caller did not
+    name stays deny.  Every expectation below is a LITERAL.
+    """
+
+    SID = "sess-entrymap-001"
+    WS = "ws-entrymap-a"
+
+    CEILING = {
+        "container": False,
+        "filesystem": True,
+        "git": True,
+        "host_bash": False,
+        "mcp": False,
+        "network": False,
+    }
+
+    @pytest.mark.trust_harness
+    def test_put_entry_map_is_accepted_and_stored_canonically(
+        self, vault, stub_store
+    ):
+        stub_store.register(self.SID, self.WS)
+        _write_ceiling(vault, self.WS, dict(self.CEILING))
+
+        body = {"git": {"read": "allow", "commit_on_feature_branches": "allow"}}
+        put = client.put(f"/api/session/{self.SID}/permissions", json=body)
+        assert put.status_code == 200, put.text
+        data = put.json()
+
+        # STORED: exactly the entries the caller named (sparse).
+        assert data["raw"]["git"] == {
+            "read": "allow",
+            "commit_on_feature_branches": "allow",
+        }
+        # EFFECTIVE: every declared git entry spelled out -- push stays DENY,
+        # and commit_all_branches stays DENY (a named entry implies nothing).
+        assert data["effective"]["git"] == {
+            "read": "allow",
+            "commit_on_feature_branches": "allow",
+            "commit_all_branches": "deny",
+            "push": "deny",
+        }
+
+        sidecar = json.loads(
+            session_grants_path(vault, self.WS, self.SID).read_text(
+                encoding="utf-8"
+            )
+        )
+        assert sidecar["git"] == {
+            "read": "allow",
+            "commit_on_feature_branches": "allow",
+        }
+
+    @pytest.mark.trust_harness
+    def test_put_entry_map_ask_policy_is_stored_not_refused(
+        self, vault, stub_store
+    ):
+        # The two-axis NESTED form refuses an ``ask`` policy by name; an ENTRY
+        # map entry legitimately carries 'ask' (design 4: the policy IS the
+        # value), and it is enforced -- never silently widened -- at decision
+        # time.
+        stub_store.register(self.SID, self.WS)
+        _write_ceiling(vault, self.WS, dict(self.CEILING))
+
+        put = client.put(
+            f"/api/session/{self.SID}/permissions",
+            json={"git": {"read": "ask"}},
+        )
+        assert put.status_code == 200, put.text
+        data = put.json()
+        assert data["raw"]["git"] == {"read": "ask"}
+        assert data["effective"]["git"] == {
+            "read": "ask",
+            "commit_on_feature_branches": "deny",
+            "commit_all_branches": "deny",
+            "push": "deny",
+        }
+
+    @pytest.mark.trust_harness
+    def test_put_entry_map_unknown_entry_name_422(self, vault, stub_store):
+        stub_store.register(self.SID, self.WS)
+        _write_ceiling(vault, self.WS, dict(self.CEILING))
+
+        put = client.put(
+            f"/api/session/{self.SID}/permissions",
+            json={"git": {"bogus_entry": "allow"}},
+        )
+        assert put.status_code == 422
+        errors = put.json().get("detail", {}).get("errors", [])
+        assert errors == [
+            "git: unknown entry 'bogus_entry' (valid entries for git: "
+            "['read', 'commit_on_feature_branches', 'commit_all_branches', "
+            "'push'])"
+        ]
+        # Nothing was written: the store still carries no git sidecar.
+        assert not session_grants_path(vault, self.WS, self.SID).exists()
+
+    @pytest.mark.trust_harness
+    def test_put_entry_map_invalid_policy_422(self, vault, stub_store):
+        stub_store.register(self.SID, self.WS)
+        _write_ceiling(vault, self.WS, dict(self.CEILING))
+
+        put = client.put(
+            f"/api/session/{self.SID}/permissions",
+            json={"git": {"read": "maybe"}},
+        )
+        assert put.status_code == 422
+        errors = put.json().get("detail", {}).get("errors", [])
+        assert errors == [
+            "git:read: unknown permission policy 'maybe' (valid: "
+            "['deny', 'ask', 'allow'])"
+        ]
+        assert not session_grants_path(vault, self.WS, self.SID).exists()
+
+    @pytest.mark.trust_harness
+    def test_put_entry_map_reports_every_bad_pair(self, vault, stub_store):
+        stub_store.register(self.SID, self.WS)
+        _write_ceiling(vault, self.WS, dict(self.CEILING))
+
+        put = client.put(
+            f"/api/session/{self.SID}/permissions",
+            json={"git": {"read": "maybe", "nope": "allow"}},
+        )
+        assert put.status_code == 422
+        errors = put.json().get("detail", {}).get("errors", [])
+        # Every bad pair is reported, in BODY order -- neither error short-
+        # circuits the other (the first bad pair is the policy on git:read,
+        # the second is the undeclared entry name 'nope').
+        assert errors == [
+            "git:read: unknown permission policy 'maybe' (valid: "
+            "['deny', 'ask', 'allow'])",
+            "git: unknown entry 'nope' (valid entries for git: "
+            "['read', 'commit_on_feature_branches', 'commit_all_branches', "
+            "'push'])",
+        ]
+        assert not session_grants_path(vault, self.WS, self.SID).exists()
+
+    @pytest.mark.trust_harness
+    def test_put_legacy_scalar_still_migrates_in_a_mixed_body(
+        self, vault, stub_store
+    ):
+        # A legacy scalar beside an entry map: the scalar keeps the migration
+        # path, the entry map is stored as given, and git:write-style widening
+        # never happens for either spelling.
+        stub_store.register(self.SID, self.WS)
+        _write_ceiling(vault, self.WS, dict(self.CEILING))
+
+        put = client.put(
+            f"/api/session/{self.SID}/permissions",
+            json={"filesystem": "write", "git": {"read": "allow"}},
+        )
+        assert put.status_code == 200, put.text
+        data = put.json()
+        assert data["raw"]["filesystem"] == {"read": "allow", "write": "allow"}
+        assert data["raw"]["git"] == {"read": "allow"}
+        assert data["effective"]["git"] == {
+            "read": "allow",
+            "commit_on_feature_branches": "deny",
+            "commit_all_branches": "deny",
+            "push": "deny",
+        }

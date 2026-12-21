@@ -23,6 +23,7 @@ from __future__ import annotations
 import getpass
 import os
 import subprocess
+from collections.abc import Mapping
 from typing import Any, Dict, List, Optional
 
 from security import permission_axis
@@ -166,6 +167,70 @@ class SandboxedExecution:
                 f"Permission denied: unknown or missing category {category!r}"
             )
         allowed = self.session_permissions.get(category)
+        if isinstance(allowed, Mapping):
+            # ── ENTRY MAP (the canonical shape) ─────────────────────────
+            # Decided by the SAME ordered entry-policy layers the outer gate
+            # uses (``evaluate_entry_policy``: vocabulary -> workspace
+            # ceiling -> host switch -> session entry policy): the
+            # requirement is resolved to the ONE entry it names -- through
+            # the gate's own retired-scalar table (``_atomic_entry_of``) --
+            # and asked of that entry with ``is_worker=True``, so an ``ask``
+            # policy is never pre-approved here either.  Function-level
+            # import for the same circular-dependency reason as below:
+            # security_gate imports tools, which import this module.
+            from security.security_gate import (
+                _atomic_entry_of,
+                _ceiling_denial_note,
+                _entry_ceiling_map,
+                _host_switch_for,
+                _session_exceeds_ceiling_message,
+                evaluate_entry_policy,
+            )
+
+            entry = _atomic_entry_of(category, required_level)
+            if entry is None:
+                # A requirement that names no declared entry of its resource
+                # has NO entry to decide on -- refuse, never guess one.
+                from security.resource_catalog import ENTRY_VOCAB
+
+                valid = ", ".join(ENTRY_VOCAB.get(category) or ())
+                raise PermissionError(
+                    f"Permission denied: requires {required_category}, "
+                    f"{required_category} names no declared {category} entry "
+                    f"(vocab layer; valid entries: {valid})"
+                )
+            decision = evaluate_entry_policy(
+                category,
+                entry,
+                self.session_permissions,
+                _entry_ceiling_map(self.session_permissions),
+                is_worker=True,
+                host_switch_ok=_host_switch_for(
+                    self.workspace_id, self.session_permissions
+                ),
+                host_gate_required=(category == "ee_solver"),
+            )
+            if decision.allowed:
+                return
+            note = _ceiling_denial_note(
+                category, required_level, self.session_permissions
+            )
+            if note:
+                # Same rule as the scalar branch below: when the session grant
+                # sits ABOVE the workspace ceiling, the ceiling -- not the
+                # session entry policy -- denies the call, and the session
+                # profile itself is the inconsistency.  Name both sides
+                # truthfully instead of mislabelling the capped entries as the
+                # session's own policy.
+                contradiction = _session_exceeds_ceiling_message(
+                    category, self.session_permissions
+                )
+                if contradiction:
+                    raise PermissionError(f"Permission denied: {contradiction}")
+            raise PermissionError(
+                f"Permission denied: requires {required_category}, "
+                f"{decision.layer} layer: {decision.reason}"
+            )
         try:
             level, policy = permission_axis.parse_permission(allowed)
         except permission_axis.InvalidPermissionError:

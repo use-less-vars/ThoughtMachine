@@ -52,7 +52,10 @@ from thoughtmachine.security import (
 )
 from security import permission_axis
 from security.resource_catalog import (
+    ENTRY_POLICIES,
+    ENTRY_VOCAB,
     RESOURCE_CATALOG,
+    _is_entry_map,
     entry_map_label,
     normalize_session_grant,
 )
@@ -851,6 +854,40 @@ async def put_session_permissions(
                     ]
                 },
             )
+        # (2a) The ENTRY-MAP spelling (the canonical shape).  A dict that is
+        # NOT a legacy two-axis pair is an ENTRY MAP: every entry name and
+        # every policy token is validated against ``ENTRY_VOCAB`` /
+        # ``ENTRY_POLICIES`` NAMING the layer and the valid values, and the
+        # map is then read through ``normalize_session_grant`` -- THE single
+        # session-grant reader -- so the stored grant is the canonical entry
+        # map and nothing is widened (an entry the caller did not name stays
+        # absent, which is deny).
+        entry_maps: Dict[str, Dict[str, str]] = {}
+        entry_errors: List[str] = []
+        for key, raw_value in body.items():
+            if not _is_entry_map(key, raw_value):
+                continue
+            key_errors: List[str] = []
+            for entry, policy in raw_value.items():
+                if not isinstance(entry, str) or entry not in ENTRY_VOCAB[key]:
+                    key_errors.append(
+                        f"{key}: unknown entry {entry!r} "
+                        f"(valid entries for {key}: {list(ENTRY_VOCAB[key])})"
+                    )
+                elif policy not in ENTRY_POLICIES:
+                    key_errors.append(
+                        f"{key}:{entry}: unknown permission policy {policy!r} "
+                        f"(valid: {list(ENTRY_POLICIES)})"
+                    )
+            if key_errors:
+                entry_errors.extend(key_errors)
+                continue
+            entry_maps[key] = normalize_session_grant(key, raw_value)
+        if entry_errors:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail={"errors": entry_errors},
+            )
         # (2b) The two-axis (policy) parse.  A NESTED value is read by
         # ``security.permission_axis`` -- the SINGLE parser: an unknown
         # policy token, an unknown key or an unknown level token fails closed
@@ -861,7 +898,7 @@ async def put_session_permissions(
         parsed: Dict[str, Any] = {}
         policy_errors: List[str] = []
         for key, raw_value in body.items():
-            if not isinstance(raw_value, dict):
+            if key in entry_maps or not isinstance(raw_value, dict):
                 continue
             try:
                 level, policy = permission_axis.parse_permission(raw_value)
@@ -878,7 +915,11 @@ async def put_session_permissions(
                 detail={"errors": policy_errors},
             )
         levels_body = {
-            key: (parsed[key][0] if key in parsed else value)
+            key: (
+                parsed[key][0]
+                if key in parsed
+                else entry_maps.get(key, value)
+            )
             for key, value in body.items()
         }
         try:
