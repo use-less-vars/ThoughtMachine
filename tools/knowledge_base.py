@@ -13,7 +13,7 @@ import os
 import threading
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Literal, ClassVar, List, Dict, Optional, Tuple, get_args
+from typing import Literal, ClassVar, List, Dict, Mapping, Optional, Tuple, get_args
 
 import re as _re
 
@@ -666,19 +666,47 @@ class KnowledgeBaseTool(ToolBase):
         # filesystem:write.
         if self.scope == "workspace":
             from security.permission_axis import level_satisfies
-            _kb_fs = (self.effective_permissions or {}).get("filesystem")
+            _kb_effective = self.effective_permissions or {}
+            _kb_fs = _kb_effective.get("filesystem")
             if _kb_fs is not None:
                 _kb_level = (
                     "write" if mode in write_modes
                     else ("read" if mode in ("read", "search", "list", "summary", "status") else None)
                 )
                 if _kb_level is not None:
-                    _kb_result = level_satisfies("filesystem", _kb_level, _kb_fs)
-                    if not (_kb_result is True or _kb_result == "ASK"):
+                    if isinstance(_kb_fs, Mapping):
+                        # ENTRY MAP (the canonical shape): decided by the
+                        # ordered entry-policy layers, the same decision the
+                        # outer gate and
+                        # ``git_info_tool._filesystem_read_allowed`` take.
+                        # ``level_satisfies`` is SCALAR-ONLY and answers
+                        # False for every mapping, which refused every
+                        # entry-map session.  ``is_worker=False``: an
+                        # ``ask`` policy is deferred outward to the
+                        # ToolExecutor prompt.
+                        from security.resource_catalog import entry_map_label
+                        from security.security_gate import _entry_ceiling_map
+                        from thoughtmachine.security import evaluate_entry_policy
+
+                        _kb_decision = evaluate_entry_policy(
+                            "filesystem",
+                            _kb_level,
+                            _kb_effective,
+                            _entry_ceiling_map(_kb_effective),
+                            is_worker=False,
+                        )
+                        _kb_ok = _kb_decision.allowed or _kb_decision.prompt
+                        # Never render a raw mapping as the session's grain.
+                        _kb_label = entry_map_label("filesystem", _kb_fs)
+                    else:
+                        _kb_result = level_satisfies("filesystem", _kb_level, _kb_fs)
+                        _kb_ok = _kb_result is True or _kb_result == "ASK"
+                        _kb_label = _kb_fs
+                    if not _kb_ok:
                         return json.dumps({
                             "error": (
                                 f"Error: workspace KB requires filesystem:{_kb_level}; "
-                                f"this session has filesystem:{str(_kb_fs).lower()}"
+                                f"this session has filesystem:{str(_kb_label).lower()}"
                             )
                         })
         elif mode in write_modes:

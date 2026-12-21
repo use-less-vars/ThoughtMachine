@@ -1124,7 +1124,7 @@ def _preflight(
     # can spend (``AUTHORIZED_ENTRIES[grain]``).  ``ask`` NEVER authorizes --
     # there is no event bus, pending-request queue or interactive user here --
     # and ``deny`` / an absent entry / an unreadable value refuses.
-    from security.resource_catalog import normalize_session_grant
+    from security.resource_catalog import entry_map_label, normalize_session_grant
 
     granted_entries = normalize_session_grant(grain, granted)
     policy_view = {
@@ -1206,8 +1206,15 @@ def _preflight(
     # it is spent through a port PARAMETER, never through a caller-named
     # ``grain``.
     if credential_ref is not None:
-        credential_level = permissions.get("credential", "banned")
-        if credential_level != "use":
+        # The grant is read through the ONE session-grant reader, so the entry
+        # map (``{"use": "allow"}``), the legacy scalar (``"use"``) and an
+        # absent key all normalize to the same entry policy; only 'allow' on
+        # the ``use`` entry spends the credential.  The refusal renders the
+        # grant's readable LABEL (a legacy scalar unchanged, an entry map as
+        # the level it spells) -- never a raw mapping.
+        credential_grant = permissions.get("credential", "banned")
+        if normalize_session_grant("credential", credential_grant).get("use", "deny") != "allow":
+            credential_level = entry_map_label("credential", credential_grant)
             _refuse(
                 f"credential_ref {credential_ref!r} is refused: the effective "
                 f"grant for grain 'credential' is {credential_level!r} but "

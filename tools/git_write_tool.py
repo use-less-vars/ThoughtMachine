@@ -261,6 +261,28 @@ class GitWriteTool(GitReadTool):
             return ["git:commit_on_feature_branches", "filesystem:write"]
         return ["git:commit_all_branches", "filesystem:write"]
 
+    def _required_git_entry(self) -> str:
+        """The ONE ``git`` ENTRY this WRITE call spends.
+
+        Same convention as :meth:`get_required_categories` (this override IS
+        that table reduced to its single ``git`` requirement): ``push`` ->
+        ``push``, ``clone``/``fetch``/``pull`` -> ``read``, every other write
+        -> the commit entry, ``commit_on_feature_branches`` only when the call
+        names a non-blank ``expected_branch`` outside
+        ``_PROTECTED_BRANCHES``, else ``commit_all_branches``.  The in-tool
+        re-check of the inherited exec paths therefore asks exactly the entry
+        the outer gate asked for, never the retired ``git:write`` spelling
+        (which is pinned to ``commit_on_feature_branches`` whatever the
+        operation is).
+        """
+        categories = type(self).get_required_categories(
+            {"operation": self.operation, "expected_branch": self.expected_branch}
+        )
+        for category in categories:
+            if isinstance(category, str) and category.startswith("git:"):
+                return category.split(":", 1)[1]
+        return super()._required_git_entry()
+
     tool: Literal["GitWriteTool"] = "GitWriteTool"
 
     # Deliberately NOT exposed on the WRITE surface (design §C, §E6): fetch,
