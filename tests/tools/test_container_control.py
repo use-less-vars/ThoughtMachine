@@ -305,7 +305,9 @@ class TestContainerListTool:
         assert result["duration"] >= 0
 
     def test_required_categories(self):
-        assert ContainerListTool.required_categories == ["container:true"]
+        # The container grant is an ENTRY MAP; its one declared entry is
+        # ``use``, so the requirement names that entry (vocab layer).
+        assert ContainerListTool.required_categories == ["container:use"]
 
     def test_no_tool_specific_input_fields(self):
         """ContainerListTool declares no parameters beyond the tool marker."""
@@ -645,7 +647,9 @@ class TestContainerBuildTool:
         assert result["duration"] >= 0
 
     def test_required_categories(self):
-        assert ContainerBuildTool.required_categories == ["container:true"]
+        # The container grant is an ENTRY MAP; its one declared entry is
+        # ``use``, so the requirement names that entry (vocab layer).
+        assert ContainerBuildTool.required_categories == ["container:use"]
 
     def test_params_default_to_none(self):
         tool = ContainerBuildTool(
@@ -847,7 +851,9 @@ class TestContainerLogsTool:
         assert result["duration"] >= 0
 
     def test_required_categories(self):
-        assert ContainerLogsTool.required_categories == ["container:true"]
+        # The container grant is an ENTRY MAP; its one declared entry is
+        # ``use``, so the requirement names that entry (vocab layer).
+        assert ContainerLogsTool.required_categories == ["container:use"]
 
     def test_container_id_required_no_default(self):
         assert ContainerLogsTool.model_fields["container_id"].is_required()

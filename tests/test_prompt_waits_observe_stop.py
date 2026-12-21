@@ -77,9 +77,12 @@ def unbound_signals_thread():
 
 def _gate_call(bus=None):
     """One ASK-category call into the gate (the prompt wait is inside it)."""
+    # The requirement names the ONE declared entry of the ``network``
+    # resource (``use``), and the session grant is the canonical ENTRY MAP
+    # spelling of the same ASK policy.
     return check_required_categories(
-        ["network:true"],
-        {"network": {"level": "ask", "policy": "ask"}},
+        ["network:use"],
+        {"network": {"use": "ask"}},
         "NetworkTool",
         {"url": "http://example.com"},
         "Makes an outbound request",
@@ -157,7 +160,7 @@ def test_gate_prompt_wait_observes_stop(unbound_signals_thread):
     ok, msg = results[0]
     assert ok is False
     assert "cancelled (turn stopped)" in msg
-    assert "network:true" in msg
+    assert "network:use" in msg
     assert "'NetworkTool'" in msg
     assert "timed out" not in msg
     assert elapsed < STOP_GRACE, f"STOP took {elapsed:.2f}s to reach the prompt wait"
