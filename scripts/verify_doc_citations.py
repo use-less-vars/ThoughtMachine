@@ -187,6 +187,7 @@ LEGACY_RED_DOCS: dict[str, int] = {
     "docs/design-worker-lifecycle.md": 9,
     "docs/MACHINE_INVARIANTS_AND_LORE.md": 32,
     "docs/engineer-plan-2026-12-18-resource-arc.md": 2,
+    "docs/design_permission_bins_shape.md": 12,
 }
 
 #: The document the changed-doc gate checks on EVERY run, touched or not: the

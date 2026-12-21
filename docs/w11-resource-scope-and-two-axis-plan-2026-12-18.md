@@ -1,4 +1,5 @@
 # W11 Resource Scope Ladder and Two-Axis Gate -- design plan (2026-12-18)
+> SUPERSEDED 2026-12-20 — the permission shape in this document is the retired rank/level model; it is superseded by the named-vocabulary, per-entry-policy model (each named entry carries its own deny | ask | allow). Kept as history, not authority.
 
 ## 1. Status
 

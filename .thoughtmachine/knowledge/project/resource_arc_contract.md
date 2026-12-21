@@ -119,3 +119,11 @@ expires_when: never
 [REFUTED] Text quoting host_port.py:1044/:1273, :1179-1214, :1216-1223, :948/:967/:999-1010/:1028-1029, :848-849, :941, :824, :1067, :1296, :1362 or :1279 is stale; correct anchors :1313, :1565, :1469-1499, :1504, :856-880, :1154-1171, :1243-1257, :1279-1297, :1032-1033, :1124, :1005, :1682.
 
 [INFERRED] The arc is documented end to end but built only for Definition, Port and Audit; Gate (no grain) and Job (no durable id) are the two open joints — why W11 §7's open questions are still open.
+
+## 8. Correction (2026-12-20) — the EE solver is its own resource, not a host_bash borrower
+
+[MEASURED] The arc's slice-1 placeholder let the EE solver borrow `host_bash:allow`. That is a CORRECTED PLACEHOLDER, not a design: one permission gate would then cover two things, so disabling the shell would disable the solver and allowing the solver would allow the shell.
+
+[PLAN] Target shape: `ee_solver` is its OWN resource — placement host, one vocabulary entry `use`, its own per-entry policy. It is gated by (1) the workspace's binary resource ceiling for `ee_solver`, (2) the separate host-execution switch, and (3) the policy on `ee_solver:use`. `host_bash` remains its own tool with its own single `use` entry and its own gate.
+
+[PLAN] The permission vocabulary everywhere in this contract is per-entry policy (deny | ask | allow per NAMED entry), not a rank ladder — see project/design_permission_facts_ownership.md for the shape and for what is superseded.

@@ -134,6 +134,8 @@ The system upholds these guarantees:
 5. **Restart the machine, reopen the session — everything holds.** Permissions survive process death.
 6. **New sessions inherit saved defaults.** The "Save as Default" button writes to `~/.thoughtmachine/agent_config.json`.
 
+[MEASURED] As of 2026-12-20 the permission model was re-ruled: a resource declares a vocabulary of named entries, and each entry carries its own policy of `deny`, `ask` or `allow`; the gate evaluates a call as that resource's vocabulary, then the binary workspace ceiling (which never prompts), then the separate host-execution switch (which never prompts), then the entry's own policy, and an absent entry is deny. "Workers never prompt you" still holds, but the reason is narrower: `ask` is a session-layer affordance only, so a worker holding an ask-capable entry resolves to deny rather than prompting. A worker is never asked on your behalf.
+
 These are proven by 184 automated tests and manual verification.
 
 ---
@@ -287,6 +289,8 @@ if not EVENT_SYSTEM_AVAILABLE or global_event_bus is None:
 This means if the event bus is not configured or fails to initialize, any tool that requires `"ask"` permission is **automatically allowed**. The warning is logged but no user is prompted.
 
 **Attack scenario**: A headless or worker agent (no event bus) with `filesystem: "ask"` will silently allow all write operations without any user consent.
+
+Superseded 2026-12-20: `ask` is session-layer only and a worker's ask-capable entry resolves to deny; PR 807 makes the legacy ask path refuse instead of degrading to allow.
 
 [PLAN] `filesystem: ask` is consulted by the gate but cannot be granted from the permission panel — no panel row offers that value, so a workspace carries it only by editing its config. Reported by Agent 2 on 2026-12-19; not re-measured on this page.
 

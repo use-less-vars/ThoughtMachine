@@ -1,4 +1,5 @@
 # Design Pass 2b — Permission Bins (vocabulary × bin): shape
+> SUPERSEDED 2026-12-20 — the permission shape in this document is the retired rank/level model; it is superseded by the named-vocabulary, per-entry-policy model (each named entry carries its own deny | ask | allow). Kept as history, not authority.
 
 Status: design ruling (shape only — no code, no values per resource).
 Read at checkout SHA `6fa9c1f224dbcbfe48bc03be601680bb2d6fcf98`.
