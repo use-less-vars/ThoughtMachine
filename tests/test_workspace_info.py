@@ -73,7 +73,10 @@ def test_check_system_workspace_info_uses_runtime(tmp_path, monkeypatch):
         json.dumps(
             {
                 "purpose": "general",
-                "permissions": {"host_bash": "write", "git_write": "write"},
+                "permissions": {
+                    "host_bash": {"use": "allow"},
+                    "git_write": "write",
+                },
                 "allow_host_resources": True,
             }
         ),
@@ -86,7 +89,7 @@ def test_check_system_workspace_info_uses_runtime(tmp_path, monkeypatch):
     out = tool._query_workspace_info("ws-2")
 
     expected = compute_workspace_risk(
-        permissions={"host_bash": "write", "git_write": "write"},
+        permissions={"host_bash": {"use": "allow"}, "git_write": "write"},
         allow_host_resources=True,
         purpose="general",
     )

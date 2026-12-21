@@ -448,14 +448,23 @@ class TestSessionPermissionsRouteTwoAxis:
     @pytest.mark.trust_harness
     def test_unknown_nested_key_refused_422(self, vault, stub_store):
         self._setup(vault, stub_store)
+        # SUPERSEDES the retired two-axis payload
+        # ``{"level": "write", "policy": "deny", "why": "x"}``: a dict that is
+        # NOT a legacy ``{level, policy}`` pair is read as an ENTRY MAP, so each
+        # nested key is an ENTRY NAME validated against ``ENTRY_VOCAB`` -- the
+        # retired ``level`` / ``policy`` / ``why`` keys are ALL unknown entries
+        # now, one error each.  An unknown nested key is still refused with a
+        # 422 carrying exactly ONE error, naming the layer and the bad key.
         put = client.put(
             f"/api/session/{self.SID}/permissions",
-            json={"git": {"level": "write", "policy": "deny", "why": "x"}},
+            json={"git": {"bogus": "deny"}},
         )
         assert put.status_code == 422, put.text
         errors = put.json().get("detail", {}).get("errors", [])
         assert len(errors) == 1 and errors[0].startswith("git: ")
-        assert "why" in errors[0]
+        assert "bogus" in errors[0]
+        # A refused write stores nothing.
+        assert not session_grants_path(vault, self.WS, self.SID).exists()
 
     @pytest.mark.trust_harness
     def test_nested_level_above_a_non_permitting_ceiling_is_denied(

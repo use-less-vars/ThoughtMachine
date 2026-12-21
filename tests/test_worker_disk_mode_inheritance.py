@@ -84,14 +84,15 @@ class FilesystemWriteTool(ToolBase):
 
 
 class GitWriteProbeTool(ToolBase):
-    """A tool that requires git write access.
+    """A tool that requires the git commit-on-a-feature-branch entry.
 
-    git is the canonical ask carrier in the current model: filesystem's
-    session vocabulary is banned|read|write (no ask), while git still
-    accepts ask -- so an ask-level grant is only representable via git.
+    git is the canonical ask carrier in the current model: the requirement is
+    the named entry ``git:commit_on_feature_branches`` (an entry whose
+    ``ask_meaningful`` is True), so an ``ask`` policy on that entry is
+    representable and reaches the live prompt path.
     """
     tool: str = "GitWriteProbeTool"
-    required_categories: ClassVar[List[str]] = ["git:write"]
+    required_categories: ClassVar[List[str]] = ["git:commit_on_feature_branches"]
 
     def execute(self) -> str:
         return "GIT OK"
@@ -171,17 +172,19 @@ def _seed_vault(monkeypatch, tmp_path, ws_id, session_id, filesystem_level):
 
 
 def _seed_git_ask_vault(monkeypatch, tmp_path, ws_id, session_id):
-    """Seed a canonical vault record granting git:'ask' + a git:'ask' ceiling.
+    """Seed a canonical vault record granting the git commit entry ASK.
 
-    filesystem no longer has an ask level (session vocabulary is
-    banned|read|write), so git -- whose vocabulary still carries ask -- is
-    used to exercise the live ASK path for a main agent.
+    The grant is the named-entry map ``{"commit_on_feature_branches":
+    "ask"}`` -- a git entry whose ``ask_meaningful`` is True -- which is what
+    exercises the live ASK path for a main agent.
     """
     monkeypatch.setenv("THOUGHTMACHINE_VAULT_ROOT", str(tmp_path))
     root = vault_root()
     ws_dir = root / "workspaces" / ws_id
     ws_dir.mkdir(parents=True, exist_ok=True)
-    write_session_permissions(root, ws_id, session_id, {"git": "ask"})
+    write_session_permissions(
+        root, ws_id, session_id, {"git": {"commit_on_feature_branches": "ask"}}
+    )
     # The workspace ceiling is BINARY: True permits git, so the session's own
     # git:ask grant/policy is what drives the live ASK path under test.
     (ws_dir / "config.json").write_text(
@@ -339,16 +342,15 @@ class TestWorkerDiskPureGate:
         is live -- a SecurityPromptEvent is published to the bus and the tool
         is denied once the (shortened) prompt wait times out.
 
-        filesystem's session vocabulary is banned|read|write (no ask), so
-        git -- whose vocabulary still carries ask -- is the canonical ask
-        carrier: a git:write request against a git:ask grant must hit the
-        prompt path."""
+        the request names the git entry ``commit_on_feature_branches`` and the
+        session grants that same entry an ``ask`` policy, so the request must
+        hit the prompt path."""
         import security.security_gate as security_gate_module
 
         monkeypatch.setattr(security_gate_module, "PROMPT_TIMEOUT", 0.05)
         _seed_git_ask_vault(monkeypatch, tmp_path, WORKSPACE, SESSION)
         bus = RecordingBus()
-        perms = SessionPermissions(git="ask")
+        perms = SessionPermissions(git={"commit_on_feature_branches": "ask"})
         executor = _make_executor(perms, is_worker_context=False, event_bus=bus)
         result = executor._execute_single_tool(
             GitWriteProbeTool, {}, "GitWriteProbeTool", 0,
