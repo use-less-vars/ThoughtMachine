@@ -438,7 +438,7 @@ class TestUnreadableNestedValueLandsOnDeny:
 
 
 # ---------------------------------------------------------------------------
-# (7) the REST wire form of the effective profile is FLAT
+# (7) the REST wire form of the effective profile is the ENTRY MAP
 # ---------------------------------------------------------------------------
 
 
@@ -452,20 +452,17 @@ def rest_vault(tmp_path, monkeypatch):
 
 
 class TestRestEffectivePermissionsProjectsThePair:
-    """GET ``/api/workspace/{ws}/effective_permissions`` must not leak the pair.
+    """GET ``/api/workspace/{ws}/effective_permissions`` serves the ENTRY MAP.
 
-    The gate's profile carries the two-axis PAIR (``{"level": "ask",
-    "policy": "ask"}`` for a network grant whose policy is not ``allow``).  The
-    REST ``effective_permissions`` map is the FLAT projection -- one token per
-    grain, which is what every consumer's select reads -- the policy axis
-    rides alongside in ``policies`` and ``raw`` echoes the pair verbatim.
-
-    BLOCKED BY N+1b (reported fail-open bug): design §4 RETIRES this flat
-    projection and its ``policies`` sidecar -- ``effective_permissions``
-    becomes the per-entry policy map.  Meanwhile the projection path
-    (``permission_axis.parse_permission``) reads ONLY a legacy pair, so the
-    ruled entry-map storage shape collapses to ``banned`` here.  Left RED; no
-    code edit in this chunk.
+    SUPERSEDED CONTRACT: this class used to pin a FLAT projection -- one token
+    per grain (``"ask"``) -- with the policy axis riding alongside in a
+    ``policies`` sidecar, and the two-axis pair echoed verbatim in ``raw``.
+    Design §4 RETIRES that form: ``effective_permissions`` IS the per-entry
+    policy map (``{"network": {"use": "ask"}}``), the flat token no longer
+    exists, the ``policies`` sidecar is gone (pinned ABSENT below so the
+    retired projection cannot come back), and ``raw`` echoes the same
+    per-entry map (a stored legacy pair ``{"level": "ask", "policy":
+    "ask"}`` migrates to ``{"use": "ask"}``).
     """
 
     WS = "ws-policy-axis-rest"
@@ -517,14 +514,21 @@ class TestRestEffectivePermissionsProjectsThePair:
         )
         assert resp.status_code == 200, resp.text
         data = resp.json()
-        # The FLAT projection: one token per grain, never the nested pair.
-        assert data["effective_permissions"]["network"] == "ask"
+        # SUPERSEDED PIN (was: the FLAT token "ask" per grain, with the pair in
+        # a ``policies`` sidecar).  The served effective profile IS the
+        # per-entry policy map, and the flat token is gone.
+        assert data["effective_permissions"]["network"] == {"use": "ask"}
         for grain, value in data["effective_permissions"].items():
-            assert not isinstance(value, dict), f"{grain} leaked a pair: {value!r}"
-        # The policy axis rides alongside ...
-        assert data["policies"]["network"] == "ask"
-        # ... and the unprojected pair is still echoed verbatim in ``raw``.
-        assert data["raw"]["network"] == {"level": "ask", "policy": "ask"}
+            assert isinstance(value, dict), f"{grain} lost its entry map: {value!r}"
+            for entry, policy in value.items():
+                assert not isinstance(policy, dict), (
+                    f"{grain}.{entry} leaked a nested value: {policy!r}"
+                )
+        # The retired ``policies`` sidecar is GONE, not merely empty.
+        assert "policies" not in data
+        # ``raw`` echoes the same per-entry map: the stored legacy pair
+        # ``{"level": "ask", "policy": "ask"}`` migrated to ``{"use": "ask"}``.
+        assert data["raw"]["network"] == {"use": "ask"}
 
 
 # ---------------------------------------------------------------------------
@@ -536,27 +540,17 @@ class TestSessionPermissionsPayloadThePanelReads:
     """GET ``/api/session/{sid}/permissions`` -- the payload the tab reads/echoes.
 
     This is the request the e2e tab-switch round-trip broke on.  After Apply,
-    leaving the Permissions tab and coming back re-reads ``raw`` from disk
-    (ConfigPanel.jsx loadSessionPermissions), and the store holds the two-axis
-    PAIR for any grain whose policy is not ``allow`` --
-    ``{"level": "ask", "policy": "ask"}``, the mirror of
-    ``security.permission_axis.to_wire``, which serialises ONLY
-    ``policy='allow'`` flat.  So:
+    leaving the Permissions tab and coming back re-reads the session grants
+    from disk, and the store holds the ruled per-entry map
+    ``{resource: {entry: policy}}`` -- a legacy two-axis pair
+    ``{"level": "ask", "policy": "ask"}`` migrates to ``{"use": "ask"}``.
 
-    * ``effective`` must stay FLAT (one token per grain, never a dict): it is
-      the map every ``<select>`` value/option compare reads, and a nested
-      value stringifies to ``"[object Object]"``, which matches no option;
-    * ``raw`` must keep the pair VERBATIM: it is the storage shape the panel
-      PUTs back, and flattening it here would write the bare ``level`` back
-      with an implied ``policy='allow'`` -- silently dropping the prompt.
-
-    The pair that does reach the tab through ``raw`` is unwrapped on the read
-    path by ``grainLevel`` (web_ui/frontend/src/data/permissionVocab.js).
-
-    BLOCKED BY N+1b (reported fail-open bug): design §4 RETIRES the flat
-    projection + ``policies`` sidecar in favour of the per-entry policy map,
-    and the read path's ``parse_permission`` accepts only a legacy pair, so an
-    entry-map grant collapses to ``banned``.  Left RED; no code edit here.
+    SUPERSEDED CONTRACT: this class used to pin ``effective`` as a FLAT map
+    (one token per grain), ``raw`` as the verbatim two-axis pair, and a
+    ``policies`` sidecar alongside.  Design §4 RETIRES that form: BOTH
+    ``effective`` and ``raw`` are the per-entry policy map, the flat token no
+    longer exists, and the ``policies`` sidecar is gone (pinned ABSENT below
+    so the retired projection cannot come back).
     """
 
     WS = "ws-policy-axis-panel"
@@ -617,32 +611,39 @@ class TestSessionPermissionsPayloadThePanelReads:
         resp = TestClient(app).get(f"/api/session/{sid}/permissions")
         assert resp.status_code == 200, resp.text
         data = resp.json()
-        # The map the <select> reads: FLAT, one token per grain, never a pair.
-        assert data["effective"]["network"] == "ask"
+        # SUPERSEDED PIN (was: ``effective`` FLAT with one token per grain,
+        # ``raw`` the two-axis pair, and a ``policies`` sidecar).  The ruled
+        # shape is the per-entry policy map, and the flat token is gone.
+        assert data["effective"]["network"] == {"use": "ask"}
         for grain, value in data["effective"].items():
-            assert not isinstance(value, dict), f"{grain} leaked a pair: {value!r}"
-        # The policy axis rides alongside in its own map ...
-        assert data["policies"]["network"] == "ask"
-        # ... and the pair is confined to the STORAGE key the panel PUTs back.
-        assert data["raw"]["network"] == {"level": "ask", "policy": "ask"}
+            assert isinstance(value, dict), f"{grain} lost its entry map: {value!r}"
+            for entry, policy in value.items():
+                assert not isinstance(policy, dict), (
+                    f"{grain}.{entry} leaked a nested value: {policy!r}"
+                )
+        # The retired ``policies`` sidecar is GONE, not merely empty.
+        assert "policies" not in data
+        # ``raw`` is the same per-entry map: the stored legacy pair migrated.
+        assert data["raw"]["network"] == {"use": "ask"}
 
 
 # ---------------------------------------------------------------------------
-# (8) the WS push form of the effective profile is FLAT too
+# (8) the WS push form of the effective profile is the ENTRY MAP too
 # ---------------------------------------------------------------------------
 
 
 class TestResolveEffectivePermissionsProjectsThePair:
-    """``ConfigManager.resolve_effective_permissions`` must not leak the pair.
+    """``ConfigManager.resolve_effective_permissions`` returns the ENTRY MAP.
 
     Its return value is embedded VERBATIM as the ``permissions`` key of every
-    WS ``config_changed`` / ``session_loaded`` payload, so it has no place to
-    carry a ``policies`` sidecar and MUST be the flat map -- the same shared
-    projection the REST route uses.
+    WS ``config_changed`` / ``session_loaded`` payload.  Per design §4 that
+    value IS the per-entry policy map (``{"network": {"use": "ask"}}``), the
+    same shape the REST route serves.
 
-    BLOCKED BY N+1b (reported fail-open bug): the same projection path retires
-    with the levels (§4), and until then an entry-map grant collapses to
-    ``banned``.  Left RED; no code edit here.
+    SUPERSEDED CONTRACT: this class used to pin a FLAT map (one token per
+    grain, ``"ask"``/``"banned"``, ``False`` for container).  That projection
+    is retired: every grain carries its entry map and no entry may leak a
+    nested value; the fail-closed profile is deny-all on every entry.
     """
 
     WS = "ws-policy-axis-ws"
@@ -682,21 +683,36 @@ class TestResolveEffectivePermissionsProjectsThePair:
         )
 
         eff = ConfigManager.resolve_effective_permissions(None, sid, ws)
-        # The FLAT projection: one token per grain, never the nested pair.
-        assert eff["network"] == "ask"
-        assert eff["network"] != {"level": "ask", "policy": "ask"}
+        # SUPERSEDED PIN (was: the FLAT token "ask" per grain).  The resolved
+        # profile IS the per-entry policy map, and the flat token is gone.
+        assert eff["network"] == {"use": "ask"}
+        assert eff["network"] != "ask"
         for grain, value in eff.items():
-            assert not isinstance(value, dict), f"{grain} leaked a pair: {value!r}"
+            assert isinstance(value, dict), f"{grain} lost its entry map: {value!r}"
+            for entry, policy in value.items():
+                assert not isinstance(policy, dict), (
+                    f"{grain}.{entry} leaked a nested value: {policy!r}"
+                )
 
     def test_the_fail_closed_profile_is_flat_as_well(self, rest_vault):
         from web_ui.backend.config_manager import ConfigManager
 
         # No identifiers -> the vault store is unreachable -> deny-all, and the
-        # deny-all profile is projected FLAT too (never a nested pair).
+        # deny-all profile is the DENY ENTRY MAP on every entry.
         eff = ConfigManager.resolve_effective_permissions(None, None, None)
         assert eff
+        # SUPERSEDED PIN (was: FLAT deny tokens -- ``"banned"`` per grain and
+        # ``False`` for container).  Every grain is an entry map and no entry
+        # leaks a scalar policy.
         for grain, value in eff.items():
-            assert not isinstance(value, dict), f"{grain} leaked a pair: {value!r}"
-        assert eff["network"] == "banned"
-        assert eff["git"] == "banned"
-        assert eff["container"] is False
+            assert isinstance(value, dict), f"{grain} leaked a scalar: {value!r}"
+            for entry, policy in value.items():
+                assert policy == "deny", f"{grain}.{entry} is not deny: {policy!r}"
+        assert eff["network"] == {"use": "deny"}
+        assert eff["git"] == {
+            "read": "deny",
+            "commit_on_feature_branches": "deny",
+            "commit_all_branches": "deny",
+            "push": "deny",
+        }
+        assert eff["container"] == {"use": "deny"}
