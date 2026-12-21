@@ -7,8 +7,9 @@ that store read raises, the resolver must (a) emit a WARNING on the
 ``security.security_gate`` logger naming the workspace/session ids and the
 exception type, and (b) return the FAIL-CLOSED config -- the deny-all session
 + deny-all ceiling flow through the SAME merge below and yield
-``network_mode="none"`` / ``workspace_mode="ro"`` with the all-banned 6-key
-effective profile.  The caller-supplied in-memory session mirror must NOT be
+``network_mode="none"`` / ``workspace_mode="ro"`` with the deny-all entry-map
+profile (old pin wording: "the all-banned 6-key effective profile").  The
+caller-supplied in-memory session mirror must NOT be
 consulted.
 
 This is the resolve_container_config companion to
@@ -36,17 +37,29 @@ _WORKSPACE_ID = "ws-failclosed"
 _SESSION_ID = "sess-failclosed"
 _MIRROR = {"network": "write", "filesystem": "write"}
 
-#: The deny-all 7-key effective profile a disk read failure must produce.
+#: The deny-all effective profile a disk read failure must produce.
+#:
+#: Old pin: a 9-key dict of legacy level tokens (``"banned"`` per resource,
+#: ``container: False``).  Under the ENTRY-POLICY model the effective profile
+#: is a per-resource ENTRY MAP -- every catalog entry resolved to ``"deny"``
+#: -- and it now also carries the ``ee_solver`` resource, so the literal
+#: spells out all ten resources and every one of their entries.
 _ALL_BANNED = {
-    "filesystem": "banned",
-    "network": "banned",
-    "container": False,
-    "git": "banned",
-    "mcp": "banned",
-    "host_bash": "banned",
-    "ci": "banned",
-    "visual": "banned",
-    "credential": "banned",
+    "git": {
+        "read": "deny",
+        "commit_on_feature_branches": "deny",
+        "commit_all_branches": "deny",
+        "push": "deny",
+    },
+    "filesystem": {"read": "deny", "write": "deny"},
+    "container": {"use": "deny"},
+    "network": {"use": "deny"},
+    "host_bash": {"use": "deny"},
+    "ee_solver": {"use": "deny"},
+    "mcp": {"connect": "deny", "call": "deny"},
+    "ci": {"read": "deny"},
+    "credential": {"use": "deny"},
+    "visual": {"view": "deny"},
 }
 
 

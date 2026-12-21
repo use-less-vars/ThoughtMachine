@@ -54,10 +54,14 @@ def test_disk_vault_read_failure_logs_warning_and_fails_closed(
     )
 
     # Outcome: fail closed — the deny-all session + deny-all ceiling flow
-    # through the same merge, so the categories are all-banned (unchanged by
-    # the fix).
-    assert effective["network"] == "banned"
-    assert effective["filesystem"] == "banned"
+    # through the same merge, so every catalog entry resolves to "deny"
+    # (unchanged by the fix).
+    # Old pin: ``effective["network"] == "banned"`` /
+    # ``effective["filesystem"] == "banned"`` -- the legacy level tokens.  The
+    # gate reports a per-resource ENTRY MAP, so the deny-all outcome is now the
+    # deny entry maps themselves.
+    assert effective["network"] == {"use": "deny"}
+    assert effective["filesystem"] == {"read": "deny", "write": "deny"}
 
     # Observability: a WARNING was emitted naming the workspace/session and
     # the exception type.
