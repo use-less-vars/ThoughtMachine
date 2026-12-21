@@ -1604,6 +1604,46 @@ def resolve_container_config(
 # ``security.permission_axis.level_satisfies`` name the same function.
 
 
+# The RETIRED scalar spellings of an atomic requirement.  Callers still pass
+# them ("container:true", "network:outbound", "git:write" ...), and each one
+# names exactly ONE declared entry of its resource (``ENTRY_VOCAB``): the entry
+# that requirement always meant.  A requirement that is neither a declared
+# entry nor named here has NO entry, and :func:`_atomic_entry_of` returns
+# ``None`` so the caller refuses (never guesses an entry).
+_ATOMIC_LEGACY_ENTRY: Dict[Tuple[str, str], str] = {
+    ("container", "true"): "use",
+    ("container", "false"): "use",
+    ("network", "outbound"): "use",
+    ("network", "write"): "use",
+    ("network", "ask"): "use",
+    ("network", "banned"): "use",
+    ("network", "read"): "use",
+    ("host_bash", "allow"): "use",
+    ("host_bash", "true"): "use",
+    ("ee_solver", "allow"): "use",
+    ("git", "write"): "commit_on_feature_branches",
+    ("git", "write_on_feature_branch"): "commit_on_feature_branches",
+    ("git", "full"): "commit_on_feature_branches",
+    ("mcp", "full"): "call",
+}
+
+
+def _atomic_entry_of(category: str, required_value: str) -> Optional[str]:
+    """Resolve the ONE declared ``ENTRY_VOCAB`` entry an atomic requirement names.
+
+    ``required_value`` is read as a DECLARED entry name first (the canonical
+    spelling: ``filesystem:write``, ``host_bash:use`` ...), so an entry-level
+    requirement is never rewritten.  Otherwise the retired scalar spelling is
+    looked up in :data:`_ATOMIC_LEGACY_ENTRY`.  Anything else returns ``None``
+    (the caller refuses): an unrecognised requirement must never fall back to
+    some entry of the same resource.
+    """
+    entries = ENTRY_VOCAB.get(category)
+    if isinstance(entries, dict) and required_value in entries:
+        return required_value
+    return _ATOMIC_LEGACY_ENTRY.get((category, required_value))
+
+
 def check_atomic_operation(
     operation_required: str,
     effective_permissions: dict,
@@ -1615,6 +1655,12 @@ def check_atomic_operation(
     Returns True if allowed, False if denied.
     A prompt-requiring disposition (a policy of 'ask' above the granted
     level) is treated as DENIED: no escalation is pre-approved here.
+
+    An ENTRY-MAP grant (the canonical shape) is decided by the ordered
+    entry-policy layers -- the requirement is resolved to the ONE entry it
+    names (:func:`_atomic_entry_of`) and asked of
+    ``evaluate_entry_policy`` with ``is_worker=True``, so an ``ask`` policy
+    refuses here too.  A retired scalar grant keeps the legacy tier path.
     """
     parts = operation_required.split(":", 1)
     if len(parts) != 2:
@@ -1632,6 +1678,39 @@ def check_atomic_operation(
             category, tool_name
         )
         return False
+
+    if isinstance(allowed, Mapping):
+        # ── ENTRY MAP (the canonical shape) ────────────────────────────────
+        # Read through the SAME ordered decision as the outer gate
+        # (``evaluate_entry_policy``: vocabulary -> workspace ceiling -> host
+        # switch -> session entry policy), so this re-check can never disagree
+        # with it.  ``is_worker=True`` is the point of this check: an ``ask``
+        # policy is NOT pre-approved here and refuses, exactly as the prompt
+        # disposition refused below.
+        entry = _atomic_entry_of(category, required_value)
+        if entry is None:
+            logger.warning(
+                "check_atomic_operation: requirement '%s' for %s names no "
+                "declared %s entry — denying by policy",
+                operation_required, tool_name, category,
+            )
+            return False
+        decision = evaluate_entry_policy(
+            category,
+            entry,
+            effective_permissions,
+            _entry_ceiling_map(effective_permissions),
+            is_worker=True,
+            host_switch_ok=_host_switch_for(None, effective_permissions),
+            host_gate_required=(category == "ee_solver"),
+        )
+        if not decision.allowed:
+            logger.warning(
+                "check_atomic_operation: '%s' for %s denied (%s layer): %s",
+                operation_required, tool_name, decision.layer,
+                decision.reason,
+            )
+        return decision.allowed
 
     try:
         level, policy = permission_axis.parse_permission(allowed)

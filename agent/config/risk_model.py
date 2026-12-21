@@ -36,6 +36,40 @@ from agent.config.resource_catalog import (
 from agent.config.workspace_purpose import apply_purpose_preset
 
 
+def _entry_granted(name: str, level: Any) -> bool:
+    """True when the workspace permission *level* for *name* GRANTS it.
+
+    Two NON-vocabulary shapes are answered first, both unchanged: ``False``
+    and the retired ``"banned"`` token grant nothing, and a binary ceiling
+    ``True`` grants the resource.
+
+    A resource declared in ``security.resource_catalog.ENTRY_VOCAB`` is read
+    through ``normalize_session_grant`` -- THE single session-grant reader --
+    so a retired scalar (``"write"``, ``"allow"`` ...) and the canonical ENTRY
+    MAP score the same way: the resource counts as granted when ANY of its
+    entries carries an ``allow`` or ``ask`` policy.  An unreadable value
+    normalizes to an explicit ``deny`` on every entry and therefore grants
+    nothing (fail closed).
+
+    A name outside that vocabulary keeps the legacy predicate: granted unless
+    it is ``False`` or the retired ``"banned"`` token.
+    """
+    from security.resource_catalog import ENTRY_VOCAB, normalize_session_grant
+
+    if level is False or level == "banned":
+        return False
+    if name not in ENTRY_VOCAB:
+        # Outside the canonical vocabulary: granted unless the legacy deny
+        # above named it.
+        return True
+    if level is True:
+        # The workspace ceiling is BINARY per resource: ``True`` permits the
+        # resource without naming an entry, and grants it here too.
+        return True
+    entries = normalize_session_grant(name, level)
+    return any(policy in ("allow", "ask") for policy in entries.values())
+
+
 def _resolve_permissions(
     permissions: Optional[Dict[str, str]],
     purpose: Optional[str],
@@ -65,7 +99,7 @@ def compute_workspace_risk(
     factors: List[Dict[str, Any]] = []
 
     for name, level in perms.items():
-        if level is False or level == "banned":
+        if not _entry_granted(name, level):
             continue
         granted_count += 1
         score += 1

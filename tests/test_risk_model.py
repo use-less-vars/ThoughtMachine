@@ -25,7 +25,7 @@ def test_risk_model_returns_expected_levels():
     assert general["granted_count"] == 2
 
     risky = compute_workspace_risk(
-        permissions={"host_bash": "write", "git_write": "write"},
+        permissions={"host_bash": "allow", "git_write": "write"},
         allow_host_resources=True,
     )
     assert risky["level"] == "high"
@@ -33,7 +33,7 @@ def test_risk_model_returns_expected_levels():
 
     # The single-level helper agrees with the full model.
     assert risk_level_for_permissions(
-        permissions={"host_bash": "write", "git_write": "write"},
+        permissions={"host_bash": "allow", "git_write": "write"},
         allow_host_resources=True,
     ) == risky["level"]
     assert risk_level_for_permissions(permissions=all_banned) == "low"

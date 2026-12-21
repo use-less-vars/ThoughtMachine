@@ -130,6 +130,25 @@ AUTHORIZED_VALUES: Dict[str, frozenset] = {
     "git": frozenset({"write", "write_on_feature_branch"}),
 }
 
+#: The canonical ENTRY each grain's authorization is READ FROM (design §4:
+#: entries are independent -- no entry implies another).  A grain authorizes
+#: only when one of its listed entries carries the ``allow`` policy, read
+#: through the ONE session-grant reader
+#: (:func:`security.resource_catalog.normalize_session_grant`), so the entry
+#: map (``{"use": "allow"}``), the legacy scalar (``"allow"``) and the boolean
+#: spelling agree BY CONSTRUCTION.  ``ask`` never authorizes here (this port
+#: cannot prompt); ``deny`` / an absent entry / an unreadable value refuses.
+AUTHORIZED_ENTRIES: Dict[str, frozenset] = {
+    "host_bash": frozenset({"use"}),
+    # ``connect`` is the entry both legacy tiers (``connect`` / ``full``)
+    # granted; ``call`` alone never authorized the port.
+    "mcp": frozenset({"connect"}),
+    "network": frozenset({"use"}),
+    # The port's one host git call is a WRITE: the write-tier entries are the
+    # feature-branch commit and the any-branch commit.
+    "git": frozenset({"commit_on_feature_branches", "commit_all_branches"}),
+}
+
 #: Env keys that look credential-shaped.  Check (7) refuses a CALLER-SUPPLIED
 #: key matching this pattern unless ``credential_inject=True``; inherited keys
 #: are stripped from the child environment under the same flag (W3a, the F-A
@@ -1098,30 +1117,21 @@ def _preflight(
         audit_dir=audit_dir,
     )
     granted = permissions.get(grain)
-    if isinstance(granted, dict):
-        # A nested (two-axis) value must never reach this port -- the
-        # effective profile is flat.  It is read through
-        # ``security.permission_axis`` (the SINGLE parser) so the one policy
-        # that needs machinery this port does not have is refused BY NAME: a
-        # policy ``ask`` has nowhere to go (no event bus, queue or
-        # interactive user).  Anything else stays fail-closed via the
-        # non-str refusal below.
-        from security import permission_axis as _permission_axis
+    # The grant is read through the ONE session-grant reader, so the entry map
+    # (``{"use": "allow"}``), the legacy scalar (``"allow"``) and the boolean
+    # spelling all normalize to the same entry policies.  Authorization is
+    # then the ENTRY's own policy: ``allow`` on one of the entries this port
+    # can spend (``AUTHORIZED_ENTRIES[grain]``).  ``ask`` NEVER authorizes --
+    # there is no event bus, pending-request queue or interactive user here --
+    # and ``deny`` / an absent entry / an unreadable value refuses.
+    from security.resource_catalog import normalize_session_grant
 
-        try:
-            _stored_level, _stored_policy = _permission_axis.parse_permission(granted)
-            _permission_axis.refuse_ask_policy(_stored_policy, "the host port")
-        except _permission_axis.InvalidPermissionError as exc:
-            _refuse(
-                f"permission grain {grain!r} is not authorized for host "
-                f"execution: the effective grant is {granted!r} and {exc}",
-                workspace_id=workspace_id,
-                session_id=session_id,
-                grain=grain,
-                argv=preview,
-                audit_dir=audit_dir,
-            )
-    if not isinstance(granted, str) or granted not in AUTHORIZED_VALUES[grain]:
+    granted_entries = normalize_session_grant(grain, granted)
+    policy_view = {
+        entry: granted_entries.get(entry, "deny")
+        for entry in sorted(AUTHORIZED_ENTRIES[grain])
+    }
+    if not any(policy == "allow" for policy in policy_view.values()):
         detail = (
             " this port cannot prompt (no event bus, queue or interactive "
             "user), so an 'ask' grant has nowhere to go"
@@ -1130,8 +1140,9 @@ def _preflight(
         )
         _refuse(
             f"permission grain {grain!r} is not authorized for host execution: "
-            f"the effective grant is {granted!r} but this port requires one of "
-            f"{sorted(AUTHORIZED_VALUES[grain])}.{detail}",
+            f"the effective grant is {granted!r} (entry policies {policy_view}) "
+            f"but this port requires one of "
+            f"{sorted(AUTHORIZED_ENTRIES[grain])} to be 'allow'.{detail}",
             workspace_id=workspace_id,
             session_id=session_id,
             grain=grain,

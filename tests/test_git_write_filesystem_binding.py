@@ -29,7 +29,6 @@ from pathlib import Path
 import pytest
 from unittest import mock
 
-from security.permission_axis import migrate_legacy_ask
 from security.security_gate import check_required_categories
 from tools.git_write_tool import GitWriteTool
 
@@ -125,13 +124,14 @@ def test_full_is_not_a_filesystem_level_and_fails_closed():
 
 
 def test_tool_allows_git_write_under_filesystem_ask():
-    # A stored legacy scalar 'ask' migrates to the two-axis pair
-    # {'level': 'read', 'policy': 'ask'}; the disposition is then PROMPT,
+    # The ``ask`` POLICY rides the ``write`` entry itself: an ask is PROMPT,
     # which this secondary check allows because the outer ToolExecutor gate
-    # already prompted and approved the call.
-    ask_pair = migrate_legacy_ask("filesystem", "ask")
-    assert isinstance(ask_pair, dict), ask_pair
-    tool = _tool(effective_permissions={"git": "write", "filesystem": ask_pair})
+    # already prompted and approved the call.  (A legacy two-axis pair
+    # ``{"level": "read", "policy": "ask"}`` is NOT this grant: it asks on the
+    # ``read`` entry only and leaves ``write`` denied.)
+    tool = _tool(
+        effective_permissions={"git": "write", "filesystem": {"write": "ask"}}
+    )
     assert tool._filesystem_write_allowed() is True
 
 

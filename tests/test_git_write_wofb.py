@@ -73,9 +73,19 @@ def test_wofb_session_passes_git_write_category_gate():
     eff = get_effective_permissions(
         SessionPermissions(git="write_on_feature_branch"), _FULL_CAPS
     )
-    assert eff["git"] == "write_on_feature_branch"
+    # LITERAL entry map: the canonical shape of the effective git grant (a
+    # wofb level expands to read + commit_on_feature_branches; the any-branch
+    # commit and push entries stay denied).
+    assert eff["git"] == {
+        "read": "allow",
+        "commit_on_feature_branches": "allow",
+        "commit_all_branches": "deny",
+        "push": "deny",
+    }
+    # The gate requirement is the ENTRY the commit spends.
     ok, msg = check_required_categories(
-        ["git:write"], dict(eff), "GitWriteTool", {}, "write git", event_bus=None
+        ["git:commit_on_feature_branches"], dict(eff), "GitWriteTool", {},
+        "write git", event_bus=None,
     )
     assert ok is True and msg == ""
 
@@ -171,14 +181,28 @@ def test_full_write_grant_commit_allowed_on_protected_branch(tmp_path):
 
 def test_worker_ask_git_write_auto_denied():
     """A worker call whose git level resolves to 'ask' is denied immediately
-    for git:write with the established no-interactive-user message."""
+    with the established no-interactive-user message.
+
+    A bare legacy ``git: "ask"`` is a level, not a policy: it expands to the
+    ``ask`` POLICY on the ``read`` entry alone, so ``git:read`` is the entry
+    whose ask the worker path refuses.
+    """
     eff = get_effective_permissions(SessionPermissions(git="ask"), _FULL_CAPS)
+    assert eff["git"] == {
+        "read": "ask",
+        "commit_on_feature_branches": "deny",
+        "commit_all_branches": "deny",
+        "push": "deny",
+    }
     denied, deny_msg = check_required_categories(
-        ["git:write"], dict(eff), "GitWriteTool", {}, "write git",
+        ["git:read"], dict(eff), "GitWriteTool", {}, "write git",
         event_bus=None, is_worker_context=True,
     )
     assert denied is False
-    assert "ask requires interactive approval; not available in worker context" in deny_msg
+    assert (
+        "is set to 'ask' — requires interactive approval; not available in "
+        "worker context"
+    ) in deny_msg
 
 
 
@@ -269,4 +293,54 @@ def test_write_grant_commit_to_dev_not_refused(tmp_path):
     assert "git:write denied" not in result
     assert "protected" not in result
     assert run.call_args_list[-1].args[1][0] == "commit"
+
+
+# ── git grant as an entry map: the tool reads the COMMIT entries only ─────
+
+def test_entry_policy_legacy_read_ask_never_authorizes_a_write():
+    """A bare legacy ``git: "ask"`` expands to {read: ask} and nothing else.
+
+    The tool's gate is ENTRY-SCOPED: an ``ask`` sitting on the READ entry must
+    never authorize a write call.
+    """
+    tool = _commit_tool(
+        effective_permissions={
+            "git": {
+                "read": "ask",
+                "commit_on_feature_branches": "deny",
+                "commit_all_branches": "deny",
+                "push": "deny",
+            }
+        }
+    )
+    assert tool._git_write_allowed() is False
+
+
+def test_entry_policy_ask_on_a_commit_entry_authorizes():
+    # the outer ToolExecutor gate already prompted and approved this call
+    tool = _commit_tool(
+        effective_permissions={"git": {"commit_on_feature_branches": "ask"}}
+    )
+    assert tool._git_write_allowed() is True
+
+
+def test_entry_policy_allow_on_any_branch_commit_authorizes():
+    tool = _commit_tool(
+        effective_permissions={"git": {"commit_all_branches": "allow"}}
+    )
+    assert tool._git_write_allowed() is True
+
+
+def test_entry_policy_read_and_push_allow_never_authorize_a_commit():
+    tool = _commit_tool(
+        effective_permissions={
+            "git": {
+                "read": "allow",
+                "commit_on_feature_branches": "deny",
+                "commit_all_branches": "deny",
+                "push": "allow",
+            }
+        }
+    )
+    assert tool._git_write_allowed() is False
 

@@ -33,6 +33,7 @@ import time
 import pytest
 
 from thoughtmachine.host_port import (
+    AUTHORIZED_ENTRIES,
     AUTHORIZED_VALUES,
     CREDENTIAL_SHAPED,
     HostRunHandle,
@@ -595,6 +596,75 @@ def test_authorized_values_use_real_categories():
 
     for name in FORBIDDEN_GRAIN_NAMES:
         assert name not in AUTHORIZED_VALUES, name
+
+
+def test_authorized_entries_are_declared_entry_vocabulary():
+    """Every entry this port reads a grain's authorization from must be a
+    DECLARED entry of that grain in ``security.resource_catalog.ENTRY_VOCAB``,
+    and the port must speak one entry set per authorized grain."""
+    from security.resource_catalog import ENTRY_VOCAB
+
+    assert set(AUTHORIZED_ENTRIES) == set(AUTHORIZED_VALUES)
+    for grain, entries in AUTHORIZED_ENTRIES.items():
+        assert isinstance(entries, frozenset), grain
+        assert entries, grain
+        declared = ENTRY_VOCAB.get(grain, {})
+        for entry in entries:
+            assert entry in declared, (grain, entry)
+
+
+def test_host_run_accepts_the_entry_map_spelling_of_allow(permitted):
+    """The canonical entry map ``{"use": "allow"}`` authorizes host_bash
+    exactly like the legacy scalar ``"allow"``."""
+    result = permitted.run(
+        _noop(),
+        grain="host_bash",
+        effective_permissions={"host_bash": {"use": "allow"}},
+    )
+
+    assert result.ok is True
+    assert result.exit_code == 0
+    assert permitted.audit_lines()[0]["grain"] == "host_bash"
+
+
+@pytest.mark.parametrize("policy", ["ask", "deny"])
+def test_host_run_refuses_a_host_bash_entry_policy_other_than_allow(
+    permitted, policy
+):
+    """``ask`` has nowhere to go (this port cannot prompt) and ``deny`` is
+    never authorized."""
+    message = _expect_refusal(
+        permitted,
+        grain="host_bash",
+        effective_permissions={"host_bash": {"use": policy}},
+    )
+    assert "host_bash" in message
+
+
+@pytest.mark.parametrize(
+    "grant,allowed",
+    [
+        ({"commit_on_feature_branches": "allow"}, True),
+        ({"commit_all_branches": "allow"}, True),
+        ({"read": "allow"}, False),
+        ({"push": "allow"}, False),
+        ({"commit_on_feature_branches": "ask"}, False),
+    ],
+)
+def test_host_run_reads_the_git_commit_entries(permitted, grant, allowed):
+    """The port's one host git call is a WRITE, so only the two commit entries
+    authorize it; ``read``/``push`` do not, and ``ask`` cannot be discharged."""
+    if allowed:
+        result = permitted.run(
+            _noop(), grain="git", effective_permissions={"git": grant}
+        )
+        assert result.ok is True
+        assert result.exit_code == 0
+    else:
+        message = _expect_refusal(
+            permitted, grain="git", effective_permissions={"git": grant}
+        )
+        assert "git" in message
 
 
 # ---------------------------------------------------------------------------
