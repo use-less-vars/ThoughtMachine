@@ -18,8 +18,8 @@ It now mirrors the canonical gate-resolved computation in every case:
 The in-memory ``session_config.session_permissions`` dict is NEVER consulted —
 not even its ``workspace_id`` attribute.
 
-These tests pin the **shape contract** (exactly the seven canonical category
-keys) and the **behaviour** (no-ids / partial-ids fail closed; disk fail-closed;
+These tests pin the **shape contract** (exactly the ten canonical resource keys,
+each an entry map) and the **behaviour** (no-ids / partial-ids fail closed; disk fail-closed;
 disk + ceiling cap; disk-authoritative precedence over a divergent in-memory
 config) across all modes.
 """
@@ -42,18 +42,27 @@ CANONICAL_KEYS = {
     "ci",
     "visual",
     "credential",
+    "ee_solver",
 }
 
+# The deny-all profile in the named-entry-policy shape: every resource is
+# present and EVERY entry is an explicit "deny".
 DENY_ALL = {
-    "container": False,
-    "filesystem": "banned",
-    "git": "banned",
-    "host_bash": "banned",
-    "mcp": "banned",
-    "network": "banned",
-    "ci": "banned",
-    "visual": "banned",
-    "credential": "banned",
+    "container": {"use": "deny"},
+    "filesystem": {"read": "deny", "write": "deny"},
+    "git": {
+        "read": "deny",
+        "commit_on_feature_branches": "deny",
+        "commit_all_branches": "deny",
+        "push": "deny",
+    },
+    "host_bash": {"use": "deny"},
+    "mcp": {"connect": "deny", "call": "deny"},
+    "network": {"use": "deny"},
+    "ci": {"read": "deny"},
+    "visual": {"view": "deny"},
+    "credential": {"use": "deny"},
+    "ee_solver": {"use": "deny"},
 }
 
 
@@ -175,16 +184,24 @@ def test_disk_mode_reads_store_and_applies_ceiling(monkeypatch, tmp_path):
     )
     out = _resolve(sc, session_id="sess-c", workspace_id="ws-c")
     assert set(out.keys()) == CANONICAL_KEYS
-    # the ceiling PERMITS filesystem/git (the stored session grants survive)
-    # and DENIES network (granted "outbound" -> "banned")
+    # the ceiling PERMITS filesystem/git (the stored session grants survive:
+    # filesystem write -> read+write allow; git write -> read + both commit
+    # entries allow, push stays deny) and DENIES network (granted "outbound"
+    # but the ceiling is False -> every entry deny)
     assert out == {
-        "container": False,
-        "filesystem": "write",
-        "git": "write",
-        "host_bash": "banned",
-        "mcp": "banned",
-        "network": "banned",
-        "ci": "banned",
-        "visual": "banned",
-        "credential": "banned",
+        "container": {"use": "deny"},
+        "filesystem": {"read": "allow", "write": "allow"},
+        "git": {
+            "read": "allow",
+            "commit_on_feature_branches": "allow",
+            "commit_all_branches": "allow",
+            "push": "deny",
+        },
+        "host_bash": {"use": "deny"},
+        "mcp": {"connect": "deny", "call": "deny"},
+        "network": {"use": "deny"},
+        "ci": {"read": "deny"},
+        "visual": {"view": "deny"},
+        "credential": {"use": "deny"},
+        "ee_solver": {"use": "deny"},
     }

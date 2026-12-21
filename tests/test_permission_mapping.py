@@ -1,8 +1,9 @@
 """
 Permission mapping tests for the tool registration & naming cleanup.
 
-Verifies the canonical security-gate git permission handling (a single
-``git`` level passes through to the effective-permissions dict) and the
+Verifies the canonical security-gate git permission handling (the session's
+``git`` grant resolves to the canonical git ENTRY MAP in the
+effective-permissions dict) and the
 frontend tool-list mapping (backend ``enabled_tools`` -> frontend ``tools``
 list keyed by stable tool names) after the ``GitInfoTool`` -> ``GitReadTool``
 / ``git_read`` cleanup.
@@ -47,7 +48,13 @@ class TestSplitGitPermission:
 
 
 class TestEffectivePermissionsGitSplit:
-    """get_effective_permissions carries a single canonical ``git`` level."""
+    """get_effective_permissions carries the canonical ``git`` ENTRY MAP.
+
+    The session's legacy ``git`` LEVEL is an accepted INPUT: it migrates to
+    exactly the entries it granted today and never widens (``git: "write"``
+    does NOT grant ``push``).  What the effective dict carries is the entry
+    map ``{entry: policy}``, naming every git entry (an absent entry is deny).
+    """
 
     def _eff(self, git_level):
         return get_effective_permissions(
@@ -56,26 +63,51 @@ class TestEffectivePermissionsGitSplit:
 
     def test_read_passthrough(self):
         eff = self._eff("read")
-        assert eff["git"] == "read"
+        assert eff["git"] == {
+            "read": "allow",
+            "commit_on_feature_branches": "deny",
+            "commit_all_branches": "deny",
+            "push": "deny",
+        }
 
     def test_write_passthrough(self):
         eff = self._eff("write")
-        assert eff["git"] == "write"
+        assert eff["git"] == {
+            "read": "allow",
+            "commit_on_feature_branches": "allow",
+            "commit_all_branches": "allow",
+            "push": "deny",
+        }
 
     def test_banned_passthrough(self):
         eff = self._eff("banned")
-        assert eff["git"] == "banned"
+        assert eff["git"] == {
+            "read": "deny",
+            "commit_on_feature_branches": "deny",
+            "commit_all_branches": "deny",
+            "push": "deny",
+        }
 
     def test_write_on_feature_branch_passthrough(self):
         eff = self._eff("write_on_feature_branch")
-        assert eff["git"] == "write_on_feature_branch"
+        assert eff["git"] == {
+            "read": "allow",
+            "commit_on_feature_branches": "allow",
+            "commit_all_branches": "deny",
+            "push": "deny",
+        }
 
     def test_workspace_git_unavailable_fail_closed(self):
         eff = get_effective_permissions(
             SessionPermissions(git="read"),
             WorkspaceCapabilities(git_available=False),
         )
-        assert eff["git"] == "banned"
+        assert eff["git"] == {
+            "read": "deny",
+            "commit_on_feature_branches": "deny",
+            "commit_all_branches": "deny",
+            "push": "deny",
+        }
 
     def test_workspace_defaults_are_permissive(self):
         caps = WorkspaceCapabilities()
@@ -96,10 +128,15 @@ class TestCheckRequiredCategories:
     def test_git_write_denied_on_read_session(self):
         eff = self._eff_read()
         allowed, msg = check_required_categories(
-            ["git:write"], eff, "GitWriteTool", {}, "git write", event_bus=None
+            ["git:commit_on_feature_branches"],
+            eff,
+            "GitWriteTool",
+            {},
+            "git write",
+            event_bus=None,
         )
         assert allowed is False
-        assert "git:write" in msg
+        assert "git:commit_on_feature_branches" in msg
 
     def test_git_read_allowed_on_read_session(self):
         eff = self._eff_read()
@@ -114,7 +151,12 @@ class TestCheckRequiredCategories:
             SessionPermissions(git="write"), WorkspaceCapabilities()
         )
         allowed, msg = check_required_categories(
-            ["git:write"], eff, "GitWriteTool", {}, "git write", event_bus=None
+            ["git:commit_on_feature_branches"],
+            eff,
+            "GitWriteTool",
+            {},
+            "git write",
+            event_bus=None,
         )
         assert allowed is True
         assert msg == ""

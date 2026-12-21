@@ -63,7 +63,9 @@ from thoughtmachine.workspace_capabilities import WorkspaceCapabilities
 
 WS = "ws-1"
 
-#: Eight-key effective-permission grants (``security.get_effective_permissions``).
+#: Ten-resource effective-permission grants (``security.get_effective_permissions``
+#: and ``resolve_container_config(...).effective``): every resource of the entry
+#: vocabulary (``security.resource_catalog.ENTRY_VOCAB``).
 _PERMISSION_KEYS = (
     "filesystem",
     "network",
@@ -74,50 +76,80 @@ _PERMISSION_KEYS = (
     "ci",
     "visual",
     "credential",
+    "ee_solver",
 )
 
 #: Framework-default profile == "current side UNKNOWN" (what ``permissions={}``
-#: resolves to).  See thoughtmachine.security.SessionPermissions defaults:
-#: container=False, network='banned', filesystem='read', git='read',
-#: mcp='banned', host_bash='banned'.
+#: resolves to).  Written as the literal COMPLETE entry map the resolver emits:
+#: every entry of every resource is named, and an entry the framework default
+#: does not grant is spelled out as an explicit ``deny`` (an absent entry is a
+#: deny, so the two spellings mean the same thing).  filesystem/git read-only;
+#: container, network, mcp, host_bash, ci, credential, visual and ee_solver
+#: denied outright (network defaults to deny: outbound access is opt-in).
 UNKNOWN_PERMS = {
-    "filesystem": "read",
-    "network": "banned",
-    "container": False,
-    "git": "read",
-    "mcp": "banned",
-    "host_bash": "banned",
+    "filesystem": {"read": "allow", "write": "deny"},
+    "network": {"use": "deny"},
+    "container": {"use": "deny"},
+    "git": {
+        "read": "allow",
+        "commit_on_feature_branches": "deny",
+        "commit_all_branches": "deny",
+        "push": "deny",
+    },
+    "mcp": {"connect": "deny", "call": "deny"},
+    "host_bash": {"use": "deny"},
+    "ci": {"read": "deny"},
+    "visual": {"view": "deny"},
+    "credential": {"use": "deny"},
+    "ee_solver": {"use": "deny"},
 }
 
-#: Valid SessionPermissions kwargs (values MUST be legal levels/bool so the SSOT
-#: resolver ``resolve_container_config`` can build a ContainerConfig).  Recorded
-#: on the record at create time -- the WIDER profile.
+#: The WIDER profile, written as the literal COMPLETE entry map a record stores
+#: at create time: filesystem read+write, network/container use, git read +
+#: the TWO commit entries a legacy ``write`` level expanded to (NEVER ``push``),
+#: mcp connect, credential use; host_bash, ci, visual and ee_solver denied.  It
+#: is a FIXED POINT of the resolver under ``permissive_caps``, so a stored
+#: snapshot and a session resolving to the same grants agree grain-for-grain
+#: (``host_bash`` is force-denied by the resolver, so a stored snapshot must be
+#: in canonical, already-resolved form to compare byte-for-byte against
+#: ``config.effective``).
 STORED_PERMS = {
-    "filesystem": "write",
-    "network": "write",
-    "container": True,
-    "git": "write",
-    "mcp": "connect",
-    # The resolver force-collapses host_bash to "banned", so a stored snapshot
-    # must be in canonical (already-resolved) form to compare byte-for-byte
-    # against ``config.effective``.
-    "host_bash": "banned",
-    "ci": "banned",
-    "visual": "banned",
-    "credential": "use",
+    "filesystem": {"read": "allow", "write": "allow"},
+    "network": {"use": "allow"},
+    "container": {"use": "allow"},
+    "git": {
+        "read": "allow",
+        "commit_on_feature_branches": "allow",
+        "commit_all_branches": "allow",
+        "push": "deny",
+    },
+    "mcp": {"connect": "allow", "call": "deny"},
+    "host_bash": {"use": "deny"},
+    "ci": {"read": "deny"},
+    "visual": {"view": "deny"},
+    "credential": {"use": "allow"},
+    "ee_solver": {"use": "deny"},
 }
 
-#: The same eight keys, later NARROWED (still not the all-default unknown profile).
+#: The same ten resources, later NARROWED (still not the all-default unknown
+#: profile): filesystem write, the two git commit entries, mcp connect and
+#: credential use are denied; network/container use and git read survive.
 CURRENT_PERMS = {
-    "filesystem": "read",
-    "network": "write",
-    "container": True,
-    "git": "read",
-    "mcp": "banned",
-    "host_bash": "banned",
-    "ci": "banned",
-    "visual": "banned",
-    "credential": "banned",
+    "filesystem": {"read": "allow", "write": "deny"},
+    "network": {"use": "allow"},
+    "container": {"use": "allow"},
+    "git": {
+        "read": "allow",
+        "commit_on_feature_branches": "deny",
+        "commit_all_branches": "deny",
+        "push": "deny",
+    },
+    "mcp": {"connect": "deny", "call": "deny"},
+    "host_bash": {"use": "deny"},
+    "ci": {"read": "deny"},
+    "visual": {"view": "deny"},
+    "credential": {"use": "deny"},
+    "ee_solver": {"use": "deny"},
 }
 
 
@@ -453,8 +485,41 @@ def test_detect_record_drift_quiet_when_recorded_unknown(permissive_caps):
 # The three tests below pin the whole contract: quiet on the upgrade, no signal
 # lost on recorded grains, and coverage restored once the record is re-written.
 
-#: The pre-``credential`` shape: what a record written before that grain stores.
-_LEGACY_PERMS = {k: v for k, v in STORED_PERMS.items() if k != "credential"}
+#: The pre-``credential``/pre-``ee_solver`` shape: what a record written before
+#: those two resources entered the vocabulary stores.  Entry maps are unchanged
+#: -- the profile is simply MISSING the two resources it predates.
+_LEGACY_PERMS = {
+    k: v for k, v in STORED_PERMS.items() if k not in ("credential", "ee_solver")
+}
+
+#: The effective profile ``_LEGACY_PERMS`` narrowed on ``filesystem`` (write
+#: denied) and ``mcp`` (connect denied) resolves to: the eight recorded
+#: resources at their resolved value plus the two the record predates, both
+#: denied (the framework default for a resource nobody granted).
+_LEGACY_NARROWED_EFFECTIVE = {
+    "filesystem": {"read": "allow", "write": "deny"},
+    "network": {"use": "allow"},
+    "container": {"use": "allow"},
+    "git": {
+        "read": "allow",
+        "commit_on_feature_branches": "allow",
+        "commit_all_branches": "allow",
+        "push": "deny",
+    },
+    "mcp": {"connect": "deny", "call": "deny"},
+    "host_bash": {"use": "deny"},
+    "ci": {"read": "deny"},
+    "visual": {"view": "deny"},
+    "credential": {"use": "deny"},
+    "ee_solver": {"use": "deny"},
+}
+
+#: ``STORED_PERMS`` with ONLY the ``credential`` grain narrowed (the self-heal
+#: case): every other grain of the re-written profile is untouched.
+_STORED_WITHOUT_CREDENTIAL = {
+    **STORED_PERMS,
+    "credential": {"use": "deny"},
+}
 
 
 def test_legacy_profile_quiet_against_effective_that_gained_a_grain(permissive_caps):
@@ -466,13 +531,17 @@ def test_legacy_profile_quiet_against_effective_that_gained_a_grain(permissive_c
     finding on every legacy record.
     """
     assert "credential" not in _LEGACY_PERMS
+    assert "ee_solver" not in _LEGACY_PERMS
 
-    # GUARD: the effective profile really does carry the grain the record
+    # GUARD: the effective profile really does carry the grains the record
     # lacks, else this test cannot fail for the reason it claims to cover.
     default_effective = resolve_container_config(
         dict(_LEGACY_PERMS), permissive_caps, "ephemeral"
     ).effective
-    assert set(default_effective) - set(_LEGACY_PERMS) == {"credential"}
+    assert set(default_effective) - set(_LEGACY_PERMS) == {
+        "credential",
+        "ee_solver",
+    }
 
     # (a1) the new grain resolves to its default on the current side.
     findings = drift.detect_record_drift(
@@ -485,7 +554,7 @@ def test_legacy_profile_quiet_against_effective_that_gained_a_grain(permissive_c
 
     # (a2) the new grain resolves ABOVE its default on the current side: still
     # quiet, because the record never recorded it (NOT "it was banned").
-    elevated = {**dict(_LEGACY_PERMS), "credential": "use"}
+    elevated = {**dict(_LEGACY_PERMS), "credential": {"use": "allow"}}
     elevated_effective = resolve_container_config(
         elevated, permissive_caps, "ephemeral"
     ).effective
@@ -502,7 +571,11 @@ def test_legacy_profile_quiet_against_effective_that_gained_a_grain(permissive_c
 def test_legacy_profile_still_fires_on_a_recorded_grain(permissive_caps):
     """(b) No signal lost: narrowing a grain the legacy profile DID record fires."""
     assert "credential" not in _LEGACY_PERMS
-    narrowed = {**dict(_LEGACY_PERMS), "filesystem": "read", "mcp": "banned"}
+    narrowed = {
+        **dict(_LEGACY_PERMS),
+        "filesystem": {"read": "allow", "write": "deny"},
+        "mcp": {"connect": "deny", "call": "deny"},
+    }
 
     findings = drift.detect_record_drift(
         _record(docker_id="d1", permissions=dict(_LEGACY_PERMS)),
@@ -511,14 +584,11 @@ def test_legacy_profile_still_fires_on_a_recorded_grain(permissive_caps):
         capabilities=permissive_caps,
     )
 
-    expected_actual = resolve_container_config(
-        narrowed, permissive_caps, "ephemeral"
-    ).effective
     assert [f.drift_class for f in findings] == [drift.CLASS_PERMISSION]
     finding = findings[0]
     assert finding.event_type == drift.EVENT_PERMISSION_CHANGED
     assert finding.expected == _LEGACY_PERMS
-    assert finding.actual == expected_actual
+    assert finding.actual == _LEGACY_NARROWED_EFFECTIVE
 
 
 def test_rewritten_record_restores_coverage_of_the_new_grain(permissive_caps):
@@ -532,10 +602,8 @@ def test_rewritten_record_restores_coverage_of_the_new_grain(permissive_caps):
     assert set(rewritten) == set(_PERMISSION_KEYS)
     assert "credential" in rewritten
 
-    narrowed = {**rewritten, "credential": "banned"}
-    expected_actual = resolve_container_config(
-        narrowed, permissive_caps, "ephemeral"
-    ).effective
+    narrowed = {**rewritten, "credential": {"use": "deny"}}
+    expected_actual = _STORED_WITHOUT_CREDENTIAL
     # GUARD: ONLY the new grain differs, so the finding can come from it alone.
     assert {k for k in rewritten if rewritten[k] != expected_actual[k]} == {
         "credential"
@@ -591,15 +659,18 @@ def test_scan_record_emits_permission_drift_event(vault, permissive_caps):
 # ============================================================================
 #
 # These tests pin the value written to ``record.permissions`` by the live
-# create path: it must be the SSOT-resolved EFFECTIVE six-key profile
-# (``resolve_container_config(...).effective``), NOT the raw caller grants.
+# create path: it must be the SSOT-resolved EFFECTIVE entry-map profile
+# (``resolve_container_config(...).effective``: all ten resources, every entry
+# named), NOT the raw caller grants.
 # The discriminating pair below differs ONLY on ``host_bash``: the caller grants
 # ``"allow"`` but the resolver force-collapses it to ``"banned"``, so a test
 # that merely echoed the raw grants would still look "wired" while a test that
 # checks the effective profile can tell them apart.
 
-#: Raw caller grants that DISCRIMINATE from their effective profile: the
-#: resolver force-collapses ``host_bash`` from ``"allow"`` -> ``"banned"``.
+#: Raw caller grants (LEGACY SCALAR SPELLINGS -- still accepted as INPUT and
+#: migrated never-widening) that DISCRIMINATE from their effective profile: the
+#: resolver force-collapses ``host_bash`` from ``"allow"`` -> deny, and the
+#: legacy ``git``/``filesystem``/``mcp`` levels expand to a narrower entry map.
 _GRANTS = {
     "filesystem": "write",
     "network": "write",
@@ -607,6 +678,28 @@ _GRANTS = {
     "git": "write",
     "mcp": "connect",
     "host_bash": "allow",
+}
+
+#: The literal EFFECTIVE entry-map profile ``_GRANTS`` resolves to under
+#: ``permissive_caps``: git write grants read + the two commit entries (NEVER
+#: push), mcp connect grants connect only (never call), host_bash is
+#: force-denied, and every resource the grants left unmentioned is denied.
+_GRANTS_EFFECTIVE = {
+    "filesystem": {"read": "allow", "write": "allow"},
+    "network": {"use": "allow"},
+    "container": {"use": "allow"},
+    "git": {
+        "read": "allow",
+        "commit_on_feature_branches": "allow",
+        "commit_all_branches": "allow",
+        "push": "deny",
+    },
+    "mcp": {"connect": "allow", "call": "deny"},
+    "host_bash": {"use": "deny"},
+    "ci": {"read": "deny"},
+    "visual": {"view": "deny"},
+    "credential": {"use": "deny"},
+    "ee_solver": {"use": "deny"},
 }
 
 
@@ -751,9 +844,7 @@ def test_start_records_effective_merge_not_raw_grants(
     (nothing is recorded yet), so the canonical-key assertions below fail with
     an AssertionError -- NOT a TypeError / collection error.
     """
-    expected = resolve_container_config(
-        _GRANTS, permissive_caps, LIFECYCLE_PERSISTENT
-    ).effective
+    expected = _GRANTS_EFFECTIVE
 
     # GUARD: the fixture pair MUST discriminate, else this test is vacuous.
     assert expected != _GRANTS, (
