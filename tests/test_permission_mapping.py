@@ -11,6 +11,18 @@ list keyed by stable tool names) after the ``GitInfoTool`` -> ``GitReadTool``
 
 import pytest
 
+# NOTE (import order, do not reorder): ``web_ui.backend.config_manager`` is
+# imported BEFORE ``security.security_gate`` on purpose.  Importing the security
+# gate first runs its ``agent.config.defaults`` import while the gate module is
+# still half-initialised; that chain reaches ``tools.workspace.worker_thread``,
+# whose ``from security.security_gate import check_required_categories`` then
+# raises ImportError and freezes ``GATE_AVAILABLE = False`` for the whole
+# process, silently disabling the spawn-time worker permission filter for every
+# test that runs later in the session (it makes
+# tests/test_worker_permission_hardening.py TestSpawnResultVisibility lose
+# ``removed_tools``).  Importing the config manager first lets the gate finish
+# initialising before the worker modules load.
+from web_ui.backend.config_manager import backend_to_frontend_config
 from security.security_gate import (
     check_required_categories,
     get_effective_permissions,
@@ -18,7 +30,6 @@ from security.security_gate import (
 )
 from thoughtmachine.security import SessionPermissions
 from thoughtmachine.workspace_capabilities import WorkspaceCapabilities
-from web_ui.backend.config_manager import backend_to_frontend_config
 
 
 def _tools_by_name(cfg):

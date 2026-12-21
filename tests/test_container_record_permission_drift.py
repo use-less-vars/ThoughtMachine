@@ -430,7 +430,18 @@ def test_sentinel_is_the_session_default_never_the_ceiling_base(caps, permissive
     """
     # (a) The sentinel IS the session default, and the boot call shape
     #     (permissions={}) resolves to it under BOTH cap fixtures -> quiet.
-    assert drift._SESSION_DEFAULT_PERMISSIONS == dict(SAFE_DEFAULTS)
+    assert drift._SESSION_DEFAULT_PERMISSIONS == UNKNOWN_PERMS
+    # The sparse framework default (SAFE_DEFAULTS) and the sentinel are the SAME
+    # GRANT in two spellings: a grant IS the set of entries it ALLOWS, so the two
+    # must agree on that set whatever the denies are spelled as.  Pinning both
+    # keeps the sentinel from drifting off SAFE_DEFAULTS.
+    assert {
+        resource: {e: p for e, p in value.items() if p == "allow"}
+        for resource, value in drift._SESSION_DEFAULT_PERMISSIONS.items()
+    } == {
+        resource: {e: p for e, p in value.items() if p == "allow"}
+        for resource, value in dict(SAFE_DEFAULTS).items()
+    }
     for cap_fixture in (caps, permissive_caps):
         assert (
             resolve_container_config({}, cap_fixture, "ephemeral").effective

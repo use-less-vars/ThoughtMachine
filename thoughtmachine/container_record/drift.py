@@ -57,9 +57,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from security.resource_catalog import ENTRY_VOCAB
 from security.security_gate import (
     ContainerConfig,
     ContainerConfigError,
+    _entry_native_grant,
     resolve_container_config,
 )
 from thoughtmachine.security import SAFE_DEFAULTS
@@ -137,7 +139,20 @@ _LIVE_ID_KEY = "id"
 #: bug: the two shapes can never be equal, so the guard below never matched and
 #: a spurious ``drift.permission_changed`` fired on the boot shape.  Pinned by
 #: ``tests/test_container_record_permission_drift.py``'s S3 regression test.
-_SESSION_DEFAULT_PERMISSIONS: dict = dict(SAFE_DEFAULTS)
+#:
+#: SHAPE: ``SAFE_DEFAULTS`` is the SPARSE spelling of this default (only the
+#: entries the framework default GRANTS are named); the EFFECTIVE profile the
+#: resolver emits (``resolve_container_config(...).effective``) is the COMPLETE
+#: spelling (every entry of every resource is named, and an entry the default
+#: does not grant is an explicit ``deny``).  The guard below compares WHOLE
+#: dicts with no normalising, so the sentinel must carry the COMPLETE spelling
+#: or it can never match.  It is therefore built through the resolver's own
+#: entry-map owner (:func:`security.security_gate._entry_native_grant`) rather
+#: than spelled out by hand, so the grant and its shape can never rot apart.
+_SESSION_DEFAULT_PERMISSIONS: dict = {
+    resource: _entry_native_grant(resource, SAFE_DEFAULTS.get(resource))
+    for resource in ENTRY_VOCAB
+}
 
 
 @dataclass(frozen=True)

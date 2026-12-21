@@ -8065,8 +8065,31 @@ try:
     from security.security_gate import check_required_categories
     GATE_AVAILABLE = True
 except ImportError:
-    GATE_AVAILABLE = False
-    check_required_categories = None  # type: ignore
+    # A CIRCULAR import can reach this module while ``security.security_gate``
+    # is still HALF-INITIALISED (security_gate -> agent.config.defaults -> ...
+    # -> tools.workspace.worker -> worker_thread), so the NAME is missing even
+    # though the gate exists.  Freezing ``GATE_AVAILABLE = False`` here fails
+    # OPEN for the rest of the process: the spawn-time category filter in
+    # ``_action_spawn`` silently drops out (a tool the session cannot support
+    # stays in the worker's tool set and ``removed_tools`` is never reported).
+    # Resolve the gate LAZILY when the module exists, and report the gate as
+    # unavailable only when ``security.security_gate`` is genuinely absent.
+    import importlib.util as _importlib_util
+
+    if _importlib_util.find_spec("security.security_gate") is None:
+        GATE_AVAILABLE = False
+        check_required_categories = None  # type: ignore
+    else:
+
+        def check_required_categories(*args, **kwargs):  # type: ignore[misc]
+            """Resolve the gate on first use (it was mid-import at load)."""
+            from security.security_gate import (
+                check_required_categories as _check_required_categories,
+            )
+
+            return _check_required_categories(*args, **kwargs)
+
+        GATE_AVAILABLE = True
 
 
 # ============================================================================
