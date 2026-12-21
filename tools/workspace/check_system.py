@@ -194,6 +194,33 @@ def _canonical_permission_display(effective):
     return reported
 
 
+def _container_grant_allowed(effective) -> bool:
+    """True only when the effective ``container`` grant permits container use.
+
+    ``effective['container']`` is an ENTRY MAP (``{"use": <policy>}``) in the
+    canonical profile and a legacy scalar (``True`` / ``False``) in an older
+    one.  A non-empty entry map is TRUTHY even when its only entry is
+    ``deny``, so a truthiness test on it lets a policy-denied session through.
+    The map is read through the entry-policy decision (the same ordered
+    layers the gate evaluates) instead, and fails CLOSED on any error.
+    CheckSystem cannot prompt, so an ``ask`` policy refuses.
+    """
+    try:
+        from security.security_gate import _entry_ceiling_map
+        from thoughtmachine.security import evaluate_entry_policy
+
+        effective_map = dict(effective or {})
+        return evaluate_entry_policy(
+            "container",
+            "use",
+            effective_map,
+            _entry_ceiling_map(effective_map),
+            is_worker=True,
+        ).allowed is True
+    except Exception:
+        return False
+
+
 def _server_revision() -> str:
     """Return the web-UI server revision (git HEAD), or "unknown".
 
@@ -516,7 +543,10 @@ class CheckSystem(ToolBase):
                     "status": "unavailable"}
 
         sp = self.effective_permissions or {}
-        if not sp.get("container"):
+        # ``sp['container']`` is an ENTRY MAP (``{"use": <policy>}``), which is
+        # truthy even when it denies: read it through the entry-policy
+        # decision, never by truthiness (see _container_grant_allowed).
+        if not _container_grant_allowed(sp):
             return {"containers": [], "count": 0,
                     "reason": "no container permission", "status": "unavailable"}
 
