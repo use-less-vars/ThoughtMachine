@@ -5065,6 +5065,71 @@ def permission_defaults_endpoint():
         return {}
 
 
+@app.get("/api/permission-vocab")
+def permission_vocab_endpoint():
+    """Return the entry-policy permission vocabulary, keyed by resource name.
+
+    Source of truth: ``security.resource_catalog.ENTRY_VOCAB`` (per-resource
+    ENTRY display order, ``label`` and ``ask_meaningful`` hint) and
+    ``security.resource_catalog.ENTRY_POLICIES`` (the closed set of per-entry
+    policy tokens).  NOTHING here is a second copy of the vocabulary: every
+    entry, label, hint and policy is READ from those two owners.
+
+    The body is a JSON OBJECT KEYED BY RESOURCE NAME, in the resource catalog
+    order already published by ``/api/resource-catalog``
+    (``agent/config/resource_catalog.json``): ``{resource: {entries, policies,
+    display_only}}``.  A resource the ENTRY vocabulary declares NO grain for
+    (``tty``, ``jtag``) is still listed -- ``entries`` empty, ``policies``
+    empty and ``display_only`` true -- while every real grain carries
+    ``policies`` = the full policy token set.  Any ``ENTRY_VOCAB`` resource the
+    catalog file does not name is appended after the catalog rows, so the
+    vocabulary owner can never be dropped by an unreadable or stale catalog
+    file.
+
+    NO tool-availability field is published here: no owner can answer it
+    truly at request time -- ``GitWriteTool.get_required_categories`` is
+    params-dependent and the MCP tool classes are generated lazily at agent
+    start, so scanning the registered tool classes would mislabel
+    ``network``/``mcp``/``credential`` as unavailable.
+    """
+    try:
+        from security.resource_catalog import ENTRY_POLICIES, ENTRY_VOCAB
+    except Exception:
+        return {}
+
+    names = []
+    catalog = resource_catalog_endpoint()
+    if isinstance(catalog, list):
+        for row in catalog:
+            if isinstance(row, dict) and isinstance(row.get("name"), str):
+                if row["name"] not in names:
+                    names.append(row["name"])
+    for name in ENTRY_VOCAB:
+        if name not in names:
+            names.append(name)
+
+    vocab = {}
+    for name in names:
+        entries = ENTRY_VOCAB.get(name) or {}
+        # A resource the ENTRY vocabulary declares no grain for is a
+        # display-only catalog row: it carries no toggles and no policy.
+        display_only = not entries
+        vocab[name] = {
+            "entries": [
+                {
+                    "name": entry,
+                    "label": str(spec.get("label", "")),
+                    "ask_meaningful": bool(spec.get("ask_meaningful", False)),
+                    "display_only": False,
+                }
+                for entry, spec in entries.items()
+            ],
+            "policies": [] if display_only else list(ENTRY_POLICIES),
+            "display_only": display_only,
+        }
+    return vocab
+
+
 @app.get("/api/container/integrity")
 def container_integrity(workspace: str = "", permissions: str = ""):
     """Return container integrity status for the given workspace.
