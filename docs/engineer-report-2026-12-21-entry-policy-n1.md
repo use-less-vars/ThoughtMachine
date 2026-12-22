@@ -35,9 +35,9 @@ The ladder is 276 → 46 → 3 failing tests, with the base-line run establishin
 | Sweep 3 summary | .thoughtmachine/tmp/n1-sweep3-summary.md (workspace root) | 3 failed, 2 files, HEAD `909a8a87` |
 | Sweep 3 full log | .worktrees/entry-policy-n1/.thoughtmachine/tmp/n1-sweep3-full.txt (line 384) | the totals line itself |
 | Tracked sweep totals | `docs/receipts/entry-policy-n1-sweeps.md` | the durable copy of the five sweep totals and the FAILED-list md5; the full logs and per-shard summaries stay workspace-local (gitignored) |
-| Progress log | `.thoughtmachine/tmp/n1-progress.md` (workspace root, 78 lines) | the per-batch ledger in §4 and the probes below |
+| Progress log | .thoughtmachine/tmp/n1-progress.md (workspace root, 78 lines) | the per-batch ledger in §4 and the probes below |
 
-Note the split: the summaries are in the workspace root's `tmp`, the full logs are in the worktree's `tmp`, and the worktree's own copy of `n1-progress.md` is a stale 21064-byte version of the 29575-byte root file. Read the root copy.
+Note the split: the summaries are in the workspace root's `tmp`, the full logs are in the worktree's `tmp`, and the worktree's own copy of n1-progress.md is a stale 21064-byte version of the 29575-byte root file. Read the root copy.
 
 ## 3. Defect board
 
@@ -62,7 +62,7 @@ Test-migration commits, no production code: `df0ed31b` (`tests/test_permission_h
 
 ### Three probes that decided the shape of the fixes
 
-Recorded in `n1-progress.md` from in-container probes against the worktree, run before each fix:
+Recorded in n1-progress.md from in-container probes against the worktree, run before each fix:
 
 1. `infra/container_manager.build_image` gated on `if not (dict(getattr(_computed, "effective", None) or {})).get("container")`. An entry map `{"use": "deny"}` is **truthy**, so a denied container grant passed the gate. It is now `evaluate_entry_policy("container", "use", …).allowed is True`, fail-closed on any exception (`93e6821a`); new test `tests/test_build_image_session_grant_gate.py`, 2F → 5P.
 2. `tools/workspace/check_system.py`'s `containers` query gated on `if not sp.get("container")` — the same truthiness, so a container-**denied** session enumerated the workspace's containers (the old gate built a `ContainerManager` and returned `status: "ok"`). It now calls `_container_grant_allowed(effective)`; the new test asserts the refusal **and zero manager constructions** (`tests/test_check_system_container_grant_gate.py`, 8 tests; combined with #1, 19 passed).
@@ -71,7 +71,7 @@ Recorded in `n1-progress.md` from in-container probes against the worktree, run 
 
 ## 4. Migration ledger — the 67 files, batch by batch
 
-The 11 test-only commits carry 9 batches, each measured on the file list it names (`n1-progress.md`, 78 lines).
+The 11 test-only commits carry 9 batches, each measured on the file list it names (n1-progress.md, 78 lines).
 
 | Batch | Files | Before → after |
 |---|---|---|
@@ -147,7 +147,7 @@ The two `-rf` FAILED lists are **byte-identical** (both md5 `0499459113a567cf41b
 2. Two worker runtime failures: one returned a stale payload from the previous turn, one reported "Unknown error" **after** its edits had already landed. Both had to be reconciled against `git status` before continuing — a failed response is not evidence that nothing was written.
 3. `git_read rev_parse` on a branch that was never pushed fails with git's own "unknown revision" text; that is the only reliable way to check "is this pushed" without a remote query.
 4. `GlobTool` silently returns zero results rather than an error, which reads exactly like "no such files": a brace pattern, `*engineer-report*`, and plain `*.md` in `docs/` all reported 0 matches for files `DirectoryTreeTool` listed in the same directory. Everything file-existence related in this report was therefore settled with `DirectoryTreeTool`, not `GlobTool`.
-5. The root `.thoughtmachine/tmp/n1-progress.md` and the worktree copy diverged (29575 vs 21064 bytes); the root copy was newer. Two locations for one log is a trap.
+5. The root .thoughtmachine/tmp/n1-progress.md and the worktree copy diverged (29575 vs 21064 bytes); the root copy was newer. Two locations for one log is a trap.
 6. The sandbox image has no `git` (`/bin/sh: git: not found`) and `host_bash` is denied by this session's grant, so there is no single `git log --numstat` view: per-commit attribution has to be assembled from one `git_read diff` call per commit.
 7. `DirectoryCreator`/`FileEditor` write into the worktree path, not the workspace root; the worktree's own `.thoughtmachine/tmp` is a second, silently older copy of anything kept there.
 
