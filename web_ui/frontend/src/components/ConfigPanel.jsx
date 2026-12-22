@@ -560,9 +560,20 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
     }
   }, [isActive, sessionId, loadSessionPermissions]);
 
-  // Display map for the Permissions tab: REST raw once loaded, otherwise a
-  // normalized seed from config.session_permissions (DISPLAY ONLY).
-  const permsRaw = sessionPerms?.raw ?? normalizeSessionPermissions(config?.session_permissions);
+  // The STORED map the Permissions tab edits and diffs: REST raw once loaded,
+  // otherwise a display-only seed from config.session_permissions.
+  const storedRaw = sessionPerms?.raw ?? normalizeSessionPermissions(config?.session_permissions);
+
+  // Display map: the STORED map COMPLETED with the defaults mirror.
+  // The REST `raw` is the sidecar as the server serves it, and a fresh
+  // session's sidecar stores `{}` (permission_store normalises `{}` to `{}`),
+  // so a grain the sidecar does not carry is ABSENT -- not a legacy level
+  // string. Its value is the server's entry-map default, which is what the
+  // read-only summary has to show. Passing the bare raw here left every grain
+  // `undefined`, so the render fell into the retired per-grain <select>
+  // branch, where the value matched no <option> and the browser painted its
+  // FIRST (most permissive) option -- a grant the operator never chose.
+  const permsRaw = normalizeSessionPermissions(storedRaw);
 
   // ── Store-wide DEFAULT provider marker ─────────────────────────────
   // providers_list carries `active_profile_id` BESIDE the list (a provider's
@@ -617,8 +628,11 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
     if (!sessionPerms || !lastAppliedRaw) return false;
     // Compare canonical projections on both sides (a legacy key in the GET raw
     // must never pin the panel dirty).
-    return !isEqualRaw(canonicalPermKeySubset(permsRaw), lastAppliedRaw);
-  }, [sessionPerms, lastAppliedRaw, permsRaw]);
+    // Compared on the STORED map, never the defaults-completed display map: an
+    // absent grain is not an edit, so the defaults mirror must not pin the
+    // panel dirty.
+    return !isEqualRaw(canonicalPermKeySubset(storedRaw), lastAppliedRaw);
+  }, [sessionPerms, lastAppliedRaw, storedRaw]);
 
   const handleProviderChange = (e) => {
     const providerId = e.target.value
