@@ -118,11 +118,13 @@ _ALLOWED_CEILING_TOKENS = {
     "visual": ("view",),
     # N+1: the two resources with NO legacy ceiling-vocabulary row.  The
     # ``container`` ceiling still permits on its own top tokens (``write`` and
-    # the retired ``full`` spelling).  ``ee_solver`` has neither a ceiling
-    # vocabulary nor an allowing token at all, so ONLY an honest bool ``True``
-    # permits it: every stored token denies, and says so in a report line.
+    # the retired ``full`` spelling).  ``ee_solver`` has no level ladder -- its
+    # ceiling is boolean-only -- but an older stored ceiling was written as the
+    # legacy ALLOW spelling ``use`` (the entry token), so that ONE spelling
+    # permits alongside the honest bool ``True``; every other token denies, and
+    # says so in a report line.
     "container": ("write", "full"),
-    "ee_solver": (),
+    "ee_solver": ("use",),
 }
 
 #: The stored ceiling tokens that honestly DENY their grain (no report line).
@@ -258,8 +260,9 @@ _CONTAINER_CEILING_TOKENS = (
     _UNKNOWN_TOKEN,
 )
 
-#: Ceiling values exercised for ``ee_solver``, which has NEITHER a ceiling
-#: vocabulary NOR an allowing token: only the honest bool ``True`` permits it.
+#: Ceiling values exercised for ``ee_solver``, which has NO ceiling vocabulary
+#: (boolean-only): the honest bool ``True`` and the legacy ALLOW spelling
+#: ``use`` permit it, every other stored token denies.
 _EE_SOLVER_CEILING_TOKENS = (
     True,
     False,

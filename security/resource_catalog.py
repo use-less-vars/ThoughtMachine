@@ -341,6 +341,7 @@ WORKSPACE_CEILING_ALLOW_TOKENS: Dict[str, tuple] = {
     "credential": ("use",),
     "visual": ("view",),
     "container": ("write", "full"),
+    "ee_solver": ("use",),
 }
 
 #: Legacy ceiling spellings that mean DENIED (an honest deny, no report line).
@@ -366,7 +367,10 @@ WORKSPACE_CEILING_LEGACY_VALUE_ALIASES: Dict[str, str] = {
 #: validation message.  The legacy ceiling grains ``git_read``/``git_write``/
 #: ``system``/``execution`` were removed (legacy stored values are folded/
 #: dropped by the loader and PUT validation rejects the names with a legacy
-#: hint).  ``container`` is deliberately absent: its ceiling is boolean-only.
+#: hint).  ``container`` and ``ee_solver`` are deliberately absent: their
+#: ceiling is boolean-only.  ``ee_solver`` keeps its legacy ALLOW spelling
+#: ``"use"`` in ``WORKSPACE_CEILING_ALLOW_TOKENS`` above, so an older stored
+#: ceiling of ``"use"`` still reads as permitted.
 #: This vocabulary governs LEVELS on a recognised ceiling resource; an
 #: unrecognised ceiling RESOURCE KEY is a broader refusal -- the whole
 #: effective set is denied (see ``apply_workspace_ceiling``).

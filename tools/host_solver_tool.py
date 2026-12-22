@@ -645,6 +645,20 @@ class HostSolverTool(ToolBase):
         grain = (self.effective_permissions or {}).get(SOLVER_GRAIN)
         if grain is None:
             grain = "banned"
+        # The stored grant is an ENTRY MAP (``{"use": <policy>}``) in the
+        # canonical profile and a legacy scalar in an older one.  The ONE
+        # session-grant reader folds BOTH onto the entry map, and the policy it
+        # decides is what gates -- never a truthiness test on the raw value (a
+        # non-empty entry map is truthy even when its only entry is ``deny``).
+        try:
+            from security.resource_catalog import normalize_session_grant
+
+            use_policy = normalize_session_grant(SOLVER_GRAIN, grain).get("use", "deny")
+        except Exception:
+            use_policy = "deny"
+        # A refusal reports a READABLE LEVEL LABEL, never a mapping: a legacy
+        # scalar is echoed as it was stored, an entry map reports its policy.
+        grain_label = grain if isinstance(grain, str) else use_policy
         if ws_id:
             try:
                 from tools.host_resource_policy import workspace_allows_host_resources
@@ -655,18 +669,18 @@ class HostSolverTool(ToolBase):
             if not ws_ok:
                 return refused(
                     "Host execution is disabled for this workspace (allow_host_resources=false)",
-                    grain,
+                    grain_label,
                 )
-        if grain != "allow":
+        if use_policy != "allow":
             return refused(
-                f"host_solver permission level '{grain}' not allowed (requires allow)",
-                grain,
+                f"host_solver permission level '{grain_label}' not allowed (requires allow)",
+                grain_label,
             )
 
         try:
             argv = definition.build_argv(self.arguments)
         except SolverArgumentError as exc:
-            return refused(f"host_solver: {exc}", grain, outcome="error")
+            return refused(f"host_solver: {exc}", grain_label, outcome="error")
 
         session_id = self.session_id or ""
         job_id = str(uuid.uuid4())
@@ -697,9 +711,9 @@ class HostSolverTool(ToolBase):
                 stop_event=active_stop_event(),
             )
         except PermissionError as exc:
-            return refused(f"host_solver: host port refused execution: {exc}", grain)
+            return refused(f"host_solver: host port refused execution: {exc}", grain_label)
         except Exception as exc:
-            return refused(f"host_solver: execution error: {exc}", grain, outcome="error")
+            return refused(f"host_solver: execution error: {exc}", grain_label, outcome="error")
 
         registry = solver_job_registry()
         registry.register(job_id, SOLVER_WORKER_NAME, session_id=session_id)
@@ -732,7 +746,7 @@ class HostSolverTool(ToolBase):
                 "grain": definition.grain,
                 "argv": argv,
                 "timeout": definition.timeout,
-                "permission_level": grain,
+                "permission_level": grain_label,
                 "wake_channel": definition.wake_channel or f"job:{job_id}:done",
                 "outcome": "started",
                 # The handle verbs this run is driven by.  The caller does not
