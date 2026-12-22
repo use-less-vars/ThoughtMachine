@@ -47,12 +47,12 @@ keyed by KB-ROOT-RELATIVE path (``personal/lessons_learned.md``, the spelling
 The register is a set of strings: the reason a document is tolerated belongs in
 the pull request, not in a second column nobody reads.
 
-**``LEGACY_ALIVE_DOCS`` ships EMPTY, deliberately**: it could not be measured in
-the environment this gate was written in (no git, so neither the tracked set nor
-a staleness verdict could be measured), and a register filled by guessing is a
-register that lies.  It MUST be seeded from ONE real run of
-``python scripts/verify_kb_alive.py --seed`` (which prints a ready-to-paste
-literal and exits 0) before this gate can go green.
+**``LEGACY_ALIVE_DOCS`` IS SEEDED**, from ONE real run of
+``python scripts/verify_kb_alive.py --seed`` on 2026-12-22 (which printed a
+ready-to-paste literal and exited 0) - never by guessing, because a register
+filled by guessing is a register that lies.  ``--seed`` remains the way to
+RE-MEASURE the debt: it prints a literal and exits 0, and it never adds an entry
+to the register by itself.  The register may only shrink.
 
 EXIT CODES
 ----------
@@ -122,13 +122,35 @@ STATUSES = ("fresh", "stale", "expired", "unknown")
 # * adding an entry is a debt you are asked to EXPLAIN in the pull request that
 #   adds it -- the gate cannot judge whether a stale document is acceptable, so
 #   the register is where a human answer gets written down;
-# * it is never filled by guessing: run ``--seed`` once and paste the answer.
+# * it is never filled by guessing: ``--seed`` re-measures the debt and prints a
+#   literal that is pasted by hand -- it never adds an entry by itself.
 #
-# INTENTIONALLY EMPTY: it could not be measured in the environment this gate
-# was written in, so it must be seeded from ``--seed`` before the gate can go
-# green. An empty register fails every stale/expired document, which is the
-# honest starting state, never a silent pass.
-LEGACY_ALIVE_DOCS: set[str] = set()
+# Seeded from ONE real ``--seed`` run on 2026-12-22; shrink-only: fresh/unknown -> DELETE.
+LEGACY_ALIVE_DOCS: set[str] = {
+    "project/CI_PROCESS.md",
+    "project/KB_SCHEMA_V2.md",
+    "project/MANDATORY_STOP.md",
+    "project/ORCHESTRATOR_GUIDE.md",
+    "project/architecture_invariants.md",
+    "project/brief_design_2026-12-17.md",
+    "project/contract_kb_link_design_2026-12-16.md",
+    "project/design_container_lifecycle_and_reclamation.md",
+    "project/envelope_truth_tickets_2026-12-16.md",
+    "project/execution_tooling_limitations.md",
+    "project/f1_permission_ui_part2_ticket_2026-12-16.md",
+    "project/kb_field_evaluation.md",
+    "project/long_running_tool_signals_design_2026-12-16.md",
+    "project/o3_mcp_chokepoint_design_2026-12-16.md",
+    "project/operator-dashboard.md",
+    "project/product_decisions.md",
+    "project/ratchet_hardening_plan_2026-12-15.md",
+    "project/resource_arc_contract.md",
+    "project/resource_model_design_2026-12-17.md",
+    "project/scope_and_import_model.md",
+    "project/security_architecture.md",
+    "project/self_description_reconciliation.md",
+    "tool_categories.md",
+}
 
 
 # --- documents ---------------------------------------------------------------

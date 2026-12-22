@@ -248,17 +248,21 @@ def test_a_missing_kb_root_is_could_not_measure(monkeypatch, tmp_path, capsys):
 # --- the settings this gate is measured by -----------------------------------
 
 
-def test_the_register_ships_empty_and_is_keyed_by_kb_relative_paths():
+def test_the_register_is_seeded_and_keyed_by_kb_relative_paths():
+    """The register holds the debt ONE real ``--seed`` run measured on 2026-12-22."""
     register = GATE.LEGACY_ALIVE_DOCS
     assert isinstance(register, set), type(register)
-    assert register == set(), register
+    assert register, "the register is seeded from a real --seed run, not empty"
+    assert all(isinstance(key, str) for key in register), register
+    assert all(key.endswith(".md") for key in register), register
+    assert not any(key.startswith("/") for key in register), register
+    assert not any(KB in key for key in register), register
+    assert not any("//" in key or ".." in key for key in register), register
     assert "set" in str(GATE.__annotations__.get("LEGACY_ALIVE_DOCS")), \
         GATE.__annotations__.get("LEGACY_ALIVE_DOCS")
     literal = GATE.render_register_literal(["project/a.md"])
     assert '"project/a.md",' in literal, literal
     assert KB not in literal, literal
-    assert not any(key.startswith(KB + "/") or not key.endswith(".md")
-                   for key in register)
 
 
 def test_the_three_exit_codes_are_the_documented_ones():
