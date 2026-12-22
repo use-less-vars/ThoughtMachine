@@ -180,6 +180,8 @@ docs/*
 # Design pass — streaming and the canonical IR (public, per operator ruling 2026-10-27)
 !docs/design-streaming-canonical-ir.md
 !docs/design-image-persistence.md
+# Design doc of record for the 2026-12-20 named-vocab entry-policy ruling (lifted out of tmp)
+!docs/design-named-vocab-entry-policy-2026-12-20.md
 !docs/installation_guide.md
 !docs/logging.md
 # Design note: KB size-baseline corpus split (tracked vs local-only) and the existence receipt
@@ -286,6 +288,10 @@ venv*
 .thoughtmachine/readme_recon.md
 .thoughtmachine/knowledge/manifest.yaml
 .thoughtmachine/knowledge/project/**/*.md
+# the load-bearing permission design docs stay tracked despite the rule above
+!.thoughtmachine/knowledge/project/design_permission_facts_ownership.md
+!.thoughtmachine/knowledge/project/design_permission_bins_shape.md
+!.thoughtmachine/knowledge/project/design_permission_model_intent_vs_domain.md
 
 .thoughtmachine/knowledge/archive/
 .thoughtmachine/gate_log.txt
