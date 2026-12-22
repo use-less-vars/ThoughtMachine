@@ -7,7 +7,7 @@ import PromptLibrary from './PromptLibrary';
 import useStore from '../store/useStore';
 import { apiUrl } from '../apiBase';
 import { activateProvider } from '../globalApi';
-import { isDeniedValue, grainLevel, serializeGrain, isEntryMap, entryMapSummary } from '../data/permissionVocab';
+import { isDeniedValue, grainLevel, serializeGrain, isEntryMap, entryMapSummary, completeEntryMap } from '../data/permissionVocab';
 
 // Canonical-only option lists, permissive-first; no rank map needed — some
 // canonical levels share a rank (write_on_feature_branch is a write-tier grant).
@@ -80,7 +80,12 @@ const permissionOptionsFor = (grain, storedValue) => {
 // Per-entry editing belongs to the entry-policy rework, so until then the
 // grant is shown READ-ONLY, exactly as it was served, with a note saying why
 // no control is offered.
-function EntryMapGrantSummary({ grain, value }) {
+//
+// `completed` says whether `value` was completed to the resource's FULL entry
+// set (every absent entry shown as deny). It only changes the second sentence
+// of the note: when the served entry list is unavailable nothing is invented,
+// and the note says so instead of claiming deny rows it does not have.
+function EntryMapGrantSummary({ grain, value, completed = false }) {
   return (
     <div data-testid={`perm-entry-map-wrap-${grain}`}>
       <div
@@ -103,7 +108,10 @@ function EntryMapGrantSummary({ grain, value }) {
       >
         This grant is served as one policy per entry, so it is shown read-only —
         no level control is offered for it. Per-entry editing lands with the
-        entry-policy rework.
+        entry-policy rework.{' '}
+        {completed
+          ? 'An entry the stored grant does not name is shown as deny — absent is deny at the gate.'
+          : 'The entry list for this resource has not loaded, so only the entries the grant carries are shown.'}
       </div>
     </div>
   );
@@ -231,6 +239,11 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
   const [allTools, setAllTools] = useState([]);
   // {} until (and unless) GET /config_tiers answers — no badges is a valid render.
   const [configTiers, setConfigTiers] = useState({});
+  // Entry vocabulary served by GET /api/permission-vocab (owner:
+  // security/resource_catalog.py ENTRY_VOCAB): {resource: {entries: [{name,
+  // label, ask_meaningful, display_only}], policies, display_only}}. {} until
+  // the fetch resolves (or when it fails) — NEVER a hand-copied entry list.
+  const [permissionVocab, setPermissionVocab] = useState({});
   // Permission safe defaults mirror the backend SINGLE OWNER through the store's
   // `permissionDefaults` slice (hydrated from GET /api/permission-defaults);
   // {} until the fetch resolves (fail-closed).  No hand-copied literal here.
@@ -533,6 +546,21 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
     return () => { cancelled = true; };
   }, [sessionId, loadSessionPermissions]);
 
+  // The resource → entry list map the read-only grant summaries complete
+  // against. Fetched once, fail-quiet: without it the summaries print the
+  // entries the grant carries and invent nothing (see completeEntryMap).
+  useEffect(() => {
+    let cancelled = false;
+    fetch(apiUrl('/api/permission-vocab'))
+      .then((res) => (res && res.ok && typeof res.json === 'function' ? res.json() : null))
+      .then((data) => {
+        if (cancelled) return;
+        if (data && typeof data === 'object' && !Array.isArray(data)) setPermissionVocab(data);
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, []);
+
   // ── Tab-switch reset (permissions are DISK-PURE, not a draft) ──────
   // The session deck keeps every pane mounted (App.jsx
   // `.session-tab-pane-hidden`) so the window stays alive across tab switches,
@@ -574,6 +602,25 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
   // branch, where the value matched no <option> and the browser painted its
   // FIRST (most permissive) option -- a grant the operator never chose.
   const permsRaw = normalizeSessionPermissions(storedRaw);
+
+  // ── Read-only grant summaries: the FULL entry set of the resource ──────
+  // The stored grant is SPARSE and an absent entry is DENY at the gate, so
+  // printing the named entries alone under-reports the grant (a fresh
+  // session's filesystem {read: 'allow'} would read 'read: allow' while the
+  // gate also blocks `write`). The summary is therefore completed over the
+  // resource's SERVED entry list, absent entries defaulting to deny. The
+  // entry names come from GET /api/permission-vocab, never a local copy; when
+  // that fetch has not answered the map is shown as it arrived (omission, no
+  // invented deny rows) and the note beside it says so.
+  const entryNamesFor = (grain) => {
+    const spec = permissionVocab?.[grain]
+    if (!spec || !Array.isArray(spec.entries)) return null
+    return spec.entries.map((e) => (typeof e === 'string' ? e : e?.name)).filter(Boolean)
+  }
+  // What the read-only summary prints for a grain: the STORED grant (through
+  // the defaults-completed display map) completed to the resource's entries.
+  const displayGrant = (grain) => completeEntryMap(permsRaw[grain], entryNamesFor(grain));
+  const grantIsCompleted = (grain) => displayGrant(grain) !== permsRaw[grain];
 
   // ── Store-wide DEFAULT provider marker ─────────────────────────────
   // providers_list carries `active_profile_id` BESIDE the list (a provider's
@@ -1790,7 +1837,7 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
           <div style={{ marginBottom: '1rem' }}>
             <label style={labelStyle}><strong>Git</strong></label>
             {isEntryMap(permsRaw.git) ? (
-              <EntryMapGrantSummary grain="git" value={permsRaw.git} />
+              <EntryMapGrantSummary grain="git" value={displayGrant('git')} completed={grantIsCompleted('git')} />
             ) : (
               <>
                 <select
@@ -1825,7 +1872,7 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
           <div style={{ marginBottom: '1rem' }}>
             <label style={labelStyle}><strong>Filesystem</strong></label>
             {isEntryMap(permsRaw.filesystem) ? (
-              <EntryMapGrantSummary grain="filesystem" value={permsRaw.filesystem} />
+              <EntryMapGrantSummary grain="filesystem" value={displayGrant('filesystem')} completed={grantIsCompleted('filesystem')} />
             ) : (
               <>
                 <select
@@ -1860,7 +1907,7 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
           <div style={{ marginBottom: '1rem' }}>
             <label style={labelStyle}><strong>Container</strong></label>
             {isEntryMap(permsRaw.container) ? (
-              <EntryMapGrantSummary grain="container" value={permsRaw.container} />
+              <EntryMapGrantSummary grain="container" value={displayGrant('container')} completed={grantIsCompleted('container')} />
             ) : (
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', marginTop: '0.3rem' }}>
                 <label className="toggle-switch">
@@ -1885,7 +1932,7 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
           <div style={{ marginBottom: '1rem' }}>
             <label style={labelStyle}><strong>Network</strong></label>
             {isEntryMap(permsRaw.network) ? (
-              <EntryMapGrantSummary grain="network" value={permsRaw.network} />
+              <EntryMapGrantSummary grain="network" value={displayGrant('network')} completed={grantIsCompleted('network')} />
             ) : (
               <>
                 <select
@@ -1920,7 +1967,7 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
           <div style={{ marginBottom: '1rem' }}>
             <label style={labelStyle}><strong>MCP</strong></label>
             {isEntryMap(permsRaw.mcp) ? (
-              <EntryMapGrantSummary grain="mcp" value={permsRaw.mcp} />
+              <EntryMapGrantSummary grain="mcp" value={displayGrant('mcp')} completed={grantIsCompleted('mcp')} />
             ) : (
               <>
                 <select
@@ -1955,7 +2002,7 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
           <div style={{ marginBottom: '1rem' }}>
             <label style={labelStyle}><strong>Host Bash</strong></label>
             {isEntryMap(permsRaw.host_bash) ? (
-              <EntryMapGrantSummary grain="host_bash" value={permsRaw.host_bash} />
+              <EntryMapGrantSummary grain="host_bash" value={displayGrant('host_bash')} completed={grantIsCompleted('host_bash')} />
             ) : (
               <>
                 <select
@@ -2011,7 +2058,7 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
           <div style={{ marginBottom: '1rem' }}>
             <label style={labelStyle}><strong>CI</strong></label>
             {isEntryMap(permsRaw.ci) ? (
-              <EntryMapGrantSummary grain="ci" value={permsRaw.ci} />
+              <EntryMapGrantSummary grain="ci" value={displayGrant('ci')} completed={grantIsCompleted('ci')} />
             ) : (
               <>
                 <select
@@ -2048,7 +2095,7 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
           <div style={{ marginBottom: '1rem' }}>
             <label style={labelStyle}><strong>Credential</strong></label>
             {isEntryMap(permsRaw.credential) ? (
-              <EntryMapGrantSummary grain="credential" value={permsRaw.credential} />
+              <EntryMapGrantSummary grain="credential" value={displayGrant('credential')} completed={grantIsCompleted('credential')} />
             ) : (
               <>
                 <select
@@ -2083,7 +2130,7 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
           <div style={{ marginBottom: '1rem' }}>
             <label style={labelStyle}><strong>Visual</strong></label>
             {isEntryMap(permsRaw.visual) ? (
-              <EntryMapGrantSummary grain="visual" value={permsRaw.visual} />
+              <EntryMapGrantSummary grain="visual" value={displayGrant('visual')} completed={grantIsCompleted('visual')} />
             ) : (
               <>
                 <select

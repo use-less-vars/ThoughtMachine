@@ -14,6 +14,14 @@
  *   - a grain served as an entry map renders the READ-ONLY summary
  *     (perm-entry-map-<grain>) showing the served policies verbatim, and NEVER
  *     a <select> / container toggle / Deny checkbox;
+ *   - the summary shows the resource's FULL entry set: an entry the stored
+ *     grant does NOT name is shown as `deny` (absent = deny), completed over
+ *     the entry list SERVED by GET /api/permission-vocab -- so a fresh
+ *     session's filesystem reads 'read: allow, write: deny', matching the
+ *     effective mapping the gate enforces, never the shorter 'read: allow';
+ *   - when the vocabulary has NOT loaded (or its fetch failed) nothing is
+ *     invented: the summary prints the entries the grant carries and the note
+ *     says the entry list has not loaded;
  *   - this holds for a FRESH session too: the sidecar is seeded `{}`, so every
  *     grain is ABSENT from the stored raw map and its value is the server's
  *     entry-map default.  The stored map is therefore completed with the
@@ -46,6 +54,70 @@ const ENTRY_MAP_DEFAULTS = {
   visual: { view: 'deny' },
 };
 
+// GET /api/permission-vocab -- the SERVED entry vocabulary (owner:
+// security/resource_catalog.py ENTRY_VOCAB). The summary completes against the
+// entry NAMES it serves for each resource; the fixture mirrors the served
+// payload shape {resource: {entries: [{name, label, ask_meaningful,
+// display_only}], policies: [...], display_only: bool}}.
+const ENTRY_VOCAB = {
+  git: {
+    entries: [
+      { name: 'read', label: 'read the repository', ask_meaningful: true, display_only: false },
+      { name: 'commit_on_feature_branches', label: 'commit on a feature branch', ask_meaningful: true, display_only: false },
+      { name: 'commit_all_branches', label: 'commit on any branch', ask_meaningful: true, display_only: false },
+      { name: 'push', label: 'push to a remote', ask_meaningful: true, display_only: false },
+    ],
+    policies: ['deny', 'ask', 'allow'],
+    display_only: false,
+  },
+  filesystem: {
+    entries: [
+      { name: 'read', label: 'read files', ask_meaningful: true, display_only: false },
+      { name: 'write', label: 'write files', ask_meaningful: true, display_only: false },
+    ],
+    policies: ['deny', 'ask', 'allow'],
+    display_only: false,
+  },
+  container: {
+    entries: [{ name: 'use', label: 'spawn and control containers', ask_meaningful: false, display_only: false }],
+    policies: ['deny', 'ask', 'allow'],
+    display_only: false,
+  },
+  network: {
+    entries: [{ name: 'use', label: 'use the network', ask_meaningful: true, display_only: false }],
+    policies: ['deny', 'ask', 'allow'],
+    display_only: false,
+  },
+  host_bash: {
+    entries: [{ name: 'use', label: 'run a shell command on the host', ask_meaningful: false, display_only: false }],
+    policies: ['deny', 'ask', 'allow'],
+    display_only: false,
+  },
+  mcp: {
+    entries: [
+      { name: 'connect', label: 'connect to an MCP server', ask_meaningful: true, display_only: false },
+      { name: 'call', label: 'call an MCP tool', ask_meaningful: true, display_only: false },
+    ],
+    policies: ['deny', 'ask', 'allow'],
+    display_only: false,
+  },
+  ci: {
+    entries: [{ name: 'read', label: 'read CI runs', ask_meaningful: true, display_only: false }],
+    policies: ['deny', 'ask', 'allow'],
+    display_only: false,
+  },
+  credential: {
+    entries: [{ name: 'use', label: 'inject credential values', ask_meaningful: true, display_only: false }],
+    policies: ['deny', 'ask', 'allow'],
+    display_only: false,
+  },
+  visual: {
+    entries: [{ name: 'view', label: 'view and render artifacts', ask_meaningful: true, display_only: false }],
+    policies: ['deny', 'ask', 'allow'],
+    display_only: false,
+  },
+};
+
 // The 9 grains the Permissions tab renders a control for (ee_solver has none).
 const RENDERED_GRAINS = [
   'git',
@@ -59,11 +131,13 @@ const RENDERED_GRAINS = [
   'visual',
 ];
 
-// entryMapSummary() of each default — exactly what the read-only summary must
-// show for a fresh session (the default is the grant).
+// entryMapSummary() of each default COMPLETED to the resource's full entry set
+// (an absent entry is deny) — exactly what the read-only summary must show for
+// a fresh session (the default is the grant, the absences are the denies).
 const EXPECTED_DEFAULT_SUMMARY = {
-  git: 'read: allow',
-  filesystem: 'read: allow',
+  git:
+    'read: allow, commit_on_feature_branches: deny, commit_all_branches: deny, push: deny',
+  filesystem: 'read: allow, write: deny',
   container: 'use: deny',
   network: 'use: deny',
   host_bash: 'use: deny',
@@ -80,6 +154,7 @@ const jsonOk = (body) => ({ ok: true, status: 200, json: async () => body, text:
 // Routes the panel needs on mount (tool list + the workspace section it mounts
 // beside the tabs) and the session resource list on the Permissions tab.
 const DEFAULT_ROUTES = {
+  '/api/permission-vocab': jsonOk(ENTRY_VOCAB),
   '/api/tools': jsonOk({ tools: [] }),
   '/api/health/containers': jsonOk({ docker: 'reachable' }),
   '/api/workspace/ws-1/workers': jsonOk([]),
@@ -107,10 +182,15 @@ const BASE_CONFIG = {
 };
 
 // raw = the stored sidecar ({} for a fresh session); effective = the resolved
-// (enforced) profile the server serves beside it.
-function stubBackend({ raw = {}, effective = ENTRY_MAP_DEFAULTS } = {}) {
+// (enforced) profile the server serves beside it; vocab = the served entry
+// vocabulary, or null to simulate a FAILED/absent vocab fetch.
+function stubBackend({ raw = {}, effective = ENTRY_MAP_DEFAULTS, vocab = ENTRY_VOCAB } = {}) {
   const fetchMock = vi.fn(async (url, options) => {
     const s = String(url);
+    if (s.includes('/api/permission-vocab')) {
+      if (vocab === null) return { ok: false, status: 500, json: async () => ({}), text: async () => '' };
+      return jsonOk(vocab);
+    }
     if (s.includes('/api/session/s1/permissions')) {
       if (options && options.method === 'PUT') {
         return jsonOk({ raw: JSON.parse(options.body), effective, resolved_at: RESOLVED_AT });
@@ -255,5 +335,39 @@ describe('entry-map grants are read-only', () => {
     expect(selects[0].value).toBe('banned');
     // Every other grain is an entry map -> read-only summary.
     expect(screen.getByTestId('perm-entry-map-git')).toHaveTextContent('read: allow');
+  });
+
+  it("completes a SPARSE stored grant to the resource's FULL entry set (absent = deny)", async () => {
+    // The sidecar names ONLY filesystem.read. The gate reads the entry it does
+    // not name (`write`) as DENY, so printing 'read: allow' alone under-reports
+    // the grant: the summary must show BOTH entries.
+    stubBackend({ raw: { filesystem: { read: 'allow' } } });
+    renderPanel();
+    openPermissionsTab();
+    await waitForPermissionsLoaded();
+
+    await waitFor(() =>
+      expect(screen.getByTestId('perm-entry-map-filesystem').textContent).toBe(
+        'read: allow, write: deny'
+      )
+    );
+    expect(screen.getByTestId('perm-entry-map-note-filesystem')).toHaveTextContent(
+      /absent is deny at the gate/
+    );
+  });
+
+  it('invents NOTHING when the entry vocabulary has not loaded (omission, not a false claim)', async () => {
+    // The vocab fetch fails: no served entry list exists, so no 'write: deny'
+    // row is invented -- the summary prints only the entries the grant carries
+    // and the note says the entry list has not loaded.
+    stubBackend({ raw: { filesystem: { read: 'allow' } }, vocab: null });
+    renderPanel();
+    openPermissionsTab();
+    await waitForPermissionsLoaded();
+
+    expect(screen.getByTestId('perm-entry-map-filesystem').textContent).toBe('read: allow');
+    expect(screen.getByTestId('perm-entry-map-note-filesystem')).toHaveTextContent(
+      /entry list for this resource has not loaded/
+    );
   });
 });

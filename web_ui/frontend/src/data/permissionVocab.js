@@ -174,3 +174,37 @@ export function entryMapSummary(value) {
   if (!isEntryMap(value)) return null;
   return Object.entries(value).map(([entry, policy]) => `${entry}: ${policy}`).join(', ');
 }
+
+// ── Completing a SPARSE entry map to the resource's FULL entry set ─────────
+// A stored grant is SPARSE: the sidecar carries only the entries the operator
+// named, and an ABSENT entry is DENY at the gate (absent = deny).  Printing
+// only the named entries therefore UNDER-REPORTS the grant — a fresh session's
+// filesystem {read: 'allow'} reads 'read: allow' while the gate also blocks
+// `write`.  The display completes the map over the resource's entry list, which
+// is SERVED by GET /api/permission-vocab (owner: security/resource_catalog.py
+// ENTRY_VOCAB — never a second copy of the vocabulary here), and every absent
+// entry is filled with DENY_POLICY.
+//
+// `entries` is the served entry-name list, or null/[] when the vocabulary has
+// not loaded (or its fetch failed).  Then the map is returned UNCHANGED: the
+// entries the payload carries and NO invented 'deny' rows.  That is an
+// OMISSION, not a claim — without the served list we do not know WHICH entries
+// the resource has, and inventing `deny` rows would state the policy of
+// entries we cannot name.
+// An entry the map carries that the vocabulary does not name is KEPT (last), so
+// a stale grant is never silently hidden by a short vocabulary.
+export function completeEntryMap(value, entries) {
+  if (!isEntryMap(value)) return value;
+  if (!Array.isArray(entries) || entries.length === 0) return value;
+  const completed = {};
+  for (const entry of entries) {
+    if (typeof entry !== 'string' || !entry) continue;
+    completed[entry] = Object.prototype.hasOwnProperty.call(value, entry)
+      ? value[entry]
+      : DENY_POLICY;
+  }
+  for (const [entry, policy] of Object.entries(value)) {
+    if (!Object.prototype.hasOwnProperty.call(completed, entry)) completed[entry] = policy;
+  }
+  return completed;
+}
