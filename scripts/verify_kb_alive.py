@@ -1,0 +1,386 @@
+#!/usr/bin/env python3
+"""verify_kb_alive - the CI staleness gate over the TRACKED knowledge base.
+
+``tools/kb_schema.py`` can answer, for ONE document's front matter, whether the
+claims it makes are still good: ``stale`` (a path it declares in
+``verified_against`` changed on or after ``last_verified``), ``expired`` (its
+``expires_when`` date has passed), ``fresh`` (neither), or ``unknown`` (it
+declares no ``last_verified``/``verified_against`` pair, or git could not
+answer).  This script is that one answer turned into ONE gate: it walks the
+tracked KB documents and fails the build when one of them has silently stopped
+being true.
+
+WHAT IS MEASURED
+----------------
+* **THE TRACKED SET ONLY**: ``git ls-files .thoughtmachine/knowledge``.  A KB
+  document git does not track is invisible here on purpose - CI and a clone can
+  both see exactly this set.  The cost is stated rather than hidden: the KB is
+  gitignored by policy, so an untracked document is NOT measured by this gate,
+  and its staleness is not "checked and passed".
+* **``*.md`` only**, and **anything under ``_archive/`` is EXCLUDED**: an
+  archived document is aged history, not current knowledge, and its expiry is
+  not the build's business.
+* Classification is ``kb_schema.staleness`` and nothing else.  There is no
+  private date parser, no second opinion and no YAML library here, and nothing
+  is imported from ``scripts/kb_audit.py`` or ``scripts/verify_doc_citations.py``
+  - only the file shape they use is copied.
+
+``unknown`` IS NOT A FINDING, AND IS NOT FRESH
+----------------------------------------------
+A document that declares no ``last_verified``/``verified_against`` cannot be
+measured, and this gate does not pretend otherwise.  ``unknown`` never fails
+the run, but it is counted and printed on its OWN line, so a green run can
+never be read as "every document was checked and it is fresh".
+
+THE REGISTER (``LEGACY_ALIVE_DOCS``)
+------------------------------------
+A shrink-only register of KB documents that are ALREADY stale or expired today,
+keyed by KB-ROOT-RELATIVE path (``personal/lessons_learned.md``, the spelling
+``scripts/kb_size_baseline.json`` uses) - the same ratchet shape
+``scripts/verify_doc_citations.py`` applies to ``LEGACY_RED_DOCS``:
+
+* stale/expired and NOT registered -> FAIL;
+* registered and STILL stale/expired -> pass plus one advisory line;
+* registered but now fresh or ``unknown`` -> FAIL: the debt is paid, so the
+  entry must be DELETED.
+
+The register is a set of strings: the reason a document is tolerated belongs in
+the pull request, not in a second column nobody reads.
+
+**``LEGACY_ALIVE_DOCS`` ships EMPTY, deliberately**: it could not be measured in
+the environment this gate was written in (no git, so neither the tracked set nor
+a staleness verdict could be measured), and a register filled by guessing is a
+register that lies.  It MUST be seeded from ONE real run of
+``python scripts/verify_kb_alive.py --seed`` (which prints a ready-to-paste
+literal and exits 0) before this gate can go green.
+
+EXIT CODES
+----------
+0  measured, and every tracked document is fresh / unknown / registered.
+1  FOUND: an unregistered stale or expired document, or a register entry whose
+   document is no longer stale or expired.
+2  COULD NOT MEASURE: no KB root on disk, git unusable, ``git ls-files``
+   non-zero, or ``tools/kb_schema.py`` unimportable.  Here 2 means
+   could-not-measure - NOT the argument error 2 means in
+   ``scripts/verify_doc_citations.py`` (argparse's own usage failure still exits
+   2 here too, and that one is a usage error, not a measurement).  CI treats ANY
+   nonzero exit as failure, so 2 is never a pass.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import sys
+from collections.abc import Iterable, Sequence, Set as AbstractSet
+from dataclasses import dataclass
+from pathlib import Path
+
+# Run as ``python3 scripts/verify_kb_alive.py`` from a checkout: the repo root
+# must be importable without installing anything, and it is derived from
+# ``__file__`` so the cwd cannot change which schema we read.  Same shape as
+# ``scripts/kb_audit.py``.
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from scripts import git_read  # noqa: E402 - the sys.path shim above runs first
+
+try:  # the one schema. There is deliberately no private fallback parser.
+    from tools import kb_schema  # noqa: E402 - the sys.path shim above runs first
+except Exception as exc:  # pragma: no cover - blunt by design
+    kb_schema = None  # type: ignore[assignment]
+    _SCHEMA_IMPORT_ERROR = str(exc)
+else:
+    _SCHEMA_IMPORT_ERROR = ""
+
+#: KB location, relative to a checkout's root.
+DEFAULT_KB_ROOT = ".thoughtmachine/knowledge"
+
+#: Directory name whose contents are aged entries, not current knowledge: never
+#: measured by this gate, wherever it appears under the KB root.
+ARCHIVE_DIR = "_archive"
+
+EXIT_CLEAN = 0
+EXIT_FINDINGS = 1
+EXIT_UNMEASURED = 2
+
+#: The verdicts that are FINDINGS.  ``fresh`` and ``unknown`` are not: an
+#: unmeasurable document is reported, never charged to the build.
+FINDING_STATUSES = ("stale", "expired")
+
+#: Every verdict ``kb_schema.staleness`` returns, in the summary's order.
+STATUSES = ("fresh", "stale", "expired", "unknown")
+
+# --- the known-stale register -------------------------------------------------
+#
+# KB documents that are ALREADY stale or expired, keyed by KB-ROOT-RELATIVE path
+# (``personal/lessons_learned.md``). These entries are IOUs, not a licence:
+#
+# * an entry must be DELETED the moment its document measures fresh or unknown:
+#   a paid debt that stays declared is how a ratchet turns into advice;
+# * adding an entry is a debt you are asked to EXPLAIN in the pull request that
+#   adds it -- the gate cannot judge whether a stale document is acceptable, so
+#   the register is where a human answer gets written down;
+# * it is never filled by guessing: run ``--seed`` once and paste the answer.
+#
+# INTENTIONALLY EMPTY: it could not be measured in the environment this gate
+# was written in, so it must be seeded from ``--seed`` before the gate can go
+# green. An empty register fails every stale/expired document, which is the
+# honest starting state, never a silent pass.
+LEGACY_ALIVE_DOCS: set[str] = set()
+
+
+# --- documents ---------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class DocVerdict:
+    """One tracked KB document and what ``kb_schema.staleness`` said about it."""
+
+    key: str      # KB-root-relative, e.g. ``project/status.md``
+    status: str   # fresh | stale | expired | unknown
+    reason: str   # the schema's own reason; empty for ``fresh``
+
+
+# --- the filesystem / git touch points ---------------------------------------
+#
+# Kept as small named helpers so a test can drive ``main`` with no repository,
+# no KB on disk and no git: stub ``_ls_files`` for the tracked set and
+# ``_staleness_runner`` for the staleness answer.
+
+
+def _repo_root() -> Path:
+    """The checkout this run is anchored to (rewritten in a test)."""
+    return REPO_ROOT
+
+
+def _kb_root_of(repo_root: Path) -> Path:
+    """The KB root under ``repo_root``."""
+    return repo_root / DEFAULT_KB_ROOT
+
+
+def _today() -> dt.date:
+    """Today, as the ``datetime.date`` ``kb_schema.staleness`` compares against."""
+    return dt.date.today()
+
+
+def _read_text(path: Path) -> str:
+    """One document's text; an unreadable file reads as empty, never a crash."""
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def _ls_files(repo_root: Path) -> tuple[int, str] | None:
+    """``git ls-files <kb root>`` at ``repo_root``: ``(rc, stdout)`` or ``None``.
+
+    ``None`` means the call never ran: git is not usable here.  ``-C`` is a
+    DENIED_FLAG in ``scripts.git_read``, so the repo IS the cwd.
+
+    The spawn belongs to ``scripts.git_read`` - the one place repository tooling
+    is permitted to run ``git``, read-only - so this module imports no
+    ``subprocess`` of its own (pinned by
+    ``tests/test_tool_import_declaration_match.py``).
+    """
+    try:
+        proc = git_read.run(("ls-files", DEFAULT_KB_ROOT), cwd=str(repo_root),
+                            timeout=120, safe_directory=True)
+    except git_read.GitArgRefused:
+        # A refused argv is OUR bug, never a degraded measurement: GitArgRefused
+        # is a PermissionError, hence an OSError, so the clause below would turn
+        # the loud refusal of scripts.git_read into the quiet word "unmeasurable".
+        raise
+    except (OSError, RuntimeError):
+        return None
+    return proc.returncode, proc.stdout
+
+
+def _git_runner(args: list[str], cwd: str) -> tuple[int, str]:
+    """``kb_schema``'s git runner, with this script's hardening and timeout.
+
+    ``args[0]`` is the git executable and is dropped: the module owns that
+    token, the caller owns only the argv.  ``safe_directory=True`` keeps a CI
+    checkout owned by another uid readable and is prepended INSIDE
+    ``scripts.git_read`` (a raw ``-c`` is refused there).
+    """
+    try:
+        proc = git_read.run(args[1:], cwd=cwd, timeout=120, safe_directory=True)
+    except git_read.GitArgRefused:
+        raise
+    except (OSError, RuntimeError):
+        return 1, ""
+    return proc.returncode, proc.stdout
+
+
+def _staleness_runner():
+    """The runner handed to ``kb_schema.staleness`` (rewritten in a test)."""
+    return _git_runner
+
+
+def _tracked_kb_docs(repo_root: Path) -> list[str] | None:
+    """Tracked ``*.md`` KB documents as KB-ROOT-RELATIVE keys, or ``None``.
+
+    ``None`` is "the tracked set could not be measured": git is unusable, or
+    ``git ls-files`` answered with a non-zero status.  It is never an empty
+    list, because "no tracked documents" and "git said nothing" must not look
+    alike to the caller.
+
+    Filtering happens here, on the raw tracked list: only ``*.md``, and nothing
+    under an ``_archive/`` directory (aged entries are not current knowledge).
+    """
+    answer = _ls_files(repo_root)
+    if answer is None:
+        return None
+    returncode, stdout = answer
+    if returncode != 0:
+        return None
+
+    prefix = DEFAULT_KB_ROOT + "/"
+    keys: list[str] = []
+    for line in stdout.splitlines():
+        tracked = line.strip()
+        if not tracked.startswith(prefix):
+            continue
+        key = tracked[len(prefix):]
+        if not key.endswith(".md"):
+            continue
+        if ARCHIVE_DIR in key.split("/")[:-1]:
+            continue
+        keys.append(key)
+    return sorted(set(keys))
+
+
+# --- measurement -------------------------------------------------------------
+
+
+def classify(tracked: Iterable[str], kb_root: Path, repo_root: Path, *,
+             runner, today: dt.date) -> list[DocVerdict]:
+    """One ``DocVerdict`` per tracked document, in the order given."""
+    verdicts: list[DocVerdict] = []
+    for key in tracked:
+        meta, _body = kb_schema.parse_front_matter(_read_text(kb_root / key))
+        status, reason = kb_schema.staleness(meta, repo_root, runner=runner, today=today)
+        verdicts.append(DocVerdict(key=key, status=status, reason=reason))
+    return verdicts
+
+
+def render_register_literal(keys: Iterable[str]) -> str:
+    """A ready-to-paste ``LEGACY_ALIVE_DOCS`` literal for ``keys``."""
+    ordered = sorted(set(keys))
+    if not ordered:
+        return "LEGACY_ALIVE_DOCS: set[str] = set()"
+    body = "\n".join(f'    "{key}",' for key in ordered)
+    return f"LEGACY_ALIVE_DOCS: set[str] = {{\n{body}\n}}"
+
+
+# --- the report --------------------------------------------------------------
+
+
+def report(verdicts: Sequence[DocVerdict], register: AbstractSet[str]) -> int:
+    """Print the report and return the exit code: 0 clean, 1 findings.
+
+    The three register rules are applied in the order the module docstring
+    states them, so a registered document that is no longer stale FAILS rather
+    than passing quietly, and a register entry this run could not measure is an
+    advisory (it names no document in the tracked set, so it is not a document
+    that got better).
+    """
+    counts = {name: 0 for name in STATUSES}
+    findings: list[str] = []
+    advisories: list[str] = []
+    unknowns: list[str] = []
+    measured: set[str] = set()
+
+    for verdict in verdicts:
+        counts[verdict.status] = counts.get(verdict.status, 0) + 1
+        measured.add(verdict.key)
+        registered = verdict.key in register
+        if verdict.status in FINDING_STATUSES:
+            if registered:
+                advisories.append(
+                    f"ADVISORY {verdict.key}: {verdict.status} and registered in "
+                    f"LEGACY_ALIVE_DOCS -- tolerated, not a finding ({verdict.reason})")
+            else:
+                findings.append(
+                    f"FAIL {verdict.key}: {verdict.status} -- {verdict.reason}. "
+                    f"Re-verify the document and update its front matter, or add it "
+                    f"to LEGACY_ALIVE_DOCS and explain the debt in the PR")
+        elif registered:
+            findings.append(
+                f"FAIL {verdict.key}: registered in LEGACY_ALIVE_DOCS but measures "
+                f"{verdict.status} now -- DELETE the entry: a paid debt that stays "
+                f"declared is how a ratchet turns into advice")
+        if verdict.status == "unknown":
+            unknowns.append(f"  unknown  {verdict.key}: {verdict.reason}")
+
+    for key in sorted(register):
+        if key not in measured:
+            advisories.append(
+                f"ADVISORY {key}: registered in LEGACY_ALIVE_DOCS but not measured by "
+                f"this run (not a tracked *.md KB document here) -- DELETE the entry "
+                f"if the document is gone")
+
+    for line in findings:
+        print(line)
+    for line in advisories:
+        print(line)
+    for line in unknowns:
+        print(line)
+    print(f"UNKNOWN: {counts['unknown']} doc(s) could not be measured -- counted, "
+          f"never a finding, and never read as fresh")
+    print("SUMMARY: " + " ".join(f"{name}={counts[name]}" for name in STATUSES))
+    return EXIT_FINDINGS if findings else EXIT_CLEAN
+
+
+# --- the gate ----------------------------------------------------------------
+
+
+def main(argv: list[str] | None = None) -> int:
+    """The gate: exit 0 clean, 1 findings, 2 could-not-measure."""
+    parser = argparse.ArgumentParser(
+        prog="verify_kb_alive.py",
+        description="CI staleness gate over the tracked knowledge base.")
+    parser.add_argument(
+        "--seed", action="store_true",
+        help="print a ready-to-paste LEGACY_ALIVE_DOCS literal for the documents "
+             "that are stale or expired right now, and exit 0")
+    args = parser.parse_args(argv)
+
+    repo_root = _repo_root()
+    kb_root = _kb_root_of(repo_root)
+
+    if kb_schema is None:
+        print(f"verify_kb_alive: COULD NOT MEASURE: tools/kb_schema.py could not be "
+              f"imported from {REPO_ROOT} ({_SCHEMA_IMPORT_ERROR})")
+        return EXIT_UNMEASURED
+    if not kb_root.is_dir():
+        print(f"verify_kb_alive: COULD NOT MEASURE: no KB root at {kb_root.as_posix()}")
+        return EXIT_UNMEASURED
+    tracked = _tracked_kb_docs(repo_root)
+    if tracked is None:
+        print(f"verify_kb_alive: COULD NOT MEASURE: the tracked set could not be read "
+              f"(`git ls-files {DEFAULT_KB_ROOT}` did not answer in "
+              f"{repo_root.as_posix()}: git is unusable here, or it failed)")
+        return EXIT_UNMEASURED
+
+    verdicts = classify(tracked, kb_root, repo_root,
+                        runner=_staleness_runner(), today=_today())
+
+    if args.seed:
+        print(render_register_literal(
+            verdict.key for verdict in verdicts if verdict.status in FINDING_STATUSES))
+        return EXIT_CLEAN
+
+    print("verify_kb_alive: KB staleness gate over the TRACKED knowledge base")
+    print(f"  repo root : {repo_root.as_posix()}")
+    print(f"  kb root   : {kb_root.as_posix()}")
+    print(f"  tracked   : {len(verdicts)} *.md document(s) (git ls-files; untracked "
+          f"files are invisible here, {ARCHIVE_DIR}/ excluded)")
+    print(f"  register  : LEGACY_ALIVE_DOCS holds {len(LEGACY_ALIVE_DOCS)} entry/entries")
+    return report(verdicts, LEGACY_ALIVE_DOCS)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

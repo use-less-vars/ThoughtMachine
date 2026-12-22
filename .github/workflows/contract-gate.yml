@@ -80,6 +80,7 @@ jobs:
             tests/test_contracts_ledger_parity.py \
             tests/test_invariants_ledger_parity.py \
             tests/test_verify_doc_citations.py \
+            tests/test_verify_kb_alive.py \
             tests/test_ceiling_value_fail_closed.py \
             tests/test_ceiling_map_completeness.py \
             tests/test_permission_hierarchy.py \
@@ -116,6 +117,16 @@ jobs:
       # from the wrong file.
       - name: "Model catalogue provenance (snapshot bytes vs the recorded pin)"
         run: python scripts/verify_model_catalogue.py
+
+      # A KB document that declares ``last_verified``/``verified_against`` goes
+      # stale the moment a file it claims about changes, and a document with an
+      # ``expires_when`` goes expired on its own date: neither is visible in a
+      # diff of the document itself. scripts/verify_kb_alive.py measures the
+      # TRACKED set (git ls-files), excludes _archive/, and counts -- never
+      # fails on -- the documents that declare no claims at all. Exit 2 means
+      # it could not measure, which this job also treats as failure.
+      - name: "KB staleness gate (tracked knowledge base)"
+        run: python scripts/verify_kb_alive.py
 
       - name: "Report pytest wall time (budget 120s; install time excluded)"
         if: always()
