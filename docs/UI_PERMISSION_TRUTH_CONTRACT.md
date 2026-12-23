@@ -76,7 +76,7 @@ What the tree supports, reader by reader (**Verified** = read in this pass):
 | reader | reads | verdict |
 | --- | --- | --- |
 | `ConfigPanel.jsx` tab-local `sessionPerms` — `:347-353` (`{raw, effective, resolved_at}` from `GET`/`PUT` `/api/session/{id}/permissions`), `:379`, adopt-echoed at `:493-526` | the session route, directly | converted (declared) — this is the `resolved_at`-bearing source; the only place in the frontend that renders it |
-| `SessionTab.jsx:199` header pill `sessionConfig?.permissions?.host_bash ?? config?.session_permissions?.host_bash` | the store's session slice, with a config-snapshot fallback; mirrors `data/permissionVocab.js` | converted (declared) for the enabled/disabled verdict; the `??` fallback means two sources still feed one badge |
+| `SessionTab.jsx:199` header pill `sessionConfig?.permissions?.host_bash ?? config?.session_permissions?.host_bash` | the store's session slice, with a config-snapshot fallback; mirrors `web_ui/frontend/src/data/permissionVocab.js` | converted (declared) for the enabled/disabled verdict; the `??` fallback means two sources still feed one badge |
 | "escape hatch" reader | — | **UNVERIFIED.** `escape hatch` (case-insensitive) has **0 matches** anywhere in `web_ui/frontend/src`. Either the reader is named differently or the docstring described an intent. Do not cite it. |
 | `SessionSidebar.jsx` — `:116` calls `store.fetchWorkspaceConfig(workspaceId)`; `:161` `permissions`; `:165` `permissionsSessionScoped`; `:168` `permissionContradictions`; renders `<ul data-testid="permission-contradictions">` `:230-232` | the workspace store | GAP — confirmed. It additionally re-implements ceiling ranking locally (`CEILING_RANK`, `HOST_BASH_CEILING_RANK`, `ceilingScaleRank`, `:17-90`) to mirror `security/security_gate.py`, so a rank change must be made twice |
 | `WorkerManagementPanel.jsx` `:525`, `:1439` — `worker.permission_footprint` | the worker **definition** (the carve-out), seeded into the editor textarea | GAP as declared, but it is a *different object* from session permissions: this is the footprint the worker was created with, not what the session is granted now |
@@ -91,7 +91,7 @@ build permission rows:
 | --- | --- | --- |
 | `permissions[].effective` | yes, from `effective_permissions` | yes |
 | `permissions[].ceiling` | **yes** — per-row `ceiling` from `permsData.workspace_ceiling` (own-property guarded, else `undefined`) | yes |
-| `contradictions` | **yes**, as `permissionContradictions` (`:422`, `:504`), name-prefixed | yes |
+| `contradictions` | **yes**, as `permissionContradictions` (`workspaceStore.js:453`, `workspaceStore.js:539`), name-prefixed | yes |
 | session-scoped grants | yes, `sessionPermissionGrants` = `sessionPermsData.raw`, plus `permissionsSessionScoped` | yes, `raw` |
 | `resolved_at` | **no** — 0 matches in this file | **yes** (`ConfigPanel.jsx:349-351`, `:379`, `:525`) |
 
