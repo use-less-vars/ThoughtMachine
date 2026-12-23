@@ -146,7 +146,7 @@ Open http://127.0.0.1:8000 (production default) or http://127.0.0.1:5173
 (dev mode, `--dev`). Both launchers print `127.0.0.1` rather than
 `localhost`, because `localhost` may resolve to IPv6 `::1` while the
 backend listens on IPv4 loopback.
-User config lives at `%USERPROFILE%\.thoughtmachine\agent_config.json`.
+User config lives at %USERPROFILE%\.thoughtmachine\agent_config.json.
 
 `start_windows.py` (the Phase 1 rewrite) requires the venv created by the
 installer, verifies the venv Python is >= 3.11, warns (does not fail) if Docker
