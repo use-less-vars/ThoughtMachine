@@ -184,9 +184,9 @@ sandbox (container code execution) is disabled and reported as unavailable.
 So: **Docker is effectively required for sandboxed code execution.** Without it, the
 product is fully usable for reasoning/UI/CLI work but cannot run code in isolation.
 
-Related launcher flags: `--prod` serves the built frontend at
-`http://127.0.0.1:8000`; dev mode runs the backend at `http://localhost:8000` plus the
-Vite dev server at `:5173`.
+Related launcher flags: the default (production) serves the built frontend
+at `http://127.0.0.1:8000`; dev mode (`--dev`) runs the backend at
+`http://127.0.0.1:8000` plus the Vite dev server at `:5173`.
 
 ---
 

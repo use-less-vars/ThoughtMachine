@@ -718,7 +718,23 @@ if ! $DEV_MODE; then
         FORCE_ARG="--force"
     fi
     NEED_BUILD=true
-    if [ -f "$GATE" ] && command -v python3 >/dev/null 2>&1; then
+    # TM_SKIP_FRONTEND_BUILD=1 -> never build; only an existing dist/ is served
+    # (same contract as start_thoughtmachine.bat).  A missing bundle is a hard
+    # error, not a silent 404 later on.
+    if [ "${TM_SKIP_FRONTEND_BUILD:-}" = "1" ]; then
+        if [ ! -f "$FRONTEND_DIR/dist/index.html" ]; then
+            echo ""
+            echo "  FAILED: TM_SKIP_FRONTEND_BUILD=1 skips the frontend build, but"
+            echo "          $FRONTEND_DIR/dist/index.html is missing."
+            echo "  Fix one of these:"
+            echo "    1. unset TM_SKIP_FRONTEND_BUILD and restart this launcher, or"
+            echo "    2. build the bundle once:"
+            echo "       cd \"$FRONTEND_DIR\" && npm run build"
+            exit 1
+        fi
+        echo "  TM_SKIP_FRONTEND_BUILD=1 - skipping the frontend build."
+        NEED_BUILD=false
+    elif [ -f "$GATE" ] && command -v python3 >/dev/null 2>&1; then
         GATE_LINE="$(python3 "$GATE" check --frontend-dir "$FRONTEND_DIR" --build-cmd "$BUILD_CMD" $FORCE_ARG)"
         GATE_HASH="$(printf '%s\n' "$GATE_LINE" | sed -n 's/.*hash=\([^ ]*\).*/\1/p')"
         case "$GATE_LINE" in
@@ -756,14 +772,14 @@ if ! $DEV_MODE; then
     echo "============================================"
     echo "  ThoughtMachine - production mode (default)"
     echo "  MODE:      production (single process, no vite dev server)"
-    echo "  Open:      http://localhost:$TM_BACKEND_PORT"
+    echo "  Open:      http://127.0.0.1:$TM_BACKEND_PORT"
     echo "  (backend serves the built frontend from web_ui/frontend/dist)"
     echo "============================================"
     echo ""
     export TM_NPM_CMD="$(command -v npm 2>/dev/null || true)"
     start_backend ".venv/bin/python scripts/tm_witness.py --ledger logs/witness/ledger.jsonl -- .venv/bin/python -m web_ui.backend.server --serve-frontend --port $TM_BACKEND_PORT"
     echo ""
-    echo "  Backend is running (PID $BACKEND_PID); serving the frontend on http://localhost:$TM_BACKEND_PORT."
+    echo "  Backend is running (PID $BACKEND_PID); serving the frontend on http://127.0.0.1:$TM_BACKEND_PORT."
     echo "  Stop it with Ctrl-C."
     wait "$BACKEND_PID"
     BACKEND_RC=$?
@@ -775,8 +791,8 @@ fi
 echo "============================================"
 echo "  ThoughtMachine - development mode (--dev)"
 echo "  MODE:      development (vite dev server, HMR, slow -- for editing code only)"
-echo "  Backend:   http://localhost:$TM_BACKEND_PORT"
-echo "  Frontend:  http://localhost:$TM_FRONTEND_PORT  <-- open this"
+echo "  Backend:   http://127.0.0.1:$TM_BACKEND_PORT"
+echo "  Frontend:  http://127.0.0.1:$TM_FRONTEND_PORT  <-- open this"
 echo "============================================"
 echo ""
 
@@ -811,8 +827,8 @@ for i in 1 2 3 4 5 6 7 8 9 10; do
         fi
         echo ""
         echo "  WARNING: the frontend dev server exited during startup."
-        echo "    The web UI at http://localhost:$TM_FRONTEND_PORT will NOT be available."
-        echo "    The backend API/WebSocket server is unaffected: http://localhost:$TM_BACKEND_PORT"
+        echo "    The web UI at http://127.0.0.1:$TM_FRONTEND_PORT will NOT be available."
+        echo "    The backend API/WebSocket server is unaffected: http://127.0.0.1:$TM_BACKEND_PORT"
         echo "    To fix, re-run ./install.sh to install the frontend dependencies."
         echo "    To restore strict behaviour (fail the boot instead): TM_REQUIRE_FRONTEND=1 ./start_thoughtmachine.sh"
         echo ""
@@ -829,10 +845,10 @@ done
 
 echo ""
 if [ "$FRONTEND_DIED" = "1" ]; then
-    echo "  Backend is running (PID $BACKEND_PID) at http://localhost:$TM_BACKEND_PORT; the frontend dev server is NOT running."
+    echo "  Backend is running (PID $BACKEND_PID) at http://127.0.0.1:$TM_BACKEND_PORT; the frontend dev server is NOT running."
     echo "  Stop it with Ctrl-C."
 else
-    echo "  Backend is running (PID $BACKEND_PID) with the frontend dev server on http://localhost:$TM_FRONTEND_PORT."
+    echo "  Backend is running (PID $BACKEND_PID) with the frontend dev server on http://127.0.0.1:$TM_FRONTEND_PORT."
     echo "  Stop it with Ctrl-C; the frontend dev server is stopped automatically."
 fi
 echo ""

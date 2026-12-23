@@ -7122,7 +7122,7 @@ async def root():
             status_code=503,
         )
     # Dev mode — backend only serves API. Frontend is on the Vite dev server.
-    return RedirectResponse(url="http://localhost:5173")
+    return RedirectResponse(url="http://127.0.0.1:5173")
 
 
 
@@ -7157,6 +7157,28 @@ def _session_has_conversation(session) -> bool:
 #  Direct execution
 # ══════════════════════════════════════════════════════════════════════════════
 
+def _frontend_build_argv(frontend_dir: Path) -> tuple[list[str], str]:
+    """Return ``(argv, label)`` for the production frontend build.
+
+    The argv comes from ``infra.frontend_build_cmd.node_tool_argv`` so that on
+    Windows the npm/vite ``.cmd`` shim is run through ``cmd.exe /c`` instead of
+    being handed to ``CreateProcess`` (which fails with WinError 193).
+    """
+    from infra.frontend_build_cmd import is_windows, node_tool_argv
+
+    node_bin_dir = frontend_dir / "node_modules" / ".bin"
+    windows = is_windows()
+    # On Windows the runnable shim is vite.cmd; the extension-less "vite" next
+    # to it is a POSIX shell script and cannot be executed there.
+    vite_bin = node_bin_dir / ("vite.cmd" if windows else "vite")
+    if vite_bin.exists() and (windows or os.access(str(vite_bin), os.X_OK)):
+        # Invoke the project-local vite binary by absolute path, mirroring
+        # start_thoughtmachine.sh: neither npm nor a PATH lookup is needed.
+        return node_tool_argv(str(vite_bin), "build"), f'local vite binary at {vite_bin}'
+    npm_cmd = os.environ.get('TM_NPM_CMD') or 'npm'
+    return node_tool_argv(npm_cmd, "run", "build"), f'Using npm build ({npm_cmd} run build)'
+
+
 def _build_frontend() -> bool:
     """Run the frontend build (local vite binary when present, else npm).
 
@@ -7169,20 +7191,12 @@ def _build_frontend() -> bool:
 
     log('INFO', 'server', f'Building frontend in {frontend_dir}...')
     node_bin_dir = frontend_dir / "node_modules" / ".bin"
-    vite_bin = node_bin_dir / "vite"
     # Prepend node_modules/.bin so that npm scripts (``sh -c vite``) and any
     # transitively spawned binaries resolve the project-local executables.
     build_env = os.environ.copy()
     build_env["PATH"] = str(node_bin_dir) + os.pathsep + build_env.get("PATH", "")
-    if vite_bin.exists() and os.access(str(vite_bin), os.X_OK):
-        # Invoke the project-local vite binary by absolute path, mirroring
-        # start_thoughtmachine.sh: neither npm nor a PATH lookup is needed.
-        cmd = [str(vite_bin), "build"]
-        log('INFO', 'server', f'Using local vite binary at {vite_bin}')
-    else:
-        npm_cmd = os.environ.get('TM_NPM_CMD') or 'npm'
-        cmd = [npm_cmd, "run", "build"]
-        log('INFO', 'server', f'Using npm build ({npm_cmd} run build)')
+    cmd, label = _frontend_build_argv(frontend_dir)
+    log('INFO', 'server', f'Using {label}')
     try:
         result = subprocess.run(
             cmd,
@@ -7198,7 +7212,7 @@ def _build_frontend() -> bool:
         log('INFO', 'server', 'Frontend build succeeded.')
         return True
     except FileNotFoundError:
-        log('ERROR', 'server', 'npm not found — is Node.js installed?')
+        log('ERROR', 'server', 'npm/vite not found — is Node.js installed?')
         return False
     except subprocess.TimeoutExpired:
         log('ERROR', 'server', 'Frontend build timed out (120s).')
@@ -7242,6 +7256,33 @@ def _dist_is_fresh(dist: Path, frontend_dir: Path) -> bool:
         return False
 
 
+def _gate_decision(frontend_dir: Path) -> Optional[str]:
+    """Ask ``scripts/frontend_build_gate.py`` whether the build may be skipped.
+
+    Returns ``'skip'`` when the gate certifies that the existing ``dist/``
+    matches the current frontend inputs, ``'build'`` when it must be rebuilt,
+    and ``None`` when the gate cannot be consulted (missing file, import or
+    runtime failure) — the caller then falls back to its own fresh
+    check.  The gate is loaded by path: ``scripts/`` is not a package.
+    """
+    gate_path = (Path(__file__).resolve().parents[2]
+                 / 'scripts' / 'frontend_build_gate.py')
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            '_tm_frontend_build_gate', gate_path)
+        if spec is None or spec.loader is None:
+            return None
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        spec.loader.exec_module(module)
+        decision, _digest, _reason = module._reason_and_decision(
+            Path(frontend_dir), 'npm run build', False)
+    except Exception:
+        return None
+    return decision if decision in ('skip', 'build') else None
+
+
 def _setup_frontend_serving() -> bool:
     """Build frontend (if needed) and mount static file serving.
 
@@ -7261,6 +7302,13 @@ def _setup_frontend_serving() -> bool:
 
     if os.environ.get("TM_SKIP_FRONTEND_BUILD") == "1":
         # Explicit kill-switch: never rebuild, serve whatever dist is present.
+        if not has_dist:
+            log('ERROR', 'server',
+                f'TM_SKIP_FRONTEND_BUILD=1 but {dist / "index.html"} does not '
+                f'exist — there is no built frontend to serve. '
+                f'Fix this by unsetting TM_SKIP_FRONTEND_BUILD and restarting, '
+                f'or by running "npm run build" in {frontend_dir}.')
+            return False
         log('INFO', 'server',
             f'TM_SKIP_FRONTEND_BUILD=1 — skipping frontend rebuild (dist={dist})')
     elif not has_deps and has_dist:
@@ -7269,6 +7317,9 @@ def _setup_frontend_serving() -> bool:
         log('WARNING', 'server',
             f'Frontend dependencies not installed in {frontend_dir} — skipping '
             f'rebuild and serving existing dist at {dist}')
+    elif _gate_decision(frontend_dir) == 'skip':
+        log('INFO', 'server',
+            'Skipping frontend build (gate: inputs unchanged since last build)')
     elif _dist_is_fresh(dist, frontend_dir):
         # dist/index.html is strictly newer than package.json, the top-level
         # frontend root files and everything under src/ — nothing to rebuild.
