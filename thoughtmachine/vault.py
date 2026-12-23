@@ -35,6 +35,16 @@ logger = logging.getLogger(__name__)
 # no ``HOME`` -- the Windows first-run case), which used to take the vault root
 # -- and with it the whole backend -- down.  The chain below always yields a
 # usable path.
+#
+# ``Path.home()`` is rung 2 -- AHEAD of the env vars -- because it is the
+# canonical answer: on POSIX it derives from ``HOME``, on Windows from
+# ``USERPROFILE`` / ``HOMEDRIVE``+``HOMEPATH``, and it is the seam callers and
+# tests patch to redirect the vault.  Reading the env vars first made the
+# resolver ignore a patched ``Path.home()`` (and let a ``USERPROFILE`` leaking
+# in from a cross-platform environment outrank the ``HOME`` POSIX actually
+# uses), so the vault root silently escaped the directory the caller chose.
+# The env rungs below ``Path.home()`` are the BACKUP for the stripped
+# environment in which ``Path.home()`` raises, and they are ordered per OS.
 
 #: Env var that overrides the user's home directory (rung 1 of the chain).
 HOME_ENV_VAR = "THOUGHTMACHINE_HOME"
@@ -109,6 +119,38 @@ def _windows_known_folder_profile() -> str | None:
         return None
 
 
+def _path_home() -> str | None:
+    """Return ``pathlib.Path.home()`` as a string, or ``None`` when unresolved.
+
+    ``Path.home()`` is the canonical "where does the OS itself say home is"
+    answer and the seam that redirects the vault, so it is a rung of its own.
+    It RAISES ``RuntimeError`` in a stripped environment, so any failure --
+    including a literal, unresolved ``~`` -- is reported as ``None`` and the
+    chain continues.  Patchable seam for tests.
+    """
+    try:
+        value = str(Path.home())
+    except Exception:
+        return None
+    value = value.strip()
+    if not value or value.startswith("~"):
+        return None
+    return value
+
+
+def _env_home_vars() -> tuple[str, ...]:
+    """Return the standard home env vars for this OS, most specific first.
+
+    Windows ranks ``USERPROFILE`` above ``HOME`` (a POSIX-alike leftover).
+    POSIX ranks ``HOME`` above ``USERPROFILE``: a variable the OS itself never
+    reads must not outrank the one it does.  Patchable seam via
+    :func:`_is_windows`.
+    """
+    if _is_windows():
+        return ("USERPROFILE", "HOME")
+    return ("HOME", "USERPROFILE")
+
+
 def _home_dir_candidate() -> tuple[str, str]:
     """Walk the ordered fallback chain; return ``(source_name, path_string)``.
 
@@ -116,8 +158,9 @@ def _home_dir_candidate() -> tuple[str, str]:
     synthesizable.  Ordered:
 
     1. ``THOUGHTMACHINE_HOME``
-    2. ``USERPROFILE``
-    3. ``HOME``
+    2. ``pathlib.Path.home()`` when it resolved
+    3. ``USERPROFILE`` then ``HOME`` on Windows; ``HOME`` then ``USERPROFILE``
+       on POSIX (the backup for a stripped environment, where rung 2 raised)
     4. Windows KnownFolder ``FOLDERID_Profile``
     5. ``HOMEDRIVE`` + ``HOMEPATH``
     6. ``%LOCALAPPDATA%/ThoughtMachine``
@@ -129,8 +172,13 @@ def _home_dir_candidate() -> tuple[str, str]:
     if value:
         return (HOME_ENV_VAR, value)
 
-    # 2) + 3) the standard per-OS home variables
-    for name in ("USERPROFILE", "HOME"):
+    # 2) the canonical answer from the OS (and the seam callers patch)
+    value = _path_home()
+    if value:
+        return ("Path.home()", value)
+
+    # 3) the standard per-OS home variables -- backup for a stripped env
+    for name in _env_home_vars():
         value = _env_path(name)
         if value:
             return (name, value)
@@ -175,8 +223,10 @@ def resolve_home_dir() -> Path:
     Ordered fallback chain (first hit wins):
 
     1. ``THOUGHTMACHINE_HOME``
-    2. ``USERPROFILE``
-    3. ``HOME``
+    2. ``pathlib.Path.home()`` when it resolved -- the canonical answer, ahead
+       of the env vars so a patched ``Path.home()`` is always honoured
+    3. ``USERPROFILE`` then ``HOME`` on Windows, ``HOME`` then ``USERPROFILE``
+       on POSIX (backup for a stripped environment, where rung 2 raised)
     4. Windows KnownFolder ``FOLDERID_Profile`` (Windows only)
     5. ``HOMEDRIVE`` + ``HOMEPATH``
     6. ``%LOCALAPPDATA%/ThoughtMachine``

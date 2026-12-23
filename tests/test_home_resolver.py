@@ -42,11 +42,23 @@ def _forget_warned_sources():
     vault._WARNED_FALLBACK_SOURCES.clear()
 
 
+def _home_unavailable():
+    """Stand-in for ``Path.home()`` in a stripped environment (it raises)."""
+    raise RuntimeError("Could not determine home directory.")
+
+
 @pytest.fixture
 def stripped_env(monkeypatch):
-    """An environment with no home hints at all (the first-run failure case)."""
+    """A stripped environment: no home hints AND ``Path.home()`` raises.
+
+    Rung 2 of the resolver is ``pathlib.Path.home()`` (the canonical answer,
+    and the seam the rest of the suite patches to redirect the vault), so a
+    test that wants to reach the env/fallback rungs BELOW it must make rung 2
+    fail exactly the way it does on a real stripped Windows first run.
+    """
     for name in STRIPPED_VARS:
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(Path, "home", _home_unavailable)
     return monkeypatch
 
 
@@ -80,12 +92,41 @@ def test_empty_thoughtmachine_home_is_ignored(stripped_env, tmp_path):
     assert vault.resolve_home_dir() == tmp_path / "userprofile"
 
 
-def test_userprofile_wins_over_home(stripped_env, tmp_path):
+def test_path_home_is_rung_two_ahead_of_the_env_vars(stripped_env, tmp_path):
+    """A patched ``Path.home()`` redirects the vault even when env vars differ.
+
+    This is the full-suite regression: the resolver read the env vars first,
+    so every caller (and test) that redirected ``Path.home()`` had its vault
+    root silently escape to the ambient home directory.
+    """
+    stripped_env.setenv("HOME", str(tmp_path / "env-home"))
+    stripped_env.setenv("USERPROFILE", str(tmp_path / "env-userprofile"))
+    stripped_env.setattr(Path, "home", staticmethod(lambda: tmp_path / "patched"))
+    assert vault.resolve_home_dir() == tmp_path / "patched"
+    assert vault._home_dir_candidate() == ("Path.home()", str(tmp_path / "patched"))
+
+
+def test_thoughtmachine_home_still_beats_path_home(stripped_env, tmp_path):
+    stripped_env.setenv("THOUGHTMACHINE_HOME", str(tmp_path / "primary"))
+    stripped_env.setattr(Path, "home", staticmethod(lambda: tmp_path / "patched"))
+    assert vault.resolve_home_dir() == tmp_path / "primary"
+
+
+def test_userprofile_wins_over_home_on_windows(stripped_env, tmp_path):
+    stripped_env.setattr(vault, "_is_windows", lambda: True)
     stripped_env.setenv("USERPROFILE", str(tmp_path / "userprofile"))
     stripped_env.setenv("HOME", str(tmp_path / "home"))
     assert vault.resolve_home_dir() == tmp_path / "userprofile"
     assert vault._home_dir_candidate() == ("USERPROFILE", str(tmp_path / "userprofile"))
 
+
+def test_home_wins_over_userprofile_on_posix(stripped_env, tmp_path):
+    """POSIX: ``USERPROFILE`` is not a variable the OS reads -- it cannot win."""
+    stripped_env.setattr(vault, "_is_windows", lambda: False)
+    stripped_env.setenv("USERPROFILE", str(tmp_path / "userprofile"))
+    stripped_env.setenv("HOME", str(tmp_path / "home"))
+    assert vault.resolve_home_dir() == tmp_path / "home"
+    assert vault._home_dir_candidate() == ("HOME", str(tmp_path / "home"))
 
 def test_home_used_when_userprofile_missing(stripped_env, tmp_path):
     stripped_env.setenv("HOME", str(tmp_path / "home"))
@@ -199,6 +240,7 @@ def test_user_home_endpoint_returns_a_path_with_env_stripped(stripped_env, monke
 @pytest.mark.parametrize(
     "setup, expected_source",
     [
+        ("path_home", "Path.home()"),
         ("userprofile", "USERPROFILE"),
         ("home", "HOME"),
         ("known_folder", "WINDOWS_KNOWN_FOLDER_PROFILE"),
@@ -213,7 +255,9 @@ def test_warning_names_the_fallback_source(
 ):
     caplog.set_level(logging.WARNING)
     monkeypatch.setattr(vault, "_is_windows", lambda: setup == "known_folder")
-    if setup == "userprofile":
+    if setup == "path_home":
+        monkeypatch.setattr(Path, "home", staticmethod(lambda: tmp_path / "path_home"))
+    elif setup == "userprofile":
         stripped_env.setenv("USERPROFILE", str(tmp_path / "userprofile"))
         stripped_env.setenv("LOCALAPPDATA", str(tmp_path / "lad"))
     elif setup == "home":
@@ -248,7 +292,7 @@ def test_fallback_warning_is_logged_once_per_source(stripped_env, tmp_path, capl
     monkeypatch_needed = True  # noqa: F841  (documentation of intent)
     vault._WARNED_FALLBACK_SOURCES.clear()
     first = vault._home_dir_candidate()
-    if first[0] in ("USERPROFILE", "HOME", "expanduser(~)"):
+    if first[0] in ("Path.home()", "USERPROFILE", "HOME", "expanduser(~)"):
         pytest.skip("host still provides a home variable; LOCALAPPDATA not reached")
     vault.resolve_home_dir()
     vault.resolve_home_dir()
