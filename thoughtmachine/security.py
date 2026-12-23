@@ -28,6 +28,7 @@ from security.resource_catalog import (
 )
 from security import permission_axis
 from thoughtmachine.audit_logger import audit_event
+from thoughtmachine.vault import vault_root
 
 # Try to import the logging facade and types
 try:
@@ -83,7 +84,7 @@ VAULT_BLOCKED_SUBDIRS = [
     "worker_templates",
 ]
 
-VAULT_ROOT = os.path.join(os.path.expanduser("~"), ".thoughtmachine")
+VAULT_ROOT = str(vault_root())
 
 # Workspace-internal paths that file tools may never access even when they
 # resolve inside the workspace. Matched component-aware against the FIRST

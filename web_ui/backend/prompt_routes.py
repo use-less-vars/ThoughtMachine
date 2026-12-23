@@ -12,12 +12,14 @@ from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
+from thoughtmachine.vault import vault_root
+
 
 router = APIRouter(prefix="/api/prompts")
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
 
-_PROMPT_DIR = Path.home() / ".thoughtmachine"
+_PROMPT_DIR = vault_root()
 
 
 def _ensure_prompt_dir() -> Path:

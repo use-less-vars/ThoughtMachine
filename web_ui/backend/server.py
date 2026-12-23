@@ -587,7 +587,7 @@ def _migrate_old_workspaces() -> int:
     Returns the number of workspaces migrated.
     """
     count = 0
-    base_dir = Path.home() / ".thoughtmachine" / "workspaces"
+    base_dir = _vault.vault_root() / "workspaces"
     if not base_dir.is_dir():
         return 0
 
@@ -3443,7 +3443,7 @@ async def websocket_endpoint(ws: WebSocket, project: Optional[str] = None):
                         try:
                             from pathlib import Path as _Path
                             import json as _json
-                            ws_config_path = _Path("~").expanduser() / ".thoughtmachine" / "workspaces" / bridge.workspace_id / "config.json"
+                            ws_config_path = _vault.vault_root() / "workspaces" / bridge.workspace_id / "config.json"
                             if ws_config_path.is_file():
                                 ws_data = _json.loads(ws_config_path.read_text(encoding="utf-8"))
                                 ws_project_path = ws_data.get("root", "")
@@ -4852,7 +4852,7 @@ async def create_directory(request: Request, body: dict):
 @app.get("/api/user-home")
 async def user_home():
     """Return the user's home directory path."""
-    return {"home": str(Path.home())}
+    return {"home": str(_vault.resolve_home_dir())}
 
 
 # --- Loopback-only notion, shared with the ingress gate ----------------------
