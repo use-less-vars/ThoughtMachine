@@ -79,6 +79,7 @@ export default function FolderBrowser({ onSelect, startPath, onNavigate }) {
   const [entries, setEntries] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const [manualPath, setManualPath] = useState('')
 
   // Notify parent when navigated path changes
   const notifyPath = useCallback((path) => {
@@ -105,12 +106,16 @@ export default function FolderBrowser({ onSelect, startPath, onNavigate }) {
             setHomePath(data.home)
             navigateTo(data.home)
           } else {
+            // Backend answered, but it could not resolve a home directory.
             setError('Could not determine home directory')
             setLoading(false)
           }
         })
         .catch(() => {
-          setError('Failed to load home directory')
+          // No answer at all (ECONNREFUSED / backend still starting).  The old
+          // "Failed to load home directory" wording hid a dead backend behind
+          // what looked like an empty-home problem.
+          setError('Backend not running - check logs/backend_startup.log')
           setLoading(false)
         })
     }
@@ -139,6 +144,16 @@ export default function FolderBrowser({ onSelect, startPath, onNavigate }) {
       .catch(() => setError('Network error while browsing'))
       .finally(() => setLoading(false))
   }, [])
+
+  // Type a path directly instead of navigating to it.  Windows first-run
+  // safety net: when no home directory can be resolved (or the folder lives
+  // outside the browsable tree) the parent still gets a usable path.
+  const handleUseManualPath = useCallback(() => {
+    const typed = manualPath.trim()
+    if (!typed) return
+    if (onSelect) onSelect(typed)
+    else navigateTo(typed)
+  }, [manualPath, onSelect, navigateTo])
 
   const navigateUp = useCallback(() => {
     if (!currentPath) return
@@ -283,6 +298,38 @@ export default function FolderBrowser({ onSelect, startPath, onNavigate }) {
     fontSize: '0.85rem',
   }
 
+  const manualPathRowStyle = {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '0.35rem',
+    padding: '0.5rem 0.6rem',
+    borderBottom: '1px solid var(--border, #45475a)',
+  }
+
+  const manualPathInputStyle = {
+    flex: 1,
+    minWidth: 0,
+    background: 'var(--bg-primary, #1e1e2e)',
+    border: '1px solid var(--border, #45475a)',
+    borderRadius: '5px',
+    color: 'var(--text-primary, #cdd6f4)',
+    fontSize: '0.8rem',
+    fontFamily: 'var(--font-mono, monospace)',
+    padding: '0.35rem 0.5rem',
+  }
+
+  const manualPathBtnStyle = {
+    background: 'var(--bg-secondary, #181825)',
+    color: 'var(--accent, #89b4fa)',
+    border: '1px solid var(--border, #45475a)',
+    borderRadius: '5px',
+    cursor: 'pointer',
+    fontSize: '0.8rem',
+    fontWeight: 600,
+    padding: '0.35rem 0.6rem',
+    whiteSpace: 'nowrap',
+  }
+
   const errorStyle = {
     padding: '0.5rem 0.6rem',
     color: 'var(--danger, #f38ba8)',
@@ -323,6 +370,25 @@ export default function FolderBrowser({ onSelect, startPath, onNavigate }) {
             ＋ New Folder
           </button>
         )}
+      </div>
+
+      {/* Manual path entry (rendered even when no directory could be loaded) */}
+      <div style={manualPathRowStyle}>
+        <input
+          type="text"
+          aria-label="Workspace folder path"
+          placeholder={'C:\\Users\\you\\project'}
+          value={manualPath}
+          onChange={e => setManualPath(e.target.value)}
+          style={manualPathInputStyle}
+        />
+        <button
+          style={manualPathBtnStyle}
+          onClick={handleUseManualPath}
+          title="Use the typed path as the workspace folder"
+        >
+          Use This Path
+        </button>
       </div>
 
       {/* Error message */}
