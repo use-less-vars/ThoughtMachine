@@ -187,10 +187,10 @@ function stubBackend() {
 }
 
 // The display-only fallback (network 'write', from config.session_permissions)
-// intentionally differs from the REST profile the GET returns (network.use
-// 'deny'), so tests can wait for the REST load to land before editing: the
-// legacy scalar renders as 'unset' in the entry select, the loaded entry map
-// renders its stored policy.
+// is a legacy SCALAR, not an entry map, so it renders the `perm-entry-legacy-
+// network` line; the loaded entry map has no such line. Both states now read
+// 'deny' in the select (absent = deny), so tests wait on the LEGACY LINE
+// disappearing to prove the REST load landed before editing.
 const BASE_CONFIG = { mode: 'custom', session_permissions: { network: 'write' } }
 const APPLIED_CONFIG = { mode: 'custom', session_permissions: { network: 'ask' } }
 
@@ -223,11 +223,12 @@ function openPermissionsTab() {
 }
 
 // Open the Permissions tab and wait until the session GET has resolved:
-// permission edits are a no-op until a REST source is loaded, and the loaded
-// select shows RAW_PROFILE.network.use ('deny'), not the display-only fallback.
+// permission edits are a no-op until a REST source is loaded. The loaded select
+// shows RAW_PROFILE.network.use ('deny'), but so does the pre-load legacy scalar
+// (absent = deny), so the wait is on the legacy line DISAPPEARING.
 async function openPermissionsTabLoaded() {
   const select = openPermissionsTab()
-  await waitFor(() => expect(select.value).toBe(RAW_PROFILE.network.use))
+  await waitFor(() => expect(screen.queryByTestId('perm-entry-legacy-network')).toBeNull())
   return select
 }
 

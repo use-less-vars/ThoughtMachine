@@ -108,12 +108,13 @@ describe('EntryPolicyControl', () => {
       'commit on any branch, protected ones included',
       'push to a remote',
     ])
-    // first option is the empty 'unset', then the served policies in order.
+    // the served policies only: there is NO empty/'unset' option, because an
+    // entry the stored map does not name is DENY at the gate.
     const options = Array.from(selects[0].querySelectorAll('option'))
-    expect(options.map((o) => o.value)).toEqual(['', 'deny', 'ask', 'allow'])
-    expect(options[0].textContent).toBe('unset')
-    // an undefined value shows 'unset' everywhere.
-    expect(selects.every((s) => s.value === '')).toBe(true)
+    expect(options.map((o) => o.value)).toEqual(['deny', 'ask', 'allow'])
+    expect(options.map((o) => o.textContent)).not.toContain('unset')
+    // an undefined value shows 'deny' everywhere (absent = deny).
+    expect(selects.every((s) => s.value === 'deny')).toBe(true)
   })
 
   it('(b) changing one entry emits a FULL entry map preserving the other entries', () => {
@@ -133,17 +134,24 @@ describe('EntryPolicyControl', () => {
     expect(typeof next).not.toBe('string')
   })
 
-  it('(c) selecting the empty option DROPS that entry from the emitted map', () => {
+  it('(c) choosing a policy for an ABSENT entry emits it; untouched absent entries stay absent', () => {
     const { container, onChange } = renderControl({
-      resource: 'filesystem',
+      resource: 'git',
       vocab: VOCAB,
-      value: { read: 'allow', write: 'deny' },
+      value: { read: 'allow' },
     })
-    const read = container.querySelector('[data-testid="perm-entry-filesystem-read"]')
-    fireEvent.change(read, { target: { value: '' } })
+    // an entry the stored map does not name reads 'deny' (absent = deny), and
+    // the control offers no empty/'unset' option to clear it with.
+    const push = container.querySelector('[data-testid="perm-entry-git-push"]')
+    expect(push.value).toBe('deny')
+    expect(Array.from(push.querySelectorAll('option')).map((o) => o.value)).toEqual(ENTRY_POLICIES)
+    fireEvent.change(push, { target: { value: 'ask' } })
     const next = onChange.mock.calls[0][0]
-    expect(next).toEqual({ write: 'deny' })
-    expect('read' in next).toBe(false)
+    expect(typeof next).toBe('object')
+    expect(next).toEqual({ read: 'allow', push: 'ask' })
+    // the two untouched absent entries are NOT materialised as 'deny'.
+    expect('commit_on_feature_branches' in next).toBe(false)
+    expect('commit_all_branches' in next).toBe(false)
     expect(Object.values(next)).not.toContain('')
   })
 
@@ -193,8 +201,10 @@ describe('EntryPolicyControl', () => {
     const text = container.textContent
     expect(text).not.toContain('[object Object]')
     expect(text).not.toContain('(not offered)')
-    // the malformed pair yields 'unset' (no <option> matches it), never text.
-    expect(container.querySelector('[data-testid="perm-entry-filesystem-read"]').value).toBe('')
+    // a malformed {level, policy} pair names no entry policy: that entry is
+    // absent from the entry map, so it reads 'deny' (absent = deny at the
+    // gate) -- and the object is still never rendered as text.
+    expect(container.querySelector('[data-testid="perm-entry-filesystem-read"]').value).toBe('deny')
     expect(container.querySelector('[data-testid="perm-entry-filesystem-write"]').value).toBe('allow')
   })
 })

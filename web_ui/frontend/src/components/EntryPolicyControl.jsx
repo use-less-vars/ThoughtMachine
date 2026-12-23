@@ -10,9 +10,12 @@
  * resource the served vocab does not name yields ZERO selects.
  *
  * `value` is the resource ENTRY MAP ({ entryName: policy }), possibly
- * undefined or partial. `onChange(next)` receives a NEW entry map containing
- * ALL served entries; an entry whose option is set back to "" (unset) is
- * DROPPED from the map (a policy is never stored as "").
+ * undefined or partial. An entry the stored map does NOT name is DENY at the
+ * gate, so its select shows 'deny' -- there is no empty/unset option. Editing
+ * emits `onChange(next)` with a NEW entry map: the entry just chosen carries
+ * its policy, the entries the stored map already named keep theirs, and an
+ * entry the stored map never named stays ABSENT (no deny is materialised for
+ * it, because absent already reads as deny). A policy is never stored as "".
  *
  * Stored state the served vocabulary does NOT name is never silently dropped:
  * an entry-map key outside the served entry set is rendered as a named
@@ -65,8 +68,8 @@ export default function EntryPolicyControl({ resource, vocab, value, onChange })
   const editingDisabled = reason !== null
   // The value is an ENTRY MAP when it is a plain object that is NOT a two-axis
   // {level, policy} pair. A malformed entry value (e.g. a {level, policy} pair
-  // stored under one entry) stays INSIDE the map: its own select then shows
-  // 'unset' rather than the whole resource losing every other entry's value.
+  // stored under one entry) stays INSIDE the map rather than the whole resource
+  // losing every other entry's value.
   const isEntryMap =
     value !== null &&
     typeof value === 'object' &&
@@ -88,7 +91,10 @@ export default function EntryPolicyControl({ resource, vocab, value, onChange })
     for (const entry of entries) {
       const name = entry.name
       const policy = name === entryName ? nextPolicy : current[name] ?? ''
-      // An entry edited back to "" is DROPPED, never stored as "".
+      // A policy is never stored as "": an entry with no policy stays ABSENT
+      // from the emitted map (an absent entry is DENY at the gate, so leaving
+      // it out and writing 'deny' say the same thing -- and leaving it out
+      // keeps the stored map as sparse as it was).
       if (policy) next[name] = policy
     }
     for (const [name, stored] of unserved) next[name] = stored
@@ -106,7 +112,9 @@ export default function EntryPolicyControl({ resource, vocab, value, onChange })
         </div>
       )}
       {entries.map((entry) => {
-        const selected = current[entry.name] ?? ''
+        // An entry the stored map does not name is DENY at the gate, so the
+        // control shows 'deny' rather than an empty selection.
+        const selected = current[entry.name] ?? 'deny'
         const askDisabled = askMeaningful(vocab, resource, entry.name) === false
         return (
           <label key={entry.name} className="entry-policy-row">
@@ -119,7 +127,6 @@ export default function EntryPolicyControl({ resource, vocab, value, onChange })
               disabled={editingDisabled}
               onChange={(event) => handleEntryChange(entry.name, event.target.value)}
             >
-              <option value="">unset</option>
               {policies.map((policy) => (
                 <option
                   key={policy}

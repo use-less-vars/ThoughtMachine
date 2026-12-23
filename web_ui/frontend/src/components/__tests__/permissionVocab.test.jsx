@@ -327,9 +327,11 @@ describe('ConfigPanel per-entry controls are driven only by the served vocabular
     openPermissionsTab();
     SERVED_ENTRY_RESOURCES.forEach((resource) => {
       entrySelects(resource).forEach((select) => {
-        // "unset" first (no policy chosen yet), then the served policies in the
-        // order the backend served them -- no invented option, ever.
-        expect(Array.from(select.options).map((o) => o.value)).toEqual(['', ...ENTRY_POLICIES]);
+        // The served policies in the order the backend served them, and NO
+        // empty/"unset" option: an entry the stored grant does not name is DENY
+        // at the gate, so the control shows 'deny' instead of an empty choice.
+        expect(Array.from(select.options).map((o) => o.value)).toEqual(ENTRY_POLICIES);
+        expect(Array.from(select.options).map((o) => o.value)).not.toContain('');
       });
     });
   });
@@ -489,9 +491,11 @@ describe('stored state the served vocabulary does not name is named, not hidden'
     const line = screen.getByTestId('perm-entry-legacy-filesystem');
     expect(line.textContent).toContain('ask');
     expect(line.textContent).not.toContain('[object Object]');
-    // a legacy scalar is NOT an entry policy: no served entry is pre-selected
-    expect(screen.getByTestId('perm-entry-filesystem-read')).toHaveValue('');
-    expect(screen.getByTestId('perm-entry-filesystem-write')).toHaveValue('');
+    // a legacy scalar names no entry, so every served entry is absent from the
+    // entry map and reads 'deny' (absent = deny at the gate); choosing one
+    // entry replaces the scalar with the entry map.
+    expect(screen.getByTestId('perm-entry-filesystem-read')).toHaveValue('deny');
+    expect(screen.getByTestId('perm-entry-filesystem-write')).toHaveValue('deny');
     await choose('perm-entry-filesystem-read', 'allow');
     fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
     await waitFor(() => expect(putCount(calls)).toBe(1));
@@ -563,10 +567,23 @@ describe('permissionPills (entry-map axis)', () => {
     expect(pills[1].tone).toEqual({ bg: PILL_COLORS.banned.bg, fg: PILL_COLORS.banned.fg });
   });
 
+  it('gives a served entry the stored map does NOT name its own deny pill', () => {
+    // absent = deny: 'write' is served but absent from the stored map, so it
+    // must still render, reading 'deny' -- never omitted.
+    const pills = permissionPills({ read: 'allow' }, VOCAB, 'filesystem');
+    expect(pills.map((p) => p.key)).toEqual(['read', 'write']);
+    expect(pills.map((p) => p.label)).toEqual(['Read files: allow', 'Write files: deny']);
+    expect(pills[1].value).toBe('deny');
+    expect(pills[1].tone).toEqual({ bg: PILL_COLORS.banned.bg, fg: PILL_COLORS.banned.fg });
+  });
+
   it('keeps a stored-but-unserved entry after the served ones, under its raw name', () => {
     const pills = permissionPills({ exec: 'ask', read: 'allow' }, VOCAB, 'filesystem');
-    expect(pills.map((p) => p.key)).toEqual(['read', 'exec']);
-    expect(pills[1].label).toBe('exec: ask');
+    // 'write' is served and absent from the stored map, so it still gets a pill
+    // ahead of the stored-but-unserved 'exec' entry.
+    expect(pills.map((p) => p.key)).toEqual(['read', 'write', 'exec']);
+    expect(pills[1].label).toBe('Write files: deny');
+    expect(pills[2].label).toBe('exec: ask');
   });
 
   it('falls back to raw entry names when the vocabulary is UNAVAILABLE ({})', () => {

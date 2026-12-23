@@ -114,12 +114,20 @@ export function getPill(key) {
 // ── One pill per ENTRY (the entry-map axis) ──────────────────────────────
 // The single expansion both pill renderers use. A LEGACY scalar yields exactly
 // the ONE pill getPill already returned, so an existing render does not
-// change; an ENTRY MAP yields one pill PER ENTRY, in the order the SERVED
-// vocabulary names them, then any stored entry the vocabulary does not name
-// (in stored order) -- nothing stored is dropped, nothing served-but-not-
-// stored is invented, and an unserved entry keeps its raw name as its label.
+// change; an ENTRY MAP yields one pill PER SERVED ENTRY, in the order the
+// SERVED vocabulary names them, then any stored entry the vocabulary does not
+// name (in stored order) -- nothing stored is dropped, and an unserved entry
+// keeps its raw name as its label.
+//
+// The map is COMPLETED first (completeEntryMap): an entry the stored grant does
+// NOT name is DENY at the gate, so it renders as `<label>: deny` rather than
+// being left out ("unset" would misstate the gate). The completion is DISPLAY
+// ONLY -- the stored map is never rewritten, so dirty-compare and the PUT key
+// subset still see exactly what is stored. When the served entry list is
+// unavailable completeEntryMap returns the map unchanged and only the stored
+// entries appear.
 // Each pill is { key, value, label, tone }: `key` the entry name (or the
-// scalar token), `value` the stored token, `label` the visible word, `tone`
+// scalar token), `value` the policy token, `label` the visible word, `tone`
 // the { bg, fg } pair from PILL_COLORS.
 const POLICY_TONES = {
   allow: PILL_COLORS.allow,
@@ -129,17 +137,21 @@ const POLICY_TONES = {
 
 export function permissionPills(value, vocab, resource) {
   if (!isEntryMap(value)) return [scalarPill(value)];
-  const stored = Object.keys(value);
+  // Absent = deny: complete the DISPLAY map with the served entry names so an
+  // entry the stored grant does not name still gets its `deny` pill. The
+  // stored map itself is untouched.
+  const served = entriesFor(vocab, resource).map((entry) => entry && entry.name);
+  const completed = completeEntryMap(value, served);
   const order = [];
-  entriesFor(vocab, resource)
-    .map((entry) => entry && entry.name)
-    .filter((entry) => stored.indexOf(entry) !== -1)
-    .forEach((entry) => order.push(entry));
-  stored.forEach((entry) => {
+  served.forEach((entry) => {
+    if (typeof entry !== 'string' || !entry) return;
+    if (order.indexOf(entry) === -1) order.push(entry);
+  });
+  Object.keys(completed).forEach((entry) => {
     if (order.indexOf(entry) === -1) order.push(entry);
   });
   return order.map((entry) => {
-    const policy = String(value[entry]);
+    const policy = String(completed[entry]);
     const tone = POLICY_TONES[policy] || PILL_FALLBACK_TONE;
     return {
       key: entry,

@@ -10,9 +10,11 @@
  *   - Permissions tab: one <select> per SERVED entry -- entry set, order,
  *     labels, policy tokens AND the row set (permissionEntryRows) all come from
  *     the served vocabulary (see
- *     GET /api/permission-vocab) — 15 in served order; "unset" for legacy
- *     SCALAR session grants; zero controls plus a stated reason while the
- *     mirror is unavailable or pre-hydration
+ *     GET /api/permission-vocab) — 15 in served order; every entry reads
+ *     'deny' when the stored grant does not name it (legacy SCALAR session
+ *     grants included: absent = deny, there is no empty/unset option); zero
+ *     controls plus a stated reason while the mirror is unavailable or
+ *     pre-hydration
  *   - set_default_config flow + pending/saved button states
  *   - apply_config flow + disabled state when ws is disconnected
  *   - mode badge (a mode is a default, not a lock: no "(locked)" hint anywhere)
@@ -247,24 +249,27 @@ describe('Permissions tab', () => {
     const selects = Array.from(container.querySelectorAll('select'));
     expect(selects).toHaveLength(15);
     expect(selects.map((s) => s.getAttribute('data-testid'))).toEqual(ENTRY_SELECT_ORDER);
-    // Options come from the served policy list, behind the 'unset' sentinel.
+    // Options are exactly the served policy list: there is NO empty/'unset'
+    // option, because an entry the stored grant does not name is DENY at the
+    // gate, so the select shows 'deny' for it.
     expect(
       Array.from(screen.getByTestId('perm-entry-git-read').querySelectorAll('option')).map((o) => o.value)
-    ).toEqual(['', 'deny', 'ask', 'allow']);
+    ).toEqual(['deny', 'ask', 'allow']);
+    expect(screen.getByTestId('perm-entry-git-read')).toHaveValue('deny');
 
     // slice 4: the list-only session resource block is still mounted on the
     // Permissions tab beside the editable entry controls.
     expect(screen.getByText('Session resources (list-only)', { selector: 'strong' })).toBeInTheDocument();
   });
 
-  it('reads "unset" for legacy SCALAR session grants (a scalar is not an entry map)', () => {
+  it('reads "deny" for legacy SCALAR session grants (a scalar names no entry)', () => {
     // baseConfig.session_permissions is { filesystem: 'write' } — the retired
-    // single-level shape. It is NOT an entry map, so no entry shows a policy
-    // (the control never invents one from a scalar).
+    // single-level shape. It is NOT an entry map, so no entry carries a stored
+    // policy: every entry reads 'deny' (absent = deny), never the scalar.
     renderPanel();
     fireEvent.click(screen.getByRole('button', { name: 'Permissions' }));
-    expect(screen.getByTestId('perm-entry-filesystem-read')).toHaveValue('');
-    expect(screen.getByTestId('perm-entry-filesystem-write')).toHaveValue('');
+    expect(screen.getByTestId('perm-entry-filesystem-read')).toHaveValue('deny');
+    expect(screen.getByTestId('perm-entry-filesystem-write')).toHaveValue('deny');
   });
 
   it('renders a per-entry select for every served editable resource, and no card for a display-only row', () => {
@@ -728,22 +733,26 @@ describe('Permissions tab — per-entry edits PUT the entry map', () => {
     expect(put.body.git).toEqual({ read: 'allow', push: 'deny' });
   });
 
-  it('drops an entry (never stores "") when its policy is set back to unset', async () => {
-    const calls = stubSessionPerms({ ...SESSION_RAW, filesystem: { read: 'allow', write: 'allow' } });
+  it('never stores "": an absent entry reads "deny" and is only written once a policy is chosen', async () => {
+    const calls = stubSessionPerms({ ...SESSION_RAW, filesystem: { read: 'allow' } });
     renderPanel({ sessionId: 's1' });
     fireEvent.click(screen.getByRole('button', { name: 'Permissions' }));
     // The GET echo hydrates the stored entry map into the selects.
     await waitFor(() => {
       expect(screen.getByTestId('perm-entry-filesystem-read')).toHaveValue('allow');
     });
-    fireEvent.change(screen.getByTestId('perm-entry-filesystem-write'), { target: { value: '' } });
-    expect(screen.getByTestId('perm-entry-filesystem-write')).toHaveValue('');
+    // 'write' is served but ABSENT from the stored grant: absent = deny, and the
+    // served policy list offers no empty option to clear an entry with.
+    const write = screen.getByTestId('perm-entry-filesystem-write');
+    expect(write).toHaveValue('deny');
+    expect(Array.from(write.querySelectorAll('option')).map((o) => o.value)).not.toContain('');
+    fireEvent.change(write, { target: { value: 'ask' } });
     fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
     await waitFor(() => expect(calls.filter((c) => c.method === 'PUT')).toHaveLength(1));
     const put = calls.find((c) => c.method === 'PUT');
-    // Only the remaining entry survives: the unset one is DROPPED, not ''.
-    expect(put.body.filesystem).toEqual({ read: 'allow' });
-    expect(JSON.stringify(put.body)).not.toContain('"write":""');
+    // The chosen entry is written; no policy is ever stored as "".
+    expect(put.body.filesystem).toEqual({ read: 'allow', write: 'ask' });
+    expect(JSON.stringify(put.body)).not.toContain('""');
   });
 });
 
