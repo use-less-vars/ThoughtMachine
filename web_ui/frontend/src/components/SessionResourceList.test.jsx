@@ -30,14 +30,54 @@
 // component internal or helper.
 
 import React from 'react'
-import { describe, it, expect, vi, afterEach } from 'vitest'
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
 import { render, screen, cleanup, waitFor, act } from '@testing-library/react'
 import '@testing-library/jest-dom/vitest'
 import SessionResourceList from './SessionResourceList'
+import useStore from '../store/useStore'
 
 const SESSION_ID = 'sess-1'
 const RESOURCES_URL = '/api/session/sess-1/resources'
 const EM_DASH = '\u2014'
+
+// The SERVED permission vocabulary, in the shape GET /api/permission-vocab
+// returns. Entry labels are the only sanctioned NAMES of an entry: the panel
+// reads them from here, never from a local table.
+const TEST_PERMISSION_VOCAB = {
+  filesystem: {
+    entries: [
+      { name: 'read', label: 'read files', ask_meaningful: false, display_only: false },
+      { name: 'write', label: 'write files', ask_meaningful: true, display_only: false },
+    ],
+    policies: ['deny', 'ask', 'allow'],
+    display_only: false,
+  },
+  git: {
+    entries: [
+      { name: 'read', label: 'read the repository (status, diff, log)', ask_meaningful: false, display_only: false },
+      { name: 'commit_on_feature_branches', label: 'commit on a feature branch', ask_meaningful: true, display_only: false },
+      { name: 'commit_all_branches', label: 'commit on any branch, protected ones included', ask_meaningful: true, display_only: false },
+      { name: 'push', label: 'push to a remote', ask_meaningful: true, display_only: false },
+    ],
+    policies: ['deny', 'ask', 'allow'],
+    display_only: false,
+  },
+}
+
+// The multi-entry resource row: its grant axes are ENTRY MAPS, one policy per
+// entry, exactly as the gate serves them.
+function entryMapResources() {
+  return [
+    resource({
+      name: 'filesystem',
+      session_level: { write: 'deny', read: 'ask' },
+      session_policy: 'allow',
+      workspace_ceiling: { read: 'allow', write: 'ask' },
+      effective_level: { read: 'ask', write: 'deny' },
+      source: 'session grant',
+    }),
+  ]
+}
 
 function resource(overrides = {}) {
   return {
@@ -100,10 +140,17 @@ function rowNodes() {
   return Array.from(document.querySelectorAll('[data-testid^="session-resource-row-"]'))
 }
 
+// The served vocabulary is seedable store state, so every test starts with the
+// SAME vocab and the store is reset afterwards (never left mutated).
+beforeEach(() => {
+  useStore.setState({ permissionVocab: TEST_PERMISSION_VOCAB })
+})
+
 afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
+  useStore.getState().reset()
 })
 
 describe('SessionResourceList (list-only session resource rows)', () => {
@@ -268,5 +315,121 @@ describe('SessionResourceList (list-only session resource rows)', () => {
 
     const note = await screen.findByTestId('session-resource-resolved-at')
     expect(note.textContent).toContain(resolvedAt)
+  })
+
+  it('renders an entry-map session grant per entry: SERVED labels in SERVED order, the STORED policy tokens, and any UNNAMED stored entry kept last', async () => {
+    stubFetch(okResponse(payload({
+      resources: [
+        resource({
+          name: 'filesystem',
+          // stored order is NOT the served order, and 'chmod' is not in the
+          // served vocabulary at all
+          session_level: { chmod: 'allow', write: 'deny', read: 'ask' },
+          session_policy: 'allow',
+          workspace_ceiling: { read: 'allow', write: 'ask' },
+          effective_level: { write: 'deny', read: 'ask' },
+          source: 'session grant',
+        }),
+      ],
+    })))
+
+    render(<SessionResourceList sessionId={SESSION_ID} />)
+
+    const sessionCell = await screen.findByTestId('session-resource-session-filesystem')
+    const entries = Array.from(
+      sessionCell.querySelectorAll('[data-testid^="session-resource-entries-filesystem-entry-"]'),
+    )
+    // served entries first, in the exact order the vocab served them; the
+    // unnamed stored entry ('chmod') is preserved AFTER them, never dropped
+    expect(entries.map((node) => node.getAttribute('data-testid'))).toEqual([
+      'session-resource-entries-filesystem-entry-read',
+      'session-resource-entries-filesystem-entry-write',
+      'session-resource-entries-filesystem-entry-chmod',
+    ])
+    // served LABELS, stored policy tokens
+    expect(entries.map((node) => node.textContent)).toEqual([
+      'read files: ask',
+      'write files: deny',
+      'chmod: allow',
+    ])
+    // an entry the served vocab does not name is flagged, never invented
+    expect(entries.map((node) => node.getAttribute('data-entry-served'))).toEqual([
+      'true',
+      'true',
+      'false',
+    ])
+    expect(sessionCell.textContent).toBe('session: read files: ask, write files: deny, chmod: allow')
+
+    // the effective read, also an entry map, is named by the served vocab too
+    const effectiveCell = screen.getByTestId('session-resource-effective-filesystem')
+    const effectiveEntries = Array.from(
+      effectiveCell.querySelectorAll('[data-testid^="session-resource-effective-entries-filesystem-entry-"]'),
+    )
+    expect(effectiveEntries.map((node) => node.textContent)).toEqual([
+      'read files: ask',
+      'write files: deny',
+    ])
+
+    // the ceiling is echoed verbatim (the server-authored tokens, its order)
+    expect(screen.getByTestId('session-resource-ceiling-filesystem').textContent)
+      .toBe('workspace ceiling: read: allow, write: ask')
+  })
+
+  it('renders a legacy two-axis {level, policy} read as its two stored axes, never as JSON or [object Object]', async () => {
+    stubFetch(okResponse(payload({
+      resources: [
+        resource({
+          name: 'filesystem',
+          session_level: { level: 'read', policy: 'allow' },
+          session_policy: 'allow',
+          workspace_ceiling: { level: 'read', policy: 'allow' },
+          effective_level: { level: 'write', policy: 'deny' },
+          source: 'workspace ceiling (read)',
+        }),
+      ],
+    })))
+
+    const { container } = render(<SessionResourceList sessionId={SESSION_ID} />)
+
+    const sessionCell = await screen.findByTestId('session-resource-session-filesystem')
+    expect(sessionCell.textContent).toBe('session: read \u00b7 policy: allow')
+    expect(screen.getByTestId('session-resource-effective-filesystem').textContent)
+      .toBe('effective: write \u00b7 policy: deny')
+    expect(screen.getByTestId('session-resource-ceiling-filesystem').textContent)
+      .toBe('workspace ceiling: read \u00b7 policy: allow')
+    // no raw JSON and no JS object coercion anywhere in the row
+    expect(container.textContent).not.toContain('[object Object]')
+    expect(container.textContent).not.toContain('"level"')
+  })
+
+  it('with the vocabulary UNAVAILABLE ({}) still lists an entry map by its stored entry names, flagged as not served, and invents nothing', async () => {
+    // the endpoint's documented failure return: {} = UNAVAILABLE, not "no permissions"
+    useStore.setState({ permissionVocab: {} })
+    stubFetch(okResponse(payload({
+      resources: [
+        resource({
+          name: 'filesystem',
+          session_level: { read: 'ask', write: 'deny' },
+          session_policy: 'allow',
+          workspace_ceiling: null,
+          effective_level: { read: 'ask', write: 'deny' },
+          source: 'session grant',
+        }),
+      ],
+    })))
+
+    const { container } = render(<SessionResourceList sessionId={SESSION_ID} />)
+
+    const sessionCell = await screen.findByTestId('session-resource-session-filesystem')
+    const entries = Array.from(
+      sessionCell.querySelectorAll('[data-testid^="session-resource-entries-filesystem-entry-"]'),
+    )
+    // the stored entry names are the only honest labels left; the stored order
+    expect(entries.map((node) => node.textContent)).toEqual(['read: ask', 'write: deny'])
+    expect(entries.map((node) => node.getAttribute('data-entry-served'))).toEqual(['false', 'false'])
+    // nothing the store did not serve is painted
+    expect(container.textContent).not.toContain('read files')
+    expect(container.textContent).not.toContain('write files')
+    expect(container.textContent).not.toContain('[object Object]')
   })
 })

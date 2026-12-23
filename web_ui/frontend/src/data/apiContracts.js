@@ -214,7 +214,7 @@ export const API_ENDPOINTS = {
 /**
  * Resource object.
  * @typedef {Object} Resource
- * @property {string}  name        — 'git' | 'filesystem' | 'network' | 'container'
+ * @property {string}  name        — resource key as the backend serves it (the served row set is larger than these four; owner: GET /api/permission-vocab, see ConfigPanel.jsx permissionEntryRows)
  * @property {string}  icon        — emoji icon
  * @property {string}  description — human description
  * @property {boolean} containerized — derived from purposeDefinitions requiresDocker
@@ -225,9 +225,9 @@ export const API_ENDPOINTS = {
 /**
  * Permission object.
  * @typedef {Object} Permission
- * @property {string} name      — 'git' | 'filesystem' | 'network' | 'container'
- * @property {string|boolean} ceiling   — max allowed value (e.g. 'write'; container is boolean true/false)
- * @property {string} effective — current effective value
+ * @property {string} name      — resource key as served by GET /api/permission-vocab (not a fixed four-value list; row set owner: ConfigPanel.jsx permissionEntryRows)
+ * @property {string|boolean} ceiling   — the workspace's OWN workspace_ceiling value for this resource; there is no frontend ceiling table any more (PERMISSION_CEILINGS is deleted from workspaceStore.js), so an absent ceiling stays undefined
+ * @property {string|Object} effective — for a session grant, a per-ENTRY policy map ({entryName: 'deny'|'ask'|'allow'}); for a workspace row, the raw effective permission value the backend serves
  */
 
 /**

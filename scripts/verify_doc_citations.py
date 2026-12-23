@@ -225,9 +225,12 @@ def is_local_receipt(path: str) -> bool:
 # sees), NOT the local working checkout: a doc's number can move between them.
 LEGACY_RED_DOCS: dict[str, int] = {
     "docs/design-worker-lifecycle.md": 9,
-    "docs/MACHINE_INVARIANTS_AND_LORE.md": 32,
+    "docs/MACHINE_INVARIANTS_AND_LORE.md": 31,
     "docs/engineer-plan-2026-12-18-resource-arc.md": 2,
     "docs/design_permission_bins_shape.md": 12,
+    "docs/DIRECTION_2026-11-22_GEN67.md": 3,
+    "docs/onboarding/GEN71_MASTER_ONBOARDING.md": 2,
+    "docs/UI_PERMISSION_TRUTH_CONTRACT.md": 4,
 }
 
 #: The document the changed-doc gate checks on EVERY run, touched or not: the

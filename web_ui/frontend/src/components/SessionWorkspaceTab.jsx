@@ -1,8 +1,8 @@
 import React from 'react';
-import useStore from '../store/useStore';
+import useStore, { usePermissionVocab } from '../store/useStore';
 import WorkerManagementPanel from './WorkerManagementPanel';
 import ContainerListPanel from './workspace/ContainerListPanel';
-import { getPill } from '../data/permissionVocab';
+import { getPill, isEntryMap, isVocabAvailable, permissionPills } from '../data/permissionVocab';
 
 // ── Catppuccin palette matching ConfigPanel ──────────────────────────────
 const labelStyle = {
@@ -16,25 +16,48 @@ const sectionStyle = {
   marginBottom: '1.25rem',
 };
 
-function PermissionPill({ name, value }) {
-  const p = getPill(value);
+// One pill's inline styling. Shared by the legacy single pill and by each pill
+// of an entry-map group, so the two can never drift apart.
+const pillStyle = (p) => ({
+  display: 'inline-block',
+  background: p.bg,
+  color: p.fg,
+  borderRadius: '12px',
+  padding: '0.15rem 0.6rem',
+  fontSize: '0.75rem',
+  fontWeight: 600,
+  marginRight: '0.35rem',
+  marginBottom: '0.25rem',
+  whiteSpace: 'nowrap',
+});
+
+function PermissionPill({ name, resource, value, vocab }) {
+  // A LEGACY scalar grant is the single pill this component always rendered,
+  // unchanged down to its attributes.
+  if (!isEntryMap(value)) {
+    const p = getPill(value);
+    return (
+      <span style={pillStyle(p)} title={`${name}: ${value}`}>
+        {name}: {p.label}
+      </span>
+    );
+  }
+  // An ENTRY MAP is one policy PER ENTRY: one pill cannot state it, and
+  // String(map) is '[object Object]'. One pill per stored entry, labelled from
+  // the SERVED vocabulary and toned by the stored policy.
+  const pills = permissionPills(value, vocab, resource);
   return (
-    <span
-      style={{
-        display: 'inline-block',
-        background: p.bg,
-        color: p.fg,
-        borderRadius: '12px',
-        padding: '0.15rem 0.6rem',
-        fontSize: '0.75rem',
-        fontWeight: 600,
-        marginRight: '0.35rem',
-        marginBottom: '0.25rem',
-        whiteSpace: 'nowrap',
-      }}
-      title={`${name}: ${value}`}
-    >
-      {name}: {p.label}
+    <span className="permission-pill-group" data-testid={`permission-pills-${resource}`}>
+      {pills.map((pill) => (
+        <span
+          key={pill.key}
+          style={pillStyle(pill.tone)}
+          data-testid={`permission-pill-${resource}-entry-${pill.key}`}
+          title={`${resource}.${pill.key}: ${pill.value}`}
+        >
+          {name}: {pill.label}
+        </span>
+      ))}
     </span>
   );
 }
@@ -52,6 +75,55 @@ const CATEGORY_LABELS = {
   visual: 'Visual',
 };
 
+// -- The rendered category list ------------------------------------------
+// The LEGACY nine resources (FALLBACK ONLY) -----------------------------
+// NOT the permission category source any more: the category SET and ORDER come
+// from the SERVED permission vocabulary (GET /api/permission-vocab) via
+// permissionCategoryOrder() below, so a resource the backend serves that is not
+// in these nine (tty, jtag, any future grain) still renders. This list is used
+// ONLY when that vocabulary is UNAVAILABLE ({}, the endpoint's own failure
+// return, or not fetched yet) so the section keeps its stable legacy order
+// instead of inventing a new one.
+const LEGACY_CATEGORY_ORDER = [
+  'git',
+  'filesystem',
+  'container',
+  'network',
+  'mcp',
+  'host_bash',
+  // Session grains added after host_bash render last; the six above keep
+  // their original order (array order IS render order).
+  'ci',
+  'credential',
+  'visual',
+];
+
+// The keys to render, in render order. Mirrors permissionRows() in
+// store/workspaceStore.js: the SERVED vocabulary owns the resource set AND the
+// order (its own key order, filtered to plain-object rows; display_only
+// resources such as tty/jtag are NOT filtered out), and the legacy nine stand
+// in only while it is unavailable. Any key the effective grant map holds that
+// neither list names is then appended alphabetically, so a grant the session
+// actually holds can never be invisible here.
+export function permissionCategoryOrder(vocab, effectivePermissions) {
+  const ep =
+    effectivePermissions &&
+    typeof effectivePermissions === 'object' &&
+    !Array.isArray(effectivePermissions)
+      ? effectivePermissions
+      : {};
+  const served = isVocabAvailable(vocab)
+    ? Object.keys(vocab).filter((name) => {
+        const row = vocab[name];
+        return row && typeof row === 'object' && !Array.isArray(row);
+      })
+    : LEGACY_CATEGORY_ORDER;
+  const extras = Object.keys(ep)
+    .filter((name) => served.indexOf(name) === -1)
+    .sort();
+  return [...served, ...extras];
+}
+
 function EffectivePermissionsSection({ sessionId, effectivePermissions }) {
   // Preferred source: the session GET/PUT effective dict passed down by
   // ConfigPanel (sessionPerms.effective from /api/session/{id}/permissions),
@@ -65,26 +137,27 @@ function EffectivePermissionsSection({ sessionId, effectivePermissions }) {
   // Fallback source: the backend-published safe defaults mirrored in the store
   // (GET /api/permission-defaults).  {} until hydrated (fail-closed: no pills).
   const permissionDefaults = useStore((s) => s.permissionDefaults) || {};
+  // The SERVED vocabulary names and orders an entry-map grant's entries; when
+  // it is UNAVAILABLE ({}) an entry still renders under its raw stored name.
+  const vocab = usePermissionVocab();
   const ep = effectivePermissions || permissions || permissionDefaults;
-  const categories = [
-    'git',
-    'filesystem',
-    'container',
-    'network',
-    'mcp',
-    'host_bash',
-    // Session grains added after host_bash render last; the six above keep
-    // their original order (array order IS render order).
-    'ci',
-    'credential',
-    'visual',
-  ];
+  // Served order when the vocabulary arrived, the legacy nine when it did not,
+  // plus any held grant neither names (see permissionCategoryOrder).
+  const categories = permissionCategoryOrder(vocab, ep);
 
   return (
     <div>
       {categories.map((cat) => {
         if (cat in ep) {
-          return <PermissionPill key={cat} name={CATEGORY_LABELS[cat] || cat.charAt(0).toUpperCase() + cat.slice(1)} value={ep[cat]} />;
+          return (
+            <PermissionPill
+              key={cat}
+              name={CATEGORY_LABELS[cat] || cat.charAt(0).toUpperCase() + cat.slice(1)}
+              resource={cat}
+              value={ep[cat]}
+              vocab={vocab}
+            />
+          );
         }
         return null;
       })}

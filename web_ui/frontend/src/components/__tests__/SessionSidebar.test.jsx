@@ -505,6 +505,83 @@ describe('SessionSidebar — permissions (read-only)', () => {
     expect(screen.queryByTestId('cap-only-host_bash')).not.toBeInTheDocument()
   })
 
+  it('never marks an UNLIMITED (boolean true) ceiling as cap-only', async () => {
+    useSessionTabsStore.setState({
+      byWorkspace: {
+        'ws-1': { tabs: [{ sessionId: 's1', title: 'T' }], activeSessionId: 's1' },
+      },
+    })
+    stubBackend({
+      '/api/workspace/ws-1/effective_permissions': jsonOk({
+        effective_permissions: { network: 'use' },
+        workspace_ceiling: { network: true },
+        contradictions: [],
+      }),
+      '/api/session/s1/permissions': jsonOk({
+        raw: { network: { use: 'allow' } },
+        effective: { network: { use: 'allow' } },
+        resolved_at: '2024-01-01T00:00:00Z',
+      }),
+    })
+    renderSidebar({ tools: [] })
+    await waitFor(() => {
+      const section = screen.getByRole('heading', { name: 'Permissions' }).closest('section')
+      expect(section.querySelectorAll('tbody tr').length).toBeGreaterThan(0)
+    })
+    // A true (unlimited) ceiling caps nothing, so there is no cap-only hint.
+    expect(screen.queryByTestId('cap-only-network')).not.toBeInTheDocument()
+  })
+
+  it('marks an entry-map grant capped by a DENIED (boolean false) ceiling', async () => {
+    useSessionTabsStore.setState({
+      byWorkspace: {
+        'ws-1': { tabs: [{ sessionId: 's1', title: 'T' }], activeSessionId: 's1' },
+      },
+    })
+    stubBackend({
+      '/api/workspace/ws-1/effective_permissions': jsonOk({
+        effective_permissions: { network: { use: 'deny' } },
+        workspace_ceiling: { network: false },
+        contradictions: [],
+      }),
+      '/api/session/s1/permissions': jsonOk({
+        raw: { network: { use: 'allow' } },
+        effective: { network: { use: 'deny' } },
+        resolved_at: '2024-01-01T00:00:00Z',
+      }),
+    })
+    renderSidebar({ tools: [] })
+    await waitFor(() => {
+      expect(screen.getByTestId('cap-only-network')).toBeInTheDocument()
+    })
+  })
+
+  it('does not mark an entry-map grant whose entries are all denied', async () => {
+    useSessionTabsStore.setState({
+      byWorkspace: {
+        'ws-1': { tabs: [{ sessionId: 's1', title: 'T' }], activeSessionId: 's1' },
+      },
+    })
+    stubBackend({
+      '/api/workspace/ws-1/effective_permissions': jsonOk({
+        effective_permissions: { network: { use: 'deny' } },
+        workspace_ceiling: { network: false },
+        contradictions: [],
+      }),
+      '/api/session/s1/permissions': jsonOk({
+        raw: { network: { use: 'deny' } },
+        effective: { network: { use: 'deny' } },
+        resolved_at: '2024-01-01T00:00:00Z',
+      }),
+    })
+    renderSidebar({ tools: [] })
+    await waitFor(() => {
+      const section = screen.getByRole('heading', { name: 'Permissions' }).closest('section')
+      expect(section.querySelectorAll('tbody tr').length).toBeGreaterThan(0)
+    })
+    expect(screen.queryByTestId('cap-only-network')).not.toBeInTheDocument()
+  })
+
   it('surfaces permission contradictions (one <li> each) when the response reports them', async () => {
     stubBackend({
       '/api/workspace/ws-1/effective_permissions': jsonOk({

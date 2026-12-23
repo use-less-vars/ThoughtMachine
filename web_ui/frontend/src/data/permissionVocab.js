@@ -6,16 +6,25 @@
 // Consumers: SessionSidebar (effective-permission words), SessionWorkspaceTab and
 // WorkerManagementPanel (effective-permission pills), and the transcript's
 // permissions-changed notice (chat/PermissionsNotice.jsx). ConfigPanel imports
-// ONLY the deny-axis helpers from this module (isDeniedValue, grainLevel,
-// serializeGrain - imported at ConfigPanel.jsx:9): it still keeps its OWN
-// <option> sets (SESSION_PERMISSION_OPTION_ORDER) and its own
-// normalizeSessionPermissions() copy, which are not read from here.
+// ONLY the deny-axis/entry-map helpers from this module (isEntryMap,
+// entryMapSummary, isVocabAvailable - imported by ConfigPanel.jsx). Its
+// per-entry editor ROWS are NOT a local list: the row set, the row ORDER and
+// every per-entry label/policy come from the SERVED vocabulary
+// (GET /api/permission-vocab, shaped into rows by ConfigPanel.jsx
+// permissionEntryRows), and the serialized grant values are per-ENTRY policy
+// maps. ConfigPanel.jsx still keeps its own normalizeSessionPermissions() copy,
+// and the LEVEL table below stays a mirror for legacy SCALAR grants - neither
+// is the owner of which resources exist.
 
-// Session resources are the ONLY keys a session may store / the ConfigPanel may
-// PUT: git, filesystem, container, network, mcp, host_bash, ci, credential, visual
-// (mirrors the backend session-permission store). Legacy frontend resources
-// (system, execution) and gate grains (git_read, git_write) are NOT session
-// resources.
+// The LEVEL vocabulary mirror (legacy SCALAR grants only): the resource keys a
+// legacy scalar session grant may store, with the level tokens each accepts -
+// git, filesystem, container, network, mcp, host_bash, ci, credential, visual
+// (mirrors the backend session-permission store). It is NOT the owner of which
+// resources exist: the Permissions tab's row set and order come from the SERVED
+// vocabulary (GET /api/permission-vocab, via ConfigPanel.jsx
+// permissionEntryRows), and a grant the gate serves is a per-ENTRY policy map,
+// not a level. Legacy frontend resources (system, execution) and gate grains
+// (git_read, git_write) are NOT session resources.
 export const SESSION_RESOURCE_VOCAB = {
   git: ['banned', 'ask', 'read', 'write', 'write_on_feature_branch'],
   filesystem: ['banned', 'read', 'write'],
@@ -77,9 +86,80 @@ export const PILL_COLORS = {
 
 // Consumers call getPill(value); the lookup key is String(value) so boolean
 // container values ('true'/'false') resolve to their map entries.
+//
+// getPill answers for ONE token, and stays for every caller still holding a
+// legacy scalar. An ENTRY MAP is not a token: String(map) is '[object Object]'
+// -- the very pill text this module used to produce. A map is never
+// stringified here (its honest read is the entry summary); its honest PILLS
+// come from permissionPills() below.
+const PILL_FALLBACK_TONE = { bg: '#6c7086', fg: '#cdd6f4' };
+
+function scalarPill(value) {
+  const normalizedKey =
+    value && typeof value === 'object' ? (entryMapSummary(value) || '') : String(value);
+  const entry = PILL_COLORS[normalizedKey];
+  return {
+    key: normalizedKey,
+    value: normalizedKey,
+    label: entry ? entry.label : normalizedKey,
+    tone: entry ? { bg: entry.bg, fg: entry.fg } : PILL_FALLBACK_TONE,
+  };
+}
+
 export function getPill(key) {
-  const normalizedKey = String(key);
-  return PILL_COLORS[normalizedKey] || { bg: '#6c7086', fg: '#cdd6f4', label: normalizedKey };
+  const pill = scalarPill(key);
+  return { bg: pill.tone.bg, fg: pill.tone.fg, label: pill.label };
+}
+
+// ── One pill per ENTRY (the entry-map axis) ──────────────────────────────
+// The single expansion both pill renderers use. A LEGACY scalar yields exactly
+// the ONE pill getPill already returned, so an existing render does not
+// change; an ENTRY MAP yields one pill PER SERVED ENTRY, in the order the
+// SERVED vocabulary names them, then any stored entry the vocabulary does not
+// name (in stored order) -- nothing stored is dropped, and an unserved entry
+// keeps its raw name as its label.
+//
+// The map is COMPLETED first (completeEntryMap): an entry the stored grant does
+// NOT name is DENY at the gate, so it renders as `<label>: deny` rather than
+// being left out ("unset" would misstate the gate). The completion is DISPLAY
+// ONLY -- the stored map is never rewritten, so dirty-compare and the PUT key
+// subset still see exactly what is stored. When the served entry list is
+// unavailable completeEntryMap returns the map unchanged and only the stored
+// entries appear.
+// Each pill is { key, value, label, tone }: `key` the entry name (or the
+// scalar token), `value` the policy token, `label` the visible word, `tone`
+// the { bg, fg } pair from PILL_COLORS.
+const POLICY_TONES = {
+  allow: PILL_COLORS.allow,
+  ask: PILL_COLORS.ask,
+  deny: PILL_COLORS.banned,
+};
+
+export function permissionPills(value, vocab, resource) {
+  if (!isEntryMap(value)) return [scalarPill(value)];
+  // Absent = deny: complete the DISPLAY map with the served entry names so an
+  // entry the stored grant does not name still gets its `deny` pill. The
+  // stored map itself is untouched.
+  const served = entriesFor(vocab, resource).map((entry) => entry && entry.name);
+  const completed = completeEntryMap(value, served);
+  const order = [];
+  served.forEach((entry) => {
+    if (typeof entry !== 'string' || !entry) return;
+    if (order.indexOf(entry) === -1) order.push(entry);
+  });
+  Object.keys(completed).forEach((entry) => {
+    if (order.indexOf(entry) === -1) order.push(entry);
+  });
+  return order.map((entry) => {
+    const policy = String(completed[entry]);
+    const tone = POLICY_TONES[policy] || PILL_FALLBACK_TONE;
+    return {
+      key: entry,
+      value: policy,
+      label: `${entryLabel(vocab, resource, entry)}: ${policy}`,
+      tone: { bg: tone.bg, fg: tone.fg },
+    };
+  });
 }
 
 // ── One word per state (the effective column) ───────────────────────────────
@@ -207,4 +287,133 @@ export function completeEntryMap(value, entries) {
     if (!Object.prototype.hasOwnProperty.call(completed, entry)) completed[entry] = policy;
   }
   return completed;
+}
+
+// ── The SERVED vocabulary (GET /api/permission-vocab) ─────────────────────
+// Everything above this line is the frontend's own mirror of the gate's
+// vocabulary. The helpers below are NOT a mirror: they are pure READERS of the
+// vocabulary the backend serves (web_ui/backend/server.py "/api/permission-vocab",
+// owned by security/resource_catalog.py ENTRY_VOCAB / ENTRY_POLICIES). They
+// never fall back to a hardcoded table -- a resource or entry the served
+// object does not name yields an EMPTY/PLAIN value, never an invented one, so
+// the UI can tell "the backend did not tell us" from "this resource has no
+// entries" (see isVocabAvailable / editingDisabledReason below).
+//
+// The served shape is keyed by resource name:
+//   { "<resource>": { "entries": [{ "name", "label", "ask_meaningful",
+//     "display_only" /* constant false -- do NOT branch on it */ }],
+//     "policies": ["deny", "ask", "allow"], "display_only": bool } }
+// `display_only` is a RESOURCE-level fact: true for a resource the backend
+// ENTRY_VOCAB declares no grain for (tty, jtag), which arrives with entries []
+// and policies [].
+//
+// The endpoint returns {} when the backend's ENTRY_VOCAB import fails, so an
+// EMPTY object is UNAVAILABLE, not "no permissions": see isVocabAvailable().
+
+// The resource row of the served vocab, or null when the vocab does not name
+// it (or is not an object at all).
+function servedResourceRow(vocab, resource) {
+  if (!vocab || typeof vocab !== 'object' || Array.isArray(vocab)) return null;
+  if (typeof resource !== 'string' || !resource) return null;
+  if (!Object.prototype.hasOwnProperty.call(vocab, resource)) return null;
+  const row = vocab[resource];
+  return row && typeof row === 'object' && !Array.isArray(row) ? row : null;
+}
+
+// True when the served vocab actually arrived. {} (the endpoint's documented
+// failure return) and any non-object are UNAVAILABLE -- fail-closed.
+export function isVocabAvailable(vocab) {
+  if (!vocab || typeof vocab !== 'object' || Array.isArray(vocab)) return false;
+  return Object.values(vocab).some((row) => row && typeof row === 'object' && !Array.isArray(row));
+}
+
+// True when the served vocab names this resource at all. An available vocab
+// that does not name it is NOT the same fact as an unavailable vocab.
+export function resourceInVocab(vocab, resource) {
+  return servedResourceRow(vocab, resource) !== null;
+}
+
+// The served entries of a resource, in the EXACT order the backend served
+// them (the backend owns display order; this never sorts). [] when the vocab
+// is unavailable, does not name the resource, or the resource carries no
+// entries (tty/jtag).
+export function entriesFor(vocab, resource) {
+  const row = servedResourceRow(vocab, resource);
+  if (!row || !Array.isArray(row.entries)) return [];
+  return row.entries.filter((entry) => entry && typeof entry === 'object');
+}
+
+// The served policy token list of a resource. [] when unavailable / unnamed /
+// display-only -- never a locally invented ['deny','ask','allow'].
+export function policiesFor(vocab, resource) {
+  const row = servedResourceRow(vocab, resource);
+  if (!row || !Array.isArray(row.policies)) return [];
+  return row.policies.slice();
+}
+
+// The RESOURCE-level display_only flag (tty, jtag). The per-entry
+// display_only field the endpoint sends is a constant false and is never read.
+export function isDisplayOnly(vocab, resource) {
+  const row = servedResourceRow(vocab, resource);
+  return !!(row && row.display_only === true);
+}
+
+// The entry NAME this argument refers to: a bare string, or an entry row as
+// served ({ name, label, ... }). '' when neither yields a name.
+function entryName(entry) {
+  if (typeof entry === 'string') return entry;
+  if (entry && typeof entry === 'object' && typeof entry.name === 'string') return entry.name;
+  return '';
+}
+
+// The served entry row for (resource, entry), or null when the vocab does not
+// name it.
+export function servedEntry(vocab, resource, entry) {
+  const name = entryName(entry);
+  if (!name) return null;
+  return entriesFor(vocab, resource).find((row) => row.name === name) || null;
+}
+
+// The served LABEL of an entry. Falls back to the entry name itself when the
+// vocab does not name the resource/entry or serves a blank label -- and is
+// never `undefined` ('' only when no name was supplied at all).
+export function entryLabel(vocab, resource, entry) {
+  const name = entryName(entry);
+  const row = servedEntry(vocab, resource, entry);
+  const served = row && typeof row.label === 'string' ? row.label.trim() : '';
+  return served || name;
+}
+
+// The served `ask_meaningful` hint of an entry (whether an "ask" policy means
+// anything for it). false when the vocab does not name it -- fail-closed.
+export function askMeaningful(vocab, resource, entry) {
+  const row = servedEntry(vocab, resource, entry);
+  return !!(row && row.ask_meaningful === true);
+}
+
+// ── Why the per-entry editor must stay disabled ────────────────────────────
+// One stable, testable token per reason, so a caller can both disable editing
+// and say WHY. Nothing here is inferred from a local table.
+export const VOCAB_UNAVAILABLE = 'vocab-unavailable';
+export const RESOURCE_NOT_IN_VOCAB = 'resource-not-in-vocab';
+export const RESOURCE_DISPLAY_ONLY = 'display-only';
+export const RESOURCE_NO_ENTRIES = 'no-entries';
+
+// null when (vocab, resource) can be edited from the served vocabulary;
+// otherwise one of the four tokens above. 'vocab-unavailable' (the backend did
+// not answer) is deliberately distinct from 'resource-not-in-vocab' /
+// 'display-only' / 'no-entries' (the backend answered and this resource has no
+// entries) -- callers must be able to tell those two apart.
+export function editingDisabledReason(vocab, resource) {
+  if (!isVocabAvailable(vocab)) return VOCAB_UNAVAILABLE;
+  const row = servedResourceRow(vocab, resource);
+  if (!row) return RESOURCE_NOT_IN_VOCAB;
+  if (row.display_only === true) return RESOURCE_DISPLAY_ONLY;
+  if (entriesFor(vocab, resource).length === 0) return RESOURCE_NO_ENTRIES;
+  return null;
+}
+
+// The boolean half of the above.
+export function canEditEntries(vocab, resource) {
+  return editingDisabledReason(vocab, resource) === null;
 }

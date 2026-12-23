@@ -38,7 +38,7 @@
  */
 
 import { create } from 'zustand'
-import { fetchPermissionDefaults } from '../globalApi'
+import { fetchPermissionDefaults, fetchPermissionVocab } from '../globalApi'
 
 // Permission safe defaults have a SINGLE OWNER: the backend
 // (thoughtmachine.security.SAFE_DEFAULTS), served via GET
@@ -238,6 +238,10 @@ const initialState = {
   addendumEntries: {},      // { [sessionId]: { [entryId]: { id, ts, source, text, pinned } } }
   runtimeNotices: {},       // { [sessionId]: [{ level, code, message }] }
   permissionDefaults: {},   // safe defaults served by GET /api/permission-defaults (single owner: backend)
+  // The entry-policy vocab served by GET /api/permission-vocab (single owner:
+  // backend security/resource_catalog.py ENTRY_VOCAB / ENTRY_POLICIES).  {} means
+  // UNAVAILABLE (the endpoint's own failure return), never "no permissions".
+  permissionVocab: {},
 }
 
 const useStore = create((set) => ({
@@ -657,6 +661,15 @@ const useStore = create((set) => ({
         defaults && typeof defaults === 'object' && !Array.isArray(defaults) ? defaults : {},
     }),
 
+  // Replace the permission-vocab mirror with the backend's response.  Any
+  // non-object (null / array / undefined) resets it to {} (fail-closed); an
+  // empty object from the endpoint stays {} = UNAVAILABLE.
+  setPermissionVocab: (vocab) =>
+    set({
+      permissionVocab:
+        vocab && typeof vocab === 'object' && !Array.isArray(vocab) ? vocab : {},
+    }),
+
   reset: () => set({ ...initialState }),
 }))
 
@@ -669,8 +682,30 @@ export async function hydratePermissionDefaults() {
   return defaults
 }
 
+// Hydrate the permission-vocab mirror from the backend SINGLE OWNER
+// (GET /api/permission-vocab) at module init.  Same shape as
+// hydratePermissionDefaults: a failed fetch OR the endpoint's documented {}
+// failure return leaves the slice {} -- which the readers in
+// data/permissionVocab.js report as UNAVAILABLE (isVocabAvailable), never as
+// "this resource has no entries".
+export async function hydratePermissionVocab() {
+  const vocab = await fetchPermissionVocab()
+  if (vocab) useStore.getState().setPermissionVocab(vocab)
+  return vocab
+}
+
 // Boot hydration: fire once when the store module loads.  Not awaited -- the
 // app renders immediately and updates when the response lands (or stays {}).
 void hydratePermissionDefaults()
+void hydratePermissionVocab()
+
+// Convenience selector: the served vocabulary object ({} = UNAVAILABLE).
+// Components that only need to read it can use this instead of repeating the
+// `useStore((s) => s.permissionVocab) || {}` selector, and then hand it to the
+// pure readers in data/permissionVocab.js (entriesFor, policiesFor,
+// isDisplayOnly, entryLabel, askMeaningful, editingDisabledReason).
+export function usePermissionVocab() {
+  return useStore((s) => s.permissionVocab) || {}
+}
 
 export default useStore

@@ -17,6 +17,8 @@ import RecordContainerPanel from '../RecordContainerPanel'
 import WorkerBlueprintPanel from '../WorkerBlueprintPanel'
 import DockerfileEditor from '../DockerfileEditor'
 import DomainAllowlistEditor from '../DomainAllowlistEditor'
+import { usePermissionVocab } from '../../store/useStore'
+import { isVocabAvailable, isDisplayOnly } from '../../data/permissionVocab'
 import './WorkspaceDetailPage.css'
 
 const TABS = [
@@ -64,42 +66,30 @@ function TabPlaceholder({ tab }) {
 
 // ---- Permissions & Resources tab --------------------------------------------
 
-// Per-resource ceiling vocabulary. The PUT /{ws_id}/permissions validator
-// (agent/config/resource_catalog.validate_workspace_permissions) accepts exactly
-// the 6 ceiling keys in CEILING_KEY_ORDER with a per-resource canonical
-// vocabulary -- the SAME full level set that resource accepts as a session
-// grant (git write_on_feature_branch, network outbound, mcp connect/full are
-// all valid ceiling levels too, so every dropdown below offers the full set):
-//   - git accepts banned|ask|read|write_on_feature_branch|write
-//   - filesystem accepts banned|ask|read|write
-//   - network accepts banned|ask|write|outbound
-//   - mcp accepts banned|connect|full
-//   - host_bash accepts banned|ask|allow
-//   - container is a real boolean (true == write-level enabled)
-// summary.resource_catalog only supplies card metadata (labels, descriptions,
-// tools, execution context); when a ceiling key has no catalog entry the card
-// falls back to CEILING_METADATA_FALLBACK so all 6 keys stay editable even
-// with an empty catalog. tty/jtag appear in the catalog but are NOT
-// permission-gated (the validator rejects them outright) and render as
-// informational cards after the 6 editors. So the editors are driven from
-// this table, never from entry.permission_grain_set.
-const GENERIC_CEILING_LEVELS = ['banned', 'ask', 'read', 'write']
-const GIT_CEILING_LEVELS = ['banned', 'ask', 'read', 'write_on_feature_branch', 'write']
-const NETWORK_CEILING_LEVELS = ['banned', 'ask', 'write', 'outbound']
-const MCP_CEILING_LEVELS = ['banned', 'connect', 'full']
-const HOST_BASH_CEILING_LEVELS = ['banned', 'ask', 'allow']
-
-export const CONTAINER_CEILING = 'boolean'
-
-// Fixed render order for the 6 ceiling-gated keys (validator order).
-const CEILING_KEY_ORDER = [
-  'git',
-  'filesystem',
-  'container',
-  'network',
-  'mcp',
-  'host_bash',
-]
+// The workspace ceiling is BINARY. PUT /api/workspace/{id}/permissions
+// validates every ceiling key as a real JSON boolean: true (the resource is
+// enabled for this workspace) or false (capped off). A LEVEL token — 'read',
+// 'ask', 'write', 'connect', ... — is REFUSED with 422; the only strings the
+// validator still tolerates are the honest deny spellings
+// ('banned'|'deny'|'none'|'false' -> False) and the resource's own top token
+// (-> True). So the editor is ONE SWITCH per ceiling key, and the switch writes
+// a real boolean — never a level dropdown.
+//
+// WHICH resources are ceiling keys is not decided here. The SERVED permission
+// vocabulary (GET /api/permission-vocab, mirrored in the store slice
+// `permissionVocab`) names every resource the backend knows: each non
+// display_only row is a ceiling key and renders as a switch, each display_only
+// row (tty, jtag — the backend declares no grain for them) is NOT a ceiling key
+// and renders as a read-only card. The served order IS the display order: this
+// file never re-sorts and never adds a resource the backend did not name.
+//
+// An UNAVAILABLE vocabulary ({} — the endpoint's documented failure return) is
+// UNKNOWN, not "no permissions": the tab states the reason and renders NO
+// ceiling rows at all rather than inventing controls. Fail-closed.
+//
+// summary.resource_catalog only supplies card metadata (label, description,
+// tools, execution context); a ceiling key with no catalog row falls back to
+// CEILING_METADATA_FALLBACK and then to the raw resource name.
 
 // Display metadata for ceiling keys that may have no summary.resource_catalog
 // row (the catalog usually covers git/filesystem/container/host_bash; these
@@ -123,21 +113,46 @@ const CEILING_METADATA_FALLBACK = {
   },
 }
 
-export const WORKSPACE_CEILING_OPTIONS = {
-  git: GIT_CEILING_LEVELS,
-  filesystem: GENERIC_CEILING_LEVELS,
-  container: CONTAINER_CEILING,
-  network: NETWORK_CEILING_LEVELS,
-  mcp: MCP_CEILING_LEVELS,
-  host_bash: HOST_BASH_CEILING_LEVELS,
+// Does the PERSISTED ceiling value read ENABLED on the switch?
+//   - the boolean true (what this editor stores) is ON, the boolean false OFF;
+//   - an honest deny spelling ('banned'|'deny'|'none'|'false') and an absent
+//     value are OFF;
+//   - any other stored token is a legacy LEVEL bound ('read', 'ask', 'write',
+//     ...) the validator still accepts as "some authority is granted" — it
+//     reads ON so a granted ceiling is never shown as off.
+const CEILING_DENY_SPELLINGS = ['banned', 'deny', 'none', 'false', '']
+
+function ceilingEnabled(value) {
+  if (value === true) return true
+  if (value === false || value === null || value === undefined) return false
+  return !CEILING_DENY_SPELLINGS.includes(String(value).trim().toLowerCase())
 }
 
-export function containerCeilingEnabled(value) {
-  return value === true || value === 'write'
-}
-
-function firstEnabledLevel(options) {
-  return (Array.isArray(options) && options.find((level) => level !== 'banned')) || 'read'
+// Build the OUTGOING permissions dict from the SERVED vocabulary.
+//
+// The PUT validator accepts, per ceiling key, a real JSON boolean (or an honest
+// deny spelling) — it REFUSES a legacy level token ('read', 'ask', a bound) and
+// any resource name it does not know. GET /permissions echoes the SAVED config
+// un-normalised, so an untouched saved 'read'/'ask' MUST NOT be echoed back
+// verbatim: it would 422 the whole Apply.
+//
+// So: every served resource that is NOT display_only travels as the boolean the
+// existing ceilingEnabled() reader already produces from the current local
+// value, and a local key the served vocab does not name is DROPPED (that is how
+// the alias 'docker' collapses onto the served 'container' key — only the served
+// name travels).
+//
+// Returns null when the vocab is UNAVAILABLE: there is no served resource set to
+// build from, and the caller must NOT invent an empty payload.
+function buildPermissionsPayload(vocab, localPermissions) {
+  if (!isVocabAvailable(vocab)) return null
+  const source = localPermissions || {}
+  const payload = {}
+  Object.keys(vocab).forEach((name) => {
+    if (isDisplayOnly(vocab, name)) return
+    payload[name] = ceilingEnabled(source[name])
+  })
+  return payload
 }
 
 function PermissionsResourcesTab({
@@ -153,24 +168,39 @@ function PermissionsResourcesTab({
   const workspaceId = summary.workspace_id
   const catalog = Array.isArray(summary.resource_catalog) ? summary.resource_catalog : []
   const catalogByName = new Map(catalog.map((entry) => [entry.name, entry]))
+  // The SERVED permission vocabulary. Anything that is not an object carrying
+  // at least one resource row is UNAVAILABLE (never "no permissions").
+  const vocab = usePermissionVocab()
+  const vocabAvailable = isVocabAvailable(vocab)
 
-  function renderResourceCard({ name, label, context, description, options, tools, current }) {
-    const booleanCeiling = options === CONTAINER_CEILING
-    const noCeilingControl = options === undefined
-    // `current` is a CEILING level ('banned' | …), never an effective value. The
-    // gate spells an effective level-axis deny as 'banned' too, so that one is
-    // unambiguous — but a boolean `false` (the container axis, or any raw
-    // boolean) is not 'banned' and would read ENABLED here, so never pass it the
-    // /effective_permissions dict.
-    const enabled = booleanCeiling ? containerCeilingEnabled(current) : current !== 'banned'
+  function cardMeta(name) {
+    const entry = catalogByName.get(name)
+    const fallback = CEILING_METADATA_FALLBACK[name]
+    return {
+      name,
+      label: (entry && entry.display_name) || (fallback && fallback.display_name) || name,
+      context: entry ? entry.execution_mode || 'unknown context' : null,
+      description:
+        (entry && entry.description) ||
+        (fallback && fallback.description) ||
+        'No description provided.',
+      tools: entry ? entry.tools : null,
+    }
+  }
+
+  function renderResourceCard({ name, label, context, description, tools, enabled, readOnly }) {
     return (
-      <div className="wdp-resource-card" key={name}>
+      <div
+        className="wdp-resource-card"
+        key={name}
+        data-testid={readOnly ? 'perm-ceiling-readonly-' + name : undefined}
+      >
         <div className="wdp-resource-header">
           <span className="wdp-resource-name">{label}</span>
           {context !== null && (
             <span className="wdp-badge wdp-context-badge">{context}</span>
           )}
-          {!noCeilingControl && (
+          {!readOnly && (
             <span
               className={
                 enabled ? 'wdp-badge wdp-badge-enabled' : 'wdp-badge wdp-badge-disabled'
@@ -182,7 +212,11 @@ function PermissionsResourcesTab({
         </div>
         <div className="wdp-resource-desc">{description}</div>
         <div className="wdp-resource-controls">
-          {booleanCeiling ? (
+          {readOnly ? (
+            // display_only: the backend declares no grain for this resource, so
+            // there is NO ceiling key to switch — the card claims no status.
+            <span className="wdp-tools-none">Not editable here.</span>
+          ) : (
             <React.Fragment>
               <label className="wdp-perm-label">Permission</label>
               <button
@@ -192,38 +226,7 @@ function PermissionsResourcesTab({
                 role="switch"
                 aria-checked={enabled}
                 aria-label={'Toggle ' + label}
-              >
-                <span className="wdp-toggle-knob" />
-              </button>
-              <span className="wdp-toggle-state">{enabled ? 'On' : 'Off'}</span>
-            </React.Fragment>
-          ) : noCeilingControl ? (
-            <span className="wdp-tools-none">Not editable here.</span>
-          ) : (
-            <React.Fragment>
-              <label className="wdp-perm-label">
-                Permission
-                <select
-                  className="wdp-perm-select"
-                  value={current}
-                  onChange={(event) => onPermissionChange(name, event.target.value)}
-                >
-                  {options.map((level) => (
-                    <option key={level} value={level}>
-                      {level}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <button
-                type="button"
-                className={'wdp-toggle' + (enabled ? ' wdp-toggle-on' : '')}
-                onClick={() =>
-                  onPermissionChange(name, enabled ? 'banned' : firstEnabledLevel(options))
-                }
-                role="switch"
-                aria-checked={enabled}
-                aria-label={'Toggle ' + label}
+                data-testid={'perm-ceiling-' + name}
               >
                 <span className="wdp-toggle-knob" />
               </button>
@@ -247,44 +250,26 @@ function PermissionsResourcesTab({
     )
   }
 
-  // Fixed-order 6 ceiling-gated cards: every key the PUT validator accepts is
-  // always editable here, catalog row or not (metadata falls back gracefully).
-  const ceilingCards = CEILING_KEY_ORDER.map((name) => {
-    const entry = catalogByName.get(name)
-    const fallback = CEILING_METADATA_FALLBACK[name]
-    return renderResourceCard({
-      name,
-      label: (entry && entry.display_name) || (fallback && fallback.display_name) || name,
-      context: entry ? entry.execution_mode || 'unknown context' : null,
-      description:
-        (entry && entry.description) ||
-        (fallback && fallback.description) ||
-        'No description provided.',
-      options: WORKSPACE_CEILING_OPTIONS[name],
-      tools: entry ? entry.tools : null,
-      current: localPermissions?.[name] ?? 'banned',
-    })
-  })
+  // The served vocab owns the resource SET and the display ORDER.
+  const vocabResources = vocabAvailable ? Object.keys(vocab) : []
 
-  // Catalog rows outside the 6-key ceiling map are two distinct cases: grains
-  // the backend ceiling vocabulary does not cover at all (tty, jtag) — no
-  // ceiling exists — and grains it DOES cover but this panel has no editor for
-  // (ci, credential, visual), whose ceiling exists and is enforced, just not
-  // editable here. Since the two differ, the card makes no gating-status claim;
-  // they stay as informational cards after the editors.
-  const informationalCards = catalog
-    .filter((entry) => WORKSPACE_CEILING_OPTIONS[entry.name] === undefined)
-    .map((entry) =>
+  // Every served non-display_only resource is a ceiling key: one switch card,
+  // writing a real JSON boolean.
+  const ceilingCards = vocabResources
+    .filter((name) => !isDisplayOnly(vocab, name))
+    .map((name) =>
       renderResourceCard({
-        name: entry.name,
-        label: entry.display_name || entry.name,
-        context: entry.execution_mode || 'unknown context',
-        description: entry.description || 'No description provided.',
-        options: undefined,
-        tools: entry.tools,
-        current: localPermissions?.[entry.name] ?? 'banned',
+        ...cardMeta(name),
+        enabled: ceilingEnabled(localPermissions?.[name]),
+        readOnly: false,
       })
     )
+
+  // A display_only row (tty, jtag) has no grain and therefore no ceiling key:
+  // a read-only card, after the switches.
+  const displayOnlyCards = vocabResources
+    .filter((name) => isDisplayOnly(vocab, name))
+    .map((name) => renderResourceCard({ ...cardMeta(name), enabled: false, readOnly: true }))
 
   return (
     <div className="wdp-tab-content">
@@ -294,8 +279,16 @@ function PermissionsResourcesTab({
       </div>
 
       <div className="wdp-section-title">Resource permissions</div>
-      {ceilingCards}
-      {informationalCards}
+      {vocabAvailable ? (
+        <React.Fragment>
+          {ceilingCards}
+          {displayOnlyCards}
+        </React.Fragment>
+      ) : (
+        <div className="wdp-note" data-testid="perm-ceiling-unavailable">
+          Permission vocabulary unavailable — resource permissions cannot be edited here.
+        </div>
+      )}
 
       <div className="wdp-perm-apply-row">
         {applyError && <div className="wdp-apply-error">{applyError}</div>}
@@ -552,6 +545,9 @@ export default function WorkspaceDetailPage({ workspaceId }) {
   const [applySuccess, setApplySuccess] = useState(null)
   const [activeTab, setActiveTab] = useState('Overview')
   const [showNewSession, setShowNewSession] = useState(false)
+  // The served permission vocabulary — the apply path normalises the outgoing
+  // permissions dict against it (see buildPermissionsPayload).
+  const permissionVocab = usePermissionVocab()
 
   // Keep the toggle and the permissions editor in sync with the persisted
   // values each time the summary (re)loads — including after a successful
@@ -624,8 +620,17 @@ export default function WorkspaceDetailPage({ workspaceId }) {
     setApplyError(null)
     setApplySuccess(null)
     try {
+      // Untouched keys must not be echoed as the summary served them: the
+      // outgoing dict is built from the SERVED vocabulary, every ceiling key as
+      // a real boolean. With the vocab UNAVAILABLE the tab offers no controls
+      // and the previous verbatim state is preserved (still fail-closed — never
+      // an invented empty dict).
+      const servedPermissions = buildPermissionsPayload(
+        permissionVocab,
+        localPermissions || summary.permissions || {}
+      )
       const payload = {
-        permissions: localPermissions || summary.permissions || {},
+        permissions: servedPermissions || localPermissions || summary.permissions || {},
         ...(hostChanged ? { allow_host_resources: hostAllowed } : {}),
       }
       await updateWorkspacePermissions(workspaceId, payload)
