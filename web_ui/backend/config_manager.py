@@ -24,6 +24,7 @@ Exported names (all public — no leading underscore):
 """
 
 from __future__ import annotations
+from thoughtmachine.vault import vault_root
 
 import json
 import logging
@@ -125,7 +126,7 @@ FALLBACK_FRONTEND_CONFIG: Dict[str, Any] = {
     "token_monitor_critical_threshold": 80000,
     "turn_monitor_enabled": True,
     "enable_logging": True,
-    "log_dir": os.path.join(os.path.expanduser("~"), ".thoughtmachine", "logs"),
+    "log_dir": str(vault_root() / "logs"),
     "log_level": "INFO",
     "enable_file_logging": True,
     "jsonl_format": True,

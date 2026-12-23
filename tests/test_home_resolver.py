@@ -10,6 +10,7 @@ must always return a usable path and name the fallback it used in ONE WARNING.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import tempfile
@@ -252,3 +253,39 @@ def test_fallback_warning_is_logged_once_per_source(stripped_env, tmp_path, capl
     vault.resolve_home_dir()
     vault.resolve_home_dir()
     assert len(_warnings_from_resolver(caplog)) == 1
+
+
+
+def test_worker_template_dir_resolves_from_the_resolver(stripped_env, monkeypatch, tmp_path):
+    """get_worker_templates() reads the user templates from the vault resolver.
+
+    Regression for the Windows first run: the user template dir used to be built
+    from Path.home(), which raises when the OS cannot determine a home directory.
+    It now routes through vault.vault_root().
+    """
+    pytest.importorskip("fastapi")
+    monkeypatch.setattr(os.path, "expanduser", lambda path: "~")
+    from web_ui.backend import workspace_routes
+
+    # Fully stripped env: no exception, the repo templates are still returned.
+    entries = asyncio.run(workspace_routes.get_worker_templates())
+    assert isinstance(entries, list)
+
+    # The user dir follows the resolver: THOUGHTMACHINE_HOME wins over Path.home().
+    user_dir = tmp_path / ".thoughtmachine" / "worker_templates"
+    user_dir.mkdir(parents=True)
+    (user_dir / "from-place.json").write_text(
+        json.dumps({
+            "name": "from-place",
+            "description": "resolver-routed template",
+            "system_prompt": "You are a routed worker.",
+            "tools": [],
+        }),
+        encoding="utf-8",
+    )
+    stripped_env.setenv("THOUGHTMACHINE_HOME", str(tmp_path))
+    names = {
+        item.get("name")
+        for item in asyncio.run(workspace_routes.get_worker_templates())
+    }
+    assert "from-place" in names

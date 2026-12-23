@@ -61,6 +61,7 @@ The full resolution chain:
 """
 
 from __future__ import annotations
+from thoughtmachine.vault import vault_root
 
 import collections
 import copy
@@ -2233,7 +2234,7 @@ class WebAgentBridge:
         # ── Log workspace defaults status (diagnostic for fresh-vault debugging) ──
         if self._workspace_id and self._workspace_path:
             ws_defaults_path = os.path.join(
-                str(Path.home() / ".thoughtmachine" / "workspaces" / self._workspace_id),
+                str(vault_root() / "workspaces" / self._workspace_id),
                 "defaults.json"
             )
             if not os.path.exists(ws_defaults_path):
