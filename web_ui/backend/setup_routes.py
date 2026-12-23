@@ -28,7 +28,6 @@ from __future__ import annotations
 import os
 import shutil
 import socket
-import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -109,23 +108,11 @@ def _check_python() -> Tuple[str, str]:
 
 
 def _check_git() -> Tuple[str, str]:
+    """git on PATH is enough: the probe never spawns a child process."""
     path = shutil.which("git")
     if not path:
         return "warn", "git was not found on PATH"
-    version = ""
-    try:
-        proc = subprocess.run(
-            [path, "--version"],
-            capture_output=True,
-            text=True,
-            errors="replace",
-            timeout=5,
-        )
-        if proc.returncode == 0:
-            version = _short(proc.stdout)
-    except Exception:
-        version = ""
-    return "ok", version or path
+    return "ok", path
 
 
 def _frontend_dist() -> Path:

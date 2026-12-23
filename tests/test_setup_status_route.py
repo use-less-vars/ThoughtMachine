@@ -42,14 +42,6 @@ EXPECTED_IDS = [
 ]
 
 
-class _FakeProc:
-    """Stand-in for a completed ``git --version`` subprocess."""
-
-    def __init__(self, stdout: str = "git version 2.43.0", returncode: int = 0):
-        self.stdout = stdout
-        self.returncode = returncode
-
-
 def _stub_docker(monkeypatch, block: Dict[str, Any]) -> None:
     """Pin the shared cached docker probe to ``block``."""
     module = pytest.importorskip("infra.docker_availability")
@@ -77,7 +69,6 @@ def _stub_environment(monkeypatch, tmp_path) -> Path:
     monkeypatch.setattr(setup_routes, "vault_root", lambda: vault)
     monkeypatch.setattr(setup_routes, "_frontend_dist", lambda: dist)
     monkeypatch.setattr(setup_routes.shutil, "which", lambda _name: "/usr/bin/git")
-    monkeypatch.setattr(setup_routes.subprocess, "run", lambda *a, **k: _FakeProc())
     monkeypatch.setattr(setup_routes, "_port_listening", lambda _port: True)
     monkeypatch.setattr(setup_routes, "_port_bindable", lambda _port: True)
     monkeypatch.setattr(auth_token, "token_path", lambda: token)
@@ -249,14 +240,24 @@ def test_git_missing_from_path_is_a_warn(monkeypatch):
     assert "PATH" in detail
 
 
-def test_git_version_is_reported_when_available(monkeypatch):
+def test_git_on_path_is_reported_ok(monkeypatch):
     monkeypatch.setattr(setup_routes.shutil, "which", lambda _name: "/usr/bin/git")
-    monkeypatch.setattr(setup_routes.subprocess, "run", lambda *a, **k: _FakeProc())
 
     status, detail = setup_routes._check_git()
 
     assert status == "ok"
-    assert detail == "git version 2.43.0"
+    assert detail == "/usr/bin/git"
+
+
+def test_git_check_spawns_no_process(monkeypatch):
+    """The git probe reports PATH presence only and never spawns a child."""
+    monkeypatch.setattr(setup_routes.shutil, "which", lambda _name: "/usr/bin/git")
+
+    assert not hasattr(setup_routes, "subprocess")
+
+    status, _detail = setup_routes._check_git()
+
+    assert status == "ok"
 
 
 def test_missing_frontend_dist_is_a_warn(monkeypatch, tmp_path):
