@@ -94,6 +94,7 @@ _MODE_PERMISSION_CATEGORIES: dict[str, list[str]] = {
     "create_domain": ["filesystem:write"],
     "archive": ["filesystem:write"],
     "report_friction": ["filesystem:write"],
+    "verify": ["filesystem:write"],
     "status": [],
     "summary": [],
     "health": [],
@@ -179,6 +180,28 @@ def _kb_front_matter(path: Path) -> dict:
     return kb_schema.parse_front_matter(text)[0]
 
 
+def _kb_front_matter_body_offset(text: str) -> int | None:
+    """Return the raw offset where the BODY after the front matter starts.
+
+    ``None`` when *text* has no closed ``---`` block (a legacy doc, or one whose
+    block is never closed) -- exactly when there is no front matter to rewrite.
+    The offset is measured on the RAW text, right after the closing delimiter
+    line's newline, so ``text[offset:]`` is the body BYTE-FOR-BYTE.
+    ``kb_schema.parse_front_matter`` rebuilds the body by re-joining its lines
+    (``\r`` dropped, one leading newline eaten), so re-rendering over THAT body
+    would rewrite the body too on a CRLF file or one that opens with a blank
+    line -- exactly the silent edit this offset avoids.
+    """
+    lines = text.split("\n")
+    if not lines or lines[0].strip() != "---":
+        return None
+    for index in range(1, len(lines)):
+        if lines[index].strip() == "---":
+            offset = sum(len(line) + 1 for line in lines[: index + 1])
+            return min(offset, len(text))
+    return None
+
+
 def _kb_staleness_cause(reason: str) -> str:
     """Collapse one per-file ``unknown`` reason into one reportable CAUSE.
 
@@ -190,6 +213,43 @@ def _kb_staleness_cause(reason: str) -> str:
     if reason.startswith("unparseable last_verified"):
         return "unparseable last_verified"
     return reason or "unspecified"
+
+
+# --- mode=verify: what a `verified_against` entry is NOT ---------------------
+# The stamp names files a reader can re-open, so glob metacharacters, shell
+# redirection characters, whitespace, a trailing '/' (a directory or prefix) and
+# a ref-shaped `dev@<sha>` with no '/' at all are refused as NON-PATHS.  That is
+# a different defect from "the path is not on disk", and the two must not be
+# reported as one: a glob reported as "missing" names the wrong defect.
+# Three SHAPE refusals follow, each naming its own defect: a comma or a quote
+# (`kb_schema._render_value` quotes such a scalar and `_parse_scalar` splits on
+# ',' before unquoting, so the written stamp would not read back as the entry
+# passed in), an absolute path (`Path.__truediv__` discards the left operand, so
+# `/etc/passwd` would be existence-checked OUTSIDE the workspace root), and a
+# '..' segment (which escapes the workspace root the same way).
+_KB_VERIFY_NONPATH_CHARS = ("*", "?", "<", ">", "|")
+
+
+def _kb_verify_entry_defect(entry: str) -> str | None:
+    """Return why *entry* is not a plain artefact path; ``None`` when it is."""
+    if not isinstance(entry, str) or not entry:
+        return "it is empty"
+    if any(ch.isspace() for ch in entry):
+        return "it contains whitespace"
+    for char in _KB_VERIFY_NONPATH_CHARS:
+        if char in entry:
+            return f"it contains {char!r} (a glob or shell metacharacter)"
+    if entry.endswith("/"):
+        return "it ends with '/' (a directory or a path prefix, not a file path)"
+    if "@" in entry and "/" not in entry:
+        return "it contains '@' and no '/', so it is a ref or a handle, not a path"
+    if "," in entry or '"' in entry or "'" in entry:
+        return "it contains a comma or a quote, which the front-matter list format cannot round-trip"
+    if entry.startswith("/"):
+        return "it is an absolute path, not workspace-relative"
+    if ".." in entry.split("/"):
+        return "it contains a '..' segment, which escapes the workspace root"
+    return None
 
 
 def _kb_atomic_write(path: Path, text: str) -> None:
@@ -441,7 +501,7 @@ class KnowledgeBaseTool(ToolBase):
     **Workspace scope:** Local to the project, organized into domains:
     **Global scope:** User-wide, shared across all projects, with ``system/`` (read-only built-in reference)
     and ``user/`` (read-only personal notes) subdirectories. The global KB is
-    read-only for agents: append/update/create_domain are refused there; use
+    read-only for agents: append/update/create_domain/verify are refused there; use
     scope=workspace for writable notes.
       - **system_architecture** (`project/system_architecture.md`): Architectural decisions and component relationships
       - **development_guides** (`project/development_guides.md`): Coding conventions and workflows
@@ -465,6 +525,18 @@ class KnowledgeBaseTool(ToolBase):
       - **report_friction**: Record a tool, permission or protocol limitation that
         stopped you from completing the task. Appends ONE line to the workspace
         friction ledger; append-only, never edited.
+      - **verify**: Re-stamp ONE workspace-scope domain file's front matter --
+        ``last_verified`` becomes today and ``verified_against`` becomes the
+        artefact paths passed in ``verified_against`` -- leaving the body
+        byte-for-byte untouched. Workspace scope only (the global KB is read-only
+        for agents, so a global-scope verify is refused). Every entry must be an
+        existing path under the workspace root: a value that is not a path at all
+        (a glob such as ``tools/*.py``, a ref such as ``dev@66c94a95``, whitespace,
+        a trailing ``/``, a comma or a quote, an absolute path or a ``..``
+        segment) is refused as a non-path entry, and one that is a
+        path but not on disk is refused as missing; an empty ``verified_against``
+        and a file with no front matter are refused too. Nothing is written when
+        a call is refused.
 
     Evidence classes:
 
@@ -492,9 +564,9 @@ class KnowledgeBaseTool(ToolBase):
 
         The mode -> category table is :data:`_MODE_PERMISSION_CATEGORIES`:
         ``read``/``search``/``list`` require ``filesystem:read``;
-        ``append``/``update``/``create_domain``/``archive``/``report_friction``
-        require ``filesystem:write``; ``status``/``summary``/``health`` require
-        no category at all.
+        ``append``/``update``/``create_domain``/``archive``/``report_friction``/
+        ``verify`` require ``filesystem:write``; ``status``/``summary``/
+        ``health`` require no category at all.
 
         FAIL-CLOSED: a mode that is not in the table -- including a missing or
         empty ``mode``, and ``params=None`` -- is treated as a WRITE and returns
@@ -514,8 +586,8 @@ class KnowledgeBaseTool(ToolBase):
     # Security capabilities required by this tool
     requires_capabilities: ClassVar[List[str]] = ["read_files", "write_files"]
 
-    mode: Literal["list", "read", "append", "update", "status", "search", "create_domain", "summary", "archive", "health", "report_friction"] = Field(
-        ..., description="Operation mode: list (with optional tree), read (with optional max_tokens and section), append (with optional append_section for section-targeted appends), update, status, search, create_domain, summary, archive (with optional older_than_days, default 30), health, or report_friction (record a tool/permission/protocol limitation)"
+    mode: Literal["list", "read", "append", "update", "status", "search", "create_domain", "summary", "archive", "health", "report_friction", "verify"] = Field(
+        ..., description="Operation mode: list (with optional tree), read (with optional max_tokens and section), append (with optional append_section for section-targeted appends), update, status, search, create_domain, summary, archive (with optional older_than_days, default 30), health, report_friction (record a tool/permission/protocol limitation), or verify (re-stamp one workspace domain file's last_verified and verified_against, with required verified_against)"
     )
     domain: Optional[str] = Field(
         None,
@@ -589,6 +661,16 @@ class KnowledgeBaseTool(ToolBase):
             "domain file. Defaults to 30 when omitted."
         ),
     )
+    verified_against: Optional[List[str]] = Field(
+        None,
+        description=(
+            "Verify mode: the artefact paths (relative to the workspace root) this "
+            "domain file's content was just checked against. Required and must name "
+            "at least one existing file: each entry is existence-checked before any "
+            "byte is written, and the list is written into the front matter as "
+            "`verified_against`. Ignored unless mode=verify."
+        ),
+    )
     scope: Literal["workspace", "global"] = Field(
         "workspace",
         description=(
@@ -613,7 +695,7 @@ class KnowledgeBaseTool(ToolBase):
         """
         self._log_debug(f"KnowledgeBaseTool.execute called with mode='{self.mode}', domain='{self.domain}'")
 
-        write_modes = ("append", "update", "create_domain", "archive", "report_friction")
+        write_modes = ("append", "update", "create_domain", "archive", "report_friction", "verify")
 
         # Resolve the knowledge base root directory
         kb_root: Optional[Path] = None
@@ -662,8 +744,8 @@ class KnowledgeBaseTool(ToolBase):
         # _filesystem_read_gate_error): a missing `filesystem` key defers to
         # the out-of-band session mirror (legacy/direct callers), preserving
         # historical behaviour; read/search/list/summary/status need
-        # filesystem:read and append/update/create_domain/archive need
-        # filesystem:write.
+        # filesystem:read and append/update/create_domain/archive/
+        # report_friction/verify need filesystem:write.
         if self.scope == "workspace":
             from security.permission_axis import level_satisfies
             _kb_effective = self.effective_permissions or {}
@@ -761,8 +843,10 @@ class KnowledgeBaseTool(ToolBase):
                 return self._mode_health(kb_root)
             elif self.mode == "report_friction":
                 return self._mode_report_friction(kb_root)
+            elif self.mode == "verify":
+                return self._mode_verify(kb_root)
             else:
-                return f"Unknown mode: {self.mode}. Supported modes: list, read, append, update, status, search, create_domain, summary, archive, health, report_friction."
+                return f"Unknown mode: {self.mode}. Supported modes: list, read, append, update, status, search, create_domain, summary, archive, health, report_friction, verify."
         except Exception as e:
             self._log_tool_error(f"Unexpected error in {self.mode} mode: {e}")
             return f"An unexpected error occurred: {e}. Please try again or check the knowledge base files."
@@ -1045,6 +1129,7 @@ class KnowledgeBaseTool(ToolBase):
         lines.append("- `mode=create_domain domain=<name> category=<project|personal>` — Add a new domain")
         lines.append("- `mode=archive domain=<name> older_than_days=<n>` — Move dated entries older than n days (default 30) into `_archive/`")
         lines.append("- `mode=report_friction friction=\"...\" error_type=<type>` — Record a tool/permission/protocol limitation in the friction ledger")
+        lines.append("- `mode=verify domain=<name> verified_against=[<path>, ...]` — Re-stamp a domain file's `last_verified`/`verified_against` front matter, body untouched")
         return "\n".join(lines)
 
     def _mode_list_global(self, kb_root: Path) -> str:
@@ -1094,7 +1179,7 @@ class KnowledgeBaseTool(ToolBase):
         lines.append("- `mode=read domain=<name> scope=global` — View a global domain")
         lines.append("- `mode=search query=<term> scope=global` — Search across all global KB files")
         lines.append("- `mode=status scope=global` — Show current status and recent activity")
-        lines.append("- Writes (`append`, `update`, `create_domain`, `archive`) are not available for `scope=global`; use `scope=workspace` instead")
+        lines.append("- Writes (`append`, `update`, `create_domain`, `archive`, `verify`) are not available for `scope=global`; use `scope=workspace` instead")
         return "\n".join(lines)
 
     def _mode_search(self, kb_root: Path) -> str:
@@ -1603,8 +1688,9 @@ class KnowledgeBaseTool(ToolBase):
         workspace-config key: an operator switching this off for a minute and a
         workspace never enforcing it are different decisions.
 
-        ``report_friction`` and ``archive`` deliberately do NOT call this -- a
-        friction-log line is not knowledge.
+        ``report_friction``, ``archive`` and ``verify`` deliberately do NOT call
+        this -- a friction-log line is not knowledge, and ``verify`` rewrites
+        only the front-matter stamp rather than appending a claim.
         """
         if os.environ.get("TM_KB_EVIDENCE_OFF", "").strip().lower() in ("1", "true"):
             return None
@@ -1928,6 +2014,134 @@ class KnowledgeBaseTool(ToolBase):
             f"- Bytes freed from the live file: {freed}",
             f"- Archive: `{archive_rel}` (outside `project/` and `personal/`, so "
             f"`mode=list` omits it; read it with a filesystem read)",
+        ])
+
+    def _mode_verify(self, kb_root: Path) -> str:
+        """Re-stamp one workspace-scope domain file's front matter.
+
+        Rewrites ONLY the front matter of the target file: ``last_verified``
+        becomes today (``YYYY-MM-DD``, the ``create_domain`` convention) and
+        ``verified_against`` becomes the caller's artefact paths. The meta dict
+        is the one ``kb_schema.parse_front_matter`` read, so every other key
+        survives and the result re-parses; the body is spliced back from the RAW
+        text (see :func:`_kb_front_matter_body_offset`), so it is preserved
+        byte-for-byte rather than re-rendered.
+
+        Refused, before any byte is written: an entry that is not a path at all
+        (glob, ref, whitespace, trailing '/', a comma or a quote, an absolute
+        path, a '..' segment), an entry that is a path but does
+        not exist under the workspace root, an empty ``verified_against``, a file
+        with no front matter to rewrite, an unknown domain, and every global-scope
+        call (the global KB is read-only for agents).
+
+        The KB evidence gate is deliberately not applied: ``verify`` rewrites a
+        front-matter stamp, not an appended claim.
+        """
+        if kb_schema is None:
+            return "Error: knowledge-base schema module unavailable."
+
+        # Defence in depth: `execute()` refuses every write mode against the
+        # global KB before dispatch, so this guard is unreachable through the
+        # tool surface -- and unconditional if a caller ever reaches the handler
+        # directly.
+        if self.scope == "global":
+            return self._global_write_refusal()
+
+        if not self.domain:
+            return "Error: `domain` parameter is required for verify mode."
+
+        domain_name = self.domain.lower().replace(" ", "_")
+        try:
+            # for_write=True: this rewrites the file, so a system domain is a
+            # refused target rather than a read-only hit.
+            file_path, rel_path = self._resolve_domain_path(kb_root, domain_name, for_write=True)
+        except ValueError as e:
+            return str(e)
+
+        if not file_path.exists():
+            return f"Error: `{rel_path}` does not exist; nothing to verify."
+
+        # The artefact paths are measured against the SAME workspace root the
+        # other modes anchor at, so `tools/knowledge_base.py` means what the
+        # caller's file tools mean by it.
+        try:
+            ws_root = Path(self._resolve_workspace_root() or Path.cwd())
+        except ValueError as exc:
+            return f"Error: {exc}"
+
+        entries: List[str] = list(self.verified_against or [])
+        if not entries:
+            return (
+                f"Error: refusing to verify '{rel_path}': `verified_against` is "
+                f"empty -- a verification stamp names at least one artefact path "
+                f"the content was checked against; nothing was written."
+            )
+
+        # Two refusal classes, checked in this order per entry: not a path at
+        # all, then a path that is not on disk. Nothing is written until every
+        # entry has passed both.
+        checked = 0
+        for entry in entries:
+            defect = _kb_verify_entry_defect(entry)
+            if defect:
+                return (
+                    f"Error: refusing to verify '{rel_path}': verified_against "
+                    f"entry {entry!r} is not a path -- {defect}; verified_against "
+                    f"takes artefact paths, not globs, refs or handles; nothing "
+                    f"was written."
+                )
+            checked += 1
+            if not (ws_root / entry).exists():
+                return (
+                    f"Error: refusing to verify '{rel_path}': verified_against "
+                    f"entry {entry!r} does not exist on disk (checked against the "
+                    f"workspace root '{ws_root}'); nothing was written."
+                )
+
+        lock = _get_file_lock(str(file_path))
+        with lock:
+            try:
+                text = file_path.read_text(encoding="utf-8")
+            except PermissionError:
+                self._log_tool_warning(f"Permission denied reading {file_path} for verify")
+                return f"Error: Permission denied reading '{rel_path}'. Check file permissions."
+            except OSError as e:
+                self._log_tool_error(f"Error reading {file_path} for verify: {e}")
+                return f"Error reading '{rel_path}': {e}"
+
+            offset = _kb_front_matter_body_offset(text)
+            if offset is None:
+                return (
+                    f"Error: refusing to verify '{rel_path}': there is no front "
+                    f"matter to rewrite (the file does not open with a closed "
+                    f"'---' block); nothing was written."
+                )
+
+            meta, _body = kb_schema.parse_front_matter(text)
+            today = datetime.now().strftime("%Y-%m-%d")
+            previous = meta.get("last_verified")
+            previous_label = str(previous) if previous not in (None, "") else "(unset)"
+            meta["last_verified"] = today
+            meta["verified_against"] = entries
+            new_text = kb_schema.render_front_matter(meta) + text[offset:]
+
+            try:
+                _kb_atomic_write(file_path, new_text)
+            except PermissionError:
+                self._log_tool_warning(f"Permission denied writing {file_path} for verify")
+                return f"Error: Permission denied writing to '{rel_path}'. Check file permissions."
+            except OSError as e:
+                self._log_tool_error(f"Error writing {file_path} for verify: {e}")
+                return f"Error writing to '{rel_path}': {e}"
+
+        self._log_debug(f"Verified {rel_path}: last_verified {previous_label} -> {today}")
+        noun = "entry" if len(entries) == 1 else "entries"
+        return "\n".join([
+            f"✅ Verified **{domain_name}** (`{rel_path}`).",
+            f"- last_verified: {previous_label} -> {today}",
+            f"- verified_against: {len(entries)} {noun} written",
+            f"- Entries existence-checked: {checked}",
+            "- Body: untouched (byte-for-byte)",
         ])
 
     def _mode_update(self, kb_root: Path) -> str:

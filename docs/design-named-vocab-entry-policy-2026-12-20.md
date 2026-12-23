@@ -147,7 +147,7 @@ Three layers, one shared function, all fail-closed `[PLAN]`:
    scalar/pair through `LEGACY_ENTRY_EXPANSION`, so the disk is migrated on first sight.
 2. **Vault migrate script** — a sibling of `scripts/vault_workspace_permissions_migrate.py`
    (`[S3]` docstring `:1-62`): dry-run default, `--apply` writes after a byte-exact
-   `.bak-<14 digits>` backup copy of the workspace config, vault-root resolution `--vault-root` ->
+   config.json.bak-<14 digits> backup copy of the workspace config, vault-root resolution `--vault-root` ->
    `THOUGHTMACHINE_VAULT_ROOT` -> `~/.thoughtmachine`, exit codes 0/2/3. It already reduces a
    workspace ceiling through `normalize_ceiling` (`scripts/vault_workspace_permissions_migrate.py:94`) and prints the report as `"  ! %s"` (`scripts/vault_workspace_permissions_migrate.py:107`).
    The session-grant migrator adds one named report line per rewrite:
