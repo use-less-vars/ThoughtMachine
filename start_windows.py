@@ -48,6 +48,7 @@ FRONTEND_DIR = os.path.join(SCRIPT_DIR, "web_ui", "frontend")
 VENV_DIR = os.path.join(SCRIPT_DIR, ".venv")
 
 _processes = []
+_active_ports = ()
 
 
 def _run(cmd, timeout=30, **kwargs):
@@ -224,8 +225,15 @@ def _wait_for_port_busy(port, timeout=PORT_WAIT_TIMEOUT, interval=1.0):
     return False
 
 
-def _terminate_all():
-    """Force-kill every spawned child process tree."""
+def _terminate_all(ports=None):
+    """Force-kill every spawned child process tree, then sweep the ports.
+
+    *ports* defaults to ``_active_ports`` (the ports this run owns). The sweep
+    runs AFTER the tree kills: the tree kill is the primary mechanism, and a
+    listener that outlived it (a detached grandchild, or a Vite window someone
+    else started) is still stopped by the PID that owns the port - which is
+    what keeps a leaked Vite on 5173 from surviving the launcher.
+    """
     for proc in _processes:
         if proc.poll() is None:
             try:
@@ -236,6 +244,12 @@ def _terminate_all():
                 proc.terminate()
             except OSError:
                 pass
+    sweep = _active_ports if ports is None else ports
+    if sweep:
+        try:
+            stop_port_listeners(sweep)
+        except Exception:
+            pass
 
 
 def _handle_sigint(signum, frame):
@@ -256,6 +270,25 @@ def ports_to_free(dev_mode):
     if dev_mode:
         ports = ports + ((FRONTEND_PORT, "frontend"),)
     return ports
+
+
+def stop_port_listeners(ports, check=None, killer=None):
+    """Kill whatever listens on each (port, label) pair; return the pids killed.
+
+    *check* defaults to :func:`check_port_free` and *killer* to
+    :func:`kill_process_tree`, both resolved at call time so a caller (and a
+    test) can substitute them.
+    """
+    find_pid = check or check_port_free
+    kill = killer or kill_process_tree
+    killed = []
+    for port, _label in ports:
+        free, pid = find_pid(port)
+        if free or pid is None:
+            continue
+        if kill(pid):
+            killed.append(pid)
+    return killed
 
 
 def build_parser():
@@ -287,6 +320,10 @@ def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
     dev_mode = bool(args.dev)
+    # The ports this run owns stay known to the shutdown path so Ctrl+C (or any
+    # exit) can sweep a listener that outlived its process tree.
+    global _active_ports
+    _active_ports = tuple(ports_to_free(dev_mode))
 
     # 0. The venv must exist (created by install_thoughtmachine.bat).
     venv_python = venv_python_path()

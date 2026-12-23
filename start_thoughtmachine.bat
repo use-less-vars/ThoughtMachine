@@ -204,8 +204,14 @@ echo   ^> Starting ThoughtMachine ^(production, port 8000^)...
 echo   ^> Press Ctrl+C in this window to stop.
 echo(
 "%TM_PYTHON%" -m web_ui.backend.server --serve-frontend
+set "TM_EXIT=%ERRORLEVEL%"
+
+REM -- Cleanup after backend exits ---------------------------------------------
+REM  Same contract as the dev path: the cleanup runs on the normal exit path and
+REM  the launcher returns the BACKEND exit code, not the kill script status.
+call "%~dp0kill_thoughtmachine.bat" >nul 2>&1
 pause
-exit /b %ERRORLEVEL%
+exit /b %TM_EXIT%
 
 REM ============================================================================
 REM  Development mode (hot-reload via Vite)
@@ -250,9 +256,14 @@ if not exist "%FRONTEND_DIR%\node_modules\.bin\vite.cmd" (
     )
 )
 
-REM -- Start Vite FIRST in its own window --------------------------------------
-echo   ^> Starting Vite dev server ^(port 5173^) in its own window...
-start "Vite Dev Server" /d "%FRONTEND_DIR%" cmd /k ""%FRONTEND_DIR%\node_modules\.bin\vite.cmd" --host 127.0.0.1"
+REM -- Start Vite as a background child of THIS console -------------------------
+REM  It shares this console, so Ctrl+C is delivered to it exactly like it is to
+REM  the backend: the node.exe behind vite.cmd dies with the launcher instead of
+REM  surviving in a separate window. The old launcher gave Vite a console of
+REM  its own, which this Ctrl+C never reached.
+REM  Its output is interleaved with the backend output in this window.
+echo   ^> Starting Vite dev server ^(port 5173^) in this window...
+start "" /b /d "%FRONTEND_DIR%" cmd /c ""%FRONTEND_DIR%\node_modules\.bin\vite.cmd" --host 127.0.0.1"
 
 REM -- Wait for port 5173 (up to 15 s) ----------------------------------------
 echo   ^> Waiting for Vite to start...
@@ -273,7 +284,7 @@ if defined VITE_READY (
 ) else (
     echo(
     echo  [WARNING] Vite may not have started in time.
-    echo   Check the "Vite Dev Server" window for errors.
+    echo   Check the Vite output in this window for errors.
     echo   If it closed, try manually:
     echo     cd /d "%FRONTEND_DIR%"
     echo     node_modules\.bin\vite.cmd
@@ -289,15 +300,20 @@ echo   ^> Press Ctrl+C in this window to stop all servers.
 echo(
 cd /d "%SCRIPT_DIR%"
 "%TM_PYTHON%" -m web_ui.backend.server
+set "TM_EXIT=%ERRORLEVEL%"
 
 REM -- Cleanup after backend exits ---------------------------------------------
+REM  Runs on EVERY exit path the batch still controls (normal exit, backend
+REM  crash, Ctrl+C answered with N). Ctrl+C itself reaches Vite directly now
+REM  that Vite shares this console, so the cleanup below is the belt-and-braces
+REM  sweep that also catches a Vite whose port was still held.
 echo(
 echo   ^> Backend stopped. Shutting down Vite...
 call "%~dp0kill_thoughtmachine.bat" >nul 2>&1
 echo(
 echo   ^> All servers stopped. You may close this window.
 pause
-exit /b %ERRORLEVEL%
+exit /b %TM_EXIT%
 
 REM ============================================================================
 REM  Error handlers
