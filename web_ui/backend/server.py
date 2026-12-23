@@ -235,6 +235,7 @@ from web_ui.backend.onboarding_routes import router as onboarding_router
 from web_ui.backend.config_routes import router as config_router
 from web_ui.backend.logging_routes import router as logging_router
 from web_ui.backend.health_routes import router as health_router
+from web_ui.backend.setup_routes import router as setup_router
 from web_ui.backend.local_gate import (
     LOCAL_CLIENT_HOSTS as _LOCAL_CLIENT_HOSTS,
     TEST_HARNESS_CLIENT_HOSTS as _TEST_HARNESS_CLIENT_HOSTS,
@@ -4642,6 +4643,7 @@ app.include_router(workspace_router)
 app.include_router(onboarding_router)
 app.include_router(config_router)
 app.include_router(health_router)
+app.include_router(setup_router)
 
 app.include_router(logging_router)
 
