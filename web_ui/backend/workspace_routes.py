@@ -1488,9 +1488,11 @@ async def get_effective_permissions(
     *session_id* there is no grants path to read, so a read-only, no-network
     default is assumed.
 
-    ``effective_permissions`` is the FLAT projection of the gate profile (one
-    token per grain); the policy axis rides alongside in ``policies`` and the
-    unprojected two-axis pair map is echoed verbatim as ``raw``.
+    ``effective_permissions`` is the gate's effective profile VERBATIM -- the
+    entry-map form ``{resource: {entry: policy}}`` (escalatable resources:
+    ``git``, ``filesystem``).  There is no second derivation of the payload in
+    this route: what the gate enforces is what the response carries, and the
+    same map is echoed as ``raw``.
     """
     ensure_workspace_dirs(ws_id)
 
@@ -1595,25 +1597,15 @@ async def get_effective_permissions(
         workspace_ceiling = {}
         contradictions = []
 
-    # ── Project onto the FLAT REST wire form (additive) ──────────────────
-    # The gate's profile carries the two-axis PAIR ``{"level": L, "policy": P}``
-    # for every grain whose policy is not ``allow`` -- a STORAGE / ENFORCEMENT
-    # shape.  Every REST consumer (the ConfigPanel selects, the session pills,
-    # the tab-switch round-trip) reads ONE FLAT TOKEN per grain, so
-    # ``effective_permissions`` is the projected map and the policy axis rides
-    # alongside in ``policies`` (only grains whose policy is not ``allow``).
-    # The unprojected pair map is echoed verbatim as ``raw``.  Projection runs
-    # AFTER the ceiling provenance above: ``ceiling_levels`` and
-    # ``ceiling_contradictions`` read the gate's annotations off the RAW
-    # annotated dict.
-    from web_ui.backend import session_routes as _session_routes
-
-    flat_effective, policies = _session_routes._project_effective(effective)
-
+    # ── Serve the gate's profile VERBATIM (no second derivation) ──────────
+    # ``effective_permissions`` IS the gate's entry-map profile
+    # ``{resource: {entry: policy}}``: the served payload and the enforced
+    # profile are one object, so the response can never report a permission
+    # the runtime gate does not grant.  The ceiling provenance above reads the
+    # gate's annotations off this same annotated dict.
     return {
         "workspace_id": ws_id,
-        "effective_permissions": flat_effective,
-        "policies": policies,
+        "effective_permissions": effective,
         "raw": effective,
         "workspace_ceiling": workspace_ceiling,
         "contradictions": contradictions,

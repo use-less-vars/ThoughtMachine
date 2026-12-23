@@ -1,5 +1,5 @@
 # tools/git_info_tool.py
-from typing import Any, ClassVar, Dict, Literal, Optional, List, Tuple, Union
+from typing import Any, ClassVar, Dict, Literal, Mapping, Optional, List, Tuple, Union
 from pydantic import Field
 import ast
 import codecs
@@ -9,6 +9,7 @@ import unicodedata
 from pathlib import Path
 from .base import ToolBase
 from security.permission_axis import level_satisfies
+from security.resource_catalog import entry_map_label, normalize_session_grant
 from security.sandboxed_execution import SandboxedExecution
 from agent.config.defaults import ALLOWED_GIT_PROTOCOLS
 from agent.config.resource_catalog import catalog_entry
@@ -1527,8 +1528,10 @@ class GitReadTool(ToolBase):
                 "GitReadTool: session_permissions_unresolved - refusing "
                 "host-side git execution without resolved session permissions"
             )
-        if (self.effective_permissions or {}).get("git") != "ask":
-            required_category = f"git:{self._get_operation_level(args)}"
+        # ``None`` (an 'ask' policy on the entry this call spends) leaves the
+        # category unset so the SandboxedExecution gate does not hard-deny a
+        # call the outer ToolExecutor prompt already answered.
+        required_category = self._git_requirement()
 
         # Filesystem grain binding (fail closed, read side): reading repository
         # content requires a read-capable effective ``filesystem`` grain. An
@@ -1616,21 +1619,25 @@ class GitReadTool(ToolBase):
             )
         level = self._get_operation_level(args)
         effective = self.effective_permissions or {}
-        if effective.get("git") != "ask":
+        # The requirement names the ENTRY this call spends (an entry-map grant
+        # is decided per entry), and is ``None`` when that entry's policy is
+        # 'ask' -- the prompt belongs to the outer ToolExecutor gate.
+        requirement = self._git_requirement()
+        if requirement is not None:
             from security.security_gate import (
                 _ceiling_denial_note,
                 check_atomic_operation,
             )
 
             if not check_atomic_operation(
-                f"git:{level}",
+                requirement,
                 effective,
                 "GitReadTool",
                 f"git {' '.join(args)}",
             ):
                 note = _ceiling_denial_note("git", level, effective)
                 raise PermissionError(
-                    f"Permission denied: git:{level} required for this operation"
+                    f"Permission denied: {requirement} required for this operation"
                     + (f" (workspace ceiling: {note})" if note else "")
                 )
 
@@ -1976,6 +1983,48 @@ class GitReadTool(ToolBase):
         except Exception:
             return (None, None)
     
+    def _required_git_entry(self) -> str:
+        """The ONE declared ``git`` ENTRY this invocation spends.
+
+        An entry-map session grant is decided PER ENTRY, so the in-tool
+        re-check must name the entry the operation actually spends.  The
+        retired scalar ``git:write`` is NOT that name:
+        :func:`security.security_gate._atomic_entry_of` pins it to
+        ``commit_on_feature_branches`` whatever the operation is, so a
+        ``push`` would be authorized by a commit entry it never grants
+        (fail-open) while a commit allowed through ``commit_all_branches``
+        would be refused (fail-closed-wrong).  Every read-surface operation
+        spends ``read``; ``GitWriteTool`` overrides this with the same
+        convention ``get_required_categories`` uses.
+        """
+        if self._get_operation_level([]) == "read":
+            return "read"
+        # Non-write ops never reach here on the read surface; a write op on a
+        # subclass that does not override this spends the weaker of the two
+        # commit entries, never a silent skip.
+        return "commit_on_feature_branches"
+
+    def _git_requirement(self):
+        """The ``git:<entry>`` requirement for this call, or ``None`` for 'ask'.
+
+        ``None`` means "leave the category unset": both backends treat an
+        ``ask`` grant as denied, so a category left in place would hard-deny a
+        call whose prompt the outer ToolExecutor gate has already answered.
+
+        An ENTRY-MAP grant names the ENTRY (:meth:`_required_git_entry`); a
+        legacy SCALAR grant keeps its byte-identical ``git:<level>`` spelling
+        (the tier path is scalar-only).
+        """
+        entry = self._required_git_entry()
+        raw = (self.effective_permissions or {}).get("git")
+        if isinstance(raw, Mapping):
+            if normalize_session_grant("git", raw).get(entry, "deny") == "ask":
+                return None
+            return f"git:{entry}"
+        if raw == "ask":
+            return None
+        return f"git:{self._get_operation_level([])}"
+
     def _get_operation_level(self, args: List[str]) -> str:
         """Return the permission level ('read'/'write') for a git invocation.
 
@@ -2014,6 +2063,25 @@ class GitReadTool(ToolBase):
         fs = effective.get("filesystem")
         if fs is None:
             return True
+        if isinstance(fs, Mapping):
+            # ENTRY MAP (the canonical shape): decided by the ordered
+            # entry-policy layers -- ``level_satisfies`` is SCALAR-ONLY and
+            # answers False for every mapping, which would refuse every
+            # entry-map session.  ``is_worker=False``: an ``ask`` policy on
+            # ``filesystem:read`` is read-capable, its prompt belonging to
+            # the outer ToolExecutor gate (same ruling as the scalar
+            # ``"ASK"`` branch below).
+            from security.security_gate import _entry_ceiling_map
+            from thoughtmachine.security import evaluate_entry_policy
+
+            decision = evaluate_entry_policy(
+                "filesystem",
+                "read",
+                effective,
+                _entry_ceiling_map(effective),
+                is_worker=False,
+            )
+            return decision.allowed or decision.prompt
         result = level_satisfies("filesystem", "read", fs)
         return result is True or result == "ASK"
 
@@ -2022,7 +2090,9 @@ class GitReadTool(ToolBase):
         grain (``filesystem:read``) and the session's actual grain."""
         effective = self.effective_permissions or {}
         fs = effective.get("filesystem")
-        label = "none" if fs is None else str(fs).lower()
+        # ``entry_map_label`` renders an ENTRY MAP as the grant-level label it
+        # spells (never a raw mapping) and returns a legacy scalar unchanged.
+        label = "none" if fs is None else str(entry_map_label("filesystem", fs)).lower()
         return (
             f"Error: git:read requires filesystem:read; "
             f"this session has filesystem:{label}"

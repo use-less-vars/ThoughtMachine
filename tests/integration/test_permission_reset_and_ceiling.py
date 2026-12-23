@@ -123,8 +123,8 @@ def test_effective_permissions_without_session_reflects_workspace_ceiling(env):
 
     ep = harness.get_effective_permissions(client, ws["workspace_id"])
     actual = ep["effective_permissions"]["filesystem"]
-    assert actual == "banned", (
-        f"ceiling filesystem='banned' NOT applied without session; "
+    assert actual == {"read": "deny", "write": "deny"}, (
+        f"ceiling filesystem=deny-all NOT applied without session; "
         f"actual filesystem={actual!r}; full response: {ep}"
     )
 
@@ -146,8 +146,8 @@ def test_effective_permissions_caps_session_grant_by_ceiling(env):
         client, ws["workspace_id"], session_id=sid
     )
     actual = ep["effective_permissions"]["filesystem"]
-    assert actual == "banned", (
-        f"ceiling filesystem='banned' NOT applied to raw write grant; "
+    assert actual == {"read": "deny", "write": "deny"}, (
+        f"ceiling filesystem=deny-all NOT applied to raw write grant; "
         f"actual filesystem={actual!r}; full response: {ep}"
     )
 
@@ -165,8 +165,8 @@ def test_effective_permissions_capped_after_restart(env):
     client2 = _restart(tmp_home, stop_fn)
     ep = harness.get_effective_permissions(client2, ws["workspace_id"])
     actual = ep["effective_permissions"]["filesystem"]
-    assert actual == "banned", (
-        f"persisted ceiling filesystem='banned' NOT applied after restart; "
+    assert actual == {"read": "deny", "write": "deny"}, (
+        f"persisted ceiling filesystem=deny-all NOT applied after restart; "
         f"actual filesystem={actual!r}; full response: {ep}"
     )
 
@@ -197,7 +197,7 @@ def test_same_process_ws_reconnect_live_state_is_ceiled(env):
         f"put session permissions failed: {put.status_code} {put.text}"
     )
     raw_grant = put.json()["raw"]
-    assert raw_grant.get("filesystem") == "write", raw_grant
+    assert raw_grant.get("filesystem") == {"read": "allow", "write": "allow"}, raw_grant
 
     # Same backend instance, same client, same session: second websocket.
     with harness.ws_connect(client) as wsock2:
@@ -206,8 +206,8 @@ def test_same_process_ws_reconnect_live_state_is_ceiled(env):
     eff = harness.get_effective_permissions(client, ws["workspace_id"], session_id=sid)
     effective = eff["effective_permissions"]
     actual = effective.get("filesystem")
-    assert actual == "banned", (
-        f"reconnect session permissions NOT ceiled (filesystem='banned' "
+    assert actual == {"read": "deny", "write": "deny"}, (
+        f"reconnect session permissions NOT ceiled (filesystem deny-all "
         f"expected); actual filesystem={actual!r}; effective={effective}; "
         f"raw grant filesystem={raw_grant.get('filesystem')!r}; evt={eff}"
     )
@@ -276,8 +276,8 @@ def test_workspace_permission_persists_across_full_process_restart():
 
         ep = harness.get_effective_permissions(client, ws_id)
         actual = ep["effective_permissions"]["filesystem"]
-        assert actual == "banned", (
-            f"persisted ceiling filesystem='banned' NOT applied to REST "
+        assert actual == {"read": "deny", "write": "deny"}, (
+            f"persisted ceiling filesystem=deny-all NOT applied to REST "
             f"effective_permissions after process restart; "
             f"actual filesystem={actual!r}; full response: {ep}"
         )

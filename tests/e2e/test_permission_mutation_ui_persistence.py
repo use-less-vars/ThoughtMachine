@@ -1,6 +1,6 @@
 """
-E2E regression test: a UI permission mutation in the session ConfigPanel is
-applied immediately (no backend restart) and survives a page reload because
+E2E regression test: a session permission mutation in the session ConfigPanel
+is applied immediately (no backend restart) and survives a page reload because
 the apply path persists the session config to disk.
 
 Why this test exists: a stale test comment claimed session permission
@@ -10,26 +10,44 @@ WebSocket; the backend persists the new ``session_permissions`` into the
 session file immediately (``merge_session_permissions``), so:
 
   * the effective permissions (REST, resolved from the session file on disk)
-    change right after Apply — while the SAME backend process is running
-    (this test never calls the ``restart_backend`` fixture), and
+    change right after the mutation — while the SAME backend process is
+    running (this test never calls the ``restart_backend`` fixture), and
   * the change is durable: after a page reload the value is re-read from
     disk, not from any in-memory frontend/backend state.
 
+WHAT THE CONTRACT IS NOW (entry maps): a permission grant is ONE POLICY PER
+ENTRY, not a single level.  ``GET /api/workspace/{ws}/effective_permissions``
+and ``PUT /api/session/{sid}/permissions`` both speak the entry-map shape
+(``filesystem: {"read": "allow", "write": "deny"}``).  Per-entry editing does
+NOT exist in the ConfigPanel yet (it lands with the entry-policy rework), so
+the honest job of the UI for such a grant is a READ-ONLY display: the
+Filesystem row prints the ``entry: policy`` summary and offers NO <select> —
+a level control would misstate the grant (an entry map has no single level)
+and selecting would silently rewrite the map as a legacy scalar.
+
 Flow:
   1. Create a purpose=coding workspace (filesystem ceiling ``write``) and a
-     custom session whose default filesystem permission is ``read``.
-  2. REST baseline: effective filesystem == ``read``.
-  3. In the UI open the session ConfigPanel -> Permissions tab, change the
-     Filesystem select to ``write`` and press Apply (no restart anywhere).
-  4. Poll the REST effective-permissions endpoint until filesystem ==
-     ``write`` while the original backend process is still up, then confirm
-     the UI draft is clean and no "restart required" hint is shown.
+     custom session whose default filesystem grant is ``read``.
+  2. REST baseline: effective filesystem == {"read": "allow", "write": "deny"}
+     — the legacy ``read`` grant expanded to its entries, with the un-named
+     ``write`` entry denied.
+  3. In the UI open the session ConfigPanel -> Permissions tab.  The Filesystem
+     row must show the read-only entry-map summary whose text is computed from
+     the served payload (``read: allow, write: deny``), must carry the
+     read-only note, and must expose NO <select> for that grain.
+  4. Mutate the grant through the served contract (per-entry editing is not in
+     the UI yet): ``PUT /api/session/{sid}/permissions`` with
+     ``{"filesystem": {"read": "allow", "write": "allow"}}``.  The PUT is a
+     FULL REPLACE of the stored grants, so only ``filesystem`` is named.
+     Poll the REST effective-permissions endpoint until filesystem == that map
+     while the original backend process is still up, then confirm no "restart
+     required" hint is shown.
   5. Reload the page.  The authoritative persistence assertion is the REST
-     effective-permissions endpoint (it resolves the session file fresh
-     from disk AFTER the reload, so any in-memory mirror is bypassed).
-     The UI select is then checked best-effort: if the frontend restores
-     the session ConfigPanel after a raw reload it must show ``write``; if
-     the panel is genuinely not restored after a raw reload (a frontend
+     effective-permissions endpoint (it resolves the session file fresh from
+     disk AFTER the reload, so any in-memory mirror is bypassed).  The UI
+     summary is then checked best-effort: if the frontend restores the session
+     ConfigPanel after a raw reload it must print the new summary; if the panel
+     is genuinely not restored after a raw reload (a frontend
      state-restoration concern, distinct from permission persistence) the
      evidence is captured in a [diag] print and the REST assertion above
      carries the pass/fail decision.
@@ -63,17 +81,43 @@ def _open_permissions_tab(page):
     page.get_by_role("button", name="Permissions", exact=True).click()
 
 
-def _filesystem_select(page):
-    """Locator for the Filesystem <select> in the ConfigPanel Permissions tab.
+def _filesystem_summary(mapping):
+    """The read-only summary text the ConfigPanel renders for an entry map.
 
-    ``label has_text`` matches any ancestor div too, so scope to the label's
-    own parent (the per-permission row that holds the <select>).
+    Mirrors ``entryMapSummary`` in
+    ``web_ui/frontend/src/data/permissionVocab.js``: ``entry: policy`` pairs
+    joined by ``", "`` in the order the payload serves them (a Python dict
+    preserves the JSON object's order).
     """
-    return page.locator("label", has_text="Filesystem").locator("..").locator("select").first
+    assert isinstance(mapping, dict), (
+        f"expected an ENTRY MAP for filesystem, got {mapping!r}"
+    )
+    assert mapping, "expected a non-empty entry map for filesystem"
+    return ", ".join(f"{entry}: {policy}" for entry, policy in mapping.items())
+
+
+def _filesystem_entry_summary(page):
+    """Locator for the Filesystem row's read-only entry-map summary.
+
+    There is deliberately NO <select> for an entry-map grant: the row displays
+    the served entry: policy pairs read-only (testid
+    ``perm-entry-map-filesystem``, rendered by ConfigPanel's
+    ``EntryMapGrantSummary``).
+    """
+    return page.get_by_test_id("perm-entry-map-filesystem")
+
+
+def _filesystem_row(page):
+    """The Filesystem permission row (the parent of the entry-map summary)."""
+    return page.get_by_test_id("perm-entry-map-wrap-filesystem").locator("..")
 
 
 def _effective_filesystem(client, backend_url, ws_id, sid):
-    """REST truth: effective filesystem grain for *sid* (merged, from disk)."""
+    """REST truth: effective filesystem grant for *sid* (merged, from disk).
+
+    Returns the ENTRY MAP the gate profile serves (e.g.
+    ``{"read": "allow", "write": "deny"}``), never a single level.
+    """
     resp = client.get(
         f"{backend_url}/api/workspace/{ws_id}/effective_permissions",
         params={"session_id": sid},
@@ -149,8 +193,13 @@ def test_permission_mutation_ui_persistence(
         print(f"[ui-persist] session {sid} created", flush=True)
 
         # ── 2. REST baseline: session default read under a write ceiling ──
+        # The default ``read`` grant is served as the ENTRY MAP it expands to:
+        # the named entry allowed, the un-named ``write`` entry denied.
         eff0 = _effective_filesystem(client, backend_url, ws_id, sid)
-        assert eff0 == "read", f"baseline effective filesystem expected 'read', got {eff0!r}"
+        assert eff0 == {"read": "allow", "write": "deny"}, (
+            "baseline effective filesystem expected the entry map "
+            f"{{'read': 'allow', 'write': 'deny'}}, got {eff0!r}"
+        )
         print(f"[ui-persist] REST baseline effective filesystem: {eff0}", flush=True)
 
     # ── 3. UI: open the session ConfigPanel -> Permissions tab ──
@@ -158,29 +207,53 @@ def test_permission_mutation_ui_persistence(
     _wait_config_panel_ready(page)
 
     _open_permissions_tab(page)
-    fs_sel = _filesystem_select(page)
-    expect(fs_sel).to_be_visible(timeout=10000)
-    current = fs_sel.input_value()
-    print(f"[ui-persist] UI filesystem value before change: {current}", flush=True)
-    assert current == "read", f"expected UI baseline 'read', got {current!r}"
+    fs_summary = _filesystem_entry_summary(page)
+    expect(fs_summary).to_be_visible(timeout=10000)
+    expect(fs_summary).to_have_text(_filesystem_summary(eff0), timeout=10000)
+    print(
+        "[ui-persist] UI filesystem entry-map summary before change: "
+        f"{fs_summary.inner_text()!r}",
+        flush=True,
+    )
 
-    fs_sel.select_option("write")
-    expect(fs_sel).to_have_value("write")  # dirty draft
-    expect(page.get_by_text("Unsaved permission changes")).to_have_count(1, timeout=5000)
+    # The row must SAY it is read-only (per-entry editing is not shipped yet)...
+    expect(page.get_by_test_id("perm-entry-map-note-filesystem")).to_contain_text(
+        "Per-entry editing lands with the entry-policy rework", timeout=10000
+    )
+    # ...and must offer NO level control: an entry map has no single level, so a
+    # <select> here would misstate the grant (or rewrite it as a legacy scalar).
+    select_count = _filesystem_row(page).locator("select").count()
+    assert select_count == 0, (
+        f"the Filesystem row renders {select_count} <select> control(s) for an "
+        "entry-map grant; an entry map has no single level, so the row must "
+        "stay read-only"
+    )
 
-    # ── 4. Apply — NO backend restart anywhere in this test ──
-    page.get_by_role("button", name="Apply", exact=True).click()
-
+    # ── 4. Mutate the grant through the served contract — NO restart ──
+    # Per-entry editing does not exist in the ConfigPanel yet, so the mutation
+    # cannot be driven through a UI control; it goes through the very endpoint
+    # the UI will write with.  The UI assertions stay on the honest read-only
+    # display (step 3 now, step 5b after the reload).  NOTE: the PUT is a FULL
+    # REPLACE of the stored grants, so the body names only the grain under test.
+    desired = {"read": "allow", "write": "allow"}
     with httpx.Client(timeout=30, headers=e2e_auth_headers) as client:
+        put = client.put(
+            f"{backend_url}/api/session/{sid}/permissions",
+            json={"filesystem": desired},
+        )
+        assert put.status_code == 200, (
+            f"PUT session permissions failed: {put.status_code} {put.text}"
+        )
+
         # 4a. Backend truth must flip while the SAME backend process runs.
-        _wait_effective_filesystem(client, backend_url, ws_id, sid, "write")
-        print("[ui-persist] REST effective filesystem after Apply: write (no restart)", flush=True)
+        _wait_effective_filesystem(client, backend_url, ws_id, sid, desired)
+        print(
+            "[ui-persist] REST effective filesystem after the mutation: "
+            f"{desired} (no restart)",
+            flush=True,
+        )
 
-        # 4b. The applied-config echo clears the draft; the select re-seeds to write.
-        expect(page.get_by_text("Unsaved permission changes")).to_have_count(0, timeout=15000)
-        expect(fs_sel).to_have_value("write", timeout=15000)
-
-    # 4c. No "restart required" hint: dev's ConfigPanel documents that changes
+    # 4b. No "restart required" hint: dev's ConfigPanel documents that changes
     # take effect immediately ("...no restart required."), so a banner
     # demanding a restart would contradict the persistence guarantee above.
     # Evidence capture only — never the pass/fail driver.  The negative
@@ -195,9 +268,9 @@ def test_permission_mutation_ui_persistence(
             if forbidden in body_text:
                 hits.append(forbidden)
         assert not hits, (
-            f"UI shows restart hint(s) {hits} after Apply: {body_text[-400:]}"
+            f"UI shows restart hint(s) {hits} after the mutation: {body_text[-400:]}"
         )
-        print("[ui-persist] UI shows no restart-required hint after Apply", flush=True)
+        print("[ui-persist] UI shows no restart-required hint after the mutation", flush=True)
     except Exception as exc:  # noqa: BLE001
         print(f"[ui-persist][diag] restart-hint check failed: {exc}", flush=True)
 
@@ -226,9 +299,11 @@ def test_permission_mutation_ui_persistence(
     # resolved fresh from the session file on disk AFTER the reload (no
     # restart, no in-memory trust).  This is the pass/fail driver.
     with httpx.Client(timeout=30, headers=e2e_auth_headers) as client:
-        _wait_effective_filesystem(client, backend_url, ws_id, sid, "write")
+        _wait_effective_filesystem(client, backend_url, ws_id, sid, desired)
         eff_after = _effective_filesystem(client, backend_url, ws_id, sid)
-        assert eff_after == "write", f"post-reload effective filesystem {eff_after!r}"
+        assert eff_after == desired, (
+            f"post-reload effective filesystem {eff_after!r}, expected {desired!r}"
+        )
         print(
             f"[ui-persist] REST effective filesystem after reload: {eff_after} "
             f"(re-read from disk)",
@@ -236,18 +311,22 @@ def test_permission_mutation_ui_persistence(
         )
 
     # 5b. UI check after reload — best-effort.  If the frontend restores the
-    # session ConfigPanel after a raw reload it must show the persisted
-    # value.  If the panel is genuinely not restored after a raw reload
+    # session ConfigPanel after a raw reload it must print the persisted entry
+    # map summary.  If the panel is genuinely not restored after a raw reload
     # (frontend state-restoration issue), capture evidence and let 5a carry
-    # the verdict.  Only a panel that IS reachable but shows the WRONG value
+    # the verdict.  Only a panel that IS reachable but shows the WRONG text
     # (or a hard UI error) is a real failure that must surface.
     try:
         _wait_config_panel_ready(page, timeout=20000)
         _open_permissions_tab(page)
-        fs_sel = _filesystem_select(page)
-        expect(fs_sel).to_be_visible(timeout=10000)
-        expect(fs_sel).to_have_value("write", timeout=15000)
-        print(f"[ui-persist] UI filesystem value after reload: {fs_sel.input_value()}", flush=True)
+        fs_summary = _filesystem_entry_summary(page)
+        expect(fs_summary).to_be_visible(timeout=10000)
+        expect(fs_summary).to_have_text(_filesystem_summary(eff_after), timeout=15000)
+        print(
+            "[ui-persist] UI filesystem entry-map summary after reload: "
+            f"{fs_summary.inner_text()!r}",
+            flush=True,
+        )
     except Exception as exc:  # noqa: BLE001
         try:
             apply_count = page.get_by_role("button", name="Apply", exact=True).count()

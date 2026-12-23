@@ -254,18 +254,22 @@ def create_tool_class(
     
     ToolModel.execute = execute
 
-    # Add get_required_categories — stdio clients launch a host process, so the
-    # gate asks for the mcp:connect grain (same ClassVar MCPServerConnect uses,
-    # see tools/mcp_server_connect.py).
+    # Add required_categories — a tool CALL on an MCP server spends the mcp
+    # resource's ``call`` entry, and a stdio child additionally spends
+    # ``connect``: the spawn is a host process and is gated on it (the same
+    # entry MCPServerConnect declares, see tools/mcp_server_connect.py).
+    # Both parts are mandatory (resource:entry), evaluated by
+    # ``security.security_gate.check_required_categories``.
     if is_stdio_client:
-        ToolModel.required_categories = ["mcp:connect"]
+        ToolModel.required_categories = ["mcp:connect", "mcp:call"]
         ToolModel.pinned_workspace_id = True
 
-    # Add get_required_categories — HTTP/SSE clients need network:outbound
+    # Add get_required_categories — an HTTP/SSE tool call reaches the server
+    # over the network, so it spends ``network:use`` alongside ``mcp:call``.
     if isinstance(client, (HTTPMCPClient, SSEMCPClient)):
         @classmethod
         def get_required_categories(cls, params: dict | None = None) -> list[str]:
-            return ["network:outbound"]
+            return ["mcp:call", "network:use"]
         ToolModel.get_required_categories = get_required_categories
 
     # Add docstring

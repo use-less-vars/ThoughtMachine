@@ -132,15 +132,22 @@ def test_filesystem_and_network_capabilities_are_enforced():
     )
     effective = _merge_with_capabilities(session, workspace)
 
-    assert effective["filesystem"] == "read"
-    # Each axis is capped in ITS OWN vocabulary: ``container`` is the one
-    # boolean axis, so it caps to ``False``; ``network`` and ``git`` are
-    # level-string axes, so they cap to the denied level ``"banned"``.
-    # (A bare ``False`` on a level axis is the container vocabulary leaking
-    # across axes and is not a legal ``SessionPermissions`` value.)
-    assert effective["network"] == "banned"
-    assert effective["container"] is False
-    assert effective["git"] == "banned"
+    # SUPERSEDES the legacy scalar expectations
+    #   effective["filesystem"] == "read" / ["network"] == "banned" /
+    #   ["container"] is False / ["git"] == "banned".
+    # The merged (effective) profile is an ENTRY MAP per resource, and a
+    # denied capability lands as the ``deny`` policy on EVERY entry of that
+    # resource's vocabulary (filesystem keeps its two entries, git its four,
+    # container/network their single ``use``).
+    assert effective["filesystem"] == {"read": "allow", "write": "deny"}
+    assert effective["network"] == {"use": "deny"}
+    assert effective["container"] == {"use": "deny"}
+    assert effective["git"] == {
+        "read": "deny",
+        "commit_on_feature_branches": "deny",
+        "commit_all_branches": "deny",
+        "push": "deny",
+    }
 
 
 def test_denied_capability_merge_stays_in_the_axis_vocabulary():
@@ -148,9 +155,9 @@ def test_denied_capability_merge_stays_in_the_axis_vocabulary():
 
     Contract guard: the merge result is handed back to callers as a session
     profile (and ``SessionPermissions(**effective)`` is how several layers
-    re-validate it), so a denial may never be emitted as a boolean on a
-    level-string axis.  ``container`` stays boolean; every level axis must
-    carry a level token.
+    re-validate it), so a denial may never be emitted as a bare boolean or a
+    legacy level token: every axis is an entry map ``{entry: policy}`` whose
+    policies come from the entry-policy vocabulary.
     """
     from security.security_gate import _merge_with_capabilities
 
@@ -165,11 +172,17 @@ def test_denied_capability_merge_stays_in_the_axis_vocabulary():
     )
     effective = _merge_with_capabilities(session, denied)
 
+    # SUPERSEDES the legacy per-axis vocabulary guard (``container`` boolean,
+    # every level axis a level token): the merge result is an ENTRY MAP per
+    # resource now, so EVERY axis must carry a non-empty ``{entry: policy}``
+    # dict whose policies are the entry-policy tokens -- never a bare boolean,
+    # and never an empty map.
     for axis, value in effective.items():
-        if axis == "container":
-            assert isinstance(value, bool), (axis, value)
-        else:
-            assert not isinstance(value, bool), (axis, value)
+        assert isinstance(value, dict), (axis, value)
+        assert value, (axis, value)
+        for entry, policy in value.items():
+            assert isinstance(entry, str), (axis, value)
+            assert policy in {"allow", "deny", "ask"}, (axis, value)
 
     # The model is the arbiter of the vocabulary: it must accept the merge.
     SessionPermissions(**effective)
@@ -183,5 +196,8 @@ def test_permissive_capabilities_preserve_session_grants():
     workspace = WorkspaceCapabilities(filesystem_write=True, allow_network=True)
     effective = _merge_with_capabilities(session, workspace)
 
-    assert effective["filesystem"] == "write"
-    assert effective["network"] == "outbound"
+    # SUPERSEDES the legacy scalar expectations
+    #   effective["filesystem"] == "write" / ["network"] == "outbound":
+    # a permissive capability keeps the session's entries at ``allow``.
+    assert effective["filesystem"] == {"read": "allow", "write": "allow"}
+    assert effective["network"] == {"use": "allow"}

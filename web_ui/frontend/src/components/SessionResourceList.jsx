@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { apiUrl } from '../apiBase';
+import { entryMapSummary } from '../data/permissionVocab';
 
 /*
  * SessionResourceList.jsx
@@ -18,8 +19,11 @@ import { apiUrl } from '../apiBase';
  *   }
  * `source` is one of "session grant" | "workspace ceiling (<level>)" |
  * "workspace host-resource policy". `effective_level` may be the string
- * "banned" or the boolean false (the container resource). `workspace_ceiling`
- * may be null (the ceiling has no entry for that resource).
+ * "banned", the boolean false (the container resource) OR — as the gate now
+ * serves it — an ENTRY MAP: one policy per entry, e.g. filesystem
+ * { read: 'allow', write: 'deny' }. An entry map is rendered as its own read
+ * ("read: allow, write: deny"), never JSON and never '[object Object]'.
+ * `workspace_ceiling` may be null (the ceiling has no entry for that resource).
  *
  * Honesty rules this panel enforces (the reason it exists):
  *   - Rows come ONLY from the response array. Nothing is synthesized, and an
@@ -45,6 +49,9 @@ import { apiUrl } from '../apiBase';
 function rawText(value) {
   if (value === null || value === undefined) return '\u2014';
   if (typeof value === 'boolean') return value ? 'true' : 'false';
+  // An ENTRY MAP states itself: every entry with its policy, as served.
+  const summary = entryMapSummary(value);
+  if (summary) return summary;
   if (typeof value === 'object') return JSON.stringify(value);
   return String(value);
 }

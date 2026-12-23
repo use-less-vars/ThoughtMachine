@@ -3,8 +3,9 @@
 No Docker daemon is required: ``_make_manager`` is patched so the tool never
 constructs a real ``ContainerManager``. Covers:
 
-- registration in ``tools.TOOL_CLASSES`` and the required ``container:true``
-  category (inherited from ``_ContainerControlBase``)
+- registration in ``tools.TOOL_CLASSES`` and the required ``container:use``
+  entry category (inherited from ``_ContainerControlBase``; the legacy
+  ``container:true`` requirement literal is refused by the vocab layer)
 - the stable tool identifier follows the sibling container-tool convention
   (the class name, since these tools do not override the ``name`` ClassVar)
 - ``execute()`` surfaces ``ContainerManager.remove()``'s dict verbatim as JSON
@@ -72,7 +73,11 @@ class TestContainerRemoveToolRegistration:
         assert ContainerRemoveTool in TOOL_CLASSES
 
     def test_requires_container_category(self):
-        assert "container:true" in ContainerRemoveTool.required_categories
+        # SUPERSEDED PIN: the requirement used to be the legacy
+        # ``container:true`` spelling, which is now an unknown entry for
+        # ``container`` (valid entries: use).  Entry-policy equivalent:
+        # ``container:use``.
+        assert "container:use" in ContainerRemoveTool.required_categories
 
     def test_stable_name_matches_sibling_convention(self):
         # Sibling container tools (Start/Stop/Status/...) expose their class
@@ -268,7 +273,8 @@ class TestContainerRemoveToolLifecycleGrain:
 
     def test_envelope_is_the_session_gate(self):
         """The hard session gate is the base category, not a per-class grain."""
-        assert ContainerRemoveTool.required_categories == ["container:true"]
+        # SUPERSEDED PIN: ``container:true`` -> ``container:use``.
+        assert ContainerRemoveTool.required_categories == ["container:use"]
 
     def test_resource_is_refused_by_the_allow_list(self):
         """Resource containers stay out of the agent's reach.

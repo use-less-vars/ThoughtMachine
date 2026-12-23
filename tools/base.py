@@ -104,7 +104,10 @@ class ToolBase(BaseModel):
     # Security capabilities required by this tool
     requires_capabilities: ClassVar[List[str]] = []
 
-    # Permission categories required by this tool (e.g., ['container:true'])
+    # Permission categories required by this tool, each spelled
+    # ``resource:entry`` (e.g., ['container:use'], ['git:push']) -- both parts
+    # are keys of ``security.resource_catalog.ENTRY_VOCAB`` and are checked by
+    # ``security.security_gate.check_required_categories``.
     # Empty list means no special permissions needed.
     required_categories: ClassVar[List[str]] = []
 

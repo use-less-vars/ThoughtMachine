@@ -115,11 +115,29 @@ def _effective_permissions(workspace_id, session_id):
 # ``network: ask`` is stored as the two-axis pair {'level': 'ask', 'policy':
 # 'ask'} by the SessionPermissions field validator, so the expected stored
 # value comes from the migration helper rather than a flat scalar literal.
+#
+# ``FULL_PERMS`` is the legacy INPUT handed to ``write_session_permissions``;
+# the store normalises it on write into the canonical entry maps pinned below.
 FULL_PERMS = {
     "filesystem": "write",
     "container": True,
     "git": "write",
     "network": migrate_legacy_ask("network", "ask"),
+}
+
+# The normalised grants the store must carry: ``filesystem: write`` expands to
+# its read+write entries, ``container: True`` to the single ``use`` entry, and
+# ``git: write`` to the three git entries it implies -- there is NO ``push``
+# entry, because the legacy ``write`` token never granted push.
+STORED_PERMS = {
+    "filesystem": {"read": "allow", "write": "allow"},
+    "container": {"use": "allow"},
+    "git": {
+        "read": "allow",
+        "commit_on_feature_branches": "allow",
+        "commit_all_branches": "allow",
+    },
+    "network": {"use": "ask"},
 }
 
 # The workspace ceiling is per resource and BINARY (design §4): True permits the
@@ -128,6 +146,13 @@ TIGHTENED_CEILING = {
     "filesystem": False,
     "container": False,
     "network": False,
+}
+
+# A ceiled deny collapses every entry of the resource to ``deny``.
+TIGHTENED_EXPECTED = {
+    "filesystem": {"read": "deny", "write": "deny"},
+    "container": {"use": "deny"},
+    "network": {"use": "deny"},
 }
 
 
@@ -146,7 +171,7 @@ class TestSessionPermissionsRestartFix:
 
         _write_full(WS, session_id)
         stored = _stored_permissions(WS, session_id)
-        for key, value in FULL_PERMS.items():
+        for key, value in STORED_PERMS.items():
             assert stored.get(key) == value, (
                 f"expected {key}={value!r} in store before load, got {stored}"
             )
@@ -160,18 +185,13 @@ class TestSessionPermissionsRestartFix:
         assert bridge2.load_session(session_id), "load_session returned False"
         # security invariant: the effective config is capped
         effective = _effective_permissions(WS, session_id)
-        assert effective["filesystem"] == "banned", (
-            f"expected effective filesystem=banned after load, got {effective}"
-        )
-        assert effective["container"] is False, (
-            f"expected effective container=False after load, got {effective}"
-        )
-        assert effective["network"] == "banned", (
-            f"expected effective network=banned after load, got {effective}"
-        )
+        for key, value in TIGHTENED_EXPECTED.items():
+            assert effective.get(key) == value, (
+                f"expected effective {key}={value!r} after load, got {effective}"
+            )
         # restart-safety: the stored full grants survive the load
         stored = _stored_permissions(WS, session_id)
-        for key, value in FULL_PERMS.items():
+        for key, value in STORED_PERMS.items():
             assert stored.get(key) == value, (
                 f"stored {key} must survive a restart (expected {value!r}); "
                 f"got {stored}"
@@ -200,7 +220,7 @@ class TestSessionPermissionsRestartFix:
         assert bridge3.load_session(session_id), "load_session returned False"
 
         stored = _stored_permissions(WS, session_id)
-        for key, value in FULL_PERMS.items():
+        for key, value in STORED_PERMS.items():
             assert stored.get(key) == value, (
                 f"stored {key} must survive repeated restarts (expected {value!r}); "
                 f"got {stored}"

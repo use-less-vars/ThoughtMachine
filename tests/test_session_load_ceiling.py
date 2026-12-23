@@ -100,8 +100,12 @@ class TestSessionLoadCeiling:
             vault_root(), "ws-ceiling-regression", session_id, {"filesystem": "write"}
         )
 
+        # SUPERSEDES ``disk_perms.get("filesystem") == "write"``: the sidecar is
+        # written through ``coerce_resource_permissions``, so the legacy
+        # ``filesystem: write`` grant is PERSISTED as its entry map
+        # (``write`` -> read+write allow; the resource carries no other entry).
         disk_perms = _disk_permissions(session_id, "ws-ceiling-regression")
-        assert disk_perms.get("filesystem") == "write", (
+        assert disk_perms.get("filesystem") == {"read": "allow", "write": "allow"}, (
             f"expected filesystem=write in the sidecar before load, got {disk_perms}"
         )
 
@@ -114,13 +118,22 @@ class TestSessionLoadCeiling:
         assert bridge2.load_session(session_id), "load_session returned False"
         cfg = bridge2.get_config()
         assert cfg is not None
-        assert cfg["session_permissions"]["filesystem"] == "banned", (
+        # SUPERSEDES ``cfg["session_permissions"]["filesystem"] == "banned"``:
+        # the binary ceiling denies the whole resource, so every entry of the
+        # effective profile is an explicit ``deny`` (the legacy ``banned``
+        # scalar is no longer a stored/effective shape).
+        assert cfg["session_permissions"]["filesystem"] == {
+            "read": "deny",
+            "write": "deny",
+        }, (
             f"expected filesystem=banned after load, got {cfg['session_permissions']}"
         )
 
         # the cap is in-memory only: the sidecar keeps the full grant
+        # (SUPERSEDES ``disk_perms.get("filesystem") == "write"``: same entry
+        # map the write path persisted above).
         disk_perms = _disk_permissions(session_id, "ws-ceiling-regression")
-        assert disk_perms.get("filesystem") == "write", (
+        assert disk_perms.get("filesystem") == {"read": "allow", "write": "allow"}, (
             f"expected filesystem=write preserved in the sidecar after a capped load, got {disk_perms}"
         )
 
@@ -146,7 +159,13 @@ class TestSessionLoadCeiling:
         assert bridge2.load_session(session_id), "load_session returned False"
         cfg = bridge2.get_config()
         assert cfg is not None
-        assert cfg["session_permissions"]["filesystem"] == "write", (
+        # SUPERSEDES ``cfg["session_permissions"]["filesystem"] == "write"``:
+        # the effective profile is an entry map, so the preserved legacy
+        # ``filesystem: write`` grant reads back as read+write allow.
+        assert cfg["session_permissions"]["filesystem"] == {
+            "read": "allow",
+            "write": "allow",
+        }, (
             f"expected filesystem=write preserved, got {cfg['session_permissions']}"
         )
 
@@ -218,7 +237,11 @@ class TestSessionLoadCeiling:
         assert perms["filesystem"] == "banned", perms
         assert perms["git"] == "banned", perms
         assert perms["network"] == "banned", perms
-        assert perms["container"] is False, perms
+        # SUPERSEDES ``perms["container"] is False``: the deny-all sentinel
+        # echoes the legacy deny token on the level/policy axes but the
+        # boolean ``container`` axis is stored as its entry map -- still a
+        # deny, and the only shape ``normalize_session_grant`` accepts.
+        assert perms["container"] == {"use": "deny"}, perms
 
     def test_no_workspace_yields_designed_default_not_sentinel(self, temp_store):
         """P2 (CONTRACT REVISION, D1=A): a truly id-less session gets the

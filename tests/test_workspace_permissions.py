@@ -517,7 +517,57 @@ class TestApplyWorkspaceCeiling:
 
 
 class TestEffectivePermissionsCeilingWiring:
-    """get_effective_permissions applies the binary ceiling on session perms."""
+    """get_effective_permissions applies the binary ceiling on session perms.
+
+    SUPERSEDES the legacy flat one-token-per-grain projection: under N+1 the
+    effective profile is a per-entry policy map ``{resource: {entry: policy}}``
+    (design §1.4).  The expectations below are LITERALS of that map: a legacy
+    scalar grant expands to the grain's entries (git 'write' -> read +
+    commit_on_feature_branches + commit_all_branches, NOT push; filesystem
+    'write' -> read + write; a binary grain is the single 'use'/'view' entry),
+    and deny is the entry-level 'deny' token rather than the retired 'banned'
+    scalar (the ceiling values passed IN are still the legacy binary tokens).
+    """
+
+    # LITERAL entry-policy maps (never computed from the code under test).
+    _FS_ALLOWED = {"read": "allow", "write": "allow"}
+    _FS_DENIED = {"read": "deny", "write": "deny"}
+    _USE_ALLOWED = {"use": "allow"}
+    _USE_DENIED = {"use": "deny"}
+    _GIT_WRITE_ALLOWED = {
+        "read": "allow",
+        "commit_on_feature_branches": "allow",
+        "commit_all_branches": "allow",
+        "push": "deny",
+    }
+    _GIT_DENIED = {
+        "read": "deny",
+        "commit_on_feature_branches": "deny",
+        "commit_all_branches": "deny",
+        "push": "deny",
+    }
+    _GIT_FEATURE_BRANCH_ONLY = {
+        "read": "allow",
+        "commit_on_feature_branches": "allow",
+        "commit_all_branches": "deny",
+        "push": "deny",
+    }
+    _GIT_READ_ASK = {
+        "read": "ask",
+        "commit_on_feature_branches": "deny",
+        "commit_all_branches": "deny",
+        "push": "deny",
+    }
+    _ALLOWED = {
+        "filesystem": _FS_ALLOWED,
+        "network": _USE_ALLOWED,
+        "git": _GIT_WRITE_ALLOWED,
+    }
+    _DENIED = {
+        "filesystem": _FS_DENIED,
+        "network": _USE_DENIED,
+        "git": _GIT_DENIED,
+    }
 
     @staticmethod
     def _session():
@@ -532,43 +582,48 @@ class TestEffectivePermissionsCeilingWiring:
         workspace = WorkspaceCapabilities()
         for grain in ("filesystem", "network", "git"):
             eff = get_effective_permissions(self._session(), workspace, {grain: False})
-            assert eff[grain] == "banned", grain
+            assert eff[grain] == self._DENIED[grain], grain
             for other in ("filesystem", "network", "git"):
                 if other != grain:
-                    assert eff[other] == "write", (grain, other)
-            assert eff["container"] is True, grain
+                    assert eff[other] == self._ALLOWED[other], (grain, other)
+            assert eff["container"] == {"use": "allow"}, grain
 
     def test_true_ceiling_keeps_session_grants(self):
         workspace = WorkspaceCapabilities()
         eff = get_effective_permissions(
             self._session(), workspace, {"filesystem": True, "network": True, "git": True}
         )
-        assert eff["filesystem"] == "write"
-        assert eff["network"] == "write"
-        assert eff["git"] == "write"
-        assert eff["container"] is True
+        assert eff["filesystem"] == {"read": "allow", "write": "allow"}
+        assert eff["network"] == {"use": "allow"}
+        assert eff["git"] == {
+            "read": "allow",
+            "commit_on_feature_branches": "allow",
+            "commit_all_branches": "allow",
+            "push": "deny",
+        }
+        assert eff["container"] == {"use": "allow"}
 
     def test_legacy_git_read_ceiling_denies_write_grant(self):
         workspace = WorkspaceCapabilities()
         eff = get_effective_permissions(self._session(), workspace, {"git": "read"})
-        assert eff["git"] == "banned"
+        assert eff["git"] == self._GIT_DENIED
 
     def test_legacy_git_ask_ceiling_denies_write_grant(self):
         workspace = WorkspaceCapabilities()
         eff = get_effective_permissions(self._session(), workspace, {"git": "ask"})
-        assert eff["git"] == "banned"
+        assert eff["git"] == self._GIT_DENIED
 
     def test_legacy_git_write_ceiling_permits_write_grant(self):
         workspace = WorkspaceCapabilities()
         eff = get_effective_permissions(self._session(), workspace, {"git": "write"})
-        assert eff["git"] == "write"
+        assert eff["git"] == self._GIT_WRITE_ALLOWED
 
     def test_legacy_filesystem_write_ceiling_permits_write_grant(self):
         workspace = WorkspaceCapabilities()
         eff = get_effective_permissions(
             self._session(), workspace, {"filesystem": "write"}
         )
-        assert eff["filesystem"] == "write"
+        assert eff["filesystem"] == {"read": "allow", "write": "allow"}
 
     def test_genuine_session_ask_git_preserved_under_permitting_ceiling(self):
         # A session-level git ask grant (migrated to the grain's lowest usable
@@ -582,25 +637,27 @@ class TestEffectivePermissionsCeilingWiring:
             git="ask",
         )
         eff = get_effective_permissions(session, workspace, {"git": True})
-        assert eff["git"] == {"level": "read", "policy": "ask"}
-        # ... and a denying ceiling collapses it to the flat deny scalar.
+        # SUPERSEDES the legacy ``{"level": "read", "policy": "ask"}`` pair:
+        # under N+1 the ask POLICY rides the entry itself (``read: "ask"``).
+        assert eff["git"] == self._GIT_READ_ASK
+        # ... and a denying ceiling collapses every git entry to 'deny'.
         eff = get_effective_permissions(session, workspace, {"git": False})
-        assert eff["git"] == "banned"
+        assert eff["git"] == self._GIT_DENIED
 
     def test_docker_ceiling_banned_blocks_container(self):
         workspace = WorkspaceCapabilities()
         eff = get_effective_permissions(self._session(), workspace, {"docker": "banned"})
-        assert eff["container"] is False
+        assert eff["container"] == {"use": "deny"}
 
     def test_docker_ceiling_write_keeps_container(self):
         workspace = WorkspaceCapabilities()
         eff = get_effective_permissions(self._session(), workspace, {"docker": "write"})
-        assert eff["container"] is True
+        assert eff["container"] == {"use": "allow"}
 
     def test_container_false_ceiling_blocks_container(self):
         workspace = WorkspaceCapabilities()
         eff = get_effective_permissions(self._session(), workspace, {"container": False})
-        assert eff["container"] is False
+        assert eff["container"] == {"use": "deny"}
 
     def test_container_true_ceiling_keeps_disabled_session(self):
         workspace = WorkspaceCapabilities()
@@ -614,7 +671,7 @@ class TestEffectivePermissionsCeilingWiring:
             execution="banned",
         )
         eff = get_effective_permissions(session, workspace, {"container": True})
-        assert eff["container"] is False
+        assert eff["container"] == {"use": "deny"}
 
     def test_legacy_network_ceiling_wiring(self):
         # LITERAL wiring table: ``outbound`` (the network top token) permits
@@ -623,9 +680,9 @@ class TestEffectivePermissionsCeilingWiring:
         eff = get_effective_permissions(
             self._session(), workspace, {"network": "outbound"}
         )
-        assert eff["network"] == "write"
+        assert eff["network"] == {"use": "allow"}
         eff = get_effective_permissions(self._session(), workspace, {"network": "write"})
-        assert eff["network"] == "banned"
+        assert eff["network"] == {"use": "deny"}
 
     def test_legacy_mcp_ceiling_wiring(self):
         # LITERAL wiring table: ``full`` permits an mcp grant, the legacy
@@ -641,9 +698,9 @@ class TestEffectivePermissionsCeilingWiring:
             execution="banned",
         )
         eff = get_effective_permissions(session, workspace, {"mcp": "full"})
-        assert eff["mcp"] == "full"
+        assert eff["mcp"] == {"connect": "allow", "call": "allow"}
         eff = get_effective_permissions(session, workspace, {"mcp": "connect"})
-        assert eff["mcp"] == "banned"
+        assert eff["mcp"] == {"connect": "deny", "call": "deny"}
 
     def test_write_on_feature_branch_grant_wiring(self):
         # A wofb grant is denied by a False ceiling and untouched by True;
@@ -657,24 +714,27 @@ class TestEffectivePermissionsCeilingWiring:
         )
         assert (
             get_effective_permissions(session, workspace, {"git": True})["git"]
-            == "write_on_feature_branch"
+            == self._GIT_FEATURE_BRANCH_ONLY
         )
-        assert (
-            get_effective_permissions(session, workspace, {"git": False})["git"]
-            == "banned"
-        )
-        assert (
-            get_effective_permissions(session, workspace, {"git": "read"})["git"]
-            == "banned"
-        )
+        assert self._GIT_DENIED == get_effective_permissions(
+            session, workspace, {"git": False}
+        )["git"]
+        assert self._GIT_DENIED == get_effective_permissions(
+            session, workspace, {"git": "read"}
+        )["git"]
 
     def test_no_ceiling_keeps_session_perms(self):
         workspace = WorkspaceCapabilities()
         eff = get_effective_permissions(self._session(), workspace, None)
-        assert eff["filesystem"] == "write"
-        assert eff["network"] == "write"
-        assert eff["container"] is True
-        assert eff["git"] == "write"
+        assert eff["filesystem"] == {"read": "allow", "write": "allow"}
+        assert eff["network"] == {"use": "allow"}
+        assert eff["container"] == {"use": "allow"}
+        assert eff["git"] == {
+            "read": "allow",
+            "commit_on_feature_branches": "allow",
+            "commit_all_branches": "allow",
+            "push": "deny",
+        }
 
 
 class TestResolveFullConfigCeiling:

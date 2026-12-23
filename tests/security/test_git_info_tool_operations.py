@@ -898,18 +898,23 @@ class TestNoRawFlagsExposed:
             GitWriteTool(operation="commit", message="x", **{"--no-verify": True})
 
     def test_write_categories_required(self):
+        # Old pin: the coarse single-grain list ``["git:write", "filesystem:write"]``
+        # (and ``network:outbound`` for clone).  Requirements are now per ENTRY:
+        # a write with no narrowing ``expected_branch`` names the stronger commit
+        # entry ``git:commit_all_branches``; clone names ``git:read`` +
+        # ``network:use``.
         for op in ("branch_create", "checkout", "stage", "unstage", "commit"):
             assert GitWriteTool.get_required_categories({"operation": op}) == [
-                "git:write", "filesystem:write",
+                "git:commit_all_branches", "filesystem:write",
             ]
         # ``stage``/``unstage`` also span the remaining write operations.
         for op in ("worktree_add", "worktree_remove", "stash_push", "stash_pop", "init"):
             assert GitWriteTool.get_required_categories({"operation": op}) == [
-                "git:write", "filesystem:write",
+                "git:commit_all_branches", "filesystem:write",
             ]
         assert GitWriteTool.get_required_categories(
             {"operation": "clone"}
-        ) == ["git:write", "filesystem:write", "network:outbound"]
+        ) == ["git:read", "filesystem:write", "network:use"]
         assert GitInfoTool.get_required_categories(
             {"operation": "diff_cached"}
         ) == ["git:read"]

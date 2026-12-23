@@ -313,7 +313,7 @@ class TestSpawnResultVisibility:
         removed = result["removed_tools"]
         assert [r["tool"] for r in removed] == ["DockerCodeRunner"]
         assert "filesystem:write" in removed[0]["required"]
-        assert "container:true" in removed[0]["required"]
+        assert "container:use" in removed[0]["required"]
         assert "not available in this session" in removed[0]["reason"]
         tool_classes = spawn_harness.thread_cls.call_args.kwargs["tool_classes"]
         assert "ReadFile" in tool_classes
@@ -490,7 +490,9 @@ class TestPermissionDefaultsAndRoundTrip:
             mcp="connect", git="read", host_bash="ask",
         )
         sp2 = AgentConfig(**cfg.model_dump()).session_permissions
-        assert sp2.container is True
+        # container is stored as its ENTRY MAP {use: policy}; the legacy bool
+        # input above is still accepted (True -> {use: allow}).
+        assert sp2.container == {"use": "allow"}
         assert sp2.network == "write"  # True coerces to 'write'
         assert sp2.filesystem == "write"
         assert sp2.mcp == "connect"
@@ -504,7 +506,7 @@ class TestPermissionDefaultsAndRoundTrip:
             mcp="banned", git="banned", host_bash="banned",
         )
         sp2 = AgentConfig(**cfg.model_dump()).session_permissions
-        assert sp2.container is False
+        assert sp2.container == {"use": "deny"}
         assert sp2.network == "banned"  # False coerces to 'banned'
         assert sp2.filesystem == "read"
 
@@ -514,7 +516,7 @@ class TestPermissionDefaultsAndRoundTrip:
             container=True, network=False, filesystem="write"
         )
         parsed = json.loads(json.dumps(cfg.model_dump()))
-        assert parsed["session_permissions"]["container"] is True
+        assert parsed["session_permissions"]["container"] == {"use": "allow"}
         assert parsed["session_permissions"]["network"] == "banned"
         assert parsed["session_permissions"]["filesystem"] == "write"
 
@@ -534,7 +536,7 @@ class TestPermissionDefaultsAndRoundTrip:
         save_config(cfg.model_dump(exclude={"api_key"}, exclude_none=True), path)
         cfg2 = AgentConfig(**load_config(path))
         sp = cfg2.session_permissions
-        assert sp.container is True
+        assert sp.container == {"use": "allow"}
         assert sp.network == "write"
         assert sp.filesystem == "write"
         assert sp.mcp == "connect"
@@ -549,7 +551,7 @@ class TestPermissionDefaultsAndRoundTrip:
             path,
         )
         sp = AgentConfig(**load_config(path)).session_permissions
-        assert sp.container is True
+        assert sp.container == {"use": "allow"}
         assert sp.network == "write"
         assert sp.filesystem == "write"
         assert sp.git == "read"
@@ -696,7 +698,7 @@ class TestIdlessFailClosed:
 
         fc = _te._DISK_FAIL_CLOSED_SESSION
         assert fc is not None, "_DISK_FAIL_CLOSED_SESSION not imported"
-        assert fc.container is False
+        assert fc.container == {"use": "deny"}
         assert fc.network == "banned"
         assert fc.filesystem == "banned"
         assert fc.git == "banned"
@@ -1200,7 +1202,9 @@ class TestBridgePermissionSync:
         # the round-trip PRESERVES the canonical sidecar grant.
         proj = frontend_config_from_bridge(bridge2)
         perms = proj.get("session_permissions") or {}
-        assert perms.get("filesystem") == "write", proj
+        # The canonical projection is the COMPLETE entry map, capped by the
+        # workspace ceiling (config.json filesystem='write' allows the entry).
+        assert perms.get("filesystem") == {"read": "allow", "write": "allow"}, proj
 
 
 # =========================================================================

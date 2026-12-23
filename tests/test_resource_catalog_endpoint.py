@@ -23,6 +23,7 @@ _EXPECTED_NAMES = {
     "ci",
     "credential",
     "visual",
+    "ee_solver",
 }
 _EXPECTED_KEYS = {
     "name",
@@ -83,7 +84,7 @@ def test_resource_catalog_returns_bare_array(client):
     assert resp.status_code == 200
     body = resp.json()
     assert isinstance(body, list)
-    assert len(body) == 11
+    assert len(body) == 12
 
 
 @pytest.mark.trust_harness

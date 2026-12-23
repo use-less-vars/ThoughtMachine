@@ -98,6 +98,11 @@ export function getPill(key) {
 export function effectivePermissionLabel(value) {
   if (value === null || value === undefined) return '—';
   if (typeof value === 'boolean') return value ? 'Enabled' : 'Disabled';
+  // An ENTRY MAP carries no single word: it holds one policy PER ENTRY. Print
+  // the entries it names together with their policies (the honest read) rather
+  // than String()ing the map into '[object Object]', which states nothing.
+  const summary = entryMapSummary(value);
+  if (summary) return summary;
   const token = String(value);
   // A level-axis denial is the same state as a boolean-axis denial.
   return token.toLowerCase() === 'banned' ? 'Disabled' : token;
@@ -125,7 +130,11 @@ export function isDeniedValue(value) {
 // two-axis object ({ level, policy } — ANY policy, 'ask' as well as 'deny').
 // Callers that need a <select> value use this, never the raw: String() on an
 // unwrapped object yields '[object Object]', which matches no <option>.
+// An ENTRY MAP has no level at all (it holds one policy per entry) and there
+// is no <option> that could represent it, so it answers `undefined` here and
+// callers fall back to their own default -- never '[object Object]'.
 export function grainLevel(value) {
+  if (isEntryMap(value)) return undefined;
   return value && typeof value === 'object' && 'level' in value ? value.level : value;
 }
 
@@ -134,4 +143,68 @@ export function grainLevel(value) {
 // shape it always did), the two-axis object only when it is on.
 export function serializeGrain(level, denied) {
   return denied ? { level, policy: DENY_POLICY } : level;
+}
+
+// ── The ENTRY-MAP axis (one policy per entry) ────────────────────────
+// The security gate now serves a grain as an ENTRY MAP: a dict of
+// entry -> policy, e.g. filesystem { read: 'allow', write: 'deny' } or git
+// { read, commit_on_feature_branches, commit_all_branches, push }. It is a
+// THIRD shape, distinct from BOTH earlier ones:
+//   - a legacy level scalar / boolean   ('read', 'banned', true)
+//   - a two-axis pair                   ({ level, policy })  -- has a `level`
+//   - an entry map                      ({ read: 'allow', write: 'deny' })
+// The pair is recognised by reference to level/policy; the entry map by its
+// values ALL being policies from ENTRY_POLICIES (mirrors
+// security/resource_catalog.py ENTRY_POLICIES).
+export const ENTRY_POLICIES = ['deny', 'ask', 'allow'];
+
+// True only for an entry map. A two-axis pair is NOT one (it has a `level` or
+// a `policy` key), and neither is an empty object.
+export function isEntryMap(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  if ('level' in value || 'policy' in value) return false;
+  const entries = Object.entries(value);
+  return entries.length > 0 && entries.every(([, policy]) => ENTRY_POLICIES.includes(policy));
+}
+
+// The honest read of an entry map: every entry it names with its policy, in
+// the order the map was served ('read: allow, write: deny'). Returns null for
+// every other shape so callers can fall back to their own formatting.
+export function entryMapSummary(value) {
+  if (!isEntryMap(value)) return null;
+  return Object.entries(value).map(([entry, policy]) => `${entry}: ${policy}`).join(', ');
+}
+
+// ── Completing a SPARSE entry map to the resource's FULL entry set ─────────
+// A stored grant is SPARSE: the sidecar carries only the entries the operator
+// named, and an ABSENT entry is DENY at the gate (absent = deny).  Printing
+// only the named entries therefore UNDER-REPORTS the grant — a fresh session's
+// filesystem {read: 'allow'} reads 'read: allow' while the gate also blocks
+// `write`.  The display completes the map over the resource's entry list, which
+// is SERVED by GET /api/permission-vocab (owner: security/resource_catalog.py
+// ENTRY_VOCAB — never a second copy of the vocabulary here), and every absent
+// entry is filled with DENY_POLICY.
+//
+// `entries` is the served entry-name list, or null/[] when the vocabulary has
+// not loaded (or its fetch failed).  Then the map is returned UNCHANGED: the
+// entries the payload carries and NO invented 'deny' rows.  That is an
+// OMISSION, not a claim — without the served list we do not know WHICH entries
+// the resource has, and inventing `deny` rows would state the policy of
+// entries we cannot name.
+// An entry the map carries that the vocabulary does not name is KEPT (last), so
+// a stale grant is never silently hidden by a short vocabulary.
+export function completeEntryMap(value, entries) {
+  if (!isEntryMap(value)) return value;
+  if (!Array.isArray(entries) || entries.length === 0) return value;
+  const completed = {};
+  for (const entry of entries) {
+    if (typeof entry !== 'string' || !entry) continue;
+    completed[entry] = Object.prototype.hasOwnProperty.call(value, entry)
+      ? value[entry]
+      : DENY_POLICY;
+  }
+  for (const [entry, policy] of Object.entries(value)) {
+    if (!Object.prototype.hasOwnProperty.call(completed, entry)) completed[entry] = policy;
+  }
+  return completed;
 }

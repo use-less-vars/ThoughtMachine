@@ -38,6 +38,7 @@ _CANONICAL_RESOURCES = [
     "ci",
     "credential",
     "visual",
+    "ee_solver",
 ]
 
 # On-disk array entries (the endpoint's resource list).
@@ -53,6 +54,7 @@ _ON_DISK_NAMES = {
     "ci",
     "credential",
     "visual",
+    "ee_solver",
 }
 
 
@@ -109,7 +111,7 @@ def test_resource_catalog_json_matches_loader():
 
     # Array shape: 9 entries, each with exactly the 11 canonical keys.
     assert isinstance(raw, list)
-    assert len(raw) == 11
+    assert len(raw) == 12
     assert {entry["name"] for entry in raw} == _ON_DISK_NAMES
     for entry in raw:
         assert set(entry.keys()) == {

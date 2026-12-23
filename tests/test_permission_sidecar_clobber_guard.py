@@ -13,7 +13,8 @@ Scenario (sidecar-clobber guard):
      mirror an absent source dict into the sidecar, or it would overwrite the
      REST-written ``git=write`` with ``{}`` and silently drop the grant.
   4. The disk-mode security gate (the runtime source of truth) must still
-     report ``git=write`` for the session.
+     report the git write grant (the three allow entries ``git: write``
+     normalises to) for the session.
 
 Under the pre-guard implementation (``if not isinstance(perms, dict): perms = {}``
 then unconditionally seed) step 3 writes ``{}`` and step 4 reports the default
@@ -39,6 +40,25 @@ from thoughtmachine.workspace_capabilities import WorkspaceCapabilities
 from web_ui.backend.config_manager import ConfigManager
 from web_ui.backend.server import app
 from web_ui.backend.session_manager import SessionManager
+
+# Under the entry-map model the legacy ``git: write`` grant normalises to the
+# three git entries it implies (read + commit on a feature branch + commit on
+# any branch).  There is NO ``push`` entry: the legacy ``write`` token never
+# granted push, so the normalised grant must not invent one.
+GIT_WRITE_ENTRIES = {
+    "read": "allow",
+    "commit_on_feature_branches": "allow",
+    "commit_all_branches": "allow",
+}
+
+# The gate's effective profile always reports the FULL git entry catalog, so the
+# one entry the stored grant does not cover (``push``) reads back as ``deny``.
+GIT_WRITE_EFFECTIVE = {
+    "read": "allow",
+    "commit_on_feature_branches": "allow",
+    "commit_all_branches": "allow",
+    "push": "deny",
+}
 
 
 @pytest.mark.trust_harness
@@ -85,7 +105,11 @@ def test_config_save_does_not_clobber_rest_written_sidecar(
 
     sidecar = session_grants_path(vault_path, ws_id, sid)
     assert sidecar.exists(), f"REST PUT did not write a sidecar at {sidecar}"
-    assert json.loads(sidecar.read_text())["git"] == "write"
+    assert json.loads(sidecar.read_text())["git"] == GIT_WRITE_ENTRIES, (
+        "REST PUT of git=write did not store the normalised git grant entries: "
+        f"expected {GIT_WRITE_ENTRIES!r}, observed "
+        f"{json.loads(sidecar.read_text()).get('git')!r}"
+    )
 
     # 3) A later SessionManager save of the reloaded session (session_config
     #    still has no session_permissions -> guard must early-return).
@@ -121,16 +145,19 @@ def test_config_save_does_not_clobber_rest_written_sidecar(
     # 4) GATE assertion FIRST: the disk-mode security gate is the runtime
     #    source of truth the acceptance criterion names ("read it back THROUGH
     #    THE GATE"), so a nulled guard must redden THIS assertion, naming the
-    #    gate's observed value (expected 'write', observed 'read').
-    assert gate_git == "write", (
+    #    gate's observed value (the git write entries, or the default read-only
+    #    git grant).
+    assert gate_git == GIT_WRITE_EFFECTIVE, (
         "disk-mode gate lost the git grant after config save: "
-        f"expected 'write', observed {gate_git!r} (full effective: {effective})"
+        f"expected {GIT_WRITE_EFFECTIVE!r}, observed {gate_git!r} "
+        f"(full effective: {effective})"
     )
 
     # CORE sidecar assertion: the guard held; the REST-written grant survives.
-    assert sidecar_git == "write", (
+    assert sidecar_git == GIT_WRITE_ENTRIES, (
         "config save clobbered the REST-written sidecar: "
-        f"expected 'write', observed {sidecar_git!r} (full sidecar: {after})"
+        f"expected {GIT_WRITE_ENTRIES!r}, observed {sidecar_git!r} "
+        f"(full sidecar: {after})"
     )
 
 
@@ -206,7 +233,11 @@ def test_stale_nonempty_p2_does_not_clobber_rest_written_sidecar(
 
     sidecar = session_grants_path(vault_path, ws_id, sid)
     assert sidecar.exists(), f"REST PUT did not write a sidecar at {sidecar}"
-    assert json.loads(sidecar.read_text())["git"] == "write"
+    assert json.loads(sidecar.read_text())["git"] == GIT_WRITE_ENTRIES, (
+        "REST PUT of git=write did not store the normalised git grant entries: "
+        f"expected {GIT_WRITE_ENTRIES!r}, observed "
+        f"{json.loads(sidecar.read_text()).get('git')!r}"
+    )
 
     # 3) Reload the session: P2 is unchanged and STILL carries the stale
     #    git=read, so the P1-existence guard must skip the mirror.
@@ -244,14 +275,17 @@ def test_stale_nonempty_p2_does_not_clobber_rest_written_sidecar(
     # 4) GATE assertion FIRST: the disk-mode security gate is the runtime source
     #    of truth the acceptance criterion names ("read it back THROUGH THE
     #    GATE"), so a guard that mirrors the stale P2 must redden THIS assertion,
-    #    naming the gate's observed value (expected 'write', observed 'read').
-    assert gate_git == "write", (
+    #    naming the gate's observed value (the git write entries, or the default
+    #    read-only git grant).
+    assert gate_git == GIT_WRITE_EFFECTIVE, (
         "disk-mode gate lost the git grant after a stale-P2 config save: "
-        f"expected 'write', observed {gate_git!r} (full effective: {effective})"
+        f"expected {GIT_WRITE_EFFECTIVE!r}, observed {gate_git!r} "
+        f"(full effective: {effective})"
     )
 
     # CORE sidecar assertion: the guard held; the REST-written grant survives.
-    assert sidecar_git == "write", (
+    assert sidecar_git == GIT_WRITE_ENTRIES, (
         "stale P2 clobbered the REST-written sidecar: "
-        f"expected 'write', observed {sidecar_git!r} (full sidecar: {after})"
+        f"expected {GIT_WRITE_ENTRIES!r}, observed {sidecar_git!r} "
+        f"(full sidecar: {after})"
     )

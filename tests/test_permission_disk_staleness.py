@@ -110,7 +110,14 @@ def test_disk_demotion_to_read_denies_write_despite_stale_mirror(hermetic_vault,
     perms_after = raw_after["metadata"]["session_config"]["session_permissions"]
     assert perms_after["filesystem"] == "read", f"disk demotion failed: {perms_after}"
     sidecar_after = json.loads(sidecar_path.read_text())
-    assert sidecar_after["filesystem"] == "read", f"sidecar demotion failed: {sidecar_after}"
+    # Old pin: ``sidecar_after["filesystem"] == "read"``.  The session RECORD
+    # (above) stores the metadata grant dict verbatim, but the canonical SIDECAR
+    # stores the NORMALISED entry map: the legacy ``read`` token expands to
+    # ``read`` allowed and NO ``write`` entry at all (an absent entry is deny),
+    # which is what makes the demotion a real denial.
+    assert sidecar_after["filesystem"] == {"read": "allow"}, (
+        f"sidecar demotion failed: {sidecar_after}"
+    )
     # Second probe: disk says read, mirror still write -> gate must DENY.
     probe_after = tmp_path / "probe-after.txt"
     r2 = executor._execute_single_tool(

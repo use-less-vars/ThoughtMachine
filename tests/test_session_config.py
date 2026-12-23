@@ -45,7 +45,16 @@ class TestSessionGitGrainFolding:
     def test_effective_permissions_use_canonical_git_permission(self):
         ac = SessionConfig(git_read='read', git_write='write').to_agent_config()
         eff = get_effective_permissions(ac.session_permissions, WorkspaceCapabilities())
-        assert eff['git'] == 'write'
+        # Old pin: ``eff['git'] == 'write'`` -- the legacy scalar level.  The
+        # gate reports the FULL git catalog as an entry map: the folded
+        # ``write`` grant allows ``read`` and BOTH commit entries and, because
+        # a legacy token never WIDENS, explicitly DENIES ``push``.
+        assert eff['git'] == {
+            'read': 'allow',
+            'commit_on_feature_branches': 'allow',
+            'commit_all_branches': 'allow',
+            'push': 'deny',
+        }
 
 
 class TestWorkerFieldsSessionOwned:

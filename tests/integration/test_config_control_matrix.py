@@ -164,16 +164,33 @@ def test_persistence_session_permission_grants_survive_restart_capped_by_ceiling
     # (i) Persistence: the grant survives restart in the canonical permission
     # sidecar (P1), not in the session record's metadata carrier.
     stored_perms = read_session_permissions(vault_root(), ws["workspace_id"], sid)
-    assert stored_perms["git"] == "write", stored_perms
-    assert stored_perms["filesystem"] == "write", stored_perms
+    # The canonical grant shape is an ENTRY MAP: the legacy ``git: write``
+    # scalar resolves to the three git entries it names (push stays absent,
+    # i.e. denied); ``filesystem: write`` resolves to its two entries.
+    assert stored_perms["git"] == {
+        "read": "allow",
+        "commit_on_feature_branches": "allow",
+        "commit_all_branches": "allow",
+    }, stored_perms
+    assert stored_perms["filesystem"] == {
+        "read": "allow",
+        "write": "allow",
+    }, stored_perms
 
     # Restart and reload over the wire.
     client2 = _restart(tmp_home, stop_fn)
 
     # The sidecar still carries the original write/write grant.
     stored2 = read_session_permissions(vault_root(), ws["workspace_id"], sid)
-    assert stored2["git"] == "write", stored2
-    assert stored2["filesystem"] == "write", stored2
+    assert stored2["git"] == {
+        "read": "allow",
+        "commit_on_feature_branches": "allow",
+        "commit_all_branches": "allow",
+    }, stored2
+    assert stored2["filesystem"] == {
+        "read": "allow",
+        "write": "allow",
+    }, stored2
 
     # (ii) Precedence: load_session re-applies the workspace ceiling.  A
     # denying ceiling collapses the grain to its deny token whatever the
@@ -181,8 +198,18 @@ def test_persistence_session_permission_grants_survive_restart_capped_by_ceiling
     with harness.ws_connect(client2) as wsock:
         evt = _load_session(wsock, sid)
         perms = evt["config"]["session_permissions"]
-        assert perms["git"] == "banned", perms
-        assert perms["filesystem"] == "write", perms
+        # A denying ceiling denies EVERY entry of the grain (all four git
+        # entries, including push); a permitting ceiling never narrows.
+        assert perms["git"] == {
+            "read": "deny",
+            "commit_on_feature_branches": "deny",
+            "commit_all_branches": "deny",
+            "push": "deny",
+        }, perms
+        assert perms["filesystem"] == {
+            "read": "allow",
+            "write": "allow",
+        }, perms
 
 
 @pytest.mark.trust_harness
@@ -366,9 +393,14 @@ def test_workspace_ceiling_caps_session_effective_permission(env):
         assert evt["config"]["workspace_path"] == ws["root"], evt
 
     # Real stored grant (persisted by the WS flow above) lives in the
-    # canonical permission sidecar (P1).
+    # canonical permission sidecar (P1).  The stored grant is the ENTRY MAP
+    # the legacy ``git: write`` scalar resolves to (push stays absent/denied).
     stored_perms = read_session_permissions(vault_root(), ws["workspace_id"], sid)
-    assert stored_perms["git"] == "write", stored_perms
+    assert stored_perms["git"] == {
+        "read": "allow",
+        "commit_on_feature_branches": "allow",
+        "commit_all_branches": "allow",
+    }, stored_perms
 
     # The same recap code path bridge.load_session uses:
     #   ceiling = _load_workspace_permission_ceiling(workspace_id)
@@ -379,7 +411,12 @@ def test_workspace_ceiling_caps_session_effective_permission(env):
     ceiling = _load_workspace_permission_ceiling(ws["workspace_id"])
     assert ceiling.get("git") is False, ceiling
     effective = apply_workspace_ceiling(ceiling, dict(stored_perms))
-    assert effective["git"] == "banned", effective
+    assert effective["git"] == {
+        "read": "deny",
+        "commit_on_feature_branches": "deny",
+        "commit_all_branches": "deny",
+        "push": "deny",
+    }, effective
     assert effective["git"] != stored_perms["git"], (
         "session grant must be capped by the workspace ceiling"
     )

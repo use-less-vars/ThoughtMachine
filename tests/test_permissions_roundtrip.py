@@ -46,19 +46,31 @@ class FileWriteTool(ToolBase):
         return "Write OK"
 
 
+def _container_entry(value):
+    """The canonical ``container`` ENTRY MAP for a legacy scalar OR entry value.
+
+    ``SessionPermissions`` normalises the ``container`` grain to its entry map
+    (``{"use": "allow"|"deny"}``); a factory default or a legacy config file may
+    still hand back the old boolean, so compare through this normaliser.
+    """
+    if isinstance(value, dict):
+        return value
+    return {"use": "allow"} if value else {"use": "deny"}
+
+
 class ContainerTool(ToolBase):
-    """A tool that requires container:true."""
+    """A tool that requires container:use."""
     tool: str = "ContainerTool"
-    required_categories: ClassVar[List[str]] = ["container:true"]
+    required_categories: ClassVar[List[str]] = ["container:use"]
 
     def execute(self) -> str:
         return "Container OK"
 
 
 class NetworkTool(ToolBase):
-    """A tool that requires network:true."""
+    """A tool that requires network:use."""
     tool: str = "NetworkTool"
-    required_categories: ClassVar[List[str]] = ["network:true"]
+    required_categories: ClassVar[List[str]] = ["network:use"]
 
     def execute(self) -> str:
         return "Network OK"
@@ -67,7 +79,7 @@ class NetworkTool(ToolBase):
 class MultiRequirementTool(ToolBase):
     """A tool that requires multiple categories."""
     tool: str = "MultiRequirementTool"
-    required_categories: ClassVar[List[str]] = ["container:true", "filesystem:write", "network:true"]
+    required_categories: ClassVar[List[str]] = ["container:use", "filesystem:write", "network:use"]
 
     def execute(self) -> str:
         return "Multi OK"
@@ -89,7 +101,7 @@ class TestSessionPermissionsRoundTrip:
         sp1 = cfg1.session_permissions
         sp2 = cfg2.session_permissions
 
-        assert sp2.container == sp1.container
+        assert sp2.container == _container_entry(sp1.container)
         assert sp2.network == sp1.network
         assert sp2.filesystem == sp1.filesystem
         assert sp2.git == sp1.git
@@ -111,7 +123,7 @@ class TestSessionPermissionsRoundTrip:
         cfg2 = AgentConfig(**d)
 
         sp2 = cfg2.session_permissions
-        assert sp2.container is True
+        assert sp2.container == {"use": "allow"}
         assert sp2.network == "write"  # True coercees to 'write'
         assert sp2.filesystem == "write"
         assert sp2.git == "read"
@@ -133,7 +145,7 @@ class TestSessionPermissionsRoundTrip:
         cfg2 = AgentConfig(**d)
 
         sp2 = cfg2.session_permissions
-        assert sp2.container is True
+        assert sp2.container == {"use": "allow"}
         assert sp2.network == "write"  # True coercees to 'write'
         assert sp2.filesystem == "write"
         assert sp2.git == "write_on_feature_branch"
@@ -155,7 +167,7 @@ class TestSessionPermissionsRoundTrip:
         cfg2 = AgentConfig(**d)
 
         sp2 = cfg2.session_permissions
-        assert sp2.container is False
+        assert sp2.container == {"use": "deny"}
         assert sp2.network == "banned"  # False coercees to 'banned'
         assert sp2.filesystem == "read"
         assert sp2.git == "banned"
@@ -177,7 +189,7 @@ class TestSessionPermissionsRoundTrip:
         # Should not raise TypeError
         json_str = json.dumps(d, indent=2)
         parsed = json.loads(json_str)
-        assert parsed["session_permissions"]["container"] is True
+        assert parsed["session_permissions"]["container"] == {"use": "allow"}
         assert parsed["session_permissions"]["filesystem"] == "write"
         assert parsed["session_permissions"]["host_bash"] == "banned"
 
@@ -221,7 +233,7 @@ class TestConfigFileRoundTrip:
         sp1 = cfg.session_permissions
         sp2 = cfg2.session_permissions
 
-        assert sp2.container == sp1.container
+        assert sp2.container == _container_entry(sp1.container)
         assert sp2.network == sp1.network
         assert sp2.filesystem == sp1.filesystem
         assert sp2.git == sp1.git
@@ -246,7 +258,7 @@ class TestConfigFileRoundTrip:
         cfg2 = AgentConfig(**loaded_dict)
 
         sp2 = cfg2.session_permissions
-        assert sp2.container is True
+        assert sp2.container == {"use": "allow"}
         assert sp2.network == "write"  # True coercees to 'write'
         assert sp2.filesystem == "write"
         assert sp2.git == "read"
@@ -268,7 +280,7 @@ class TestConfigFileRoundTrip:
             raw = json.load(f)
 
         sp = raw["session_permissions"]
-        assert sp["container"] is True
+        assert sp["container"] == {"use": "allow"}
         assert sp["network"] == "banned"  # False coercees to 'banned'
         assert sp["filesystem"] == "write"
         assert sp["git"] == "read"  # default
@@ -290,7 +302,7 @@ class TestConfigFileRoundTrip:
         # SessionPermissions(container=True, network='write', filesystem='write',
         #                    git='read', mcp='banned', host_bash='banned'))
         sp = cfg2.session_permissions
-        assert sp.container is True
+        assert sp.container == {"use": "allow"}
         assert sp.network == "write"  # factory default (True coerces to 'write')
         assert sp.filesystem == "write"  # factory default
         assert sp.git == "read"  # factory default
@@ -312,7 +324,7 @@ class TestConfigFileRoundTrip:
         cfg = AgentConfig(**loaded_dict)
 
         sp = cfg.session_permissions
-        assert sp.container is True       # from file
+        assert sp.container == {"use": "allow"}  # from file
         assert sp.network == "write"      # factory default (network: true -> 'write')
         assert sp.filesystem == "write"   # factory default
         assert sp.git == "read"           # factory default
@@ -485,7 +497,7 @@ class TestToolExecutionAfterConfigCycle:
 
     def test_multi_requirement_tool_after_cycle(self, tmp_path):
         """RISK-3 (new contract): the id-less executor denies the
-        multi-requirement tool fail-closed (container:true blocked first)."""
+        multi-requirement tool fail-closed (container:use blocked first)."""
         cfg1 = AgentConfig()
         cfg1.session_permissions = SessionPermissions(
             container=True,
@@ -509,11 +521,11 @@ class TestToolExecutionAfterConfigCycle:
         )
         # RISK-3 (new contract): fail-closed denial, not a grant.
         assert "Permission denied" in result["result"], result
-        assert "container:true" in result["result"], result
+        assert "container:use" in result["result"], result
 
     def test_multi_requirement_denied_if_one_missing_after_cycle(self, tmp_path):
         """RISK-3 (new contract): the id-less executor is deny-all, so the
-        multi-requirement tool is denied on the FIRST category (container:true)."""
+        multi-requirement tool is denied on the FIRST category (container:use)."""
         cfg1 = AgentConfig()
         cfg1.session_permissions = SessionPermissions(
             container=True,
@@ -536,9 +548,9 @@ class TestToolExecutionAfterConfigCycle:
             lambda: False, lambda: None, lambda: 0
         )
         # RISK-3 (new contract): id-less -> fail-closed, denied on the FIRST
-        # requirement (container:true) rather than the mirror's 'network'.
+        # requirement (container:use) rather than the mirror's 'network'.
         assert "Permission denied" in result["result"], result
-        assert "container:true" in result["result"], result
+        assert "container:use" in result["result"], result
 
 
 # =========================================================================

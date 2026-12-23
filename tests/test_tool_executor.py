@@ -43,16 +43,16 @@ class PermissiveTool(ToolBase):
 class ContainerTool(ToolBase):
     """A tool that requires container access."""
     tool: str = "ContainerTool"
-    required_categories: ClassVar[List[str]] = ["container:true"]
+    required_categories: ClassVar[List[str]] = ["container:use"]
 
     def execute(self) -> str:
         return "Container OK"
 
 
 class NetworkAndFilesystemTool(ToolBase):
-    """A tool that requires both network and filesystem:write."""
+    """A tool that requires both network:use and filesystem:write."""
     tool: str = "NetworkAndFilesystemTool"
-    required_categories: ClassVar[List[str]] = ["network:true", "filesystem:write"]
+    required_categories: ClassVar[List[str]] = ["network:use", "filesystem:write"]
 
     def execute(self) -> str:
         return "Network + FS OK"
@@ -107,11 +107,11 @@ class TestToolExecutorPermissions:
             lambda: False, lambda: None, lambda: 0
         )
         assert "Permission denied" in result["result"]
-        assert "container:true" in result["result"]
+        assert "container:use" in result["result"]
         assert result["tool_type"] == "normal"
 
     def test_multiple_requirements(self):
-        # Explicit restrictive profile: both network:true and filesystem:write denied
+        # Explicit restrictive profile: both network:use and filesystem:write denied
         executor = self._make_executor(
             [NetworkAndFilesystemTool],
             permissions=SessionPermissions(network=False, filesystem="read"),
@@ -120,7 +120,7 @@ class TestToolExecutorPermissions:
             NetworkAndFilesystemTool, {}, "NetworkAndFilesystemTool", 0,
             lambda: False, lambda: None, lambda: 0
         )
-        # Both network:true and filesystem:write are denied in default profile
+        # Both network:use and filesystem:write are denied in default profile
         assert "Permission denied" in result["result"]
         assert result["tool_type"] == "normal"
 
@@ -146,9 +146,9 @@ class TestToolExecutorPermissions:
         )
         assert result["tool_type"] == "normal"
         # Actual executor-path message (verified at runtime in the container):
-        # 'Permission denied: Tool requires container:true, but the effective
-        #  grant is container:False (denied by: session grant)'
-        assert result["result"].startswith("Permission denied: Tool requires container:true")
+        # 'Permission denied: Tool requires container:use, container:use refused
+        #  by the workspace ceiling (container is not allowed in this workspace).'
+        assert result["result"].startswith("Permission denied: Tool requires container:use")
 
 
 # ---------------------------------------------------------------------------
@@ -311,7 +311,7 @@ class TestToolExecutorCustomPermissions:
             lambda: False, lambda: None, lambda: 0
         )
         assert "Permission denied" in result["result"], result
-        assert "container:true" in result["result"], result
+        assert "container:use" in result["result"], result
 
     def test_container_tool_denied_with_explicit_false(self):
         """Container tool denied when config has container=False."""
@@ -322,7 +322,7 @@ class TestToolExecutorCustomPermissions:
             lambda: False, lambda: None, lambda: 0
         )
         assert "Permission denied" in result["result"]
-        assert "container:true" in result["result"]
+        assert "container:use" in result["result"]
 
     def test_mixed_allowed_and_denied(self):
         """Multiple requirements: allow container but deny network."""
@@ -332,12 +332,12 @@ class TestToolExecutorCustomPermissions:
             NetworkAndFilesystemTool, {}, "NetworkAndFilesystemTool", 0,
             lambda: False, lambda: None, lambda: 0
         )
-        # network:true is denied, filesystem:write is denied
+        # network:use is denied, filesystem:write is denied
         assert "Permission denied" in result["result"]
 
     def test_all_categories_allowed(self):
         """RISK-3 (new contract): a maximally permissive id-less mirror is
-        IGNORED -- the deny-all floor denies the network:true requirement.
+        IGNORED -- the deny-all floor denies the network:use requirement.
         (Disk-mode ceiling/missing-category contract: tests/test_security_gate_disk.py.)"""
         perms = SessionPermissions(
             container=True, network=True,
@@ -386,7 +386,7 @@ class TestToolExecutorCustomPermissions:
             lambda: False, lambda: None, lambda: 0
         )
         assert "Permission denied" in result["result"]
-        assert "container:true" in result["result"]
+        assert "container:use" in result["result"]
 
     def test_respond_tool_dynamic_category_integration(self):
         """Respond without report_body passes even with restrictive permissions."""
@@ -514,7 +514,7 @@ class TestToolFailureSuccessFlag:
         result = self._single(executor, ContainerTool)
         # The prose is untouched -- only the structural flag is new.
         assert result["result"].startswith(
-            "Permission denied: Tool requires container:true"
+            "Permission denied: Tool requires container:use"
         ), result["result"]
         assert result["tool_type"] == "normal"
         assert result["success"] is False

@@ -5102,9 +5102,37 @@ class ContainerManager:
                         "refusing to build: session policy could not be resolved "
                         f"({exc!r}); fix the session permission config and retry"
                     ) from exc
-                if not (
-                    dict(getattr(_computed, "effective", None) or {})
-                ).get("container"):
+                # ``effective`` is ENTRY-MAP native: the ``container`` grant
+                # is a COMPLETE entry map (``{"use": "deny"|"ask"|"allow"}``)
+                # and a NON-EMPTY dict is ALWAYS truthy, so truthiness of the
+                # map can never refuse.  The authority is the ``use`` ENTRY's
+                # own policy, read through the ordered entry-policy owner
+                # (``evaluate_entry_policy``: vocabulary -> workspace ceiling
+                # -> host switch -> session entry policy), which fails CLOSED
+                # on an unknown or malformed value.  ``effective`` already
+                # folds in the workspace ceiling and the ``allow_docker``
+                # capability, so this is every axis at once.
+                # ``is_worker=True``: a build has no prompt path, so an ``ask``
+                # policy cannot be honoured here and refuses.  Anything that
+                # prevents the decision being reached refuses too.
+                _container_allowed = False
+                try:
+                    from security.security_gate import _entry_ceiling_map
+                    from thoughtmachine.security import evaluate_entry_policy
+
+                    _effective_map = dict(
+                        getattr(_computed, "effective", None) or {}
+                    )
+                    _container_allowed = evaluate_entry_policy(
+                        "container",
+                        "use",
+                        _effective_map,
+                        _entry_ceiling_map(_effective_map),
+                        is_worker=True,
+                    ).allowed is True
+                except Exception:
+                    _container_allowed = False
+                if not _container_allowed:
                     raise RuntimeError(
                         "refusing to build: session container grant denied "
                         "(read it in the session permission config: "

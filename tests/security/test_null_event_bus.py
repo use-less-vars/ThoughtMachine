@@ -103,12 +103,15 @@ class TestNullEventBusIntegration:
         The stored flat ``"ask"`` grant migrates to the policy-axis pair
         (level ``ask``, policy ``ask``); the gate requires BOTH axes.
         """
-        eff = {"network": {"level": "ask", "policy": "ask"}}
+        # Old pin: ``{"network": {"level": "ask", "policy": "ask"}}`` with the
+        # requirement ``network:true``.  The effective profile is an ENTRY-POLICY
+        # map now: ``network`` has the single entry ``use``, set to ``ask``.
+        eff = {"network": {"use": "ask"}}
         bus = NullEventBus()
 
         start = time.perf_counter()
         ok, msg = check_required_categories(
-            ["network:true"],
+            ["network:use"],
             eff,
             "NetworkTool",
             {},
@@ -131,11 +134,13 @@ class TestNullEventBusIntegration:
         effective=``{"network": {"level": "ask", "policy": "ask"}}`` +
         ``event_bus=None`` → denied in under 1 second (same early-exit path).
         """
-        eff = {"network": {"level": "ask", "policy": "ask"}}
+        # Old pin: ``{"network": {"level": "ask", "policy": "ask"}}`` (see the
+        # NullEventBus sibling above) -- now the entry-policy map.
+        eff = {"network": {"use": "ask"}}
 
         start = time.perf_counter()
         ok, msg = check_required_categories(
-            ["network:true"],
+            ["network:use"],
             eff,
             "NetworkTool",
             {},
@@ -157,15 +162,17 @@ class TestNullEventBusIntegration:
         """
         Multiple 'ask' categories with NullEventBus → all denied immediately.
         """
+        # Old pin: the two-axis pair dicts (``{"level": "ask", "policy": "ask"}``);
+        # the effective profile is now one policy per ENTRY.
         eff = {
-            "filesystem": {"level": "ask", "policy": "ask"},
-            "network": {"level": "ask", "policy": "ask"},
+            "filesystem": {"write": "ask"},
+            "network": {"use": "ask"},
         }
         bus = NullEventBus()
 
         start = time.perf_counter()
         ok, msg = check_required_categories(
-            ["filesystem:write", "network:true"],
+            ["filesystem:write", "network:use"],
             eff,
             "MultiTool",
             {},
@@ -178,7 +185,7 @@ class TestNullEventBusIntegration:
         assert elapsed < 1.0
         # Message should mention all ask categories
         assert "filesystem:write" in msg
-        assert "network:true" in msg
+        assert "network:use" in msg
 
     def test_unsatisfiable_requirement_denied_before_null_bus_check(self):
         """
@@ -191,13 +198,15 @@ class TestNullEventBusIntegration:
         the overlay gone the pre-bus deny branch is still reachable -- by an
         unanswerable requirement in the effective dict itself.
         """
-        # A bare "write" network grant ranks BELOW "outbound" (3.5), so the
-        # requirement is impossible outright: plain deny, no ask, no bus.
-        eff = {"network": "write"}
+        # Old pin: a flat ``{"network": "write"}`` grant could not satisfy the
+        # (now retired) ``network:outbound`` requirement, so the plain deny branch
+        # answered.  The same pre-bus deny is reached now by an entry the session
+        # policy explicitly DENIES: ``network:use`` -> plain deny, no ask, no bus.
+        eff = {"network": {"use": "deny"}}
         bus = NullEventBus()
 
         ok, msg = check_required_categories(
-            ["network:outbound"],
+            ["network:use"],
             eff,
             "WriteTool",
             {},
@@ -214,7 +223,11 @@ class TestNullEventBusIntegration:
         Callers that pass ``event_bus=None`` and do **not** hit the
         ``"ask"`` path continue to work exactly as before.
         """
-        eff = {"filesystem": "write", "network": True}
+        # Old pin: the flat scalar grants ``{"filesystem": "write", "network": True}``.
+        eff = {
+            "filesystem": {"write": "allow"},
+            "network": {"use": "allow"},
+        }
 
         # allow
         ok, msg = check_required_categories(
@@ -225,7 +238,7 @@ class TestNullEventBusIntegration:
         # deny
         ok2, msg2 = check_required_categories(
             ["filesystem:read"],
-            {"filesystem": "banned"},
+            {"filesystem": {"read": "deny"}},
             "Tool",
             {},
             "",
@@ -235,7 +248,7 @@ class TestNullEventBusIntegration:
 
         # Multiple categories, all allowed
         ok3, _ = check_required_categories(
-            ["filesystem:write", "network:true"],
+            ["filesystem:write", "network:use"],
             eff,
             "Tool",
             {},

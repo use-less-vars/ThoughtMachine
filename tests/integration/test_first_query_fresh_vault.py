@@ -391,11 +391,20 @@ class TestConfigChangedMessageStructure:
         assert "session_permissions" not in result["settings"]
 
         # --- permissions is the resolved permissions dict ---
+        # SUPERSEDES the legacy scalar assertions
+        #   permissions["filesystem"] == "write"
+        #   permissions["network"] == "banned"
+        # The resolved (effective) permissions are ENTRY MAPS now, so the
+        # sidecar grant filesystem:"write" resolves to its two entries and
+        # network:"banned" to the resource's single entry at deny.
         assert isinstance(result["permissions"], dict)
         assert "filesystem" in result["permissions"]
-        assert result["permissions"]["filesystem"] == "write"
+        assert result["permissions"]["filesystem"] == {
+            "read": "allow",
+            "write": "allow",
+        }
         assert "network" in result["permissions"]
-        assert result["permissions"]["network"] == "banned"
+        assert result["permissions"]["network"] == {"use": "deny"}
         # Default fields should be present
         assert result["permissions"].get("container") is not None
         assert result["permissions"].get("mcp") is not None
@@ -493,8 +502,14 @@ class TestConfigChangedMessageStructure:
         assert event["settings"]["mode"] == "custom"
         assert event["settings"]["temperature"] == 0.5
 
-        # Permissions should reflect the gate-computed SIDECAR grant
-        assert event["permissions"]["filesystem"] == "write"
+        # Permissions should reflect the gate-computed SIDECAR grant.  SUPERSEDES
+        # the legacy scalar assertion event["permissions"]["filesystem"] ==
+        # "write": the resolved grant is an ENTRY MAP, and the sidecar grant
+        # filesystem:"write" resolves to both filesystem entries at allow.
+        assert event["permissions"]["filesystem"] == {
+            "read": "allow",
+            "write": "allow",
+        }
 
         # merged_config should equal config
         assert event["merged_config"] == event["config"]
@@ -611,9 +626,14 @@ def _run_gated_tool(agent):
     )
 
 
+# SUPERSEDES the legacy wording
+#   "Permission denied: Tool requires filesystem:write, but the effective
+#    grant is filesystem:banned (denied by: session grant)"
+# The deny-all ``_DISK_FAIL_CLOSED_SESSION`` floor is an entry map whose
+# filesystem entries are both denied, and the gate now refuses per ENTRY.
 _Q1_DENIAL = (
     "Permission denied: Tool requires filesystem:write, "
-    "but the effective grant is filesystem:banned (denied by: session grant)"
+    "filesystem:write is denied by the session entry policy."
 )
 
 

@@ -42,6 +42,15 @@ _DETACHED_HEAD_ERROR = (
 # different risk from committing on a shared branch.
 _BRANCH_DELETE_PROTECTED: tuple = ("dev", "main")
 
+# The ``git`` ENTRIES whose ``allow`` policy lets a WRITE call through: the
+# two commit entries (see ``security.resource_catalog.ENTRY_VOCAB['git']``).
+# The entries are INDEPENDENT -- ``read`` and ``push`` never authorize a
+# commit, and neither commit entry implies the other.
+_GIT_WRITE_ENTRIES: tuple = (
+    "commit_on_feature_branches",
+    "commit_all_branches",
+)
+
 # Refusal when a commit would have to run WITHOUT any resolvable identity. The
 # tool never invents a fallback and never falls back to an operator/agent
 # identity: a commit attributed to the wrong author is worse than a refused
@@ -211,17 +220,68 @@ class GitWriteTool(GitReadTool):
 
     @classmethod
     def get_required_categories(cls, params: dict | None = None) -> list[str]:
-        """Return dynamic permission categories based on the git operation.
-        Every write operation requires ``git:write`` and ``filesystem:write``
-        (a git write mutates the working tree); ``clone`` and ``push``
-        additionally need network egress to reach the remote.
+        """Return the ``resource:entry`` requirements of one git operation.
+
+        Each requirement names ONE entry of ``security.resource_catalog.ENTRY_VOCAB``:
+
+        * ``push``  -> ``git:push`` + ``filesystem:write`` + ``network:use``
+        * ``clone`` -> ``git:read`` + ``filesystem:write`` + ``network:use``
+          (a clone reads a remote and writes the new tree)
+        * ``fetch``/``pull`` -> ``git:read`` + ``network:use``
+        * every other write (``commit``, ``init``, ``branch_create``, ``checkout``,
+          ``stage``, ``unstage``, ``worktree_*``, ``stash_*``, ``restore_path``)
+          -> the commit entry + ``filesystem:write``: ``git:commit_all_branches``
+          by default, and ``git:commit_on_feature_branches`` ONLY when this call
+          names an ``expected_branch`` that is not a protected branch (that
+          guard makes the commit refuse on any OTHER branch, so the weaker entry
+          can never be spent on a protected branch).
+        * no params at all -> the three non-push git entries (the exact expansion
+          of the old ``git:write`` requirement; ``push`` was never granted by it).
+
+        The FEATURE-BRANCH narrowing itself stays tool-side (the current branch is
+        read at execute() time, ``_git_write_restricted_to_feature_branch``), and
+        an unknown/unresolvable branch therefore requires the STRONGER entry.
         """
-        if params:
-            op = params.get("operation", "")
-            if op in ("clone", "push"):
-                return ["git:write", "filesystem:write", "network:outbound"]
-            return ["git:write", "filesystem:write"]
-        return ["git:write"]
+        if not params:
+            return ["git:read", "git:commit_on_feature_branches",
+                    "git:commit_all_branches"]
+        op = params.get("operation", "")
+        if op == "clone":
+            return ["git:read", "filesystem:write", "network:use"]
+        if op == "push":
+            return ["git:push", "filesystem:write", "network:use"]
+        if op in ("fetch", "pull"):
+            return ["git:read", "network:use"]
+        expected = params.get("expected_branch")
+        if (
+            isinstance(expected, str)
+            and expected.strip()
+            and expected.strip() not in cls._PROTECTED_BRANCHES
+        ):
+            return ["git:commit_on_feature_branches", "filesystem:write"]
+        return ["git:commit_all_branches", "filesystem:write"]
+
+    def _required_git_entry(self) -> str:
+        """The ONE ``git`` ENTRY this WRITE call spends.
+
+        Same convention as :meth:`get_required_categories` (this override IS
+        that table reduced to its single ``git`` requirement): ``push`` ->
+        ``push``, ``clone``/``fetch``/``pull`` -> ``read``, every other write
+        -> the commit entry, ``commit_on_feature_branches`` only when the call
+        names a non-blank ``expected_branch`` outside
+        ``_PROTECTED_BRANCHES``, else ``commit_all_branches``.  The in-tool
+        re-check of the inherited exec paths therefore asks exactly the entry
+        the outer gate asked for, never the retired ``git:write`` spelling
+        (which is pinned to ``commit_on_feature_branches`` whatever the
+        operation is).
+        """
+        categories = type(self).get_required_categories(
+            {"operation": self.operation, "expected_branch": self.expected_branch}
+        )
+        for category in categories:
+            if isinstance(category, str) and category.startswith("git:"):
+                return category.split(":", 1)[1]
+        return super()._required_git_entry()
 
     tool: Literal["GitWriteTool"] = "GitWriteTool"
 
@@ -322,14 +382,42 @@ class GitWriteTool(GitReadTool):
         """Return the git permission denial message (fail-closed gate)."""
         return 'Error: git:write denied: session git_write permission is not "write"'
 
+    def _git_entry_policies(self) -> dict:
+        """Return the canonical ``git`` ENTRY MAP for this session.
+
+        THE single reader of the effective ``git`` grant for every gate in
+        this tool: the stored value may be a legacy scalar (``"write"``,
+        ``"write_on_feature_branch"``, ``"ask"`` ...) or the canonical entry
+        map, and both are read through
+        :func:`security.resource_catalog.normalize_session_grant`, so a
+        stored grant can never be read two different ways.
+
+        An ABSENT effective ``git`` grant returns ``{}`` (no grant at all --
+        deny everywhere); an unreadable value normalizes to an explicit deny
+        on every entry.
+        """
+        from security.resource_catalog import normalize_session_grant
+
+        effective = self.effective_permissions or {}
+        git = effective.get("git")
+        if git is None:
+            return {}
+        return normalize_session_grant("git", git)
+
     def _git_write_allowed(self) -> bool:
         """Fail-closed check that this write call may proceed.
 
-        True when either of the following holds:
-        - the effective permissions carry a ``git`` level of ``write``,
-          ``full`` or ``write_on_feature_branch``;
-        - the effective ``git`` level is ``ask`` (the outer ToolExecutor
-          gate already prompted and approved this call).
+        True when the ONE entry this write spends (the two commit entries in
+        ``_GIT_WRITE_ENTRIES``) carries either policy:
+        - ``allow`` -- the grant is the commit itself;
+        - ``ask`` -- the outer ToolExecutor gate already prompted and
+          approved this call.
+
+        The check is ENTRY-SCOPED: the grant is read through
+        ``normalize_session_grant`` and only the COMMIT entries are
+        consulted, so an ``ask`` sitting on an unrelated entry (a bare legacy
+        ``git: "ask"`` expands to ``{read: ask}`` and nothing else) never
+        authorizes a write.
 
         The gate is governed SOLELY by ``effective_permissions`` (session x
         workspace, injected by the ToolExecutor); the legacy
@@ -341,14 +429,14 @@ class GitWriteTool(GitReadTool):
         is enforced separately at commit time (see
         ``_git_write_restricted_to_feature_branch``).
         """
-        effective = self.effective_permissions or {}
-        if effective:
-            gw = effective.get("git")
-            if gw in ("write", "full", "write_on_feature_branch"):
-                return True
-            if gw == "ask":
-                return True
-        return False
+        entries = self._git_entry_policies()
+        # ``ask`` on the SAME entry defers to the outer ToolExecutor gate,
+        # which already prompted the user and approved this call; an ``ask``
+        # on any OTHER entry (``read``, ``push``) settles nothing here.
+        return any(
+            entries.get(entry) in ("allow", "ask")
+            for entry in _GIT_WRITE_ENTRIES
+        )
 
     def _git_write_restricted_to_feature_branch(self) -> bool:
         """True when this write call is governed by the
@@ -363,14 +451,15 @@ class GitWriteTool(GitReadTool):
         this tool: an effective ``git`` level that is present but not
         ``write_on_feature_branch`` is authoritative and returns False.
         """
-        effective = self.effective_permissions or {}
-        if effective:
-            gw = effective.get("git")
-            if gw == "write_on_feature_branch":
-                return True
-            if gw is not None:
-                return False
-        return False
+        entries = self._git_entry_policies()
+        if not entries:
+            return False
+        # The branch restriction is the feature-branch commit WITHOUT the
+        # any-branch commit: an any-branch grant is never restricted.
+        return (
+            entries.get("commit_on_feature_branches") == "allow"
+            and entries.get("commit_all_branches") != "allow"
+        )
 
     def _filesystem_write_allowed(self) -> bool:
         """Fail-closed check that this write call carries a write-capable
@@ -389,18 +478,17 @@ class GitWriteTool(GitReadTool):
         The gate is governed SOLELY by ``effective_permissions``; a missing,
         ``read``, ``banned`` or unparseable filesystem grant fails closed.
         """
+        from security.resource_catalog import normalize_session_grant
+
         effective = self.effective_permissions or {}
         fs = effective.get("filesystem")
         if fs is None:
             return False
-        try:
-            level, policy = parse_permission(fs)
-        except InvalidPermissionError:
-            return False
-        return needs_prompt("filesystem:write", level, policy) in (
-            DISPOSITION_ALLOW,
-            DISPOSITION_PROMPT,
-        )
+        entries = normalize_session_grant("filesystem", fs)
+        # ``allow`` writes; ``ask`` defers to the outer gate, which already
+        # prompted and approved this call; ``deny`` (and an absent write
+        # entry) refuses.
+        return entries.get("write", "deny") in ("allow", "ask")
 
     def _network_ask_defers(self, effective: dict) -> bool:
         """True when the effective ``network`` grant is an ``ask`` grant, which
@@ -413,21 +501,34 @@ class GitWriteTool(GitReadTool):
         unparseable value fails CLOSED (returns False, so the atomic check
         runs and denies).
         """
+        from security.resource_catalog import normalize_session_grant
+
         value = (effective or {}).get("network")
         if value is None:
             return False
-        try:
-            level, policy = parse_permission(value)
-        except InvalidPermissionError:
-            return False
-        return policy == POLICY_ASK or level == "ask"
+        return (
+            normalize_session_grant("network", value).get("use", "deny")
+            == "ask"
+        )
 
     def _filesystem_grain_gate_error(self) -> str:
         """Return the filesystem-grain denial message, naming the missing
         grain (``filesystem:write``) and the session's actual grain."""
+        from security.resource_catalog import normalize_session_grant
+
         effective = self.effective_permissions or {}
         fs = effective.get("filesystem")
-        label = "none" if fs is None else str(fs).lower()
+        if fs is None:
+            label = "none"
+        elif isinstance(fs, str):
+            # Legacy scalar spelling: byte-identical to the historical label.
+            label = fs.lower()
+        else:
+            # Entry map: name the ``filesystem:write`` entry's own policy.
+            policy = normalize_session_grant("filesystem", fs).get(
+                "write", "deny"
+            )
+            label = f"write={policy}"
         return (
             f"Error: git:write requires filesystem:write; "
             f"this session has filesystem:{label}"

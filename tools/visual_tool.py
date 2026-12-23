@@ -286,20 +286,19 @@ class VisualTool(ToolBase):
     one is not in the admission allow-list, before any container is created.
     """
 
-    # All three requirements carry their level on purpose: the gate skips an
-    # entry without a ':' ("if ':' not in req: continue  # malformed, skip",
-    # security/security_gate.py:1568-1570), so a bare "container" would silently
-    # grant nothing.  ``visual:view`` is the grain added for this capability
-    # (security/resource_catalog.py:133); ``container:true`` is the same
-    # container-execution grant tools/docker_code_runner.py:61 requires;
-    # ``filesystem:write`` is what the tool's LAST step needs -- the rendered
-    # PNG is written into the workspace from the HOST side, not by the render
-    # container, so a read-only filesystem session cannot be served by this
-    # tool at all.  Declaring it here makes the outer gate refuse before any
-    # container work; the in-execute() re-check below covers grant drift.
+    # All three requirements are named ``resource:entry`` pairs on purpose: the
+    # gate's vocab layer REFUSES a requirement without a ':' (no entry, no
+    # resource), so a bare "container" would gate nothing.  ``visual:view`` is
+    # the visual resource's only entry (security/resource_catalog.py:144);
+    # ``container:use`` is the same container entry tools/docker_code_runner.py:61
+    # requires; ``filesystem:write`` is what the tool's LAST step needs -- the
+    # rendered PNG is written into the workspace from the HOST side, not by the
+    # render container, so a read-only filesystem session cannot be served by
+    # this tool at all.  Declaring it here makes the outer gate refuse before
+    # any container work; the in-execute() re-check below covers grant drift.
     required_categories: ClassVar[List[str]] = [
         "visual:view",
-        "container:true",
+        "container:use",
         "filesystem:write",
     ]
 

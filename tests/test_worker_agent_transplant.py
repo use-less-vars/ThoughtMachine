@@ -834,10 +834,10 @@ class TestGateDenialInstant:
         )
 
     def test_gate_denial_instant(self, config: AgentConfig, ctx: WorkerContext):
-        """Effective filesystem 'ask' (A9: the stored 'ask' grant survives and
-        the worker 'ask' footprint agrees): the gate denies the write instantly
-        via the NullEventBus -- no interactive user, so ask cannot be satisfied --
-        and the agent continues."""
+        """Session grant filesystem 'ask': under the entry vocabulary that legacy
+        token names only the ``read`` entry ({'read': 'ask'}), so the ``write``
+        entry is absent (= deny) and the gate refuses the write instantly on the
+        no-interactive-user worker path, and the agent continues."""
         # Script: call FileEditor with write operation (requires filesystem:write)
         # Patch global_event_bus to None to simulate worker context with no interactive user
         # NullEventBus = BOTH module-level bindings must be None:
@@ -891,13 +891,18 @@ class TestGateDenialInstant:
 
             denied_result = tool_results[0]
             result_content = str(denied_result.get("result", ""))
-            # ACTUAL agent-path denial message: the ask-branch denial on the
-            # no-event-bus (non-interactive worker) path. Post-A9 the stored
-            # filesystem 'ask' survives, so the gate denies BEFORE the tool runs
-            # with the interactive-approval message (the in-tool atomic message
-            # ('Atomic permission check failed: ...') never appears on this path).
+            # ACTUAL agent-path denial message: the gate denies BEFORE the tool
+            # runs (the in-tool atomic message ('Atomic permission check
+            # failed: ...') never appears on this path).  Old pin: the
+            # ask-branch worker-context wording "Permission denied:
+            # filesystem:write required by 'FileEditor' — ask requires
+            # interactive approval; not available in worker context."  Under the
+            # entry vocabulary the legacy filesystem 'ask' token names only the
+            # ``read`` entry ({'read': 'ask'}), so the ``write`` entry is absent
+            # (= deny) and the gate refuses with the entry-policy message.
             assert (
-                "Permission denied: filesystem:write required by 'FileEditor' — ask requires interactive approval; not available in worker context."
+                "Permission denied: Tool requires filesystem:write, "
+                "filesystem:write is denied by the session entry policy."
                 in result_content
             ), (f"Expected gate denial message in tool result, got: {result_content}")
 
@@ -1337,8 +1342,9 @@ class TestWorkerConfigForwarding:
         perms = agent_cfg.session_permissions
         assert perms is not None
         # Pydantic v2 coerces dict to SessionPermissions model.
-        # The fixture passed container=False, filesystem='read', etc.
-        assert perms.container is False
+        # The fixture passed container=False, filesystem='read', etc.  The
+        # stored container grant is the entry map {'use': 'deny'}.
+        assert perms.container == {'use': 'deny'}
         assert perms.filesystem == 'read'
         assert perms.network == 'banned'
         assert perms.mcp == 'banned'

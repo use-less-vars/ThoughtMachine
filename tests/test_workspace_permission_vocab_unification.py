@@ -236,19 +236,24 @@ class TestEffectivePermissionsUnifiedVocabWiring:
 
     def test_mcp_and_filesystem_ceilings_applied(self):
         # BINARY ceilings: False denies the mcp grain; True permits the
-        # filesystem grain, which leaves the session grant ("write") standing.
+        # filesystem grain, which leaves the session grant (legacy
+        # filesystem="write") standing on both of its entries.
         workspace = WorkspaceCapabilities()
         eff = get_effective_permissions(
             self._session(),
             workspace,
             {"mcp": False, "filesystem": True},
         )
-        assert eff["mcp"] == "banned"
-        assert eff["filesystem"] == "write"
-        # Effective permissions always carry the full canonical set.
+        # Old pin: eff["mcp"] == "banned" (legacy scalar) -> entry map, both
+        # entries denied (the ceiling denies the whole mcp grain).
+        assert eff["mcp"] == {"call": "deny", "connect": "deny"}
+        # Old pin: eff["filesystem"] == "write" (legacy scalar) -> entry map.
+        assert eff["filesystem"] == {"read": "allow", "write": "allow"}
+        # Effective permissions always carry the full canonical set
+        # (ee_solver is a canonical resource in its own right).
         assert set(eff.keys()) == {
             "container", "network", "filesystem", "git", "mcp", "host_bash",
-            "ci", "credential", "visual",
+            "ci", "credential", "visual", "ee_solver",
         }
 
     def test_mcp_connect_ceiling_denies_the_grain(self):
@@ -258,12 +263,17 @@ class TestEffectivePermissionsUnifiedVocabWiring:
         eff = get_effective_permissions(
             self._session(), workspace, {"mcp": "connect"}
         )
-        assert eff["mcp"] == "banned"
+        # Old pin: eff["mcp"] == "banned" (legacy scalar) -> entry map, both
+        # entries denied.
+        assert eff["mcp"] == {"call": "deny", "connect": "deny"}
 
     def test_mcp_full_ceiling_leaves_connect_grant_standing(self):
         workspace = WorkspaceCapabilities()
         eff = get_effective_permissions(self._session(), workspace, {"mcp": "full"})
-        assert eff["mcp"] == "connect"
+        # Old pin: eff["mcp"] == "connect" (legacy scalar) -> entry map: the
+        # legacy grant mcp="connect" expands to connect:allow only, so the
+        # untouched ``call`` entry is an explicit deny.
+        assert eff["mcp"] == {"call": "deny", "connect": "allow"}
 
 
 # --------------------------------------------------------------------------
@@ -351,12 +361,12 @@ def test_filesystem_session_vocab_is_exactly_four_values():
 def test_filesystem_ask_survives_coercion(caplog):
     with caplog.at_level(logging.WARNING, logger=_CATALOG_LOGGER):
         clean = coerce_resource_permissions({"filesystem": "ask", "git": "read"})
-    # A legacy scalar ``ask`` is migrated to the two-axis pair by the catalog's
-    # own migration path; the expectation is that helper's output, never a
-    # hand-derived pair.
+    # Old pin: clean == {"filesystem": migrate_legacy_ask("filesystem", "ask"),
+    # "git": "read"} -> entry maps: the legacy scalar ``ask`` expands to the
+    # single granted entry (read:ask), the legacy ``read`` to read:allow.
     assert clean == {
-        "filesystem": migrate_legacy_ask("filesystem", "ask"),
-        "git": "read",
+        "filesystem": {"read": "ask"},
+        "git": {"read": "allow"},
     }
     assert "dropping invalid value" not in caplog.text
 
@@ -365,7 +375,15 @@ def test_filesystem_ask_survives_coercion(caplog):
 def test_filesystem_every_documented_level_roundtrips(level, caplog):
     with caplog.at_level(logging.WARNING, logger=_CATALOG_LOGGER):
         clean = coerce_resource_permissions({"filesystem": level})
-    assert clean == {"filesystem": migrate_legacy_ask("filesystem", level)}
+    # Old pin: clean == {"filesystem": migrate_legacy_ask("filesystem", level)}
+    # -> the legacy scalar's entry expansion, pinned as literals per level.
+    _expected = {
+        "banned": {"read": "deny", "write": "deny"},
+        "read": {"read": "allow"},
+        "ask": {"read": "ask"},
+        "write": {"read": "allow", "write": "allow"},
+    }
+    assert clean == {"filesystem": _expected[level]}
     assert "dropping invalid value" not in caplog.text
 
 
@@ -375,9 +393,15 @@ def test_filesystem_junk_value_lands_on_the_deny_token(caplog):
     which is WIDER than what the stored grant asked for."""
     with caplog.at_level(logging.WARNING, logger=_CATALOG_LOGGER):
         clean = coerce_resource_permissions({"filesystem": "nonsense"})
-    assert clean == {"filesystem": "banned"}
+    # Old pin: clean == {"filesystem": "banned"} -> the deny token now lands
+    # on every entry of the resource as an explicit per-entry deny.
+    assert clean == {"filesystem": {"read": "deny", "write": "deny"}}
     assert "dropping invalid value" not in caplog.text  # the key is NOT dropped
-    assert "deny token 'banned'" in caplog.text
+    # Old pin: assert "deny token 'banned'" in caplog.text -> there is no single
+    # deny token any more; the equivalent warning names the junk value, the
+    # resource, and that every entry of it is being denied.
+    assert "unknown session grant value 'nonsense' for resource 'filesystem'" in caplog.text
+    assert "denying every entry of the resource" in caplog.text
 
 
 def test_session_permissions_model_accepts_filesystem_ask():

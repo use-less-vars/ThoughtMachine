@@ -48,6 +48,74 @@ except ImportError:  # non-package layout: tests/integration on sys.path
 
 pytestmark = pytest.mark.integration
 
+# ---------------------------------------------------------------------------
+# Entry-map literals (design §4).  A permission is ``{resource: {entry: policy}}``
+# with policy in deny|ask|allow.  The EFFECTIVE map is COMPLETE: every one of the
+# ten canonical resources with every entry spelled out.  The workspace ceiling is
+# BINARY: ``True`` permits whatever the grant already holds, ``False`` denies
+# every entry of that resource.  These are hand-written expectations, never
+# derived from the code under test.
+# ---------------------------------------------------------------------------
+
+_GIT_DENY_ALL = {
+    "read": "deny",
+    "commit_on_feature_branches": "deny",
+    "commit_all_branches": "deny",
+    "push": "deny",
+}
+
+_FS_ALLOW_ALL = {"read": "allow", "write": "allow"}
+
+_FS_DEFAULT = {"read": "allow", "write": "deny"}
+
+# Every resource denied on every entry.
+_DENY_ALL = {
+    "ci": {"read": "deny"},
+    "container": {"use": "deny"},
+    "credential": {"use": "deny"},
+    "ee_solver": {"use": "deny"},
+    "filesystem": {"read": "deny", "write": "deny"},
+    "git": {
+        "read": "deny",
+        "commit_on_feature_branches": "deny",
+        "commit_all_branches": "deny",
+        "push": "deny",
+    },
+    "host_bash": {"use": "deny"},
+    "mcp": {"connect": "deny", "call": "deny"},
+    "network": {"use": "deny"},
+    "visual": {"view": "deny"},
+}
+
+# Ceiling {git: False, filesystem: True} over a raw session grant of
+# {git: write, filesystem: write}: the denied git resource collapses to
+# all-deny, the permitted filesystem resource keeps read+write.
+_EFFECTIVE_GIT_DENIED_FS_RW = {
+    **_DENY_ALL,
+    "filesystem": {"read": "allow", "write": "allow"},
+}
+
+# The same ceiling over the SAFE DEFAULTS (no session grant at all): git is
+# denied by the ceiling, filesystem keeps its default read-only shape.
+_EFFECTIVE_DEFAULTS_GIT_DENIED = {
+    **_DENY_ALL,
+    "filesystem": {"read": "allow", "write": "deny"},
+}
+
+# What the canonical SESSION sidecar stores for the legacy scalar grant
+# {git: write, filesystem: write}: legacy never widens, so git carries its three
+# allow entries and no ``push`` key, filesystem carries read+write, and every
+# resource the grant did not name is spelled out as an explicit deny map.
+_STORED_GIT_WRITE_FS_WRITE = {
+    **_DENY_ALL,
+    "filesystem": {"read": "allow", "write": "allow"},
+    "git": {
+        "read": "allow",
+        "commit_on_feature_branches": "allow",
+        "commit_all_branches": "allow",
+    },
+}
+
 
 @pytest.fixture(scope="module")
 def env():
@@ -263,8 +331,8 @@ def test_config_changed_event_carries_effective_permission_from_canonical_store(
     client, tmp_home, stop_fn = env
     ws = harness.create_workspace(client, tmp_home, name="t6")
     # Binary ceiling: git denied, filesystem permitted, so the reportable
-    # "effective" git permission is the deny token while the raw grant stays
-    # ``write``.
+    # "effective" git map is all-deny while the raw session grant still holds
+    # its three allow entries.
     harness.put_permissions(
         client, ws["workspace_id"], {"git": False, "filesystem": True}
     )
@@ -283,19 +351,23 @@ def test_config_changed_event_carries_effective_permission_from_canonical_store(
         )
         evt, _ = harness.receive_until_type(wsock, "config_changed")
 
-    assert evt["permissions"]["git"] == "banned", evt["permissions"]
-    assert evt["permissions"]["filesystem"] == "write", evt["permissions"]
+    assert evt["permissions"] == _EFFECTIVE_GIT_DENIED_FS_RW, evt["permissions"]
+    assert evt["permissions"]["git"] == _GIT_DENY_ALL, evt["permissions"]
+    assert evt["permissions"]["filesystem"] == _FS_ALLOW_ALL, evt["permissions"]
     assert (
-        evt["effective_config"]["session_permissions"]["git"] == "banned"
+        evt["effective_config"]["session_permissions"]
+        == _EFFECTIVE_GIT_DENIED_FS_RW
     ), evt["effective_config"]
     assert (
         evt["permissions"]["git"] == evt["effective_config"]["session_permissions"]["git"]
     ), evt
+    assert "policies" not in evt["permissions"], evt["permissions"]
 
-    # The raw write grant must live in the canonical permission sidecar (P1),
-    # not in the session record's metadata carrier.
+    # The raw (never-widened legacy expansion of the) write grant must live in
+    # the canonical permission sidecar (P1), not in the session record's
+    # metadata carrier.
     stored_perms = read_session_permissions(vault_root(), ws["workspace_id"], sid)
-    assert stored_perms["git"] == "write", stored_perms
+    assert stored_perms == _STORED_GIT_WRITE_FS_WRITE, stored_perms
 
 
 @pytest.mark.trust_harness
@@ -323,17 +395,21 @@ def test_restart_reapplies_workspace_permission_ceiling_on_session_load(env):
         )
         evt, _ = harness.receive_until_type(wsock, "config_changed")
 
-    # The raw write grant must live in the canonical permission sidecar (P1),
-    # not in the session record's metadata carrier.
+    # The raw (never-widened legacy expansion of the) write grant must live in
+    # the canonical permission sidecar (P1), not in the session record's
+    # metadata carrier.
     stored_perms = read_session_permissions(vault_root(), ws["workspace_id"], sid)
-    assert stored_perms["git"] == "write", stored_perms
+    assert stored_perms == _STORED_GIT_WRITE_FS_WRITE, stored_perms
 
     client2 = _restart(tmp_home, stop_fn)
     with harness.ws_connect(client2) as wsock:
         evt = _load_session(wsock, sid)
         perms = evt["config"]["session_permissions"]
-        assert perms["git"] == "banned", perms
-        assert perms["filesystem"] == "write", perms
+        # The ceiling is re-applied on load: git collapses to all-deny,
+        # filesystem keeps read+write.
+        assert perms == _EFFECTIVE_GIT_DENIED_FS_RW, perms
+        assert perms["git"] == _GIT_DENY_ALL, perms
+        assert perms["filesystem"] == _FS_ALLOW_ALL, perms
 
 
 @pytest.mark.trust_harness
@@ -346,10 +422,14 @@ def test_rest_effective_permissions_serve_defaults_then_ceiled_grant(env):
 
     ep = harness.get_effective_permissions(client, ws["workspace_id"])
     perms = ep["effective_permissions"]
-    assert perms["git"] == "banned", ep
-    assert perms["filesystem"] == "read", ep
-    assert perms["network"] == "banned", ep
-    assert perms["container"] is False, ep
+    # Read-only defaults capped by the binary ceiling: git denied by the
+    # ceiling, filesystem keeps its default read-only shape.
+    assert perms == _EFFECTIVE_DEFAULTS_GIT_DENIED, ep
+    assert perms["git"] == _GIT_DENY_ALL, ep
+    assert perms["filesystem"] == _FS_DEFAULT, ep
+    assert perms["network"] == {"use": "deny"}, ep
+    assert perms["container"] == {"use": "deny"}, ep
+    assert "policies" not in ep, ep
 
     sid = harness.create_session(client, workspace_path=ws["root"])
     with harness.ws_connect(client) as wsock:
@@ -371,10 +451,11 @@ def test_rest_effective_permissions_serve_defaults_then_ceiled_grant(env):
 
     ep2 = harness.get_effective_permissions(client, ws["workspace_id"], session_id=sid)
     # The binary workspace ceiling (git=False, filesystem=True) caps the raw
-    # write grant: a denied grain collapses to its deny token; a permitted
-    # grain keeps the stored write level.
-    assert ep2["effective_permissions"]["git"] == "banned", ep2
-    assert ep2["effective_permissions"]["filesystem"] == "write", ep2
+    # write grant: a denied resource collapses to all-deny; a permitted one
+    # keeps every entry the grant holds.
+    assert ep2["effective_permissions"] == _EFFECTIVE_GIT_DENIED_FS_RW, ep2
+    assert ep2["effective_permissions"]["git"] == _GIT_DENY_ALL, ep2
+    assert ep2["effective_permissions"]["filesystem"] == _FS_ALLOW_ALL, ep2
 
 
 @pytest.mark.trust_harness

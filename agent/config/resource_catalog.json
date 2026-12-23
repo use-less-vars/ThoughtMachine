@@ -198,5 +198,23 @@
     "risk_level": "medium",
     "ui_category": "sandbox",
     "required_workspace_switch": "allow_docker"
+  },
+  {
+    "name": "ee_solver",
+    "display_name": "EE Solver",
+    "description": "Start a declared EE solver job on the host machine via the host_solver tool; the gate requires the ee_solver:use entry.",
+    "permission_grain_set": [
+      "banned",
+      "use"
+    ],
+    "execution_mode": "host",
+    "container_image": null,
+    "dockerfile_reference": null,
+    "tools": [
+      "host_solver"
+    ],
+    "risk_level": "high",
+    "ui_category": "host",
+    "required_workspace_switch": "allow_host_resources"
   }
 ]

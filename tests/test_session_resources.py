@@ -35,11 +35,11 @@ client = TestClient(app)
 #: and the assertions are about the GRANT, not about the ceiling.
 PERMISSIVE_CEILING = {
     "container": True,
-    "filesystem": "write",
-    "git": "write",
-    "host_bash": "allow",
-    "mcp": "full",
-    "network": "write",
+    "filesystem": True,
+    "git": True,
+    "host_bash": True,
+    "mcp": True,
+    "network": True,
 }
 
 
@@ -148,8 +148,14 @@ class TestSessionResourcesList:
         git = _row(payload, "git")
         assert git["session_level"] == "write"
         assert git["session_policy"] == "allow"
-        assert git["workspace_ceiling"] == "write"
-        assert git["effective_level"] == "write"
+        assert git["workspace_ceiling"] is True
+        # the gate's own resolved value: the ENTRY MAP it grants, verbatim
+        assert git["effective_level"] == {
+            "read": "allow",
+            "commit_on_feature_branches": "allow",
+            "commit_all_branches": "allow",
+            "push": "deny",
+        }
         assert git["source"] == "session grant"
         # The response is a plain JSON object: the rows plus the resolution
         # timestamp and the gate's fail-closed cause ("" on a clean read).
@@ -173,7 +179,12 @@ class TestSessionResourcesList:
         assert git["session_level"] == "write"
         assert git["session_policy"] == "allow"
         assert git["workspace_ceiling"] == "banned"
-        assert git["effective_level"] == "banned"
+        assert git["effective_level"] == {
+            "read": "deny",
+            "commit_on_feature_branches": "deny",
+            "commit_all_branches": "deny",
+            "push": "deny",
+        }
         # the binary ceiling DERIVES a deny from the legacy "banned" bound, so
         # the gate's own level label for the ceiling is the binary "false"
         assert git["source"] == "workspace ceiling (false)"
@@ -193,8 +204,14 @@ class TestSessionResourcesList:
         # The STORED axes are reported as written ...
         assert git["session_level"] == "write"
         assert git["session_policy"] == "deny"
-        # ... and only the EFFECTIVE value is the deny collapse.
-        assert git["effective_level"] == "banned"
+        # ... and only the EFFECTIVE value is the deny collapse: the all-deny
+        # entry map the gate resolved.
+        assert git["effective_level"] == {
+            "read": "deny",
+            "commit_on_feature_branches": "deny",
+            "commit_all_branches": "deny",
+            "push": "deny",
+        }
         # The ceiling did not restrict it (the stored deny already did), so the
         # gate attributes the value to the session's own grant.
         assert git["source"] == "session grant"
@@ -214,7 +231,7 @@ class TestSessionResourcesList:
         assert network["session_level"] == "banned"  # SessionPermissions default
         assert network["session_policy"] == "allow"
         assert network["workspace_ceiling"] == "write"
-        assert network["effective_level"] == "banned"
+        assert network["effective_level"] == {"use": "deny"}
         assert network["source"] == "session grant"
 
     @pytest.mark.trust_harness

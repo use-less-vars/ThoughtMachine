@@ -441,7 +441,7 @@ def test_receipt_7_the_resource_catalog_stays_closed_world_and_permission_put_va
     from agent.config.resource_catalog import validate_workspace_permissions
     from security.resource_catalog import RESOURCE_CATALOG
 
-    assert len(RESOURCE_CATALOG) == 9
+    assert len(RESOURCE_CATALOG) == 10
     assert set(RESOURCE_CATALOG) == {
         "git",
         "filesystem",
@@ -452,6 +452,7 @@ def test_receipt_7_the_resource_catalog_stays_closed_world_and_permission_put_va
         "ci",
         "credential",
         "visual",
+        "ee_solver",
     }
     # The import surface adds no grain for either reference kind.
     assert not [key for key in RESOURCE_CATALOG if "reference" in key]

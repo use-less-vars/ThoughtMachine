@@ -124,10 +124,105 @@ RESOURCE_CATALOG = {
     "ci": ["banned", "read"],
     "credential": ["banned", "use"],
     "visual": ["banned", "ask", "view"],
+    # ``ee_solver``: the workspace HOST SOLVER is a resource in its own right
+    # (design §1) -- it used to borrow ``host_bash``.  Its entry vocabulary is
+    # the single entry ``use`` (see :data:`ENTRY_VOCAB`); the row here carries
+    # the matching two-value scale so the resource is a first-class member of
+    # the canonical key set (``PERMISSION_SCHEMA``, the workspace ceiling key
+    # set, ``FRESH_WORKSPACE_DEFAULT_PERMISSIONS``).  It has NO legacy stored
+    # spelling, so ``LEGACY_ENTRY_EXPANSION['ee_solver']`` stays empty and the
+    # safe default is the explicit deny map (``_safe_default_entry_map``).
+    "ee_solver": ["banned", "use"],
+}
+
+
+#: Canonical ENTRY vocabulary per resource: resource -> ordered
+#: ``entry -> {label, ask_meaningful}``.  The ORDER IS DISPLAY ORDER ONLY -- it
+#: is NOT a rank, no entry implies another entry in either direction, and
+#: every entry carries its OWN three-way policy (see
+#: :data:`ENTRY_POLICIES`).  ``ee_solver`` is a resource in its own right (it
+#: no longer borrows ``host_bash``) and is listed here ahead of its tool
+#: declaration.  ``network`` carries ONE entry today; ``outbound`` is reserved
+#: for a later slice and is deliberately NOT added.
+#: ``ask_meaningful`` is ``False`` ONLY where the execution path is MEASURED
+#: unable to prompt: ``host_bash`` (the host port authorizes on the grant
+#: VALUE alone and refuses ``ask`` by name), ``ee_solver`` (same port, and the
+#: solver tool refuses any grain but allow) and ``container`` (the grant is
+#: read through the boolean short-circuit before any policy is consulted).
+#: ``ask`` stays STORABLE on every entry; ``ask_meaningful`` is a UI hint.
+ENTRY_VOCAB: Dict[str, Dict[str, Dict[str, Any]]] = {
+    "git": {
+        "read": {
+            "label": "read the repository (status, diff, log)",
+            "ask_meaningful": True,
+        },
+        "commit_on_feature_branches": {
+            "label": "commit on a feature branch",
+            "ask_meaningful": True,
+        },
+        "commit_all_branches": {
+            "label": "commit on any branch, protected ones included",
+            "ask_meaningful": True,
+        },
+        "push": {
+            "label": "push to a remote",
+            "ask_meaningful": True,
+        },
+    },
+    "filesystem": {
+        "read": {"label": "read files", "ask_meaningful": True},
+        "write": {"label": "write files", "ask_meaningful": True},
+    },
+    "container": {
+        "use": {
+            "label": "spawn and control containers",
+            "ask_meaningful": False,
+        },
+    },
+    "network": {
+        "use": {"label": "use the network", "ask_meaningful": True},
+    },
+    "host_bash": {
+        "use": {
+            "label": "run a shell command on the host",
+            "ask_meaningful": False,
+        },
+    },
+    "ee_solver": {
+        "use": {
+            "label": "start an EE solver job on the host",
+            "ask_meaningful": False,
+        },
+    },
+    "mcp": {
+        "connect": {"label": "connect to an MCP server", "ask_meaningful": True},
+        "call": {"label": "call an MCP tool", "ask_meaningful": True},
+    },
+    "ci": {"read": {"label": "read CI runs", "ask_meaningful": True}},
+    "credential": {
+        "use": {"label": "inject credential values", "ask_meaningful": True},
+    },
+    "visual": {
+        "view": {"label": "view and render artifacts", "ask_meaningful": True},
+    },
 }
 
 #: Set of canonical resource keys (for membership checks / introspection).
-canonical_resource_keys = set(RESOURCE_CATALOG)
+#: The ENTRY vocabulary is the wider, authoritative set: ``ee_solver`` is a
+#: resource in its own right (it no longer borrows ``host_bash``) and has no
+#: legacy LEVEL row in :data:`RESOURCE_CATALOG`, so its grant must still be
+#: storable and never dropped by ``coerce_resource_permissions``.
+canonical_resource_keys = set(RESOURCE_CATALOG) | set(ENTRY_VOCAB)
+
+#: The closed set of legal per-entry POLICY tokens.  No entry is named
+#: ``ask``: the policy axis and the retired level vocabulary never share a
+#: spelling again.
+ENTRY_POLICIES: tuple = ("deny", "ask", "allow")
+
+
+def _deny_entries(resource: str) -> Dict[str, str]:
+    """Explicit ``deny`` map naming EVERY entry of *resource*."""
+    return {entry: "deny" for entry in ENTRY_VOCAB.get(resource, {})}
 
 #: Per-grain ordered TIER ladders: canonical resource key -> tiers, lowest
 #: first.  The ORDER IS THE LADDER and the tier index is the priority, so two
@@ -159,6 +254,7 @@ GRANT_LEVEL_TIERS: Dict[str, tuple] = {
     "visual": (("banned",), ("ask",), ("view",)),
     "ci": (("banned",), ("read",)),
     "credential": (("banned",), ("use",)),
+    "ee_solver": (("banned",), ("use",)),
     "git": (("banned",), ("read",), ("ask",), ("write", "write_on_feature_branch")),
 }
 
@@ -245,6 +341,7 @@ WORKSPACE_CEILING_ALLOW_TOKENS: Dict[str, tuple] = {
     "credential": ("use",),
     "visual": ("view",),
     "container": ("write", "full"),
+    "ee_solver": ("use",),
 }
 
 #: Legacy ceiling spellings that mean DENIED (an honest deny, no report line).
@@ -270,7 +367,10 @@ WORKSPACE_CEILING_LEGACY_VALUE_ALIASES: Dict[str, str] = {
 #: validation message.  The legacy ceiling grains ``git_read``/``git_write``/
 #: ``system``/``execution`` were removed (legacy stored values are folded/
 #: dropped by the loader and PUT validation rejects the names with a legacy
-#: hint).  ``container`` is deliberately absent: its ceiling is boolean-only.
+#: hint).  ``container`` and ``ee_solver`` are deliberately absent: their
+#: ceiling is boolean-only.  ``ee_solver`` keeps its legacy ALLOW spelling
+#: ``"use"`` in ``WORKSPACE_CEILING_ALLOW_TOKENS`` above, so an older stored
+#: ceiling of ``"use"`` still reads as permitted.
 #: This vocabulary governs LEVELS on a recognised ceiling resource; an
 #: unrecognised ceiling RESOURCE KEY is a broader refusal -- the whole
 #: effective set is denied (see ``apply_workspace_ceiling``).
@@ -356,32 +456,339 @@ def _deny_token(key: str) -> Any:
     return permission_axis.DENY_LEVEL
 
 
-def coerce_resource_permissions(raw: dict) -> dict:
-    """Return a clean copy of *raw* holding one usable value per catalog key.
+#: LEGACY session-grant value -> entry map, per resource.  THE migration
+#: table: a stored value written by the retired LEVEL vocabulary expands to
+#: EXACTLY the entries that value granted today, and NEVER WIDENS.
+#:
+#: * a scalar level maps to the entries it authorised at ``allow``;
+#:   ``git: "write"`` grants ``read``, ``commit_on_feature_branches`` and
+#:   ``commit_all_branches`` and NOT ``push`` -- today ``push`` needs
+#:   ``git:write`` AND ``network:outbound``, so the migration leaves ``git:push``
+#:   ABSENT (never widen, ruling Q7) and the migrate report says so
+#:   (:data:`GIT_PUSH_NOT_GRANTED_REPORT`).
+#: * a legacy DENY token (``banned``, ``container: False``) maps to an
+#:   EXPLICIT ``deny`` on every entry of the resource -- a deny never becomes
+#:   an allow and never silently disappears.
+#: * a legacy bare ``ask`` -- which was a LEVEL, not a policy -- maps to the
+#:   ``ask`` POLICY on the entries it could have meant: ``git`` and
+#:   ``filesystem`` -> ``{read: ask}``, ``network``/``host_bash`` ->
+#:   ``{use: ask}``, ``visual`` -> ``{view: ask}``.  It never becomes ``allow``.
+#: * ``mcp: "full"`` -> ``{connect: allow, call: allow}``; ``ci: "read"``,
+#:   ``credential: "use"`` and ``visual: "view"`` -> their single entry at
+#:   ``allow``.  ``credential: "read"`` is the RETIRED level: it is folded onto
+#:   a deny, never onto ``use``.
+#: * ``ee_solver`` has NO legacy spelling (nothing was ever stored under that
+#:   key and the solver never spent a grant of its own), so its row is EMPTY:
+#:   any string reaching the reader for it is unknown and fails closed.
+#:
+#: A legacy two-axis PAIR ``{"level": L, "policy": P}`` is read through the
+#: same rows, and P applies ONLY to the entries L actually GRANTED (the
+#: ``allow`` rows of L's expansion): ``ask`` -> ``ask`` on each granted entry,
+#: ``deny`` -> ``deny``.  A row L DENIES stays ``deny`` -- the policy axis
+#: NEVER promotes a deny row, so ``{level: banned, policy: ask}`` is still an
+#: explicit deny on every entry of the resource.
+LEGACY_ENTRY_EXPANSION: Dict[str, Dict[Any, Dict[str, str]]] = {
+    "git": {
+        "banned": _deny_entries("git"),
+        "ask": {"read": "ask"},
+        "read": {"read": "allow"},
+        "write_on_feature_branch": {
+            "read": "allow",
+            "commit_on_feature_branches": "allow",
+        },
+        "write_feature_branches": {
+            "read": "allow",
+            "commit_on_feature_branches": "allow",
+        },
+        "write": {
+            "read": "allow",
+            "commit_on_feature_branches": "allow",
+            "commit_all_branches": "allow",
+        },
+    },
+    "filesystem": {
+        "banned": _deny_entries("filesystem"),
+        "ask": {"read": "ask"},
+        "read": {"read": "allow"},
+        "write": {"read": "allow", "write": "allow"},
+    },
+    "container": {
+        True: {"use": "allow"},
+        False: {"use": "deny"},
+    },
+    "network": {
+        "banned": _deny_entries("network"),
+        "ask": {"use": "ask"},
+        "write": {"use": "allow"},
+        "outbound": {"use": "allow"},
+    },
+    "mcp": {
+        "banned": _deny_entries("mcp"),
+        "connect": {"connect": "allow"},
+        "full": {"connect": "allow", "call": "allow"},
+    },
+    "host_bash": {
+        "banned": _deny_entries("host_bash"),
+        "ask": {"use": "ask"},
+        "allow": {"use": "allow"},
+    },
+    "ci": {
+        "banned": _deny_entries("ci"),
+        "read": {"read": "allow"},
+    },
+    "credential": {
+        "banned": _deny_entries("credential"),
+        "read": _deny_entries("credential"),
+        "use": {"use": "allow"},
+    },
+    "visual": {
+        "banned": _deny_entries("visual"),
+        "ask": {"view": "ask"},
+        "view": {"view": "allow"},
+    },
+    "ee_solver": {},
+}
 
-    Unknown keys are dropped (one warning each) -- they name no grain.  A
-    LEGACY stored scalar ``"ask"`` is migrated FIRST, per grain, to the
-    two-axis pair ``{"level": <grain's lowest non-banned tier>,
-    "policy": "ask"}`` (:func:`security.permission_axis.migrate_legacy_ask`),
-    so the prompt policy survives storage without widening the old level.  A
-    KNOWN catalog key whose value is unusable (the nested form does not
-    parse, or the level is not in that
-    grain's vocabulary, ``container`` accepting only real booleans) KEEPS its
-    key and is written as the grain's deny token (:func:`_deny_token`) with a
-    warning: dropping the key would let ``SessionPermissions`` refill it from
-    its pydantic default (``filesystem``/``git`` default to ``'read'``), i.e.
-    an unreadable grant would come back MORE permissive than the stored deny.
-    A retired grant spelling listed in ``_LEGACY_GRANT_ALIASES`` is folded
-    onto its canonical level first, so a fold onto a valid level survives and
-    a fold onto nothing valid lands on the deny token.  Valid entries are
-    preserved in input order.
+#: The migration report line the ruling requires when a legacy ``git: "write"``
+#: is expanded: the expansion must NOT be read as granting ``git:push``.
+GIT_PUSH_NOT_GRANTED_REPORT = (
+    "git: push not granted \u2014 legacy git:write did not imply it"
+)
+
+
+def _is_legacy_policy_pair(value: Any) -> bool:
+    """True when *value* is a legacy two-axis pair ``{level, policy}``."""
+    return (
+        isinstance(value, dict)
+        and "level" in value
+        and set(value) <= {"level", "policy"}
+    )
+
+
+def _is_entry_map(resource: Any, value: Any) -> bool:
+    """True when *value* must be read as an ENTRY MAP of *resource*.
+
+    A legacy two-axis pair (``{"level": ..., "policy": ...}``) is NOT an entry
+    map: no resource has an entry named ``level`` or ``policy``, and the pair is
+    read through :data:`LEGACY_ENTRY_EXPANSION` with the policy applied to every
+    entry the level granted.  Every OTHER dict is an entry-map candidate and is
+    validated PER ENTRY by :func:`normalize_session_grant`: an entry name the
+    resource does not declare is DROPPED for that entry alone, so one unknown
+    name cannot discard the valid entries stored beside it.
+    """
+    if not isinstance(resource, str) or resource not in ENTRY_VOCAB:
+        return False
+    if not isinstance(value, dict):
+        return False
+    return not _is_legacy_policy_pair(value)
+
+
+def normalize_session_grant(resource: Any, value: Any) -> Dict[str, str]:
+    """THE single reader of a stored SESSION GRANT value for *resource*.
+
+    Returns the canonical entry map ``{entry: policy}``.  Every consumer that
+    reads a session grant -- the store's coerce-on-read/write, the pydantic
+    session model, the later migrate script -- goes through here, so a stored
+    legacy value can never be read two different ways.
+
+    Rules, all fail-closed:
+
+    * an UNKNOWN resource returns ``{}`` (absent resource = deny everywhere)
+      with a warning; it grants nothing.
+    * an ENTRY MAP (the canonical shape) is validated per entry: an entry that
+      is no entry of *resource* is DROPPED with a warning (a policy for a
+      name nothing declares grants nothing), and a policy outside
+      :data:`ENTRY_POLICIES` becomes ``deny`` for that entry.  An ABSENT entry
+      is deny: nothing is implied, and ``allow`` is never inferred.
+    * a LEGACY two-axis pair ``{"level": L, "policy": P}`` expands L through
+      :data:`LEGACY_ENTRY_EXPANSION` and applies P to the entries L GRANTED.
+      An entry L denies stays ``deny``: the policy axis never promotes a deny
+      row, so ``{level: banned, policy: ask}`` denies every entry, and
+      ``deny`` never becomes ``allow``.
+    * a LEGACY SCALAR (a level token, or ``True``/``False`` for ``container``)
+      is expanded through :data:`LEGACY_ENTRY_EXPANSION` -- exactly the entries
+      it granted today, never wider.
+    * any other value (an unknown token, a wrong type, a malformed mapping)
+      becomes an EXPLICIT ``deny`` on every entry of *resource*, so the key is
+      not dropped and cannot be refilled by a wider default.
+    """
+    entries = ENTRY_VOCAB.get(resource) if isinstance(resource, str) else None
+    if entries is None:
+        logger.warning(
+            "dropping session grant for unknown resource %r (not in "
+            "ENTRY_VOCAB)",
+            resource,
+        )
+        return {}
+
+    if isinstance(value, dict):
+        if _is_entry_map(resource, value):
+            clean: Dict[str, str] = {}
+            for entry, policy in value.items():
+                if entry not in entries:
+                    logger.warning(
+                        "dropping unknown entry %r in session grant %s (valid "
+                        "entries: %s) -- a policy for a name nothing declares "
+                        "grants nothing",
+                        entry,
+                        resource,
+                        list(entries),
+                    )
+                    continue
+                if policy in ENTRY_POLICIES:
+                    clean[entry] = policy
+                else:
+                    logger.warning(
+                        "invalid policy %r for session grant %s:%s (valid: "
+                        "%s) -- writing deny for that entry",
+                        policy,
+                        resource,
+                        entry,
+                        list(ENTRY_POLICIES),
+                    )
+                    clean[entry] = "deny"
+            return clean
+
+        if _is_legacy_policy_pair(value):
+            level = value["level"]
+            policy = value.get("policy", "allow")
+            if policy not in ENTRY_POLICIES:
+                logger.warning(
+                    "invalid policy %r in legacy session grant %s = %r -- "
+                    "denying every entry of the resource",
+                    policy,
+                    resource,
+                    value,
+                )
+                return _deny_entries(resource)
+            granted = _lookup_expansion(resource, level)
+            if granted is None:
+                logger.warning(
+                    "unknown legacy level %r in session grant %s = %r -- "
+                    "denying every entry of the resource",
+                    level,
+                    resource,
+                    value,
+                )
+                return _deny_entries(resource)
+            if policy == "allow":
+                # A pair that carries no gate of its own is exactly the level:
+                # its own expansion, never wider.
+                return dict(granted)
+            # The policy axis is applied to the entries the level GRANTED
+            # only: a row the level already DENIES stays deny, so the pair
+            # can never promote a deny into an allow or an ask.
+            return {
+                entry: (row if row == "deny" else policy)
+                for entry, row in granted.items()
+            }
+
+        logger.warning(
+            "unreadable session grant %s = %r -- denying every entry of the "
+            "resource",
+            resource,
+            value,
+        )
+        return _deny_entries(resource)
+
+    granted = _lookup_expansion(resource, value)
+    if granted is None:
+        logger.warning(
+            "unknown session grant value %r for resource %r -- denying every "
+            "entry of the resource",
+            value,
+            resource,
+        )
+        return _deny_entries(resource)
+    return dict(granted)
+
+
+def _lookup_expansion(resource: str, legacy_value: Any) -> Optional[Dict[str, str]]:
+    """Return the expansion row for *legacy_value*, else ``None`` (unknown).
+
+    Booleans are only ever matched against the BOOLEAN keys of the table
+    (``container``): an int ``1``/``0`` is not a legacy bool and fails closed
+    rather than matching ``True``/``False`` through int/bool equality.
+    """
+    rows = LEGACY_ENTRY_EXPANSION.get(resource)
+    if not rows:
+        return None
+    if isinstance(legacy_value, bool):
+        key: Any = legacy_value
+    elif isinstance(legacy_value, str):
+        key = legacy_value
+    else:
+        return None
+    return rows.get(key)
+
+
+def _compact_grant_label(entry_map: Dict[str, str]) -> str:
+    """Render an entry map that matches NO legacy row as a readable string.
+
+    The fallback for a profile shape the legacy vocabulary has no level token
+    for (``ee_solver``, or a partially granted map): a plain ``entry:policy``
+    list -- never the raw mapping, so an operator-facing message or audit
+    record can never render a dict.
+    """
+    return ", ".join(
+        f"{entry}:{policy}" for entry, policy in sorted(entry_map.items())
+    )
+
+
+def entry_map_label(resource: Any, value: Any) -> Any:
+    """Render a SESSION GRANT value as a readable GRANT-LEVEL LABEL.
+
+    The inverse of :data:`LEGACY_ENTRY_EXPANSION` over *resource*'s declared
+    entries: the level token whose expansion is exactly this entry map, with an
+    ABSENT entry read as ``deny`` (nothing is implied by silence).  This is the
+    vocabulary the operator-facing message and the audit record speak --
+    ``{"read": "allow", "write": "deny"}`` is ``read`` and
+    ``{"read": "allow", "write": "allow"}`` is ``write`` -- so a grant is
+    never rendered as a raw mapping.
+
+    Rules:
+
+    * a value that is not a mapping is ALREADY its own label (a legacy scalar
+      ``"write"`` stays ``"write"``, ``True``/``False`` stay booleans).
+    * a mapping is matched against every row of its resource's expansion table
+      after normalising both sides to the full entry map; the FIRST matching
+      row wins, so the canonical ``write`` beats the ``outbound`` alias.
+    * a boolean row keeps the boolean label (``container``: ``{use: allow}``
+      is ``True``), every other row yields its token.
+    * a mapping no row spells (``ee_solver``, a partially granted map) falls
+      back to a readable ``entry:policy`` string -- never to the mapping.
+    """
+    if not isinstance(value, dict):
+        return value
+    entries = ENTRY_VOCAB.get(resource) if isinstance(resource, str) else None
+    if entries is None:
+        return _compact_grant_label({str(k): str(v) for k, v in value.items()})
+
+    granted = normalize_session_grant(resource, value)
+    full = {entry: granted.get(entry, "deny") for entry in entries}
+    for token, expansion in (LEGACY_ENTRY_EXPANSION.get(resource) or {}).items():
+        if {entry: expansion.get(entry, "deny") for entry in entries} == full:
+            return token if isinstance(token, bool) else str(token)
+    return _compact_grant_label(full)
+
+
+def coerce_resource_permissions(raw: dict) -> dict:
+    """Return a clean copy of *raw* holding one ENTRY MAP per catalog key.
+
+    Every session-grant write AND read goes through here, and every value is
+    read by :func:`normalize_session_grant` -- the SINGLE reader -- so the disk
+    is migrated on first sight and a new write stores the entry map
+    ``{resource: {entry: policy}}``.
+
+    Keys outside the catalog are dropped (one warning each): they name no
+    resource.  A catalogue key whose stored value cannot be used keeps its key
+    and is written as an explicit ``deny`` on every entry of the resource,
+    never dropped: dropping it would let the ``SessionPermissions`` default
+    refill it (``filesystem``/``git`` default to ``'read'``), i.e. an
+    unreadable grant would come back WIDER than the stored deny.  Valid
+    entries are preserved in input order.
     """
     clean: Dict[str, Any] = {}
-    # Lazy import: ``security.permission_axis`` imports this module's
-    # ``RESOURCE_CATALOG`` at module level, so a top-level import here would
-    # be an import cycle.
-    from security import permission_axis
-
     for key, value in raw.items():
         if key not in canonical_resource_keys:
             logger.warning(
@@ -390,82 +797,5 @@ def coerce_resource_permissions(raw: dict) -> dict:
                 key,
             )
             continue
-        # A legacy stored scalar ``"ask"`` is a LEVEL, not a policy: migrate
-        # it to the (lowest non-banned tier, policy=ask) pair BEFORE the
-        # validity check, so the prompt survives and the level never widens.
-        value = permission_axis.migrate_legacy_ask(key, value)
-        if isinstance(value, dict):
-            # The nested two-axis form: read by ``security.permission_axis``
-            # (the SINGLE parser).  ``to_wire`` keeps a policy of ``allow``
-            # FLAT, so the only values that stay nested are the non-default
-            # policies -- ``ask`` (prompted above its level) and ``deny``
-            # (collapsed to the grain's deny token by ``effective_level``).
-            try:
-                level, policy = permission_axis.parse_permission(value)
-            except permission_axis.InvalidPermissionError as exc:
-                deny = _deny_token(key)
-                logger.warning(
-                    "invalid session permission %r for key %r: %s -- "
-                    "writing the deny token %r instead of dropping the key",
-                    value,
-                    key,
-                    exc,
-                    deny,
-                )
-                clean[key] = deny
-                continue
-            level = _fold_legacy_grant_level(key, level)
-            if not _value_is_valid(key, level):
-                deny = _deny_token(key)
-                logger.warning(
-                    "invalid value %r for session permission key %r "
-                    "(allowed: %s) -- writing the deny token %r instead of "
-                    "dropping the key",
-                    level,
-                    key,
-                    RESOURCE_CATALOG[key],
-                    deny,
-                )
-                clean[key] = deny
-                continue
-            # An ``ask`` POLICY is only expressible on a grain whose ladder
-            # carries an ``ask`` tier.  On a grain with no such tier (the
-            # boolean ``container`` grain, ``mcp``/``ci``/``credential``) the
-            # policy names nothing the gate could prompt for -- and a nested
-            # mapping is not even a value the model accepts there -- so it
-            # fails closed onto the grain's deny token instead of surviving
-            # as authority that ``SessionPermissions`` would reject outright.
-            if (
-                policy == permission_axis.POLICY_ASK
-                and tier_rank(key, permission_axis.PROMPT_LEVEL) is None
-            ):
-                deny = _deny_token(key)
-                logger.warning(
-                    "invalid session permission %r for key %r: an 'ask' "
-                    "policy needs an 'ask' tier on the grain's ladder, and "
-                    "this grain has none -- writing the deny token %r "
-                    "instead of dropping the key",
-                    value,
-                    key,
-                    deny,
-                )
-                clean[key] = deny
-                continue
-            clean[key] = permission_axis.to_wire(level, policy)
-            continue
-        value = _fold_legacy_grant_level(key, value)
-        if not _value_is_valid(key, value):
-            deny = _deny_token(key)
-            logger.warning(
-                "invalid value %r for session permission key %r "
-                "(allowed: %s) -- writing the deny token %r instead of "
-                "dropping the key",
-                value,
-                key,
-                RESOURCE_CATALOG[key],
-                deny,
-            )
-            clean[key] = deny
-            continue
-        clean[key] = value
+        clean[key] = normalize_session_grant(key, value)
     return clean

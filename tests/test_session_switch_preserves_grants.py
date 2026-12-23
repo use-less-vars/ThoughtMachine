@@ -34,6 +34,11 @@ Fixed behavior:
     stored grants remain full while the freshly loaded effective config is
     capped again.
 
+Entry-map note: the grants below are pinned as the literal entry maps the P1
+store normalises the legacy grains to (``filesystem: write`` -> its read+write
+entries, ``container: True`` -> ``use``, ``git: write`` -> the three git entries
+it implies, with NO ``push`` entry; a banned grain -> an all-deny entry map).
+
 Migration note: the retired P2 assertions read the stored grant from the
 session-file metadata and the live effective from
 ``bridge.get_config()["session_permissions"]``.  Both are gone post-fix (the
@@ -129,6 +134,9 @@ def _assert_perms(perms, expected, label):
 # ``network: ask`` is stored as the two-axis pair {'level': 'ask', 'policy':
 # 'ask'} by the SessionPermissions field validator, so the expected stored
 # value comes from the migration helper rather than a flat scalar literal.
+#
+# ``FULL_PERMS`` is the legacy INPUT handed to ``write_session_permissions``;
+# the store normalises it on write into the canonical entry maps pinned below.
 FULL_PERMS = {
     "filesystem": "write",
     "container": True,
@@ -138,6 +146,24 @@ FULL_PERMS = {
     "host_bash": "banned",
 }
 
+# The normalised grants the store must carry: ``filesystem: write`` expands to
+# its read+write entries, ``container: True`` to the single ``use`` entry,
+# ``git: write`` to the three git entries it implies (there is NO ``push``
+# entry -- the legacy ``write`` token never granted push), ``mcp: banned`` and
+# ``host_bash: banned`` to their all-deny entry maps.
+STORED_PERMS = {
+    "filesystem": {"read": "allow", "write": "allow"},
+    "container": {"use": "allow"},
+    "git": {
+        "read": "allow",
+        "commit_on_feature_branches": "allow",
+        "commit_all_branches": "allow",
+    },
+    "network": {"use": "ask"},
+    "mcp": {"connect": "deny", "call": "deny"},
+    "host_bash": {"use": "deny"},
+}
+
 # The workspace ceiling is BINARY: True permits the whole grain, False denies it.
 TIGHTENED_CEILING = {
     "filesystem": False,
@@ -145,11 +171,12 @@ TIGHTENED_CEILING = {
     "network": False,
 }
 
-# ... and a denied grain collapses to its deny token in the effective profile.
+# ... and a denied grain collapses to an all-deny entry map in the effective
+# profile (the raw axis is dropped to ``deny`` on every entry).
 TIGHTENED_EXPECTED = {
-    "filesystem": "banned",
-    "container": False,
-    "network": "banned",
+    "filesystem": {"read": "deny", "write": "deny"},
+    "container": {"use": "deny"},
+    "network": {"use": "deny"},
 }
 
 CAPPED_KEYS = ("filesystem", "container", "network")
@@ -166,7 +193,7 @@ class TestSessionSwitchPreservesGrants:
         session_id = saved.session_id
         # Operator grant recorded in the canonical P1 store.
         _write_full(ws_id, session_id)
-        _assert_perms(_stored_permissions(ws_id, session_id), FULL_PERMS,
+        _assert_perms(_stored_permissions(ws_id, session_id), STORED_PERMS,
                       "stored perms right after save")
         return session_id
 
@@ -196,9 +223,9 @@ class TestSessionSwitchPreservesGrants:
 
         disk_perms = _stored_permissions(ws_id, session_id)
         for key in CAPPED_KEYS:
-            assert disk_perms.get(key) == FULL_PERMS[key], (
+            assert disk_perms.get(key) == STORED_PERMS[key], (
                 f"switch-away save collapsed stored {key}: expected "
-                f"{FULL_PERMS[key]!r} in store, got {disk_perms}"
+                f"{STORED_PERMS[key]!r} in store, got {disk_perms}"
             )
 
     def test_regrant_switch_away_switch_back_keeps_stored_full(self, temp_store):
@@ -222,12 +249,12 @@ class TestSessionSwitchPreservesGrants:
         # Operator re-grants the full set while the session is live: the
         # canonical store now carries the full grants again.
         _write_full(ws_id, session_id)
-        _assert_perms(_stored_permissions(ws_id, session_id), FULL_PERMS,
+        _assert_perms(_stored_permissions(ws_id, session_id), STORED_PERMS,
                       "stored perms after re-grant")
 
         # Switch away -> save.
         assert bridge2.save_session() is not None, "switch-away save_session returned None"
-        _assert_perms(_stored_permissions(ws_id, session_id), FULL_PERMS,
+        _assert_perms(_stored_permissions(ws_id, session_id), STORED_PERMS,
                       "stored perms after switch-away save")
 
         # Switch back: fresh bridge, fresh load.
@@ -237,5 +264,5 @@ class TestSessionSwitchPreservesGrants:
         _assert_perms(_effective_permissions(ws_id, session_id),
                       TIGHTENED_EXPECTED,
                       "live effective after switch-back")
-        _assert_perms(_stored_permissions(ws_id, session_id), FULL_PERMS,
+        _assert_perms(_stored_permissions(ws_id, session_id), STORED_PERMS,
                       "stored perms after switch-back load")

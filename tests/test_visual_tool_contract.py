@@ -7,12 +7,15 @@ The tool has three independent contract surfaces, each pinned here:
    gate is asked about.  Two rules make it fragile, so both are pinned against
    the real gate (``security.security_gate.check_required_categories``) rather
    than against a mock:
-   - an entry WITHOUT a ``':'`` is skipped outright
-     (``security/security_gate.py:1568-1570``: ``if ':' not in req: continue
-     # malformed, skip``), so a bare ``"visual"`` would grant nothing while
-     *looking* like a requirement;
-   - a requirement is only worth its level: ``visual:view`` must be present,
-     not a bare ``visual`` or ``visual:true``.
+   - an entry WITHOUT a ``':'`` grants nothing.  SUPERSEDES the old
+     skip pin (``security/security_gate.py:1568-1570``: ``if ':' not in req:
+     continue  # malformed, skip``, so a bare ``"visual"`` used to be skipped
+     and grant nothing while *looking* like a requirement): the gate now
+     splits the requirement into ``(category, required_value)`` and the vocab
+     layer of ``thoughtmachine.security.evaluate_entry_policy`` REFUSES the
+     empty entry, so a bare ``"visual"`` still grants nothing -- now by name;
+   - a requirement is only worth its entry: ``visual:view`` must be present,
+     not a bare ``visual`` or a legacy level token like ``visual:true``.
 2. **Fail-closed admission.**  No container may be created when no render image
    is provisioned, or when the configured one is not on the admission
    allow-list.  The fake manager used by those tests RAISES if constructed, so
@@ -74,7 +77,7 @@ from tools.visual_tool import (  # noqa: E402
 PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"render" * 8
 
 #: Grant set that both gate surfaces need for a render to complete: the two
-#: grains the outer gate checks (``visual:view``, ``container:true``) plus the
+#: grains the outer gate checks (``visual:view``, ``container:use``) plus the
 #: host-write grain (``filesystem:write``) the in-``execute()`` re-check reads
 #: from ``effective_permissions``.
 WRITE_GRANTS = {"visual": "view", "container": True, "filesystem": "write"}
@@ -178,24 +181,36 @@ def _result(out):
 # ---------------------------------------------------------------------------
 # 1. Permission contract (against the real gate)
 # ---------------------------------------------------------------------------
-def test_bare_visual_requirement_is_skipped_by_the_gate():
+def test_bare_visual_requirement_denies_and_grants_nothing():
     """A colonless requirement grants NOTHING -- the trap this tool avoids.
 
-    ``check_required_categories`` skips any entry without a ``':'``
-    (security/security_gate.py:1568-1570), so a required list of ``["visual"]``
-    would return ``(True, "")`` even for a session with ``visual: banned``.
+    SUPERSEDES ``test_bare_visual_requirement_is_skipped_by_the_gate``: the gate
+    no longer SKIPS an entry without a ``':'`` (old
+    ``security/security_gate.py:1568-1570``: ``if ':' not in req: continue
+    # malformed, skip``, so ``["visual"]`` returned ``(True, "")`` even for a
+    session with ``visual: banned``).  The entry-policy gate splits the
+    requirement into ``(category, required_value)``, and the vocab layer of
+    ``thoughtmachine.security.evaluate_entry_policy`` REFUSES the empty entry,
+    so the malformed requirement still grants nothing -- now by name, which is
+    strictly stronger than the skip it replaces.
     The tool must therefore name ``visual:view`` exactly, and every one of its
-    requirements must carry a level.
+    requirements must carry a valid entry.
     """
     allowed, message = check_required_categories(
         ["visual"], {"visual": "banned", "container": True}, "VisualTool", {}, "d"
     )
-    assert (allowed, message) == (True, ""), "the bare-'visual' trap moved"
+    assert allowed is False, "the bare-'visual' trap moved"
+    assert message == (
+        "Permission denied: Tool requires visual:, "
+        "Unknown entry '' for resource 'visual' (valid entries: view)."
+    )
 
-    # ...and the tool never relies on that trap.
+    # ...and the tool never relies on that trap.  (``container:use`` is the
+    # canonical entry spelling; the legacy ``container:true`` requirement is
+    # refused by the vocab layer.)
     assert VisualTool.required_categories == [
         "visual:view",
-        "container:true",
+        "container:use",
         "filesystem:write",
     ]
     for requirement in VisualTool.required_categories:
@@ -219,37 +234,48 @@ def test_banned_visual_denies_and_names_visual_view():
 def test_worker_context_ask_on_visual_is_denied():
     """POST-R1 truth: ``visual: ask`` is DENIED without an interactive user.
 
-    On the visual grain's own tier ladder ``view`` sits strictly ABOVE ``ask``
-    (``tier_rank("visual", "view") > tier_rank("visual", "ask")``), so
-    ``level_satisfies("visual", "view", "ask")`` returns the ``"ASK"``
-    sentinel -- not ``True`` -- and the prompt/worker-deny block in
-    ``security_gate.check_required_categories`` IS entered.  Consequences
-    pinned here:
+    SUPERSEDES the tier-ladder reasoning that used to explain this pin
+    (``level_satisfies("visual", "view", "ask")`` returning the ``"ASK"``
+    sentinel): the entry-policy gate reads the stored ``ask`` POLICY of the
+    ``visual:view`` entry directly and NEVER degrades it to a silent allow.
+    Consequences pinned here, with one literal message per context:
 
-    * worker context: denied (no interactive user to prompt);
-    * non-worker context with no event bus: denied identically, because there
-      is nobody to answer the prompt either (the block fires on
-      ``event_bus is None``);
-    * so ``visual: ask`` is no longer indistinguishable from ``visual: view``:
+    * worker context: refused by the entry-policy layer itself
+      (``evaluate_entry_policy``, ``is_worker``), keeping the standard
+      ``Tool requires ... but session allows ...`` clause;
+    * non-worker context with no event bus: the ask is honoured far enough to
+      become a PROMPT and the no-transport branch of
+      ``security_gate.check_required_categories`` refuses it
+      (``event_bus is None``, nobody to answer);
+    * so ``visual: ask`` is not indistinguishable from ``visual: view``:
       ``ask`` really asks.  ``view`` stays a silent allow (control below).
 
-    The control case below proves the worker-deny block itself is not
-    visual-specific: an ``ask`` session whose requirement ranks ABOVE the
-    allowed tier (``network:write``) is refused the same way.
+    The control case below proves the ask handling is not visual-specific: an
+    ``ask`` session on ANOTHER entry-spelled requirement (``network:use``) is
+    refused the same way.
     """
     permitted = {"visual": "ask", "container": True, "filesystem": "write"}
 
-    for kwargs in ({"is_worker_context": True}, {}):
+    expectations = {
+        "worker context": (
+            {"is_worker_context": True},
+            "Permission denied: Tool requires visual:view, "
+            "but session allows visual:ask",
+        ),
+        "non-worker, no event bus": (
+            {},
+            "Permission denied: visual:view required by 'VisualTool' \u2014 "
+            "ask requires interactive approval; not available in worker "
+            "context.",
+        ),
+    }
+    for label, (kwargs, expected_message) in expectations.items():
         allowed, message = check_required_categories(
             VisualTool.required_categories, dict(permitted), "VisualTool", {}, "d",
             **kwargs,
         )
-        assert allowed is False, f"visual:ask must not pass silently ({kwargs})"
-        # The denial names the requested view tier and the session's ask value
-        # (no prompt is possible on this path, so the ask cannot be honoured).
-        assert "Permission denied" in message
-        assert "session allows visual:ask" in message
-        assert "visual:view" in message, "the denial must name the pending ask"
+        assert allowed is False, f"visual:ask must not pass silently ({label})"
+        assert message == expected_message, label
 
     # Control (i): ``view`` is still a silent allow in worker context.
     assert check_required_categories(
@@ -257,17 +283,20 @@ def test_worker_context_ask_on_visual_is_denied():
         "VisualTool", {}, "d", is_worker_context=True,
     ) == (True, "")
 
-    # Control (ii): same ``ask`` session value, a requirement above the
-    # silent tier -- the worker-deny block is alive independently of ``visual``.
+    # Control (ii): same ``ask`` session value, ANOTHER entry-spelled
+    # requirement -- the ask handling is alive independently of ``visual``.
+    # SUPERSEDES ``["network:write"]``: ``write`` is not a network entry, so
+    # that requirement is now refused by the VOCAB layer before the ask policy
+    # is ever consulted; ``network:use`` is the canonical spelling.
     allowed, message = check_required_categories(
-        ["network:write"], {"network": "ask"}, "VisualTool", {}, "d",
+        ["network:use"], {"network": "ask"}, "VisualTool", {}, "d",
         is_worker_context=True,
     )
     assert allowed is False
-    # The ask cannot be honoured on this path, so the denial names the
-    # requested tier and the session's ask value (as in the visual case).
-    assert "Permission denied" in message
-    assert "session allows network:ask" in message
+    assert message == (
+        "Permission denied: Tool requires network:use, "
+        "but session allows network:ask"
+    )
 
 
 def test_view_container_and_filesystem_write_allow():
@@ -283,7 +312,9 @@ def test_view_container_and_filesystem_write_allow():
 
 def test_get_required_categories_ignores_params():
     """The requirement set is static: params can never widen or narrow it."""
-    expected = ["visual:view", "container:true", "filesystem:write"]
+    # ``container:use`` is the entry spelling the tool declares (the legacy
+    # ``container:true`` requirement literal is refused by the vocab layer).
+    expected = ["visual:view", "container:use", "filesystem:write"]
     assert VisualTool.get_required_categories({}) == expected
     assert VisualTool.get_required_categories(None) == expected
 

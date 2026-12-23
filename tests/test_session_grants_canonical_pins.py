@@ -113,12 +113,19 @@ class TestSidecarSoleGrantsSource:
 
         effective = _gate(sid, ws_id)
         # Defaults: filesystem/git are read; the write ceiling never RAISES them.
-        assert effective["filesystem"] == "read"
-        assert effective["git"] == "read"
-        # Deny-by-default resources stay banned.
-        assert effective["network"] == "banned"
-        assert effective["host_bash"] == "banned"
-        assert effective["container"] is False
+        # Old pin: legacy scalar levels ("read" / "banned" / False).  The
+        # effective map is entry-map native: resource -> entry -> allow/ask/deny.
+        assert effective["filesystem"] == {"read": "allow", "write": "deny"}
+        assert effective["git"] == {
+            "read": "allow",
+            "commit_on_feature_branches": "deny",
+            "commit_all_branches": "deny",
+            "push": "deny",
+        }
+        # Deny-by-default resources stay banned (every entry denied).
+        assert effective["network"] == {"use": "deny"}
+        assert effective["host_bash"] == {"use": "deny"}
+        assert effective["container"] == {"use": "deny"}
 
     def test_absent_source_raises_and_gate_fails_closed(self, hermetic_vault):
         vault = hermetic_vault
@@ -131,12 +138,19 @@ class TestSidecarSoleGrantsSource:
             read_session_permissions(vault, ws_id, sid)
 
         effective = _gate(sid, ws_id)
-        assert effective["filesystem"] == "banned"
-        assert effective["git"] == "banned"
-        assert effective["network"] == "banned"
-        assert effective["host_bash"] == "banned"
-        assert effective["mcp"] == "banned"
-        assert effective["container"] is False
+        # Old pin: legacy scalar "banned" / False.  Fail-closed is now pinned
+        # entry-by-entry: every entry of every resource is DENIED.
+        assert effective["filesystem"] == {"read": "deny", "write": "deny"}
+        assert effective["git"] == {
+            "read": "deny",
+            "commit_on_feature_branches": "deny",
+            "commit_all_branches": "deny",
+            "push": "deny",
+        }
+        assert effective["network"] == {"use": "deny"}
+        assert effective["host_bash"] == {"use": "deny"}
+        assert effective["mcp"] == {"connect": "deny", "call": "deny"}
+        assert effective["container"] == {"use": "deny"}
 
 
 # ── B2: SessionManager metadata writes strip session_permissions ─────────────
@@ -226,12 +240,19 @@ class TestDiskModeGateFailsClosed:
         monkeypatch.setattr(ps, "read_session_permissions", _boom)
 
         effective = _gate(sid, ws_id)
-        assert effective["filesystem"] == "banned"
-        assert effective["git"] == "banned"
-        assert effective["network"] == "banned"
-        assert effective["mcp"] == "banned"
-        assert effective["host_bash"] == "banned"
-        assert effective["container"] is False
+        # Old pin: legacy scalar "banned" / False.  The fail-closed profile is
+        # pinned entry-by-entry: every entry of every resource is DENIED.
+        assert effective["filesystem"] == {"read": "deny", "write": "deny"}
+        assert effective["git"] == {
+            "read": "deny",
+            "commit_on_feature_branches": "deny",
+            "commit_all_branches": "deny",
+            "push": "deny",
+        }
+        assert effective["network"] == {"use": "deny"}
+        assert effective["mcp"] == {"connect": "deny", "call": "deny"}
+        assert effective["host_bash"] == {"use": "deny"}
+        assert effective["container"] == {"use": "deny"}
 
     def test_missing_grant_store_does_not_silently_allow(self, hermetic_vault, monkeypatch):
         """An absent/unreadable permission store must NOT silently allow a tool.
@@ -291,7 +312,13 @@ class TestDiskModeGateFailsClosed:
         assert result  # never empty / never a silent success
         assert result.startswith("Permission denied:")
         assert "mcp:connect" in result
-        assert "mcp:banned" in result
+        # Old pin: the legacy ``mcp:banned`` token.  The entry-policy denial
+        # names the required resource:entry pair and pins the exact message.
+        assert result == (
+            "Permission denied: Tool requires mcp:connect, mcp:connect is "
+            "denied by the session entry policy. (fail-closed: "
+            "PermissionStoreError: simulated unreadable grant store)"
+        )
 
         # Finding B: the surfaced denial NAMES the fail-closed cause -- the
         # ``fail-closed:`` token plus the captured store-read error (type +
@@ -464,7 +491,8 @@ class TestFailClosedCausePerSubstitutionSite:
 
         eff = _gate(sid, ws_id)
         # Deny-all substituted AND the cause carried (type + message).
-        assert eff["mcp"] == "banned"
+        # Old pin: legacy scalar "banned".
+        assert eff["mcp"] == {"connect": "deny", "call": "deny"}
         assert getattr(eff, "_fail_closed_reason", "") == (
             "_RecoerceBoom: simulated re-coercion failure"
         )
@@ -510,7 +538,8 @@ class TestFailClosedCausePerSubstitutionSite:
         caplog.set_level(logging.WARNING, logger="security.security_gate")
 
         eff = _gate(sid, ws_id)
-        assert eff["filesystem"] == "banned"
+        # Old pin: legacy scalar "banned".
+        assert eff["filesystem"] == {"read": "deny", "write": "deny"}
         assert getattr(eff, "_fail_closed_reason", "") == (
             "ValueError: workspace ceiling produced non-catalog session entries"
         )
@@ -611,9 +640,14 @@ class TestMigrateSessionPermissions:
         assert migrate_session_permissions(vault, ws_id, sess.session_id) is True
         assert sidecar.exists()
         doc = json.loads(sidecar.read_text())
-        # Canonical shape: git_write folded to git=write, non-catalog dropped.
-        assert doc.get("git") == "write"
-        assert doc.get("filesystem") == "write"
+        # Canonical shape: git_write folded onto the git resource's entries,
+        # non-catalog dropped.  Old pin: legacy scalars "write" / "write".
+        assert doc.get("git") == {
+            "read": "allow",
+            "commit_on_feature_branches": "allow",
+            "commit_all_branches": "allow",
+        }
+        assert doc.get("filesystem") == {"read": "allow", "write": "allow"}
         assert "git_write" not in doc and "root_shell" not in doc
 
         # Second migration is a no-op: the sidecar is authoritative -> False.
@@ -982,7 +1016,13 @@ class TestWorkspaceCeilingHopIntoExecutor:
 
         # Upstream route: merge every layer + apply the workspace ceiling last.
         merged = resolve_full_config(workspace_id=ws_id, session_id=sid)
-        assert merged["session_permissions"]["git"] == "banned"
+        # Old pin: legacy scalar "banned".
+        assert merged["session_permissions"]["git"] == {
+            "read": "deny",
+            "commit_on_feature_branches": "deny",
+            "commit_all_branches": "deny",
+            "push": "deny",
+        }
 
         # The EXECUTOR's own config is built from that merged value.
         agent_cfg = session_config_from_merged(merged).to_agent_config()
@@ -1002,5 +1042,11 @@ class TestWorkspaceCeilingHopIntoExecutor:
             read = read.to_dict()
         elif hasattr(read, "model_dump"):
             read = read.model_dump()
-        assert read["git"] == "banned", read
+        # Old pin: legacy scalar "banned".
+        assert read["git"] == {
+            "read": "deny",
+            "commit_on_feature_branches": "deny",
+            "commit_all_branches": "deny",
+            "push": "deny",
+        }, read
 

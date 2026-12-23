@@ -58,6 +58,42 @@ def test_every_string_ceiling_grain_has_a_tier_ladder():
     assert "container" not in GRANT_LEVEL_TIERS
 
 
+def test_ee_solver_ceiling_false_denies_every_entry():
+    """BUG-3: ``ee_solver`` is a catalog resource, so ``_WORKSPACE_CEILING_KEYS``
+    accepts it as a ceiling resource.  With no ``_WORKSPACE_RESOURCE_MAP`` entry
+    the ceiling was skipped with only a WARNING and the session grant stood
+    uncapped; a ``False`` ceiling now denies its entry."""
+    assert apply_workspace_ceiling(
+        {"ee_solver": False}, {"ee_solver": {"use": "allow"}}
+    ) == {"ee_solver": {"use": "deny"}}
+    assert apply_workspace_ceiling(
+        {"ee_solver": False}, {"ee_solver": {"use": "ask"}}
+    ) == {"ee_solver": {"use": "deny"}}
+
+
+def test_ee_solver_ceiling_true_leaves_the_session_entry_policy_untouched():
+    """A permitting ceiling never widens and never rewrites an entry policy."""
+    assert apply_workspace_ceiling(
+        {"ee_solver": True}, {"ee_solver": {"use": "allow"}}
+    ) == {"ee_solver": {"use": "allow"}}
+    assert apply_workspace_ceiling(
+        {"ee_solver": True}, {"ee_solver": {"use": "ask"}}
+    ) == {"ee_solver": {"use": "ask"}}
+    assert apply_workspace_ceiling(
+        {"ee_solver": True}, {"ee_solver": {"use": "deny"}}
+    ) == {"ee_solver": {"use": "deny"}}
+
+
+def test_ee_solver_ceiling_is_capped_not_skipped(caplog):
+    """Behavioural partner: an ``ee_solver`` ceiling is applied, never SKIPPED."""
+    assert apply_workspace_ceiling(
+        {"ee_solver": False}, {"ee_solver": {"use": "allow"}}
+    ) == {"ee_solver": {"use": "deny"}}
+    assert not [
+        r for r in caplog.records if "SKIPPED" in r.message
+    ], [r.message for r in caplog.records]
+
+
 def test_ci_ceiling_is_capped_not_skipped(caplog):
     """Behavioural partner of the structural test: a configured ``ci`` ceiling
     now CAPS the session grant (``banned`` denies an otherwise-granted read)

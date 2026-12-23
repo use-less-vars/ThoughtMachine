@@ -8,11 +8,11 @@ Covers the Phase 1+2 contract:
 - ``docs/param_ownership_map.md`` exists and pins the canonical parameter
   owners (session config, provider profile, worker definition).
 
-Canonical permission model: ``SessionPermissions`` carries exactly the nine
+Canonical permission model: ``SessionPermissions`` carries exactly the ten
 canonical grains ``container | network | filesystem | git | mcp | host_bash |
-ci | credential | visual``.  The split ``git_read``/``git_write`` grains no
-longer exist as permission keys (they remain TOOL names only); the legacy
-``system``/``execution`` categories are not permission resources either.
+ci | credential | visual | ee_solver``.  The split ``git_read``/``git_write``
+grains no longer exist as permission keys (they remain TOOL names only); the
+legacy ``system``/``execution`` categories are not permission resources either.
 """
 
 from pathlib import Path
@@ -37,6 +37,7 @@ _CANONICAL_PERMISSION_FIELDS = {
     "ci",
     "credential",
     "visual",
+    "ee_solver",
 }
 
 
@@ -58,8 +59,8 @@ class TestGitAllowWorktreeCommitsMigration:
     def test_legacy_flag_is_not_a_field_anymore(self):
         assert 'git_allow_worktree_commits' not in AgentConfig.model_fields
         assert 'git_allow_worktree_commits' not in SessionConfig.model_fields
-        # The canonical session-permission model has exactly the nine fields
-        # (eight resources plus the visual grain); the split git_write grain is
+        # The canonical session-permission model has exactly the ten fields
+        # (nine resources plus the visual grain); the split git_write grain is
         # a tool name, not a permission field.
         assert set(SessionPermissions.model_fields) == _CANONICAL_PERMISSION_FIELDS
 

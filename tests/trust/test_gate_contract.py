@@ -67,10 +67,23 @@ def _make_workspace(
 
 
 def _expected_config(eff: dict) -> tuple[str, str]:
-    """Compute expected (network_mode, workspace_mode) from an effective dict."""
+    """Compute expected (network_mode, workspace_mode) from an effective dict.
+
+    SUPERSEDES the flat-scalar read (``eff["network"] == "write"``,
+    ``eff["filesystem"] == "write"``): the effective profile now carries a
+    COMPLETE entry map per resource -- ``network: {"use": <policy>}`` and
+    ``filesystem: {"read": ..., "write": ...}``.  ``bridge`` / ``rw`` are
+    granted only by an explicit ``allow`` on the entry that unlocks them
+    (``network:use`` / ``filesystem:write``).  A legacy scalar is still read
+    here so a hand-written legacy shape keeps working.
+    """
     net = eff.get("network")
-    network_mode = "bridge" if (net is True or net == "write") else "none"
+    if isinstance(net, dict):
+        net = "allow" if net.get("use") == "allow" else "deny"
+    network_mode = "bridge" if net in (True, "write", "allow") else "none"
     fs = eff.get("filesystem", "read")
+    if isinstance(fs, dict):
+        fs = "write" if fs.get("write") == "allow" else "read"
     workspace_mode = "rw" if fs in ("write", "full") else "ro"
     return network_mode, workspace_mode
 
@@ -104,23 +117,25 @@ class TestEffectivePermissionsEdgeValues:
             _make_session(filesystem="full")
 
     def test_filesystem_ask(self):
-        """filesystem='ask' migrates to the policy-axis pair (level read + ask).
+        """filesystem='ask' expands to the entry map ``{read: ask, write: deny}``.
 
-        A legacy scalar ``"ask"`` names the prompt tier, not a level, so on the
-        policy axis it becomes ``{"level": "read", "policy": "ask"}``: the
-        emit level for filesystem is ``read`` and the prompt rides the policy.
+        SUPERSEDES the policy-axis pair ``{"level": "read", "policy": "ask"}``
+        (that shape is retired by the entry-policy model).  A legacy scalar
+        ``"ask"`` names the prompt on the READ entry only; the WRITE entry the
+        scalar never granted is an explicit ``deny`` -- the expansion never
+        widens.
         """
         session = _make_session(filesystem="ask")
         workspace = _make_workspace(filesystem_write=True)
         eff = get_effective_permissions(session, workspace)
-        assert eff["filesystem"] == {"level": "read", "policy": "ask"}
+        assert eff["filesystem"] == {"read": "ask", "write": "deny"}
 
     def test_filesystem_ask_with_workspace_deny(self):
-        """filesystem='ask' stays the ask pair when the workspace denies write."""
+        """filesystem='ask' keeps ``read: ask`` when the workspace denies write."""
         session = _make_session(filesystem="ask")
         workspace = _make_workspace(filesystem_write=False)
         eff = get_effective_permissions(session, workspace)
-        assert eff["filesystem"] == {"level": "read", "policy": "ask"}
+        assert eff["filesystem"] == {"read": "ask", "write": "deny"}
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -178,8 +193,9 @@ class TestResolveContainerConfigSlice:
         )
         assert result.network_mode == "bridge"
         assert result.workspace_mode == "rw"
-        assert result.effective["network"] == "write"
-        assert result.effective["filesystem"] == "write"
+        # Legacy scalar INPUT ("write"/True) resolves to a COMPLETE entry map.
+        assert result.effective["network"] == {"use": "allow"}
+        assert result.effective["filesystem"] == {"read": "allow", "write": "allow"}
 
     def test_write_downgraded_by_workspace(self):
         """write + workspace denies filesystem_write → bridge + ro."""
@@ -191,7 +207,7 @@ class TestResolveContainerConfigSlice:
         )
         assert result.network_mode == "bridge"
         assert result.workspace_mode == "ro"
-        assert result.effective["filesystem"] == "read"
+        assert result.effective["filesystem"] == {"read": "allow", "write": "deny"}
 
     def test_banned_network(self):
         """banned + fully-permissive → none + rw."""
@@ -262,7 +278,7 @@ class TestResolveContainerConfigSlice:
             LIFECYCLE_PERSISTENT,
         )
         assert result.network_mode == "none"
-        assert result.effective["network"] == "banned"
+        assert result.effective["network"] == {"use": "deny"}
 
     def test_workspace_denies_container(self):
         """Workspace container deny overrides session container."""
@@ -272,7 +288,7 @@ class TestResolveContainerConfigSlice:
             ws,
             LIFECYCLE_PERSISTENT,
         )
-        assert result.effective["container"] is False
+        assert result.effective["container"] == {"use": "deny"}
 
     def test_default_workspace_caps(self):
         """Fully-permissive workspace caps → bridge + rw."""
@@ -628,7 +644,7 @@ class TestCheckRequiredCategoriesHasNoWorkerOverlay:
         """
         eff = {"network": "write", "filesystem": "write"}
         ok, msg = check_required_categories(
-            ["filesystem:read", "network:write"],
+            ["filesystem:read", "network:use"],
             eff,
             "ReadTool",
             {},
@@ -677,7 +693,7 @@ class TestCheckRequiredCategoriesHasNoWorkerOverlay:
         """
         ok, msg = check_required_categories(
             ["filesystem:write"],
-            {"filesystem": {"level": "read", "policy": "ask"}},
+            {"filesystem": {"read": "deny", "write": "ask"}},
             "WriteTool",
             {},
             "",

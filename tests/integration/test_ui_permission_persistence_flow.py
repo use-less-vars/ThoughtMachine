@@ -127,7 +127,10 @@ def test_ui_flow_apply_restart_reload_persists(env):
     assert saved_map["filesystem"] is False, saved_map
 
     ep = harness.get_effective_permissions(client2, ws["workspace_id"])
-    assert ep["effective_permissions"]["filesystem"] == "banned", ep
+    assert ep["effective_permissions"]["filesystem"] == {
+        "read": "deny",
+        "write": "deny",
+    }, ep
 
 
 @pytest.mark.trust_harness
@@ -142,7 +145,7 @@ def test_session_grants_capped_after_restart(env):
 
     ep = harness.get_effective_permissions(client2, ws["workspace_id"], session_id=sid)
     actual = ep["effective_permissions"]["filesystem"]
-    assert actual == "banned", (
-        f"on-disk ceiling filesystem='banned' NOT applied to raw write grant "
+    assert actual == {"read": "deny", "write": "deny"}, (
+        f"on-disk ceiling filesystem=deny-all NOT applied to raw write grant "
         f"after restart; actual filesystem={actual!r}; full response: {ep}"
     )

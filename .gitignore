@@ -166,6 +166,8 @@ docs/*
 !docs/DISPATCH_022_MEASURED.md
 # Gen 80 engineer report: dated artifact pinned to `dev` 72e2f6c3 — cited and superseded, not scratch.
 !docs/gen80-engineer-report.md
+# Entry-policy N+1 engineer report: dated artifact pinned to feat/entry-policy-n1 909a8a87 — cited and superseded, not scratch.
+!docs/engineer-report-2026-12-21-entry-policy-n1.md
 # macOS first-run guide (branch chore/kb-manifest-entry, Gen 71): the operator-facing
 # first-run walkthrough is tracked on this branch, and `docs/*` above is a catch-all,
 # so without this negation it is an ignored-but-tracked file: `git add` refuses it and
@@ -800,3 +802,13 @@ web_ui/frontend/.dist-build-stamp
 # on the next clone -- while every pointer to it survives. This line must stay AFTER
 # the `docs/*` rule.
 !docs/signal-wait-design-2026-12-18.md
+
+# Tracked sweep-receipts totals for the entry-policy N+1 engineer report.
+# `docs/*` above excludes the `docs/receipts/` DIRECTORY itself, and git cannot
+# re-include a file beneath an excluded directory, so the directory negation is
+# required alongside the file negation; `docs/receipts/*` keeps any sibling file
+# ignored. Load-bearing: these lines must stay AFTER the `docs/*` rule.
+!docs/receipts/
+docs/receipts/*
+!docs/receipts/entry-policy-n1-sweeps.md
+

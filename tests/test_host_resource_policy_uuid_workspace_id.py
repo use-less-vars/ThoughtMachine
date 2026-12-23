@@ -111,7 +111,9 @@ def test_vault_root_runtime_error_is_caught_and_fails_closed(
         )
 
     # (3) fail-closed deny, despite the host_bash="allow" session grant.
-    assert eff["host_bash"] == "banned"
+    # The canonical grant shape is an ENTRY MAP: the fail-closed deny is the
+    # ``use`` entry set to ``deny``.
+    assert eff["host_bash"] == {"use": "deny"}
     # (2) a WARNING naming the unresolvable vault root is emitted.
     assert any(
         "vault_root unresolvable" in rec.getMessage() for rec in caplog.records
@@ -136,7 +138,7 @@ def test_policy_runtime_error_is_caught_and_fails_closed(monkeypatch, caplog):
             workspace_id=str(uuid.uuid4()),
         )
 
-    assert eff["host_bash"] == "banned"
+    assert eff["host_bash"] == {"use": "deny"}
     assert any(
         "vault_root unresolvable" in rec.getMessage() for rec in caplog.records
     ), caplog.text
@@ -157,5 +159,5 @@ def test_host_resource_allow_control(monkeypatch):
         workspace_id=str(uuid.uuid4()),
     )
 
-    assert eff["host_bash"] == "allow"
+    assert eff["host_bash"] == {"use": "allow"}
 

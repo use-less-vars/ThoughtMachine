@@ -1,9 +1,10 @@
 """Git permission grains and branch protection.
 
-Canonical 6-key contract:
+Canonical 6-key contract (entry-policy spelling):
 
-- The session ``git`` level passes straight through to the effective
-  ``git`` grain (SessionPermissions holds a single git key, not split
+- The session ``git`` grant is normalized into the effective ``git`` entry
+  map ``{"read", "commit_on_feature_branches", "commit_all_branches",
+  "push"}`` (SessionPermissions holds a single git key, not split
   read/write grains); the workspace capability (``git_available``) caps it.
 - ``GitWriteTool`` commits are gated solely by the ``git`` write grain; the
   legacy operator-managed-worktree exemption is removed.
@@ -19,32 +20,63 @@ from tools.git_write_tool import GitWriteTool
 
 
 class TestGitReadWritePermissionGrains:
-    """Session 'git' level passes through to the effective 'git' grain;
+    """The session 'git' grant is normalized into the effective 'git' entry map;
     the workspace capability caps it (canonical 6-key contract)."""
 
     def test_git_read_passthrough(self):
         session = SessionPermissions(git='read')
         eff = get_effective_permissions(session, WorkspaceCapabilities())
-        assert eff['git'] == 'read'
+        # SUPERSEDES the legacy scalar ``== 'read'``: the effective git grain is
+        # now an entry map, and the legacy session token expands EXACTLY (read is
+        # allowed, every write-side entry is denied).
+        assert eff['git'] == {
+            'read': 'allow',
+            'commit_on_feature_branches': 'deny',
+            'commit_all_branches': 'deny',
+            'push': 'deny',
+        }
 
     def test_git_write_passthrough(self):
         session = SessionPermissions(git='write')
         eff = get_effective_permissions(session, WorkspaceCapabilities())
-        assert eff['git'] == 'write'
+        # SUPERSEDES the legacy scalar ``== 'write'``: the effective git grain is
+        # now an entry map; the legacy write token grants read + both commit
+        # entries, and ``push`` stays denied (no legacy token ever granted it).
+        assert eff['git'] == {
+            'read': 'allow',
+            'commit_on_feature_branches': 'allow',
+            'commit_all_branches': 'allow',
+            'push': 'deny',
+        }
 
     def test_workspace_git_unavailable_caps_git_to_banned(self):
         caps = WorkspaceCapabilities(git_available=False)
         session = SessionPermissions(git='write')
         eff = get_effective_permissions(session, caps)
-        # The deny is spelled in the axis's own vocabulary, not boolean False.
-        assert eff['git'] == 'banned'
+        # SUPERSEDES the legacy scalar ``== 'banned'``: the deny is spelled as
+        # every git entry denied in the axis's own entry-map vocabulary, not
+        # boolean False.
+        assert eff['git'] == {
+            'read': 'deny',
+            'commit_on_feature_branches': 'deny',
+            'commit_all_branches': 'deny',
+            'push': 'deny',
+        }
 
     def test_safe_defaults_deny_write(self):
         # Canonical defaults: git='read' -- write is denied unless granted.
         eff = get_effective_permissions(
             SessionPermissions(), WorkspaceCapabilities()
         )
-        assert eff['git'] == 'read'
+        # SUPERSEDES the legacy scalar ``== 'read'``: the effective git grain is
+        # now an entry map, and the legacy session token expands EXACTLY (read
+        # is allowed, every write-side entry is denied).
+        assert eff['git'] == {
+            'read': 'allow',
+            'commit_on_feature_branches': 'deny',
+            'commit_all_branches': 'deny',
+            'push': 'deny',
+        }
 
 
 class TestGitWriteBranchProtection:

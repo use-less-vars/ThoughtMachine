@@ -134,11 +134,16 @@ except ImportError:
 
 # Resource catalog (canonical session-resource keys used for display folding)
 try:
-    from security.resource_catalog import RESOURCE_CATALOG, canonical_resource_keys
+    from security.resource_catalog import (
+        RESOURCE_CATALOG,
+        canonical_resource_keys,
+        entry_map_label,
+    )
     RESOURCE_CATALOG_AVAILABLE = True
 except ImportError:
     RESOURCE_CATALOG = {}
     canonical_resource_keys = ()
+    entry_map_label = None
     RESOURCE_CATALOG_AVAILABLE = False
 
 
@@ -164,6 +169,21 @@ def _canonical_git_level(effective):
     git = effective.get('git')
     if git in (None, False):
         return None
+    if isinstance(git, dict):
+        # The canonical shape is an ENTRY MAP (``{"read": "allow", ...}``); a
+        # legacy two-axis pair is read the same way.  ``entry_map_label`` is the
+        # inverse of the legacy expansion table, so a mapping folds back to the
+        # LEVEL token it spells and the ladder below decides.  A mapping no
+        # level spells keeps its readable ``entry:policy`` label: the grant is
+        # REPORTED, never dropped from the display.
+        if entry_map_label is None:
+            return None
+        label = entry_map_label('git', git)
+        if not isinstance(label, str) or not label:
+            return None
+        if label.lower() in _CANONICAL_GIT_LEVELS:
+            return label.lower()
+        return label
     git = str(git).lower()
     if git == 'full':
         git = 'write'
@@ -192,6 +212,56 @@ def _canonical_permission_display(effective):
         elif 'git' in reported:
             del reported['git']
     return reported
+
+
+def _host_bash_grant_label(value) -> str:
+    """Render an effective ``host_bash`` grant as a LEVEL LABEL string.
+
+    The effective value is an ENTRY MAP (``{"use": <policy>}``) in the
+    canonical profile and a legacy scalar in an older one.  The mapping is
+    folded back to its level token by ``entry_map_label`` so this scalar field
+    is never a dict (a non-empty dict is truthy even when its only entry is
+    ``deny``, and consumers of the field expect a string).  Anything
+    unreadable fails closed to ``"banned"``.
+    """
+    if isinstance(value, str) and value:
+        return value
+    if value is None:
+        return "banned"
+    if entry_map_label is None:
+        return "banned"
+    try:
+        label = entry_map_label("host_bash", value)
+    except Exception:
+        return "banned"
+    return label if isinstance(label, str) and label else "banned"
+
+
+def _container_grant_allowed(effective) -> bool:
+    """True only when the effective ``container`` grant permits container use.
+
+    ``effective['container']`` is an ENTRY MAP (``{"use": <policy>}``) in the
+    canonical profile and a legacy scalar (``True`` / ``False``) in an older
+    one.  A non-empty entry map is TRUTHY even when its only entry is
+    ``deny``, so a truthiness test on it lets a policy-denied session through.
+    The map is read through the entry-policy decision (the same ordered
+    layers the gate evaluates) instead, and fails CLOSED on any error.
+    CheckSystem cannot prompt, so an ``ask`` policy refuses.
+    """
+    try:
+        from security.security_gate import _entry_ceiling_map
+        from thoughtmachine.security import evaluate_entry_policy
+
+        effective_map = dict(effective or {})
+        return evaluate_entry_policy(
+            "container",
+            "use",
+            effective_map,
+            _entry_ceiling_map(effective_map),
+            is_worker=True,
+        ).allowed is True
+    except Exception:
+        return False
 
 
 def _server_revision() -> str:
@@ -516,7 +586,10 @@ class CheckSystem(ToolBase):
                     "status": "unavailable"}
 
         sp = self.effective_permissions or {}
-        if not sp.get("container"):
+        # ``sp['container']`` is an ENTRY MAP (``{"use": <policy>}``), which is
+        # truthy even when it denies: read it through the entry-policy
+        # decision, never by truthiness (see _container_grant_allowed).
+        if not _container_grant_allowed(sp):
             return {"containers": [], "count": 0,
                     "reason": "no container permission", "status": "unavailable"}
 
@@ -619,7 +692,13 @@ class CheckSystem(ToolBase):
             eff = self._query_permissions(ws_id)
             if isinstance(eff, dict):
                 effective_permissions = eff.get("effective_permissions") or {}
-                host_bash = effective_permissions.get("host_bash", "banned")
+                # Reported as a LEVEL LABEL, never the raw entry map: the
+                # canonical value is ``{"use": <policy>}``, which would echo a
+                # dict into this scalar field (and is truthy even when its only
+                # entry is ``deny``).
+                host_bash = _host_bash_grant_label(
+                    effective_permissions.get("host_bash")
+                )
         except Exception:
             host_bash = "banned"
         if not host_bash:

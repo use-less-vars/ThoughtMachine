@@ -16,11 +16,24 @@ Transport-level reproduction of the operator's F5/WebSocket sequence:
      ``SessionManager.save_session()`` -> ``_sync_session_permissions_sidecar``
      (server.py:1927/1934-1935), NOT a direct ``SessionManager`` call.
   4. The disk-mode security gate (the runtime source of truth) must still
-     report ``git=write``, and the P1 sidecar must be byte-identical to the
-     bytes captured after step 2.
+     report the git commit grant, and the P1 sidecar must be byte-identical to
+     the bytes captured after step 2.
 
-Under the pre-guard implementation the stale P2 (``git=read``) is mirrored onto
-P1, so the GATE assertion below goes RED (expected 'write', observed 'read').
+Old pin: this test used to spell those grants as the legacy scalar tokens
+(``git=write`` for the authoritative grant, ``git=read`` for the stale one) and
+to pin the GATE failure wording ``expected 'write', observed 'read'``.  Under
+the ENTRY-POLICY model every permission value is a per-resource ENTRY MAP, so
+those literals are now written out explicitly:
+
+  * the sidecar stores the NORMALISED map -- legacy git ``write`` expands to
+    ``read`` plus BOTH commit entries and, because a legacy token never
+    WIDENS, grants NO ``push`` entry (an absent entry is deny);
+  * the gate (``get_effective_permissions``) always reports the FULL git
+    catalog, so its map additionally carries ``push: deny``.
+
+Under the pre-guard implementation the stale P2 (``read`` only) is mirrored onto
+P1, so the GATE assertion below goes RED (expected the full commit grant,
+observed the stale read-only map).
 """
 
 import json
@@ -112,7 +125,16 @@ def test_ws_load_session_refresh_does_not_clobber_rest_written_sidecar(
     sidecar = session_grants_path(vault_path, ws_id, sid)
     assert sidecar.exists(), f"REST PUT did not write a sidecar at {sidecar}"
     after_rest = sidecar.read_bytes()
-    assert json.loads(after_rest)["git"] == "write"
+    # Old pin: ``json.loads(after_rest)["git"] == "write"`` (the legacy scalar
+    # token).  The canonical sidecar stores the NORMALISED entry map: legacy
+    # git ``write`` expands to ``read`` plus BOTH commits, and -- because a
+    # legacy token never WIDENS a grant -- grants NO ``push`` entry at all (an
+    # absent entry is deny).
+    assert json.loads(after_rest)["git"] == {
+        "read": "allow",
+        "commit_on_feature_branches": "allow",
+        "commit_all_branches": "allow",
+    }
 
     # The WS handler uses the shared module-level session store singleton; point
     # it at this test's store and start from an empty bridge cache so the F5
@@ -154,10 +176,21 @@ def test_ws_load_session_refresh_does_not_clobber_rest_written_sidecar(
     # 4) GATE assertion FIRST: the disk-mode security gate is the runtime source
     #    of truth the acceptance criterion names ("read it back THROUGH THE
     #    GATE"), so a nulled guard must redden THIS assertion, naming the gate's
-    #    observed value (expected 'write', observed 'read').
-    assert gate_git == "write", (
+    #    observed value (old pin wording: expected 'write', observed 'read').
+    # Old pin: ``assert gate_git == "write"``.  The gate reports the FULL git
+    # catalog as an entry map, so the legacy ``write`` grant reads back as
+    # ``read`` + both commits ALLOWED and ``push`` explicitly DENIED.
+    assert gate_git == {
+        "read": "allow",
+        "commit_on_feature_branches": "allow",
+        "commit_all_branches": "allow",
+        "push": "deny",
+    }, (
         "disk-mode gate lost the git grant after a WebSocket load_session "
-        f"refresh: expected 'write', observed {gate_git!r} (full effective: {effective})"
+        "refresh: expected the full git commit grant "
+        f"{{'read': 'allow', 'commit_on_feature_branches': 'allow', "
+        f"'commit_all_branches': 'allow', 'push': 'deny'}}, observed "
+        f"{gate_git!r} (full effective: {effective})"
     )
 
     # CORE sidecar assertion: the guard held; the REST-written P1 survives

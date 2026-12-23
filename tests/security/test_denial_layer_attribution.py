@@ -74,10 +74,12 @@ class TestSessionGrantRefusal:
 
         ok, msg = _run_gate(["filesystem:write"], eff)
         assert ok is False
+        # Old pin: "...but the effective grant is filesystem:banned (denied by:
+        # session grant)".  The effective profile is an ENTRY-POLICY map and the
+        # denial names the session ENTRY POLICY as the layer that refused:
         assert msg == (
             "Permission denied: Tool requires filesystem:write, "
-            "but the effective grant is filesystem:banned "
-            "(denied by: session grant)"
+            "filesystem:write is denied by the session entry policy."
         )
         # The self-contradictory clause is gone.
         assert "session allows" not in msg
@@ -88,6 +90,11 @@ class TestSessionGrantRefusal:
         # 'read' is a usable grant, not a refusal: the session really does
         # allow the category at read, so the historical clause stays truthful
         # (and byte-identical).
+        # Old pin: those two clauses ("...but the effective grant is X (denied by:
+        # ...)" and "...but session allows filesystem:read") collapsed into ONE
+        # entry-policy sentence when the profile became per-entry: a session that
+        # grants only filesystem:read denies the WRITE entry by the session entry
+        # policy, so the refusal wording is the only one left (measured).
         eff = get_effective_permissions(
             SessionPermissions(filesystem="read"), _PERMISSIVE_CAPS
         )
@@ -95,7 +102,7 @@ class TestSessionGrantRefusal:
         assert ok is False
         assert msg == (
             "Permission denied: Tool requires filesystem:write, "
-            "but session allows filesystem:read"
+            "filesystem:write is denied by the session entry policy."
         )
 
 
@@ -135,21 +142,29 @@ class TestHostResourcePolicyLayer:
             _PERMISSIVE_CAPS,
             workspace_id="ws-veto",
         )
-        assert eff["host_bash"] == "banned"
+        # Old pin: the scalar ``eff["host_bash"] == "banned"``.  The effective
+        # profile is an entry-policy map: the veto forces the single entry ``use``
+        # to ``deny``.
+        assert eff["host_bash"] == {"use": "deny"}
         # Lossless: plain JSON content, no attribute leakage, host_bash is
         # the only category the veto touched.
-        assert dict(eff)["host_bash"] == "banned"
+        assert dict(eff)["host_bash"] == {"use": "deny"}
         assert all(
-            isinstance(v, (str, bool)) for v in dict(eff).values()
+            isinstance(v, dict) and all(isinstance(p, str) for p in v.values())
+            for v in dict(eff).values()
         )
-        assert json.loads(json.dumps(eff))["host_bash"] == "banned"
+        assert json.loads(json.dumps(eff))["host_bash"] == {"use": "deny"}
 
-        ok, msg = _run_gate(["host_bash:allow"], eff)
+        # Old pin: the requirement ``host_bash:allow`` and the wording "...but the
+        # effective grant is host_bash:banned (denied by: workspace host-resource
+        # policy)".  ``allow`` is no longer an entry of host_bash; the veto now
+        # names itself in its own sentence (measured verbatim).
+        ok, msg = _run_gate(["host_bash:use"], eff)
         assert ok is False
         assert msg == (
-            "Permission denied: Tool requires host_bash:allow, "
-            "but the effective grant is host_bash:banned "
-            "(denied by: workspace host-resource policy)"
+            "Permission denied: Tool requires host_bash:use, host_bash:use refused: "
+            "host execution is disabled for this workspace "
+            "(allow_host_resources=false)."
         )
         # Neither the session grant nor the permissions ceiling is blamed.
         assert "session allows" not in msg
@@ -172,12 +187,13 @@ class TestHostResourcePolicyLayer:
         )
         assert type(eff) is dict
 
-        ok, msg = _run_gate(["host_bash:allow"], eff)
+        # Old pin: the requirement ``host_bash:allow`` with the wording "...but the
+        # effective grant is host_bash:banned (denied by: session grant)".
+        ok, msg = _run_gate(["host_bash:use"], eff)
         assert ok is False
         assert msg == (
-            "Permission denied: Tool requires host_bash:allow, "
-            "but the effective grant is host_bash:banned "
-            "(denied by: session grant)"
+            "Permission denied: Tool requires host_bash:use, "
+            "host_bash:use is denied by the session entry policy."
         )
 
 

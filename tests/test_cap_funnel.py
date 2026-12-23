@@ -75,4 +75,4 @@ def test_gate_routes_ceiling_step_through_cap(monkeypatch):
     # Canonical order: session grants FIRST, ceiling map SECOND.
     assert cmap == ceiling
     assert grants.get("filesystem") == "write"
-    assert eff["filesystem"] == "banned"
+    assert eff["filesystem"] == {"read": "deny", "write": "deny"}

@@ -44,17 +44,26 @@ from web_ui.backend.session_routes import (  # noqa: E402
 WS_ID = "ws-a"
 SESSION_ID = "sess-1"
 
-# Deny-all / fail-closed shape produced by the gate's disk-mode sentinel.
+# Deny-all / fail-closed shape produced by the gate's disk-mode sentinel: an
+# ENTRY MAP per catalog resource, every entry present and explicitly ``deny``
+# (SUPERSEDES the nine-resource legacy scalar dict: ``filesystem: "banned"``,
+# ``container: False``, ... -- the effective profile is an entry map now).
 FAIL_CLOSED = {
-    "filesystem": "banned",
-    "network": "banned",
-    "container": False,
-    "git": "banned",
-    "mcp": "banned",
-    "host_bash": "banned",
-    "ci": "banned",
-    "visual": "banned",
-    "credential": "banned",
+    "filesystem": {"read": "deny", "write": "deny"},
+    "network": {"use": "deny"},
+    "container": {"use": "deny"},
+    "git": {
+        "read": "deny",
+        "commit_on_feature_branches": "deny",
+        "commit_all_branches": "deny",
+        "push": "deny",
+    },
+    "mcp": {"connect": "deny", "call": "deny"},
+    "host_bash": {"use": "deny"},
+    "ci": {"read": "deny"},
+    "visual": {"view": "deny"},
+    "credential": {"use": "deny"},
+    "ee_solver": {"use": "deny"},
 }
 
 
@@ -98,10 +107,10 @@ def _write_permissive_capabilities(vault) -> Path:
     the gate merges in are resolved by
     ``security.security_gate.get_workspace_capabilities``, which is fail-closed:
     with no capabilities file the workspace resolves to the deny-everything
-    profile, whose boolean denials (``network: False``, ``git: False``,
-    ``filesystem: False``) short-circuit the string ``banned`` levels this suite
-    asserts -- the capability axis would then be deciding the outcome under
-    test.  Seeding the permissive profile keeps that axis neutral so what is
+    profile, whose denials short-circuit the session-grant entry maps this
+    suite asserts -- the capability axis would then be deciding the outcome
+    under test.  Seeding the permissive profile keeps that axis neutral so
+    what is
     observed is the deny decided by the session-grants x workspace-ceiling
     merge.
     """
@@ -142,16 +151,25 @@ def test_binary_ceiling_permits_or_denies_session_grants(tmp_path, monkeypatch):
 
     effective = dict(_effective(WS_ID, SESSION_ID))
 
+    # The stored ``filesystem``/``git`` ``write`` grants are migrated on read
+    # (never widened: ``git:push`` stays ``deny``) and the effective profile is
+    # the entry map.
     assert effective == {
-        "filesystem": "write",
-        "network": "banned",
-        "container": False,
-        "git": "write",
-        "mcp": "banned",
-        "host_bash": "banned",
-        "ci": "banned",
-        "visual": "banned",
-        "credential": "banned",
+        "filesystem": {"read": "allow", "write": "allow"},
+        "network": {"use": "deny"},
+        "container": {"use": "deny"},
+        "git": {
+            "read": "allow",
+            "commit_on_feature_branches": "allow",
+            "commit_all_branches": "allow",
+            "push": "deny",
+        },
+        "mcp": {"connect": "deny", "call": "deny"},
+        "host_bash": {"use": "deny"},
+        "ci": {"read": "deny"},
+        "visual": {"view": "deny"},
+        "credential": {"use": "deny"},
+        "ee_solver": {"use": "deny"},
     }
 
     # True differential: identical to the gate's disk-mode call.

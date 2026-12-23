@@ -19,7 +19,7 @@ import logging
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 from pydantic import BaseModel, ValidationError
@@ -51,7 +51,14 @@ from thoughtmachine.security import (
     coerce_session_permissions,
 )
 from security import permission_axis
-from security.resource_catalog import RESOURCE_CATALOG
+from security.resource_catalog import (
+    ENTRY_POLICIES,
+    ENTRY_VOCAB,
+    RESOURCE_CATALOG,
+    _is_entry_map,
+    entry_map_label,
+    normalize_session_grant,
+)
 from thoughtmachine.vault import vault_root
 from thoughtmachine.workspace_registry import WorkspaceRegistry
 # ``WorkspaceCapabilities`` / ``load_workspace_capabilities`` are no longer
@@ -435,49 +442,6 @@ def _compute_effective_session_permissions(
     )
 
 
-def _project_effective(
-    effective: Dict[str, Any],
-) -> Tuple[Dict[str, Any], Dict[str, str]]:
-    """Project the gate's effective profile onto the FLAT, UI-visible wire form.
-
-    The gate's profile carries the two-axis PAIR (``{"level": L, "policy": P}``)
-    for every grain whose policy is not ``allow``.  That pair is a STORAGE /
-    ENFORCEMENT shape; every consumer of the REST ``effective`` map -- the
-    ConfigPanel selects, the session pills, the e2e tab-switch round-trip --
-    reads ONE FLAT TOKEN per grain.  So each grain is projected through
-    :func:`security.permission_axis.effective_level` (the level that actually
-    applies under its policy), and the policy axis rides ALONGSIDE in a second
-    map holding ONLY the grains whose policy is not ``allow`` (a default
-    profile therefore reports ``{}``).
-
-    ``raw`` is NOT projected: the pair round-trips through storage and PUT
-    untouched.  An unreadable nested value fails CLOSED to the grain's deny
-    token (never the unparsed object) and reports its policy as ``deny``.
-    """
-    from security import permission_axis as _axis
-
-    flat: Dict[str, Any] = {}
-    policies: Dict[str, str] = {}
-    for grain, value in effective.items():
-        if not isinstance(value, dict):
-            flat[grain] = value
-            continue
-        try:
-            level, policy = _axis.parse_permission(value)
-        except _axis.InvalidPermissionError:
-            flat[grain] = (
-                False
-                if isinstance(value.get("level"), bool)
-                else _axis.DENY_LEVEL
-            )
-            policies[grain] = _axis.POLICY_DENY
-            continue
-        flat[grain] = _axis.effective_level(level, policy)
-        if policy != _axis.POLICY_ALLOW:
-            policies[grain] = policy
-    return flat, policies
-
-
 def _ceiling_provenance(effective: Dict[str, Any]) -> Dict[str, Any]:
     """Extract the workspace-ceiling provenance for a REST response (additive).
 
@@ -523,6 +487,10 @@ async def get_session_permissions(session_id: str) -> Dict[str, Any]:
     """Return the session's stored (raw) and computed (effective) permissions:
     {"raw": <dict>, "effective": <dict>, "resolved_at": <ISO-8601 UTC>}.
 
+    effective is the security gate's effective profile VERBATIM: the entry map
+    ``{resource: {entry: policy}}``.  It is NOT re-projected or re-derived
+    here -- the served payload is the enforced profile.
+
     raw is the uncapped grant map read from the vault permission-store sidecar
     <vault>/workspaces/<ws>/sessions/<sid>/permissions.json with legacy
     fallback to metadata.session_config.session_permissions in the session
@@ -551,11 +519,9 @@ async def get_session_permissions(session_id: str) -> Dict[str, Any]:
                 detail=f"permission store read failed: {exc}",
             )
         effective = _compute_effective_session_permissions(ws_id, session_id)
-        flat_effective, policies = _project_effective(effective)
         return {
             "raw": raw,
-            "effective": flat_effective,
-            "policies": policies,
+            "effective": effective,
             "resolved_at": datetime.now(timezone.utc).isoformat(),
             **_ceiling_provenance(effective),
         }
@@ -599,18 +565,26 @@ def _session_resource_rows(
     ``_WORKSPACE_RESOURCE_MAP``.  A key that is not a ``RESOURCE_CATALOG``
     resource -- and any resource present in NEITHER map -- is ABSENT.
 
-    ``session_level`` / ``session_policy`` are the two axes of the STORED grant
-    (``security.permission_axis.parse_permission``); a resource with no stored
-    grant reports the ``SessionPermissions`` default the gate fills the absent
-    key with, read as a legacy scalar (policy ``allow``).  A stored value the
-    axis parser cannot read reports the deny-token collapse the gate applies to
-    it (``banned`` / ``False`` on ``container``, policy ``deny``).
+    ``session_level`` / ``session_policy`` are the two axes of the STORED grant,
+    which is an ENTRY MAP ``{entry: policy}``.  It is read through the ONE owner
+    of that shape, ``security.resource_catalog.normalize_session_grant`` --
+    never the legacy two-axis ``permission_axis.parse_permission`` parser, which
+    cannot read an entry map at all.  ``session_level`` is ``entry_map_label``
+    over the entries the grant NAMES, read policy-agnostically (the level whose
+    expansion is exactly that entry set, so a stored ``deny`` keeps the level it
+    denies instead of collapsing BOTH axes to ``banned``), and ``session_policy``
+    is the strictest policy the grant applies to those entries (``deny`` before
+    ``ask`` before ``allow``; an empty entry set is ``deny``).  A resource with
+    no stored grant reports the ``SessionPermissions`` default the gate fills the
+    absent key with, read as a legacy scalar (policy ``allow``).
 
     ``workspace_ceiling`` is the RAW ceiling value for that resource (``None``
-    when the ceiling has no entry for it) and ``effective_level`` is the
-    gate's own resolved value, so the row never advertises more than the
-    runtime gate grants.  An unusable row (a deny token) is LISTED, not
-    filtered out.
+    when the ceiling has no entry for it) and ``effective_level`` is the gate's
+    own effective value for that resource, taken VERBATIM from the effective
+    profile -- the entry map ``{entry: policy}`` the gate resolved for it --
+    with NO second projection applied here, so the row never advertises more
+    than the runtime gate grants.  An unusable row (a deny entry map) is
+    LISTED, not filtered out.
 
     ``source`` names the layer that decided ``effective_level``, in the gate's
     refusal vocabulary: the host-resource policy veto (``host_bash`` only),
@@ -638,25 +612,26 @@ def _session_resource_rows(
     vetoed = _host_resource_veto_of(effective)
     defaults = SessionPermissions().model_dump()
 
-    # The REST row's ``effective_level`` is the FLAT, UI-visible token: the same
-    # projection the GET/PUT handlers apply to their ``effective`` map (the raw
-    # pair stays in ``session_level`` / ``session_policy`` beside it).
-    flat_effective, _policies = _project_effective(effective)
-
     rows: List[Dict[str, Any]] = []
     for name in sorted((set(grants) | set(ceiling_by_key)) & set(RESOURCE_CATALOG)):
         if name in grants:
-            try:
-                session_level, session_policy = permission_axis.parse_permission(
-                    grants[name]
-                )
-            except permission_axis.InvalidPermissionError:
-                session_level = (
-                    permission_axis.DENY_LEVEL_BOOLEAN
-                    if name == "container"
-                    else permission_axis.DENY_LEVEL
-                )
+            # The stored grant is an ENTRY MAP, not the legacy two-axis pair.
+            # ``normalize_session_grant`` is its single reader; the LEVEL leg is
+            # ``entry_map_label``'s inverse lookup of the expansion table over
+            # the entries the grant NAMES (spelled ``allow`` only to name the
+            # set -- the policy axis is reported separately), and the POLICY leg
+            # is the strictest policy the grant applies to them.
+            entries = normalize_session_grant(name, grants[name])
+            session_level = entry_map_label(
+                name, {entry: permission_axis.POLICY_ALLOW for entry in entries}
+            )
+            policies = set(entries.values())
+            if permission_axis.POLICY_DENY in policies or not policies:
                 session_policy = permission_axis.POLICY_DENY
+            elif permission_axis.POLICY_ASK in policies:
+                session_policy = permission_axis.POLICY_ASK
+            else:
+                session_policy = permission_axis.POLICY_ALLOW
         else:
             session_level = defaults.get(name)
             session_policy = permission_axis.POLICY_ALLOW
@@ -674,7 +649,7 @@ def _session_resource_rows(
                 "session_level": session_level,
                 "session_policy": session_policy,
                 "workspace_ceiling": ceiling_by_key.get(name),
-                "effective_level": flat_effective.get(name),
+                "effective_level": effective.get(name),
                 "source": source,
             }
         )
@@ -879,6 +854,40 @@ async def put_session_permissions(
                     ]
                 },
             )
+        # (2a) The ENTRY-MAP spelling (the canonical shape).  A dict that is
+        # NOT a legacy two-axis pair is an ENTRY MAP: every entry name and
+        # every policy token is validated against ``ENTRY_VOCAB`` /
+        # ``ENTRY_POLICIES`` NAMING the layer and the valid values, and the
+        # map is then read through ``normalize_session_grant`` -- THE single
+        # session-grant reader -- so the stored grant is the canonical entry
+        # map and nothing is widened (an entry the caller did not name stays
+        # absent, which is deny).
+        entry_maps: Dict[str, Dict[str, str]] = {}
+        entry_errors: List[str] = []
+        for key, raw_value in body.items():
+            if not _is_entry_map(key, raw_value):
+                continue
+            key_errors: List[str] = []
+            for entry, policy in raw_value.items():
+                if not isinstance(entry, str) or entry not in ENTRY_VOCAB[key]:
+                    key_errors.append(
+                        f"{key}: unknown entry {entry!r} "
+                        f"(valid entries for {key}: {list(ENTRY_VOCAB[key])})"
+                    )
+                elif policy not in ENTRY_POLICIES:
+                    key_errors.append(
+                        f"{key}:{entry}: unknown permission policy {policy!r} "
+                        f"(valid: {list(ENTRY_POLICIES)})"
+                    )
+            if key_errors:
+                entry_errors.extend(key_errors)
+                continue
+            entry_maps[key] = normalize_session_grant(key, raw_value)
+        if entry_errors:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail={"errors": entry_errors},
+            )
         # (2b) The two-axis (policy) parse.  A NESTED value is read by
         # ``security.permission_axis`` -- the SINGLE parser: an unknown
         # policy token, an unknown key or an unknown level token fails closed
@@ -889,7 +898,7 @@ async def put_session_permissions(
         parsed: Dict[str, Any] = {}
         policy_errors: List[str] = []
         for key, raw_value in body.items():
-            if not isinstance(raw_value, dict):
+            if key in entry_maps or not isinstance(raw_value, dict):
                 continue
             try:
                 level, policy = permission_axis.parse_permission(raw_value)
@@ -906,7 +915,11 @@ async def put_session_permissions(
                 detail={"errors": policy_errors},
             )
         levels_body = {
-            key: (parsed[key][0] if key in parsed else value)
+            key: (
+                parsed[key][0]
+                if key in parsed
+                else entry_maps.get(key, value)
+            )
             for key, value in body.items()
         }
         try:
@@ -950,11 +963,9 @@ async def put_session_permissions(
         EventForwarder.broadcast_permissions_changed(
             session_id, effective, normalized, resolved_at
         )
-        flat_effective, policies = _project_effective(effective)
         return {
             "raw": normalized,
-            "effective": flat_effective,
-            "policies": policies,
+            "effective": effective,
             "resolved_at": resolved_at,
             **_ceiling_provenance(effective),
         }

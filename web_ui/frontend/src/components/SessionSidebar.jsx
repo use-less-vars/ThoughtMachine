@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react'
 import useWorkspaceStore from '../store/workspaceStore'
-import { effectivePermissionLabel, isDeniedValue } from '../data/permissionVocab'
+import { effectivePermissionLabel, isDeniedValue, entryMapSummary } from '../data/permissionVocab'
 import './SessionSidebar.css'
 
 const WORKER_STATUS_COLORS = {
@@ -45,6 +45,11 @@ const workerStatusLabel = (status) => WORKER_STATUS_LABELS[status] || status
 // So the deny word is decided first and only `.level` is unwrapped.
 const renderPermissionValue = (value) => {
   if (isDeniedValue(value)) return 'Denied'
+  // Entry map (one policy per entry, e.g. filesystem: {read: allow, write: deny}):
+  // render the shared vocab's summary rather than recursing into the object,
+  // whose `.level` such a grant does not carry.
+  const summary = entryMapSummary(value)
+  if (summary) return summary
   if (value && typeof value === 'object') return renderPermissionValue(value.level ?? '—')
   return typeof value === 'boolean' ? (value ? 'Enabled' : 'Disabled') : (value ?? '—')
 }
@@ -85,6 +90,9 @@ const HOST_BASH_CEILING_RANK = { banned: 0, ask: 1, allow: 2 }
 // the value is not on that key's scale (rank undecidable). Mirrors
 // security/security_gate.py _ceiling_scale_rank. container is boolean.
 const ceilingScaleRank = (name, value) => {
+  // An entry map has no single level on any ceiling scale, so the comparison is
+  // undecidable (null) instead of coercing the object to '[object Object]'.
+  if (value && typeof value === 'object') return null
   if (typeof value === 'boolean') {
     return name === 'host_bash' ? (value ? 2 : 0) : (value ? 3 : 0)
   }

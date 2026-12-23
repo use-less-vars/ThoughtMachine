@@ -64,18 +64,28 @@ CANONICAL_KEYS = {
     "ci",
     "visual",
     "credential",
+    "ee_solver",
 }
 
+# The resolved profile is CANONICAL ENTRY MAPS: every catalog resource is
+# present and carries an explicit ``deny`` on each of its entries when the gate
+# fails closed.
 DENY_ALL = {
-    "container": False,
-    "filesystem": "banned",
-    "git": "banned",
-    "host_bash": "banned",
-    "mcp": "banned",
-    "network": "banned",
-    "ci": "banned",
-    "visual": "banned",
-    "credential": "banned",
+    "container": {"use": "deny"},
+    "filesystem": {"read": "deny", "write": "deny"},
+    "git": {
+        "read": "deny",
+        "commit_on_feature_branches": "deny",
+        "commit_all_branches": "deny",
+        "push": "deny",
+    },
+    "host_bash": {"use": "deny"},
+    "mcp": {"connect": "deny", "call": "deny"},
+    "network": {"use": "deny"},
+    "ci": {"read": "deny"},
+    "visual": {"view": "deny"},
+    "credential": {"use": "deny"},
+    "ee_solver": {"use": "deny"},
 }
 
 # The real, gate-computed, ceiling-capped profile the six sites must be able to
@@ -83,17 +93,25 @@ DENY_ALL = {
 # (filesystem=write, git=write, network=outbound) under the BINARY workspace
 # ceiling (filesystem=True, git=True, network=False, container=False,
 # host_bash=False): a permitted grain keeps its session grant, a denied one
-# collapses to its deny token.
+# collapses to its deny token.  Every grain is reported as its ENTRY MAP; the
+# legacy ``git: write`` grant expands to ``read`` +
+# ``commit_on_feature_branches`` + ``commit_all_branches`` and NOT ``push``.
 EXPECTED_REAL_PROFILE = {
-    "container": False,
-    "filesystem": "write",
-    "git": "write",
-    "host_bash": "banned",
-    "mcp": "banned",
-    "network": "banned",
-    "ci": "banned",
-    "visual": "banned",
-    "credential": "banned",
+    "container": {"use": "deny"},
+    "filesystem": {"read": "allow", "write": "allow"},
+    "git": {
+        "read": "allow",
+        "commit_on_feature_branches": "allow",
+        "commit_all_branches": "allow",
+        "push": "deny",
+    },
+    "host_bash": {"use": "deny"},
+    "mcp": {"connect": "deny", "call": "deny"},
+    "network": {"use": "deny"},
+    "ci": {"read": "deny"},
+    "visual": {"view": "deny"},
+    "credential": {"use": "deny"},
+    "ee_solver": {"use": "deny"},
 }
 
 SERVER_PATH = _ROOT / "web_ui" / "backend" / "server.py"
@@ -509,9 +527,17 @@ def test_guarded_fallback_reports_ceiling_capped_profile_not_deny_all(disk_store
     assert out == EXPECTED_REAL_PROFILE
     # narrower than a permissive request, not wider: the ceiling permits
     # filesystem/git (the grant stands) and refuses network outright
-    assert out["filesystem"] == "write"  # granted "write", ceiling permits
-    assert out["git"] == "write"  # granted "write", ceiling permits
-    assert out["network"] == "banned"  # granted "outbound", ceiling DENIES
+    # granted "write", ceiling permits
+    assert out["filesystem"] == {"read": "allow", "write": "allow"}
+    # granted "write" (read + both commit entries, never push), ceiling permits
+    assert out["git"] == {
+        "read": "allow",
+        "commit_on_feature_branches": "allow",
+        "commit_all_branches": "allow",
+        "push": "deny",
+    }
+    # granted "outbound", ceiling DENIES
+    assert out["network"] == {"use": "deny"}
 
 
 def test_truthing_does_not_allow_any_ceiling_banned_category(disk_store):
@@ -521,10 +547,10 @@ def test_truthing_does_not_allow_any_ceiling_banned_category(disk_store):
         bridge._loaded_session.session_id if bridge._loaded_session else None
     )
     out = cm.ConfigManager.resolve_effective_permissions(sc, guarded_id, "ws-x")
-    assert out["container"] is False
-    assert out["host_bash"] == "banned"
-    assert out["mcp"] == "banned"
-    assert out["network"] == "banned"
+    assert out["container"] == {"use": "deny"}
+    assert out["host_bash"] == {"use": "deny"}
+    assert out["mcp"] == {"connect": "deny", "call": "deny"}
+    assert out["network"] == {"use": "deny"}
     # and the resolved profile is never more permissive than a category the
     # ceiling refuses outright
     assert out != DENY_ALL  # it is a real profile, not the deny-all placeholder

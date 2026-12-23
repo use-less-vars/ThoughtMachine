@@ -51,3 +51,43 @@ class TestCheckAtomicOperation:
 
     def test_network_outbound_denied(self):
         assert check_atomic_operation("network:outbound", {"network": "banned"}, "test") is False
+
+    # ── entry maps (design §4/§5b): the ENTRY's own policy decides ──────────
+
+    def test_entry_map_filesystem_write_allowed(self):
+        assert check_atomic_operation(
+            "filesystem:write",
+            {"filesystem": {"read": "allow", "write": "allow"}},
+            "test",
+        ) is True
+
+    def test_entry_map_filesystem_write_denied(self):
+        assert check_atomic_operation(
+            "filesystem:write",
+            {"filesystem": {"read": "allow", "write": "deny"}},
+            "test",
+        ) is False
+
+    def test_entry_map_ask_is_not_preapproved(self):
+        # an atomic pre-flight check runs in the worker context: it cannot
+        # prompt, so an entry policy of 'ask' is NOT pre-approved.
+        assert check_atomic_operation(
+            "filesystem:write",
+            {"filesystem": {"read": "allow", "write": "ask"}},
+            "test",
+        ) is False
+
+    def test_entry_map_network_outbound_allowed(self):
+        assert check_atomic_operation(
+            "network:outbound", {"network": {"use": "allow"}}, "test"
+        ) is True
+
+    def test_entry_map_container_true_reads_the_use_entry(self):
+        assert check_atomic_operation(
+            "container:true", {"container": {"use": "allow"}}, "test"
+        ) is True
+
+    def test_entry_map_container_true_denied(self):
+        assert check_atomic_operation(
+            "container:true", {"container": {"use": "deny"}}, "test"
+        ) is False

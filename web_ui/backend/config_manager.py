@@ -1122,7 +1122,8 @@ class ConfigManager:
         * when *either* identifier is missing the vault store cannot be
           consulted and there is NO in-memory projection to fall back to, so
           the profile ALSO fails CLOSED — the gate's canonical deny-all session
-          plus deny-all ceiling are merged and yield the all-banned 6-key shape.
+          plus deny-all ceiling are merged and yield the deny-everything entry-map
+          profile.
 
         ``session_config`` is accepted for call-site compatibility only; it is
         deliberately NOT consulted (neither its ``session_permissions`` nor its
@@ -1130,18 +1131,17 @@ class ConfigManager:
         decides the profile, and the two identifiers must be supplied by the
         caller.
 
-        Returns a flat dict keyed by the six canonical permission categories
-        (``container`` / ``filesystem`` / ``git`` / ``host_bash`` / ``mcp`` /
-        ``network``); each value is a string level or a bool.
-
-        The gate's profile carries the two-axis PAIR ``{"level": L, "policy":
-        P}`` for every grain whose policy is not ``allow``.  That pair is a
-        STORAGE / ENFORCEMENT shape; this method's contract is the FLAT map, so
-        the profile is projected through the SAME shared projection the REST
-        ``effective_permissions`` route uses (``session_routes._project_effective``)
-        -- the pair never reaches a WS config payload.  The policy axis is not
-        carried by this return shape (its callers embed the value verbatim as
-        the flat ``permissions`` map).
+        Returns the gate's effective profile VERBATIM: the entry map
+        ``{resource: {entry: policy}}`` (escalatable resources carry their
+        entries -- e.g. ``git`` -> ``read`` / ``commit_on_feature_branches`` /
+        ``commit_all_branches`` / ``push``, ``filesystem`` -> ``read`` /
+        ``write``; single-entry resources carry ``use`` / ``connect`` / ``call``
+        / ``view``).  There is no projection here and none anywhere below this
+        line: the served value and the enforced profile are ONE object, so a
+        WS config payload can never advertise a permission the gate does not
+        grant.  Legacy stored scalars are normalised by the gate's own read
+        path (``security_gate._collapse_policy_axis`` ->
+        ``security.resource_catalog.normalize_session_grant``), never here.
         """
         from security.security_gate import (
             get_effective_permissions as _gate_effective,
@@ -1182,12 +1182,7 @@ class ConfigManager:
                 _deny_all_ceiling,
             )
 
-        # Lazy import (import precedent: workspace_routes.py effective_permissions
-        # handler): ONE projection for every wire surface, never a second copy.
-        from web_ui.backend.session_routes import _project_effective
-
-        flat, _policies = _project_effective(profile)
-        return flat
+        return profile
 
     @staticmethod
     def extract_settings(frontend_config: Dict[str, Any]) -> Dict[str, Any]:

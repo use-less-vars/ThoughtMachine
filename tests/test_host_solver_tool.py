@@ -186,7 +186,7 @@ class TestRegistration:
         assert HostSolverTool in SIMPLIFIED_TOOL_CLASSES
 
     def test_outer_gate_requires_the_allow_tier_of_the_host_bash_grain(self):
-        assert HostSolverTool.required_categories == ["host_bash:allow"]
+        assert HostSolverTool.required_categories == ["ee_solver:use"]
 
 
 class TestGate:
