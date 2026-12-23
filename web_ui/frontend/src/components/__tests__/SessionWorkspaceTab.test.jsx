@@ -25,7 +25,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, cleanup, within } from '@testing-library/react'
 import '@testing-library/jest-dom/vitest'
 import useStore from '../../store/useStore'
-import SessionWorkspaceTab from '../SessionWorkspaceTab'
+import SessionWorkspaceTab, { permissionCategoryOrder } from '../SessionWorkspaceTab'
 
 vi.mock('../WorkerManagementPanel', () => ({ default: () => null }))
 vi.mock('../workspace/ContainerListPanel', () => ({ default: () => null }))
@@ -74,6 +74,8 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
+  // Never leak a served vocabulary into the next test.
+  useStore.setState({ permissionVocab: {} })
 })
 
 describe('SessionWorkspaceTab — effective permission pills cover nine session grains', () => {
@@ -182,5 +184,133 @@ describe('SessionWorkspaceTab — effective permission pills cover nine session 
     expect(await screen.findByText('Workspace containers')).toBeInTheDocument()
     expect(screen.getByText('Shared by every session in this workspace.')).toBeInTheDocument()
     expect(screen.queryByText('Containers')).toBeNull()
+  })
+})
+
+describe('SessionWorkspaceTab — entry-map grants render one pill per entry', () => {
+  // The pill defect: getPill({ read: 'allow' }) stringified the map and printed
+  // '[object Object]'. An entry map is one policy PER ENTRY, so it is one pill
+  // per entry; a legacy scalar keeps the single pill pinned above.
+  it('renders one pill per stored entry and never "[object Object]"', () => {
+    renderTab({ effectivePermissions: { filesystem: { read: 'allow', write: 'deny' } } })
+    expect(screen.getByTestId('permission-pills-filesystem')).toBeInTheDocument()
+    expect(screen.getByTestId('permission-pill-filesystem-entry-read').textContent).toBe(
+      'Filesystem: read: allow'
+    )
+    expect(screen.getByTestId('permission-pill-filesystem-entry-write').textContent).toBe(
+      'Filesystem: write: deny'
+    )
+    expect(document.body.textContent).not.toContain('[object Object]')
+  })
+})
+
+// ---------------------------------------------------------------------------
+// Served permission vocabulary: the category SET and ORDER come from
+// GET /api/permission-vocab (the same rule permissionRows() uses in the
+// store), so a resource the backend serves outside the legacy nine renders,
+// and the legacy nine stand in only while the vocabulary is UNAVAILABLE.
+// ---------------------------------------------------------------------------
+const LEGACY_ORDER = [
+  'git',
+  'filesystem',
+  'container',
+  'network',
+  'mcp',
+  'host_bash',
+  'ci',
+  'credential',
+  'visual',
+]
+
+const SERVED_VOCAB = {
+  filesystem: {
+    entries: [
+      { name: 'read', label: 'Read files', ask_meaningful: false, display_only: false },
+      { name: 'write', label: 'Write files', ask_meaningful: false, display_only: false },
+    ],
+    policies: ['deny', 'ask', 'allow'],
+    display_only: false,
+  },
+  // display_only resources (tty, jtag) are KEPT, exactly as permissionRows()
+  // keeps them -- the section renders whatever the backend serves.
+  tty: { entries: [], policies: [], display_only: true },
+  git: {
+    entries: [{ name: 'read', label: 'Read repo', ask_meaningful: false, display_only: false }],
+    policies: ['deny', 'ask', 'allow'],
+    display_only: false,
+  },
+}
+
+describe('SessionWorkspaceTab -- the served vocabulary orders the categories', () => {
+  it('renders a served resource outside the legacy nine, in served order', () => {
+    useStore.setState({ permissionVocab: SERVED_VOCAB })
+    renderTab({ effectivePermissions: { filesystem: 'write', tty: 'view', git: 'read' } })
+
+    // Served order (filesystem, tty, git), not the legacy order, and `tty` is
+    // a resource the fixed nine never named.
+    expect(pillGrainNames()).toEqual(['Filesystem', 'Tty', 'Git'])
+    expect(screen.getByTitle('Tty: view')).toBeInTheDocument()
+    expect(permissionCategoryOrder(SERVED_VOCAB, { git: 'read' })).toEqual([
+      'filesystem',
+      'tty',
+      'git',
+    ])
+  })
+
+  it('keeps the legacy nine order when the vocabulary is unavailable ({})', () => {
+    useStore.setState({ permissionVocab: {} })
+    renderTab({ effectivePermissions: NINE })
+
+    expect(permissionCategoryOrder({}, NINE)).toEqual(LEGACY_ORDER)
+    expect(pillGrainNames()).toEqual([
+      'Git',
+      'Filesystem',
+      'Container',
+      'Network',
+      'MCP',
+      'Host Bash',
+      'CI',
+      'Credential',
+      'Visual',
+    ])
+  })
+
+  it('appends a held grant neither list names, alphabetically, after the list', () => {
+    useStore.setState({ permissionVocab: {} })
+    const held = { git: 'write', zeta: 'read', alpha: 'read' }
+
+    expect(permissionCategoryOrder({}, held)).toEqual([...LEGACY_ORDER, 'alpha', 'zeta'])
+
+    renderTab({ effectivePermissions: held })
+    expect(pillGrainNames()).toEqual(['Git', 'Alpha', 'Zeta'])
+  })
+
+  it('still shows a held grant the served vocabulary does not name', () => {
+    useStore.setState({ permissionVocab: { git: SERVED_VOCAB.git } })
+    renderTab({ effectivePermissions: { git: 'read', zeta: 'read' } })
+
+    expect(pillGrainNames()).toEqual(['Git', 'Zeta'])
+  })
+
+  it('renders one pill per stored entry under the SERVED entry label', () => {
+    useStore.setState({ permissionVocab: SERVED_VOCAB })
+    // Stored order is write-then-read: the served entry order (read, write)
+    // and the served labels both come from the vocabulary.
+    renderTab({ effectivePermissions: { filesystem: { write: 'deny', read: 'allow' } } })
+
+    expect(screen.getByTestId('permission-pill-filesystem-entry-read').textContent).toBe(
+      'Filesystem: Read files: allow'
+    )
+    expect(screen.getByTestId('permission-pill-filesystem-entry-write').textContent).toBe(
+      'Filesystem: Write files: deny'
+    )
+  })
+
+  it('treats a non-object vocabulary and a non-object grant map as unavailable', () => {
+    expect(permissionCategoryOrder(null, { git: 'write' })).toEqual(LEGACY_ORDER)
+    expect(permissionCategoryOrder(undefined, { git: 'write' })).toEqual(LEGACY_ORDER)
+    expect(permissionCategoryOrder(['git'], { git: 'write' })).toEqual(LEGACY_ORDER)
+    expect(permissionCategoryOrder({}, undefined)).toEqual(LEGACY_ORDER)
+    expect(permissionCategoryOrder({}, null)).toEqual(LEGACY_ORDER)
   })
 })

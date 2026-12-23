@@ -11,6 +11,8 @@
 import { create } from 'zustand'
 import purposeDefinitions from '../data/purposeDefinitions.json'
 import useSessionTabsStore from '../sessionTabsStore'
+import useStore from './useStore'
+import { isVocabAvailable } from '../data/permissionVocab'
 
 const API_BASE = ''
 
@@ -32,16 +34,48 @@ const TOOL_RESOURCE = {
   HttpTool:       'network',
 }
 
-// --- Ceiling per permission name (used when a purpose sets a lower default) ---
-const PERMISSION_CEILINGS = {
-  git:        'write',
-  filesystem: 'write',
-  network:    'write',
-  container:  true,
-}
+// --- The LEGACY six resources (FALLBACK ONLY) ---------------------------
+// NOT the permission row source any more: the row set comes from the SERVED
+// permission vocabulary (GET /api/permission-vocab) via permissionRows()
+// below. This list is used ONLY when that vocabulary is UNAVAILABLE ({}, the
+// endpoint's own failure return, or not fetched yet) so the panel keeps a
+// stable legacy order instead of inventing a new one.
+export const PERMISSION_RESOURCE_NAMES = ['git', 'filesystem', 'container', 'network', 'mcp', 'host_bash']
 
-// --- The six resources the Permissions panel always lists (canonical order) ---
-const PERMISSION_RESOURCE_NAMES = ['git', 'filesystem', 'container', 'network', 'mcp', 'host_bash']
+// ── The permission row set ────────────────────────────────
+// The rows the Permissions panel lists. The resource SET and ORDER come from
+// the SERVED permission vocabulary (single owner: the backend catalog behind
+// GET /api/permission-vocab) -- a resource outside the legacy six (ci,
+// credential, visual, ...) IS a row when the backend serves it, and nothing
+// the backend did not serve is added. When the vocabulary is UNAVAILABLE the
+// legacy six are used, in their canonical order.
+//
+// Contract 5 (docs/CONTRACTS.md): when effective_permissions could not be read
+// there are NO rows at all -- a failed read is not a preset, and no row may
+// claim a value the store never managed to read.
+//
+// The values pass through AS-IS: `ceiling` from the response's workspace_ceiling
+// (undefined when the resource is absent from it -- including the present-but-
+// empty {} 'never restrictive' case), `effective` from effective_permissions.
+export function permissionRows(vocab, effectivePermissions, workspaceCeiling) {
+  const ep = effectivePermissions
+  if (!ep || typeof ep !== 'object' || Array.isArray(ep)) return []
+  const wc =
+    workspaceCeiling && typeof workspaceCeiling === 'object' && !Array.isArray(workspaceCeiling)
+      ? workspaceCeiling
+      : {}
+  const served = isVocabAvailable(vocab)
+    ? Object.keys(vocab).filter((name) => {
+        const row = vocab[name]
+        return row && typeof row === 'object' && !Array.isArray(row)
+      })
+    : PERMISSION_RESOURCE_NAMES
+  return served.map((name) => ({
+    name,
+    ceiling: Object.prototype.hasOwnProperty.call(wc, name) ? wc[name] : undefined,
+    effective: ep[name],
+  }))
+}
 
 // --- Safety advisory per risk level ---
 function advisoryForRisk(risk) {
@@ -80,7 +114,10 @@ function buildWorkspace(purpose, idOverride) {
     if (name === 'container') effective = effective === true
     return {
       name,
-      ceiling: PERMISSION_CEILINGS[name] || effective,
+      // No invented ceiling: a purpose preset states ONE value per resource, so
+      // the old PERMISSION_CEILINGS table claimed a 'write' cap the preset never
+      // gave. The preset's own value is the only fact available here.
+      ceiling: effective,
       effective,
     }
   })
@@ -402,17 +439,13 @@ const useWorkspaceStore = create((set, get) => ({
       // it may change a value inside it.
       const ep = permsData && permsData.effective_permissions
       const wc = (permsData && permsData.workspace_ceiling) || {}
-      let permissions = []
-      if (ep) {
-        permissions = PERMISSION_RESOURCE_NAMES.map((name) => ({
-          name,
-          ceiling: Object.prototype.hasOwnProperty.call(wc, name) ? wc[name] : undefined,
-          effective: ep[name],
-        }))
-      } else {
-        // Unreadable -> no rows. See the Contract 5 note above.
-        permissions = []
-      }
+      // The ROW SET comes from permissionRows(): the SERVED permission vocab
+      // names and orders the resources, the legacy six stand in only while the
+      // vocab is unavailable, and an unreadable read yields NO rows (Contract 5
+      // above). The raw maps are kept on the workspace so a vocabulary that
+      // lands AFTER this fetch can recompute the rows without a second request
+      // (see the useStore subscription at the bottom of this file).
+      const permissions = permissionRows(useStore.getState().permissionVocab || {}, ep, wc)
 
       // The endpoint also reports permission contradictions (a session value
       // exceeding its workspace ceiling). Consumed here and carried on the
@@ -491,6 +524,10 @@ const useWorkspaceStore = create((set, get) => ({
         createdAt: overlay.createdAt || new Date().toISOString(),
         resources,
         permissions,
+        // The raw permission maps the rows are derived from (null / {} when the
+        // read failed). Kept so late-arriving vocabulary can recompute rows.
+        effectivePermissions: ep || null,
+        workspaceCeiling: wc,
         tools,
         credentials,
         containers,
@@ -746,5 +783,36 @@ const useWorkspaceStore = create((set, get) => ({
 
   reset: () => set({ ...initialState }),
 }))
+
+// --- Late-arriving permission vocabulary ----------------------------------
+// The row SET is derived from the served permission vocabulary, which useStore
+// hydrates separately (GET /api/permission-vocab). When that answer lands AFTER
+// the workspace config (the normal boot order), the rows are recomputed here
+// from the raw maps already held on the workspace: no second
+// effective_permissions request, and no consumer has to re-derive a row set.
+function rowsEqual(a, b) {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
+  return a.every((row, i) => {
+    const other = b[i]
+    return (
+      other &&
+      row.name === other.name &&
+      row.ceiling === other.ceiling &&
+      row.effective === other.effective
+    )
+  })
+}
+
+useStore.subscribe((state, prev) => {
+  if (state.permissionVocab === prev.permissionVocab) return
+  const ws = useWorkspaceStore.getState().currentWorkspace
+  // A workspace without the raw permission maps (the buildWorkspace fallback, a
+  // MOCK seed, a test fixture) has no honest source for recomputed rows, so it
+  // is left exactly as it is.
+  if (!ws || !('effectivePermissions' in ws)) return
+  const rows = permissionRows(state.permissionVocab || {}, ws.effectivePermissions, ws.workspaceCeiling || {})
+  if (rowsEqual(ws.permissions || [], rows)) return
+  useWorkspaceStore.setState({ currentWorkspace: { ...ws, permissions: rows } })
+})
 
 export default useWorkspaceStore

@@ -18,9 +18,18 @@
  * renders an empty bubble.
  */
 import React from 'react'
-import { getPill, effectivePermissionLabel } from '../../data/permissionVocab'
+import { getPill, effectivePermissionLabel, isEntryMap, isVocabAvailable, permissionPills } from '../../data/permissionVocab'
+import { usePermissionVocab } from '../../store/useStore'
 
-/* Canonical display order: the nine grains the security gate emits
+/* FALLBACK ONLY -- the canonical order used when the SERVED permission
+ * vocabulary (GET /api/permission-vocab) is UNAVAILABLE: {} (the endpoint's own
+ * failure return) or not fetched yet. When it IS available it owns the order
+ * (see orderPermissionEntries below): the served grains in the order the
+ * backend serves them, so a grain outside these nine (tty, jtag, any later
+ * grain) still renders -- the same shape as permissionRows() in the store,
+ * where PERMISSION_RESOURCE_NAMES is the equivalent fallback.
+ *
+ * The nine are the grains the security gate emits
  * (security/security_gate.py _merge_with_capabilities), led by the four an
  * operator reasons about first. A key the backend adds later is never dropped —
  * it sorts after these, alphabetically. */
@@ -129,12 +138,27 @@ export function noticeSentence(text, span) {
     .trim()
 }
 
-/* Canonical order, then any unexpected key alphabetically. */
-export function orderPermissionEntries(map) {
+/* The grain order in force: the SERVED vocabulary's own key order when it
+ * arrived (filtered to plain-object rows -- the rule permissionRows() uses in
+ * the store; display_only grains such as tty/jtag are NOT filtered out), else
+ * the fallback nine above. */
+function permissionGrainOrder(vocab) {
+  if (!isVocabAvailable(vocab)) return CANONICAL_PERMISSION_ORDER
+  return Object.keys(vocab).filter((grain) => {
+    const row = vocab[grain]
+    return row && typeof row === 'object' && !Array.isArray(row)
+  })
+}
+
+/* Canonical order, then any unexpected key alphabetically. `vocab` is OPTIONAL:
+ * with no vocabulary (or an unavailable one) this is byte-for-byte the legacy
+ * behaviour -- the fallback nine, then extras alphabetically. */
+export function orderPermissionEntries(map, vocab) {
+  const canonical = permissionGrainOrder(vocab)
   const keys = Object.keys(map)
-  const known = CANONICAL_PERMISSION_ORDER.filter((grain) => keys.includes(grain))
+  const known = canonical.filter((grain) => keys.includes(grain))
   const extra = keys
-    .filter((grain) => !CANONICAL_PERMISSION_ORDER.includes(grain))
+    .filter((grain) => !canonical.includes(grain))
     .sort()
   return [...known, ...extra].map((grain) => [grain, map[grain]])
 }
@@ -156,6 +180,9 @@ function chipLabel(value, pill) {
 /* Props: { text, metadata } — `text` is the notice body with the backend's
  * bracketed envelope already stripped by MessageBubble. */
 export default function PermissionsNotice({ text, metadata }) {
+  // The SERVED vocabulary names and orders an entry-map grant's entries; when
+  // it is UNAVAILABLE ({}) an entry still renders under its raw stored name.
+  const vocab = usePermissionVocab()
   const found = extractPermissionMap(text, metadata)
 
   /* No map we can trust: today's behaviour, byte-for-byte. A malformed blob
@@ -167,13 +194,33 @@ export default function PermissionsNotice({ text, metadata }) {
 
   const { map, span } = found
   const sentence = noticeSentence(text, span)
-  const entries = orderPermissionEntries(map)
+  const entries = orderPermissionEntries(map, vocab)
 
   return (
     <div className="permissions-notice">
       {sentence ? <p className="system-text">{sentence}</p> : null}
       <ul className="permission-chips" aria-label="Current permissions">
         {entries.map(([grain, value]) => {
+          /* An ENTRY MAP holds one policy PER ENTRY: one chip cannot state it,
+           * and String(map) is '[object Object]'. One chip per stored entry --
+           * the served entry label (or the raw entry name when the vocab is
+           * UNAVAILABLE) with the stored policy token, toned by that policy.
+           * `data-grain` stays the resource key; `data-entry` names the entry. */
+          if (isEntryMap(value)) {
+            return permissionPills(value, vocab, grain).map((pill) => (
+              <li
+                key={`${grain}:${pill.key}`}
+                className="permission-chip"
+                data-grain={grain}
+                data-entry={pill.key}
+                data-value={pill.value}
+                style={{ backgroundColor: pill.tone.bg, color: pill.tone.fg }}
+              >
+                <span className="permission-chip-grain">{grainLabel(grain)}</span>
+                <span className="permission-chip-value">{pill.label}</span>
+              </li>
+            ))
+          }
           const pill = getPill(value)
           /* Colour comes from PILL_COLORS at runtime (the same map the
            * permission pills use) — never a second hardcoded palette. */

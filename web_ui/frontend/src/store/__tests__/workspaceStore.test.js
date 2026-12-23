@@ -17,6 +17,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import useWorkspaceStore from '../workspaceStore'
+import useStore from '../useStore'
 import useSessionTabsStore from '../../sessionTabsStore'
 
 // ---------------------------------------------------------------------------
@@ -72,9 +73,13 @@ beforeEach(() => {
   localStorage.clear()
   useWorkspaceStore.getState().reset()
   useSessionTabsStore.setState({ byWorkspace: {} })
+  // The served permission vocabulary is a global store slice: start EVERY test
+  // from the UNAVAILABLE {} (the legacy-six fallback) unless a test seeds it.
+  useStore.setState({ permissionVocab: {} })
 })
 
 afterEach(() => {
+  useStore.setState({ permissionVocab: {} })
   vi.unstubAllGlobals()
 })
 
@@ -152,6 +157,15 @@ describe('createWorkspace', () => {
     const perm = st.currentWorkspace.permissions.find((p) => p.name === 'container')
     expect(perm).toBeTruthy()
     expect(perm.ceiling).toBe(true)
+  })
+
+  it('never invents a ceiling the purpose preset did not state (no PERMISSION_CEILINGS table)', () => {
+    useWorkspaceStore.getState().createWorkspace('code-development')
+    const perms = useWorkspaceStore.getState().currentWorkspace.permissions
+    expect(perms.length).toBeGreaterThan(0)
+    // A purpose preset states ONE value per resource; the old table claimed a
+    // hardcoded 'write' cap on top of it.
+    for (const perm of perms) expect(perm.ceiling).toBe(perm.effective)
   })
 })
 
@@ -313,6 +327,99 @@ describe('fetchWorkspaceConfig', () => {
     })
     await useWorkspaceStore.getState().fetchWorkspaceConfig('ws-1')
     expect(useWorkspaceStore.getState().currentWorkspace.permissionContradictions).toEqual([])
+  })
+})
+
+// ==========================================================================
+// permission rows — the SERVED permission vocabulary names and orders the row
+// set (the legacy six are the UNAVAILABLE fallback only)
+// ==========================================================================
+// The served shape (GET /api/permission-vocab) is keyed by resource name. ci,
+// credential and tty are outside the legacy six: `ci` and `credential` are real
+// grains the backend serves, `tty` is a display-only row.
+const SERVED_VOCAB = {
+  git: { entries: [{ name: 'read', label: 'Read' }], policies: ['deny', 'ask', 'allow'], display_only: false },
+  ci: { entries: [{ name: 'read', label: 'Read' }], policies: ['deny', 'ask', 'allow'], display_only: false },
+  credential: { entries: [{ name: 'use', label: 'Use' }], policies: ['deny', 'ask', 'allow'], display_only: false },
+  tty: { entries: [], policies: [], display_only: true },
+}
+
+const VOCAB_ROUTES = {
+  ...CONFIG_ROUTES,
+  '/api/workspace/ws-1/effective_permissions': jsonOk({
+    effective_permissions: {
+      git: 'write',
+      ci: 'read',
+      credential: 'banned',
+      tty: 'ask',
+      filesystem: 'read',
+    },
+    workspace_ceiling: { ci: 'read' },
+    contradictions: [],
+  }),
+}
+
+describe('permission rows from the served vocabulary', () => {
+  it('lists exactly the SERVED resources, in served order, including resources outside the legacy six', async () => {
+    useStore.setState({ permissionVocab: SERVED_VOCAB })
+    useWorkspaceStore.setState({ workspaceList: [{ id: 'ws-1', label: 'Code Development', root: '/root' }] })
+    stubFetchByUrl(VOCAB_ROUTES)
+    await useWorkspaceStore.getState().fetchWorkspaceConfig('ws-1')
+    const rows = useWorkspaceStore.getState().currentWorkspace.permissions
+    expect(rows.map((p) => p.name)).toEqual(['git', 'ci', 'credential', 'tty'])
+    // values still pass through as-is; ceiling from workspace_ceiling only
+    expect(rows).toEqual([
+      { name: 'git', ceiling: undefined, effective: 'write' },
+      { name: 'ci', ceiling: 'read', effective: 'read' },
+      { name: 'credential', ceiling: undefined, effective: 'banned' },
+      { name: 'tty', ceiling: undefined, effective: 'ask' },
+    ])
+  })
+
+  it('falls back to the legacy six in canonical order while the vocabulary is UNAVAILABLE', async () => {
+    expect(useStore.getState().permissionVocab).toEqual({})
+    useWorkspaceStore.setState({ workspaceList: [{ id: 'ws-1', label: 'Code Development', root: '/root' }] })
+    stubFetchByUrl(VOCAB_ROUTES)
+    await useWorkspaceStore.getState().fetchWorkspaceConfig('ws-1')
+    const rows = useWorkspaceStore.getState().currentWorkspace.permissions
+    expect(rows.map((p) => p.name)).toEqual([
+      'git', 'filesystem', 'container', 'network', 'mcp', 'host_bash',
+    ])
+  })
+
+  it('recomputes the rows when the vocabulary lands AFTER the fetch, with no second request', async () => {
+    useWorkspaceStore.setState({ workspaceList: [{ id: 'ws-1', label: 'Code Development', root: '/root' }] })
+    const fetchMock = stubFetchByUrl(VOCAB_ROUTES)
+    await useWorkspaceStore.getState().fetchWorkspaceConfig('ws-1')
+    expect(useWorkspaceStore.getState().currentWorkspace.permissions.map((p) => p.name)).toEqual([
+      'git', 'filesystem', 'container', 'network', 'mcp', 'host_bash',
+    ])
+    const callsAfterFetch = fetchMock.mock.calls.length
+
+    // The vocab arrives late (the normal boot order: GET /api/permission-vocab
+    // resolves after the workspace config).
+    useStore.setState({ permissionVocab: SERVED_VOCAB })
+
+    expect(useWorkspaceStore.getState().currentWorkspace.permissions.map((p) => p.name)).toEqual([
+      'git', 'ci', 'credential', 'tty',
+    ])
+    const ci = useWorkspaceStore.getState().currentWorkspace.permissions.find((p) => p.name === 'ci')
+    expect(ci).toEqual({ name: 'ci', ceiling: 'read', effective: 'read' })
+    // No extra network request: the rows were recomputed from the raw maps.
+    expect(fetchMock.mock.calls.length).toBe(callsAfterFetch)
+  })
+
+  it('keeps NO rows when effective_permissions could not be read, even after the vocabulary arrives (Contract 5)', async () => {
+    useWorkspaceStore.setState({ workspaceList: [{ id: 'ws-1', label: 'Code Development', root: '/root' }] })
+    stubFetchByUrl({
+      ...VOCAB_ROUTES,
+      '/api/workspace/ws-1/effective_permissions': jsonErr('permissions unavailable', 500),
+    })
+    await useWorkspaceStore.getState().fetchWorkspaceConfig('ws-1')
+    expect(useWorkspaceStore.getState().currentWorkspace.permissions).toEqual([])
+
+    useStore.setState({ permissionVocab: SERVED_VOCAB })
+    expect(useWorkspaceStore.getState().currentWorkspace.permissions).toEqual([])
   })
 })
 

@@ -41,6 +41,19 @@ export async function fetchPermissionDefaults() {
   return data && typeof data === 'object' && !Array.isArray(data) ? data : null
 }
 
+// The entry-policy permission VOCABULARY published by the backend's single owner
+// (security/resource_catalog.py ENTRY_VOCAB / ENTRY_POLICIES via
+// GET /api/permission-vocab).  The body is an object keyed by resource name:
+//   { resource: { entries: [{ name, label, ask_meaningful, display_only }],
+//                 policies: ['deny','ask','allow'], display_only: bool } }
+// It degrades to null on any transport/parse failure -- and the endpoint itself
+// answers {} when its ENTRY_VOCAB import fails, which the readers in
+// data/permissionVocab.js treat as UNAVAILABLE (isVocabAvailable).
+export async function fetchPermissionVocab() {
+  const data = await safeGet('/api/permission-vocab')
+  return data && typeof data === 'object' && !Array.isArray(data) ? data : null
+}
+
 export async function fetchCredentials() {
   const data = await safeGet('/api/credentials')
   if (Array.isArray(data)) return data

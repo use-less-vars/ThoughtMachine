@@ -29,8 +29,10 @@ each one is a separate assertion here:
    ``web_ui/backend/event_forwarder.py::broadcast_permissions_changed`` is
    compared with the ``case`` labels ``SessionTab.jsx`` actually switches on.
 
-4. ``ConfigPanel.jsx`` renders the enforced profile (the box) and passes the
-   ``effectivePermissions`` prop from the ONE store-derived value; the
+4. ``ConfigPanel.jsx`` passes the enforced profile into SessionWorkspaceTab
+   from the ONE store-derived value, and renders one per-ENTRY policy editor per
+   session resource fed by the SERVED vocabulary (``GET /api/permission-vocab``)
+   -- the old single-level "Effective profile (enforced):" box is gone.  The
    tab-local ``sessionPerms.effective`` snapshot survives only as the single
    mount-time fallback, and BOTH the GET and the PUT echo into the same
    ``receivePermissionsChanged`` writer as the frame, so the two paths cannot
@@ -231,29 +233,45 @@ def test_backend_and_frontend_agree_on_the_event_name():
 
 
 # ==========================================================================
-# 4. the ENFORCED-profile box and the SessionWorkspaceTab prop pass read the
-#    derived `enforcedPermissions`, never the tab-local `sessionPerms` snapshot
+# 4. the displayed profile (the per-ENTRY editors and the SessionWorkspaceTab
+#    prop pass) reads the store-derived `enforcedPermissions` / the SERVED
+#    vocabulary, never the tab-local `sessionPerms` snapshot
 # ==========================================================================
 # ``ConfigPanel.jsx`` keeps TWO things per session: a tab-local REST snapshot
 # (``sessionPerms``, refreshed only by this panel's own GET/PUT) and the ONE
 # store field (``sessionConfigs[id].permissions``, written by both the
 # ``permissions_changed`` frame and the GET/PUT echo).  The display must read
-# the STORE -- otherwise a grant revoked from another tab leaves the box and the
-# SessionWorkspaceTab prop pass showing the older tab-local profile.  The
+# the STORE -- otherwise a grant revoked from another tab leaves the editors and
+# the SessionWorkspaceTab prop pass showing the older tab-local profile.  The
 # snapshot may survive ONLY as the mount-time fallback, in exactly one place::
 #
 #     const enforcedPermissions = storeEnforcedPermissions ?? sessionPerms?.effective ?? null
 #
 # Each guard below asserts a COUNT, so a grep that matches nothing (anchor
-# renamed, box deleted, file moved) fails loudly instead of passing silently.
+# renamed, control deleted, file moved) fails loudly instead of passing
+# silently.
 _TAB_LOCAL_EFFECTIVE = re.compile(r"sessionPerms\s*(?:\?\.|\.)\s*effective")
 _FALLBACK_EXPR = re.compile(
     r"const\s+enforcedPermissions\s*=\s*storeEnforcedPermissions\s*\?\?\s*"
     r"sessionPerms\s*\?\.\s*effective\s*\?\?\s*null"
 )
-# The enforced-profile box, in the Permissions tab.
-_BOX_ANCHOR = "Effective profile (enforced):"
-_BOX_END = "<strong>Git</strong>"
+# The Permissions tab's per-ENTRY policy editors (the displayed profile).
+# The old "Effective profile (enforced):" box was DELETED together with the
+# single-level grain controls, so this guard now anchors on the
+# EntryPolicyControl render site and runs to the tab's closing prose.  The
+# INVARIANT is unchanged: what the operator edits/reads here comes from the ONE
+# served vocabulary and from the ONE store-derived enforced profile -- never
+# from a local table and never from the tab-local snapshot.
+_ENTRY_CONTROLS_ANCHOR = "<EntryPolicyControl"
+_ENTRY_CONTROLS_END = "Changes take effect on the next tool call."
+# The served-vocabulary prop handed to every editor.
+_SERVED_VOCAB_PROP = re.compile(r"vocab\s*=\s*\{\s*permissionVocab\s*\}")
+# ...read from the store mirror of GET /api/permission-vocab, not a local copy.
+_SERVED_VOCAB_READ = re.compile(
+    r"const\s+permissionVocab\s*=\s*usePermissionVocab\s*\(\s*\)"
+)
+# The value each editor edits: the tab's raw grant map, keyed by resource.
+_RAW_VALUE_PROP = re.compile(r"value\s*=\s*\{\s*permsRaw\s*\[\s*resource\s*\]\s*\}")
 # The prop pass into the SessionWorkspaceTab pill.
 _PROP_PASS_ENFORCED = re.compile(
     r"effectivePermissions\s*=\s*\{\s*enforcedPermissions\s*\}"
@@ -276,30 +294,48 @@ def _slice_between(code: str, start_anchor: str, end_anchor: str) -> str:
     end = code.find(end_anchor, start + len(start_anchor))
     assert end != -1, (
         f"end anchor {end_anchor!r} not found after {start_anchor!r} in "
-        "ConfigPanel.jsx; the enforced-profile box was restructured and this "
+        "ConfigPanel.jsx; the guarded block was restructured and this "
         "guard's slice would otherwise be unbounded."
     )
     return code[start:end]
 
 
-def test_enforced_profile_box_reads_the_store_derived_value():
+def test_permission_entry_controls_read_the_served_vocabulary():
     code = _config_panel_code()
-    box = _slice_between(code, _BOX_ANCHOR, _BOX_END)
+    block = _slice_between(code, _ENTRY_CONTROLS_ANCHOR, _ENTRY_CONTROLS_END)
 
-    reads = re.findall(r"=\s*enforcedPermissions\b", box)
-    assert len(reads) >= 1, (
-        "the enforced-profile box no longer renders the store-derived "
-        "`enforcedPermissions` (no `= enforcedPermissions` assignment between "
-        f"{_BOX_ANCHOR!r} and {_BOX_END!r}).  The box is the operator's view of "
-        "the grant actually enforced, so it must come from the ONE store field."
+    served = _SERVED_VOCAB_PROP.findall(block)
+    assert len(served) >= 1, (
+        "the per-entry permission editors no longer read the SERVED vocabulary "
+        "(`vocab={permissionVocab}` is absent between "
+        f"{_ENTRY_CONTROLS_ANCHOR!r} and {_ENTRY_CONTROLS_END!r}).  The entry "
+        "set, its ORDER, the entry labels, the policy tokens and the "
+        "cannot-edit reason all come from GET /api/permission-vocab; a local "
+        "table would invent a vocabulary the backend never enforces."
     )
 
-    tab_local = _TAB_LOCAL_EFFECTIVE.findall(box)
+    assert _SERVED_VOCAB_READ.search(code), (
+        "ConfigPanel.jsx no longer reads the served vocabulary into "
+        "`const permissionVocab = usePermissionVocab()`.  The prop above must "
+        "be the STORE mirror of GET /api/permission-vocab, not a local copy."
+    )
+
+    raw_edits = _RAW_VALUE_PROP.findall(block)
+    assert len(raw_edits) >= 1, (
+        "the editors no longer take their value from the tab's raw grant map "
+        "(`value={permsRaw[resource]}` is absent between "
+        f"{_ENTRY_CONTROLS_ANCHOR!r} and {_ENTRY_CONTROLS_END!r}).  Each row "
+        "must show the STORED grant for its own resource; a row fed from any "
+        "other map would display a grant the PUT cannot write back."
+    )
+
+    tab_local = _TAB_LOCAL_EFFECTIVE.findall(block)
     assert len(tab_local) == 0, (
-        f"the enforced-profile box reads the tab-local snapshot {tab_local} "
-        "instead of the store-derived `enforcedPermissions`.  A tab-local "
-        "snapshot is only refreshed by THIS panel's GET/PUT, so a grant revoked "
-        "from another tab would leave the box showing a stale profile."
+        f"the permission editors read the tab-local snapshot {tab_local} "
+        "instead of the raw map / the store-derived `enforcedPermissions`.  A "
+        "tab-local snapshot is only refreshed by THIS panel's GET/PUT, so a "
+        "grant revoked from another tab would leave it showing a stale "
+        "profile."
     )
 
 

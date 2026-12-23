@@ -23,10 +23,16 @@ import PermissionsNotice, {
   extractPermissionMap,
   noticeSentence,
   grainLabel,
+  orderPermissionEntries,
 } from './PermissionsNotice'
 import MessageBubble from './MessageBubble'
+import useStore from '../../store/useStore'
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  // Never leak a served vocabulary into the next test.
+  useStore.setState({ permissionVocab: {} })
+})
 
 // ── Fixtures ───────────────────────────────────────────────────────────────
 const KIND = 'permissions_changed'
@@ -312,5 +318,124 @@ describe('MessageBubble routing', () => {
     const container = renderBubble({ role: 'system', content: 'Heads up' })
     expect(container.querySelector('.permissions-notice')).toBeNull()
     expect(container.querySelector('p.system-text').textContent).toBe('Heads up')
+  })
+})
+
+describe('PermissionsNotice — an entry-map grain is one chip per entry', () => {
+  // The chip defect: getPill({ read: 'allow' }) stringified the map, so the chip
+  // read '[object Object]'. One chip per stored entry instead, keyed by the
+  // resource (`data-grain`) with the entry named alongside (`data-entry`).
+  it('renders one chip per stored entry and never "[object Object]"', () => {
+    const container = render(
+      <PermissionsNotice
+        text={'Your permissions have been updated. Current permissions: {}.'}
+        metadata={{
+          kind: 'permissions_changed',
+          effective_permissions: { filesystem: { read: 'allow', write: 'deny' } },
+        }}
+      />
+    ).container
+    const chips = Array.from(container.querySelectorAll('.permission-chip'))
+    expect(chips.map((c) => c.getAttribute('data-entry'))).toEqual(['read', 'write'])
+    chips.forEach((c) => expect(c.getAttribute('data-grain')).toBe('filesystem'))
+    expect(chips.map((c) => c.querySelector('.permission-chip-value').textContent)).toEqual([
+      'read: allow',
+      'write: deny',
+    ])
+    expect(container.textContent).not.toContain('[object Object]')
+  })
+})
+
+// ==========================================================================
+// 7. The SERVED vocabulary owns the order (the nine are the fallback only)
+// ==========================================================================
+const SERVED_VOCAB = {
+  // display_only grains (tty, jtag) are KEPT -- the same rule permissionRows()
+  // uses in the store. Served order: tty, filesystem, git.
+  tty: { entries: [], policies: [], display_only: true },
+  filesystem: {
+    entries: [
+      { name: 'read', label: 'Read files', ask_meaningful: false, display_only: false },
+      { name: 'write', label: 'Write files', ask_meaningful: false, display_only: false },
+    ],
+    policies: ['deny', 'ask', 'allow'],
+    display_only: false,
+  },
+  git: {
+    entries: [{ name: 'read', label: 'Read repo', ask_meaningful: false, display_only: false }],
+    policies: ['deny', 'ask', 'allow'],
+    display_only: false,
+  },
+}
+
+describe('permissions_changed notice -- the served vocabulary owns the order', () => {
+  it('orders chips by the SERVED grain order, including a grain outside the nine', () => {
+    useStore.setState({ permissionVocab: SERVED_VOCAB })
+    const container = renderNotice(noticeText({ git: 'read', filesystem: 'write', tty: 'view' }))
+
+    expect(grains(container)).toEqual(['tty', 'filesystem', 'git'])
+    expect(grainLabels(container)).toEqual(['Tty', 'Filesystem', 'Git'])
+  })
+
+  it('still sorts a key neither list names after the served ones, alphabetically', () => {
+    useStore.setState({ permissionVocab: SERVED_VOCAB })
+    const container = renderNotice(noticeText({ zeta: 'read', git: 'read', alpha: 'read' }))
+
+    expect(grains(container)).toEqual(['git', 'alpha', 'zeta'])
+  })
+
+  it('with the vocabulary unavailable ({}) the canonical nine order is unchanged', () => {
+    useStore.setState({ permissionVocab: {} })
+    const container = renderNotice(noticeText(EFFECTIVE))
+
+    expect(grains(container)).toEqual(CANONICAL_PERMISSION_ORDER)
+    expect(chips(container)).toHaveLength(9)
+  })
+
+  it('renders one chip per stored entry under the SERVED entry label', () => {
+    useStore.setState({ permissionVocab: SERVED_VOCAB })
+    // Stored order is write-then-read: served entry order (read, write) and the
+    // served labels both come from the vocabulary.
+    const container = renderNotice(noticeText({ filesystem: { write: 'deny', read: 'allow' } }))
+
+    expect(chips(container).map((c) => c.getAttribute('data-entry'))).toEqual(['read', 'write'])
+    expect(labels(container)).toEqual(['Read files: allow', 'Write files: deny'])
+  })
+
+  it('orderPermissionEntries(map) with no vocab is unchanged', () => {
+    expect(orderPermissionEntries({ zeta: 'read', git: 'read', alpha: 'read' })).toEqual([
+      ['git', 'read'],
+      ['alpha', 'read'],
+      ['zeta', 'read'],
+    ])
+    expect(orderPermissionEntries(EFFECTIVE).map(([grain]) => grain)).toEqual(
+      CANONICAL_PERMISSION_ORDER
+    )
+    // An unavailable vocabulary behaves exactly like no vocabulary at all.
+    expect(orderPermissionEntries({ zeta: 'read', git: 'read' }, {}).map(([g]) => g)).toEqual([
+      'git',
+      'zeta',
+    ])
+    expect(orderPermissionEntries({ zeta: 'read', git: 'read' }, null).map(([g]) => g)).toEqual([
+      'git',
+      'zeta',
+    ])
+    expect(orderPermissionEntries({ zeta: 'read', git: 'read' }, ['git']).map(([g]) => g)).toEqual([
+      'git',
+      'zeta',
+    ])
+  })
+
+  it('orderPermissionEntries(map, vocab) uses the served order when it is available', () => {
+    const ordered = orderPermissionEntries(
+      { git: 'read', filesystem: 'write', tty: 'view', alpha: 'read' },
+      SERVED_VOCAB
+    )
+    expect(ordered).toEqual([
+      ['tty', 'view'],
+      ['filesystem', 'write'],
+      ['git', 'read'],
+      ['alpha', 'read'],
+    ])
   })
 })

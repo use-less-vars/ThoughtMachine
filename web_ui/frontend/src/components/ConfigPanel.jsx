@@ -3,120 +3,122 @@ import ManageProvidersModal from './ManageProvidersModal';
 import ContainerPanelContent from './ContainerPanel';
 import SessionWorkspaceTab from './SessionWorkspaceTab';
 import SessionResourceList from './SessionResourceList';
+import EntryPolicyControl from './EntryPolicyControl';
 import PromptLibrary from './PromptLibrary';
-import useStore from '../store/useStore';
+import useStore, { usePermissionVocab } from '../store/useStore';
 import { apiUrl } from '../apiBase';
 import { activateProvider } from '../globalApi';
-import { isDeniedValue, grainLevel, serializeGrain, isEntryMap, entryMapSummary, completeEntryMap } from '../data/permissionVocab';
+import { isEntryMap, entryMapSummary, isVocabAvailable } from '../data/permissionVocab';
 
-// Canonical-only option lists, permissive-first; no rank map needed — some
-// canonical levels share a rank (write_on_feature_branch is a write-tier grant).
-// Container is a boolean toggle, so it has no option list here.
-const SESSION_PERMISSION_OPTION_ORDER = {
-  git: ['write', 'write_on_feature_branch', 'read', 'ask', 'banned'],
-  filesystem: ['write', 'read', 'banned'],
-  network: ['write', 'outbound', 'ask', 'banned'],
-  mcp: ['full', 'connect', 'banned'],
-  host_bash: ['allow', 'ask', 'banned'],
-  // ci/credential/visual: permissive-first, matching the five above.
-  ci: ['read', 'banned'],
-  credential: ['use', 'banned'],
-  visual: ['view', 'ask', 'banned'],
+// FALLBACK row set + CURATED LABEL source ONLY -- no longer the row set this tab
+// shows. The rows come from permissionEntryRows below, derived from the SERVED
+// vocabulary (GET /api/permission-vocab): each row renders EntryPolicyControl
+// fed by that vocabulary, so the entries, their order, labels, policy tokens and
+// the cannot-edit reason all come from the backend, never from a table here.
+// This list still owns exactly two things:
+//  1. the FAIL-CLOSED fallback rows while the vocabulary is UNAVAILABLE ({} --
+//     the endpoint's own failure return -- or not fetched yet): these nine, in
+//     this order, with these labels, which is the behaviour the tab always had;
+//  2. the curated LABELS of the nine it names ('CI', 'MCP', 'Host Bash', ...). A
+//     served resource outside it is labelled by de-underscored Title Case (see
+//     resourceTitleLabel) -- no label is invented here for the nine.
+const PERMISSION_ENTRY_RESOURCES = [
+  { resource: 'git', label: 'Git' },
+  { resource: 'filesystem', label: 'Filesystem' },
+  { resource: 'container', label: 'Container' },
+  { resource: 'network', label: 'Network' },
+  { resource: 'mcp', label: 'MCP' },
+  { resource: 'host_bash', label: 'Host Bash' },
+  { resource: 'ci', label: 'CI' },
+  { resource: 'credential', label: 'Credential' },
+  { resource: 'visual', label: 'Visual' },
+]
+
+// A resource's display name when PERMISSION_ENTRY_RESOURCES curates none:
+// de-underscored Title Case ('ee_solver' -> 'Ee Solver'), the SAME rule as
+// grainLabel in components/chat/PermissionsNotice.jsx -- one humanising rule for
+// a resource the backend adds later, instead of a second hand-kept name map.
+const resourceTitleLabel = (resource) =>
+  String(resource)
+    .split('_')
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(' ');
+
+// The per-resource entry-policy editor ROWS of the Permissions tab, as
+// [{ resource, label }]. The row RULE is the point of this function:
+//
+//  * WITH a served vocabulary (isVocabAvailable): the SERVED resources in SERVED
+//    order (Object.keys keeps the order GET /api/permission-vocab served -- the
+//    backend owns display order), keeping only plain-object rows, and SKIPPING
+//    every row served with display_only === true (tty, jtag). A display-only row
+//    can never carry a policy (its entries and policies are empty), so an EDIT
+//    surface would grow a card whose only content is the control's
+//    'Display only' line. WorkspaceDetailPage already lists those rows
+//    read-only; this tab does not repeat them.
+//  * WITHOUT one ({} -- the endpoint's failure return -- or not fetched yet):
+//    the fallback nine from PERMISSION_ENTRY_RESOURCES, in its order, with its
+//    labels. Fail-closed, exactly like sessionPermissionKeys: an unavailable
+//    vocabulary must not empty the tab.
+//
+// LABEL: the curated label when PERMISSION_ENTRY_RESOURCES names the resource,
+// else the de-underscored Title Case of the key.
+export function permissionEntryRows(vocab) {
+  if (!isVocabAvailable(vocab)) {
+    return PERMISSION_ENTRY_RESOURCES.map(({ resource, label }) => ({ resource, label }));
+  }
+  return Object.keys(vocab)
+    .filter((resource) => {
+      const row = vocab[resource];
+      return row && typeof row === 'object' && !Array.isArray(row) && row.display_only !== true;
+    })
+    .map((resource) => {
+      const curated = PERMISSION_ENTRY_RESOURCES.find((entry) => entry.resource === resource);
+      return { resource, label: curated ? curated.label : resourceTitleLabel(resource) };
+    });
 }
-// Only these keys may be PUT to /api/session/{id}/permissions (mirrors the
-// backend session-permission store schema). The list must cover EVERY grain the
-// backend persists: the PUT is a FULL REPLACE, so a grain missing from here is
-// dropped from the payload and the backend re-fills it from its safe defaults
-// (banned) -- a save would silently REVOKE grants the panel never showed.
-// ci/credential/visual now have controls in this tab, but they stay in this list
-// because it must cover EVERY grain the backend persists: the PUT is a FULL REPLACE,
-// so a grain missing from it is dropped from the payload and the backend re-fills it
-// from its safe defaults (banned), silently REVOKING a grant.
-const CANONICAL_SESSION_PERMISSION_KEYS = ['git', 'filesystem', 'container', 'network', 'mcp', 'host_bash', 'ci', 'credential', 'visual']
 
-// Canonical-key subset of a raw permission map. BOTH sides of the permissions
-// dirty compare go through this: a GET can carry legacy `system`/`execution` or
-// gate grains (which is exactly why the PUT below may send canonical keys only),
-// and comparing the FULL raw map against a canonical-only applied baseline would
-// pin the panel dirty forever -- Apply stays blue and 'Unsaved permission
-// changes' never clears. Identity for canonical-only data. Null-safe.
-const canonicalPermKeySubset = (raw) =>
+// The canonical permission key set is DERIVED from the SERVED vocabulary, not
+// kept as a list here. The key set has to cover EVERY grain the backend
+// persists, because PUT /api/session/{id}/permissions is a FULL REPLACE: a
+// resource missing from the payload is dropped from it and the backend re-fills
+// it from its safe defaults (deny/banned), so a save silently REVOKES a grant
+// the panel never showed. A hand-kept list drifts the moment the backend adds a
+// resource (ee_solver was in the served vocabulary while this file's fixed nine
+// keys were not) -- so the resources come from GET /api/permission-vocab, which
+// is the single owner of WHICH resources exist.
+const LEGACY_SESSION_PERMISSION_KEYS = ['git', 'filesystem', 'container', 'network', 'mcp', 'host_bash', 'ci', 'credential', 'visual']
+
+// The canonical key set of a served vocabulary: its resources, in SERVED order
+// (Object.keys keeps the order the backend served them in -- the backend owns
+// display order, this file never re-sorts or re-orders).
+//
+// TWO deliberate decisions:
+//  1. AN UNAVAILABLE VOCABULARY ({} -- the endpoint's own failure return) falls
+//     back to the legacy literal list above. Empty there means "the backend did
+//     not answer", NOT "there are no permissions": deriving [] from it would
+//     empty every PUT payload and revoke every grant on the next save. The
+//     fallback is fail-SAFE for the same reason the derivation is right when
+//     the vocab DID arrive.
+//  2. A display_only resource (tty/jtag, which the backend serves with entries
+//     [] and policies []) is in the key set too. It can only ever appear in a
+//     projection when the stored raw map already carries it (see
+//     canonicalPermKeySubset) -- and dropping a stored key from a FULL-REPLACE
+//     PUT is a revoke, so keeping it is the fail-safe direction.
+const sessionPermissionKeys = (vocab) =>
+  isVocabAvailable(vocab) ? Object.keys(vocab) : LEGACY_SESSION_PERMISSION_KEYS;
+
+// Canonical-key subset of a raw permission map, projected onto the given key
+// set. BOTH sides of the permissions dirty compare go through this: a GET can
+// carry legacy `system`/`execution` or gate grains (which is exactly why the
+// PUT below may send canonical keys only), and comparing the FULL raw map
+// against a canonical-only applied baseline would pin the panel dirty forever --
+// Apply stays blue and 'Unsaved permission changes' never clears. Identity for
+// canonical-only data. Null-safe.
+const canonicalPermKeySubset = (raw, keys) =>
   !raw || typeof raw !== 'object'
     ? {}
-    : Object.fromEntries(
-        CANONICAL_SESSION_PERMISSION_KEYS.filter((k) => k in raw).map((k) => [k, raw[k]])
-      );
-const permissionOptionStyle = { background: '#1e1e2e', color: '#cdd6f4' }
-const permissionOptionLabel = (value) => value === 'write_on_feature_branch'
-  ? 'Write on feature branches'
-  : String(value).charAt(0).toUpperCase() + String(value).slice(1)
-
-// A stored level this panel does not offer must still be NAMEABLE. A <select>
-// whose value matches no <option> renders blank, hiding what the session really
-// holds -- a legacy credential:'read' (consulted nowhere: only credential:use
-// is, at agent/core/tool_executor.py:1024) or a level the backend catalog
-// carries that this panel does not offer, e.g. filesystem:'ask'
-// (security/resource_catalog.py RESOURCE_CATALOG['filesystem']). So the option
-// list gains ONE extra, DISABLED option naming the stored value, appended LAST
-// so the offered ordering is untouched. Rendering never rewrites the value:
-// the stored level stays on the wire exactly as it arrived.
-const permissionOptionsFor = (grain, storedValue) => {
-  const offered = SESSION_PERMISSION_OPTION_ORDER[grain] || []
-  const stored = grainLevel(storedValue)
-  const notOffered =
-    stored !== undefined && stored !== null && stored !== '' && !offered.includes(stored)
-  return [
-    ...offered.map((value) => ({ value, notOffered: false })),
-    ...(notOffered ? [{ value: stored, notOffered: true }] : []),
-  ]
-}
-
-// ── Read-only summary of an ENTRY-MAP grant ─────────────────────────────
-// The security gate now serves a grain as an ENTRY MAP (one policy PER entry:
-// filesystem { read: 'allow', write: 'deny' }, git { read, … }). This panel's
-// per-grain controls speak the retired flat vocabulary (one level + a Deny
-// toggle), so they CANNOT edit such a grant -- rendering the <select> over it
-// would paint the browser's first (most permissive) option, which is a lie.
-// Per-entry editing belongs to the entry-policy rework, so until then the
-// grant is shown READ-ONLY, exactly as it was served, with a note saying why
-// no control is offered.
-//
-// `completed` says whether `value` was completed to the resource's FULL entry
-// set (every absent entry shown as deny). It only changes the second sentence
-// of the note: when the served entry list is unavailable nothing is invented,
-// and the note says so instead of claiming deny rows it does not have.
-function EntryMapGrantSummary({ grain, value, completed = false }) {
-  return (
-    <div data-testid={`perm-entry-map-wrap-${grain}`}>
-      <div
-        data-testid={`perm-entry-map-${grain}`}
-        style={{
-          fontFamily: 'monospace',
-          fontSize: '0.78rem',
-          color: '#cdd6f4',
-          background: '#1e1e2e',
-          border: '1px solid #45475a',
-          borderRadius: '4px',
-          padding: '0.3rem 0.5rem',
-        }}
-      >
-        {entryMapSummary(value)}
-      </div>
-      <div
-        data-testid={`perm-entry-map-note-${grain}`}
-        style={{ color: '#f9e2af', fontSize: '0.72rem', fontStyle: 'italic', marginTop: '0.25rem' }}
-      >
-        This grant is served as one policy per entry, so it is shown read-only —
-        no level control is offered for it. Per-entry editing lands with the
-        entry-policy rework.{' '}
-        {completed
-          ? 'An entry the stored grant does not name is shown as deny — absent is deny at the gate.'
-          : 'The entry list for this resource has not loaded, so only the entries the grant carries are shown.'}
-      </div>
-    </div>
-  );
-}
-
+    : Object.fromEntries(keys.filter((k) => k in raw).map((k) => [k, raw[k]]));
 //: What "applied" means for the addendum. There is no deferred-apply path here:
 //: a write is saved immediately and composed into the request built for the next
 //: message, so the config form's "applied after Apply" vocabulary (and the greyed
@@ -239,11 +241,6 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
   const [allTools, setAllTools] = useState([]);
   // {} until (and unless) GET /config_tiers answers — no badges is a valid render.
   const [configTiers, setConfigTiers] = useState({});
-  // Entry vocabulary served by GET /api/permission-vocab (owner:
-  // security/resource_catalog.py ENTRY_VOCAB): {resource: {entries: [{name,
-  // label, ask_meaningful, display_only}], policies, display_only}}. {} until
-  // the fetch resolves (or when it fails) — NEVER a hand-copied entry list.
-  const [permissionVocab, setPermissionVocab] = useState({});
   // Permission safe defaults mirror the backend SINGLE OWNER through the store's
   // `permissionDefaults` slice (hydrated from GET /api/permission-defaults);
   // {} until the fetch resolves (fail-closed).  No hand-copied literal here.
@@ -255,17 +252,34 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
   // a <select value={undefined}> is UNCONTROLLED and the browser paints its
   // FIRST option, which is the most permissive one on every grain.
   const permissionDefaultsHydrated = Object.keys(CANONICAL_PERMISSION_DEFAULTS).length > 0;
+  // The SERVED permission vocabulary ({} = UNAVAILABLE) the per-entry editors
+  // read. Never a local table: an unavailable vocab renders them DISABLED with
+  // the reason the reader reports, and entries/policies are never invented.
+  const permissionVocab = usePermissionVocab()
+  // The canonical permission key set (dirty compare AND PUT payload): the
+  // SERVED resources in served order, legacy list only as the UNAVAILABLE
+  // fallback -- see sessionPermissionKeys. Memoized on the vocab object (a
+  // stable store slice): a fresh array per render would change the identity of
+  // loadSessionPermissions and re-run the session-permissions GET effect on
+  // EVERY render.
+  const permissionKeys = useMemo(() => sessionPermissionKeys(permissionVocab), [permissionVocab])
   const normalizeSessionPermissions = (permissions) => {
     const normalized = {
       ...CANONICAL_PERMISSION_DEFAULTS,
       ...(permissions ?? {}),
     };
 
-    // Backward compatibility: old configs/sessions stored network as boolean.
-    if (typeof normalized.network === 'boolean') {
-      normalized.network = normalized.network ? 'write' : 'banned';
-    }
-
+    // NOTE: this used to re-spell a boolean `network` as the level tokens
+    // 'write'/'banned'. The entry-map contract has NO levels -- a grant is
+    // { <entry>: 'deny' | 'ask' | 'allow' } -- so minting a level token from a
+    // stored boolean INVENTS state the backend never stored and hands
+    // EntryPolicyControl a value it would present as real. A stored
+    // boolean/level is therefore left EXACTLY as stored: the control names it
+    // honestly as legacy stored state ("stored single-level value: ...") and it
+    // is replaced only when the operator actually chooses an entry policy.
+    // What this returns stays directly renderable by EntryPolicyControl: an
+    // entry map renders its per-entry selects, any legacy scalar renders the
+    // named legacy line -- neither is coerced.
     return normalized;
   };
 
@@ -524,9 +538,12 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
           // on.)
           host_bash_state: data?.host_bash_state ?? undefined,
         });
-        // Baseline is the canonical projection, never the full raw map: see
-        // canonicalPermKeySubset.
-        setLastAppliedRaw(canonicalPermKeySubset(raw));
+        // Baseline is the raw map the server returned, UNPROJECTED: both sides
+        // of the dirty compare are projected with the CURRENT served key set
+        // (see permsDirty), so a resource the vocabulary names but this file
+        // never showed cannot be lost from the baseline when the vocabulary
+        // lands after this GET -- which would pin the panel dirty forever.
+        setLastAppliedRaw({ ...raw });
       })
       .catch(() => {
         if (isCancelled()) return;
@@ -545,21 +562,6 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
     loadSessionPermissions(sessionId, () => cancelled);
     return () => { cancelled = true; };
   }, [sessionId, loadSessionPermissions]);
-
-  // The resource → entry list map the read-only grant summaries complete
-  // against. Fetched once, fail-quiet: without it the summaries print the
-  // entries the grant carries and invent nothing (see completeEntryMap).
-  useEffect(() => {
-    let cancelled = false;
-    fetch(apiUrl('/api/permission-vocab'))
-      .then((res) => (res && res.ok && typeof res.json === 'function' ? res.json() : null))
-      .then((data) => {
-        if (cancelled) return;
-        if (data && typeof data === 'object' && !Array.isArray(data)) setPermissionVocab(data);
-      })
-      .catch(() => {});
-    return () => { cancelled = true; };
-  }, []);
 
   // ── Tab-switch reset (permissions are DISK-PURE, not a draft) ──────
   // The session deck keeps every pane mounted (App.jsx
@@ -581,7 +583,8 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
       if (persistedRawRef.current) {
         const stored = persistedRawRef.current;
         setSessionPerms((prev) => (prev ? { ...prev, raw: { ...stored } } : prev));
-        setLastAppliedRaw(canonicalPermKeySubset(stored));
+        // Same unprojected baseline as the GET path above.
+        setLastAppliedRaw({ ...stored });
       }
     } else {
       loadSessionPermissions(sessionId);
@@ -602,25 +605,6 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
   // branch, where the value matched no <option> and the browser painted its
   // FIRST (most permissive) option -- a grant the operator never chose.
   const permsRaw = normalizeSessionPermissions(storedRaw);
-
-  // ── Read-only grant summaries: the FULL entry set of the resource ──────
-  // The stored grant is SPARSE and an absent entry is DENY at the gate, so
-  // printing the named entries alone under-reports the grant (a fresh
-  // session's filesystem {read: 'allow'} would read 'read: allow' while the
-  // gate also blocks `write`). The summary is therefore completed over the
-  // resource's SERVED entry list, absent entries defaulting to deny. The
-  // entry names come from GET /api/permission-vocab, never a local copy; when
-  // that fetch has not answered the map is shown as it arrived (omission, no
-  // invented deny rows) and the note beside it says so.
-  const entryNamesFor = (grain) => {
-    const spec = permissionVocab?.[grain]
-    if (!spec || !Array.isArray(spec.entries)) return null
-    return spec.entries.map((e) => (typeof e === 'string' ? e : e?.name)).filter(Boolean)
-  }
-  // What the read-only summary prints for a grain: the STORED grant (through
-  // the defaults-completed display map) completed to the resource's entries.
-  const displayGrant = (grain) => completeEntryMap(permsRaw[grain], entryNamesFor(grain));
-  const grantIsCompleted = (grain) => displayGrant(grain) !== permsRaw[grain];
 
   // ── Store-wide DEFAULT provider marker ─────────────────────────────
   // providers_list carries `active_profile_id` BESIDE the list (a provider's
@@ -674,12 +658,19 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
   const permsDirty = useMemo(() => {
     if (!sessionPerms || !lastAppliedRaw) return false;
     // Compare canonical projections on both sides (a legacy key in the GET raw
-    // must never pin the panel dirty).
+    // must never pin the panel dirty), projected with the SAME served key set:
+    // the two sides are never answered by two different key sets, and the
+    // comparison stays a real one -- isEqualRaw compares every projected key,
+    // so a changed resource value is still a diff and it can never become
+    // vacuously equal.
     // Compared on the STORED map, never the defaults-completed display map: an
     // absent grain is not an edit, so the defaults mirror must not pin the
     // panel dirty.
-    return !isEqualRaw(canonicalPermKeySubset(storedRaw), lastAppliedRaw);
-  }, [sessionPerms, lastAppliedRaw, storedRaw]);
+    return !isEqualRaw(
+      canonicalPermKeySubset(storedRaw, permissionKeys),
+      canonicalPermKeySubset(lastAppliedRaw, permissionKeys)
+    );
+  }, [sessionPerms, lastAppliedRaw, storedRaw, permissionKeys]);
 
   const handleProviderChange = (e) => {
     const providerId = e.target.value
@@ -751,8 +742,12 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
       throw new Error('Permission defaults are still loading')
     }
     // PUT only canonical session-permission keys — the backend schema rejects
-    // any other key (legacy system/execution or gate grains).
-    const payload = canonicalPermKeySubset(rawMap)
+    // any other key (legacy system/execution or gate grains). The key set is
+    // the SERVED resource list (legacy list only while the vocab is
+    // UNAVAILABLE), so every served resource travels at its stored value: the
+    // PUT is a FULL REPLACE and a resource missing here would be silently
+    // re-filled from the backend's safe defaults.
+    const payload = canonicalPermKeySubset(rawMap, permissionKeys)
     const res = await fetch(apiUrl(`/api/session/${encodeURIComponent(sessionId)}/permissions`), {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -793,27 +788,6 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
     // tab-switch reset baseline in sync so returning to the tab shows this.
     persistedRawRef.current = { ...(persistedRawRef.current ?? {}), ...payload }
     return data
-  }
-
-  // ── Quick action: grant host_bash 'allow' to THIS session ──
-  // Session-sidecar write through the shared helper above, MERGED into the
-  // session's current grants so no other capability is ever dropped.
-  const [grantHostBashError, setGrantHostBashError] = useState(null)
-  const handleGrantHostBash = async () => {
-    if (!sessionId || !sessionPerms) return
-    setGrantHostBashError(null)
-    try {
-      await putSessionPermissions({ ...(sessionPerms.raw ?? {}), host_bash: 'allow' })
-      // Adopt the grant into the tab's raw map too: the PUT is a full replace,
-      // so the merged map IS now the stored sidecar — the select and the dirty
-      // baseline must agree with it.
-      setSessionPerms((prev) => ({
-        ...prev,
-        raw: { ...(prev?.raw ?? {}), host_bash: 'allow' },
-      }))
-    } catch (err) {
-      setGrantHostBashError(`Failed to save permissions: ${err.message}`)
-    }
   }
 
   // ── Addendum (W1.5) ────────────────────────────────────────────────
@@ -1781,48 +1755,13 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
               ⚠ {permsLoadError}
             </div>
           )}
-          {/* Fail-closed gate: the defaults mirror is {} until the boot fetch of
-              GET /api/permission-defaults resolves.  Until then every grain
-              control is disabled (a <select value={undefined}> is uncontrolled
-              and paints its FIRST option - the most permissive on each grain),
-              so the panel shows no value it cannot back. */}
-          <div
-            data-testid="perm-two-axis-note"
-            style={{ color: '#6c7086', fontSize: '0.75rem', fontStyle: 'italic', marginBottom: '0.5rem' }}
-          >
-            Each grain has two independent axes: the level says how much it allows,
-            and Deny hard-blocks it whatever the level says — Deny never asks first.
-          </div>
+          {/* Fail-closed gate: while the permissionDefaults mirror is {} (the boot
+              fetch of GET /api/permission-defaults has not answered) NO entry
+              control is rendered at all — a policy written against an unknown
+              baseline would be a choice computed from a hole. */}
           {!permissionDefaultsHydrated && (
             <div style={{ color: '#f9e2af', fontSize: '0.75rem', fontStyle: 'italic', marginBottom: '0.5rem' }}>
               Loading permission defaults… controls are disabled until they arrive
-            </div>
-          )}
-          {enforcedPermissions && (
-            <div style={{ marginBottom: '0.75rem', padding: '0.4rem 0.6rem', background: '#1e1e2e', border: '1px solid #45475a', borderRadius: '4px', fontSize: '0.75rem', color: '#a6adc8' }}>
-              <strong>Effective profile (enforced):</strong>{' '}
-              {(() => {
-                const e = enforcedPermissions;
-                const pairs = [
-                  ['git', e.git],
-                  ['filesystem', e.filesystem],
-                  ['container', e.container],
-                  ['network', e.network],
-                  ['mcp', e.mcp],
-                  ['host_bash', e.host_bash],
-                ];
-                return pairs
-                  .filter(([, v]) => v !== undefined && v !== null)
-                  .map(([k, v]) => isDeniedValue(v)
-                    ? `${k}: Denied`
-                    : entryMapSummary(v)
-                      ? `${k} — ${entryMapSummary(v)}`
-                      : `${k}: ${typeof v === 'boolean' ? (v ? 'Enabled' : 'Disabled') : permissionOptionLabel(String(grainLevel(v)))}`)
-                  .join(' · ');
-              })()}
-              {enforcedResolvedAt && (
-                <span style={{ color: '#6c7086' }}>{' · resolved '}{enforcedResolvedAt}</span>
-              )}
             </div>
           )}
 
@@ -1834,337 +1773,43 @@ function ConfigPanel({ mode = null, config, sendCommand, providers, availableToo
             <SessionResourceList sessionId={sessionId} />
           </div>
 
-          <div style={{ marginBottom: '1rem' }}>
-            <label style={labelStyle}><strong>Git</strong></label>
-            {isEntryMap(permsRaw.git) ? (
-              <EntryMapGrantSummary grain="git" value={displayGrant('git')} completed={grantIsCompleted('git')} />
-            ) : (
-              <>
-                <select
-                  value={grainLevel(permsRaw.git) ?? CANONICAL_PERMISSION_DEFAULTS.git}
-                  onChange={(e) => handlePermissionChange('git', e.target.value)}
-                  disabled={!permissionDefaultsHydrated || isDeniedValue(permsRaw.git)}
-                  style={inputStyle}
-                >
-                  {permissionOptionsFor('git', permsRaw.git).map(({ value, notOffered }) => (
-                    <option key={value} value={value} disabled={notOffered} style={permissionOptionStyle}>
-                      {permissionOptionLabel(value)}{notOffered ? ' (not offered)' : ''}
-                    </option>
-                  ))}
-                </select>
-                <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', marginTop: '0.3rem', color: '#cdd6f4', fontSize: '0.8rem' }}>
-                  <input
-                    type="checkbox"
-                    data-testid="perm-deny-git"
-                    checked={isDeniedValue(permsRaw.git)}
-                    onChange={(e) => handlePermissionChange('git', serializeGrain(grainLevel(permsRaw.git) ?? CANONICAL_PERMISSION_DEFAULTS.git, e.target.checked))}
-                    disabled={!permissionDefaultsHydrated}
-                  />
-                  Deny Git
-                </label>
-              </>
-            )}
-            <small style={{ color: '#6c7086', fontSize: '0.75rem', marginTop: '0.25rem', display: 'block' }}>
-              Access level for Git operations. "Ask" prompts for approval on each write operation (commit, push, pull, etc.); "Write on feature branches" restricts writes to feature branches.
-            </small>
-          </div>
-
-          <div style={{ marginBottom: '1rem' }}>
-            <label style={labelStyle}><strong>Filesystem</strong></label>
-            {isEntryMap(permsRaw.filesystem) ? (
-              <EntryMapGrantSummary grain="filesystem" value={displayGrant('filesystem')} completed={grantIsCompleted('filesystem')} />
-            ) : (
-              <>
-                <select
-                  value={grainLevel(permsRaw.filesystem) ?? CANONICAL_PERMISSION_DEFAULTS.filesystem}
-                  onChange={(e) => handlePermissionChange('filesystem', e.target.value)}
-                  disabled={!permissionDefaultsHydrated || isDeniedValue(permsRaw.filesystem)}
-                  style={inputStyle}
-                >
-                  {permissionOptionsFor('filesystem', permsRaw.filesystem).map(({ value, notOffered }) => (
-                    <option key={value} value={value} disabled={notOffered} style={permissionOptionStyle}>
-                      {permissionOptionLabel(value)}{notOffered ? ' (not offered)' : ''}
-                    </option>
-                  ))}
-                </select>
-                <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', marginTop: '0.3rem', color: '#cdd6f4', fontSize: '0.8rem' }}>
-                  <input
-                    type="checkbox"
-                    data-testid="perm-deny-filesystem"
-                    checked={isDeniedValue(permsRaw.filesystem)}
-                    onChange={(e) => handlePermissionChange('filesystem', serializeGrain(grainLevel(permsRaw.filesystem) ?? CANONICAL_PERMISSION_DEFAULTS.filesystem, e.target.checked))}
-                    disabled={!permissionDefaultsHydrated}
-                  />
-                  Deny Filesystem
-                </label>
-              </>
-            )}
-            <small style={{ color: '#6c7086', fontSize: '0.75rem', marginTop: '0.25rem', display: 'block' }}>
-              Read/write access to the workspace filesystem.
-            </small>
-          </div>
-
-          <div style={{ marginBottom: '1rem' }}>
-            <label style={labelStyle}><strong>Container</strong></label>
-            {isEntryMap(permsRaw.container) ? (
-              <EntryMapGrantSummary grain="container" value={displayGrant('container')} completed={grantIsCompleted('container')} />
-            ) : (
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', marginTop: '0.3rem' }}>
-                <label className="toggle-switch">
-                  <input
-                    type="checkbox"
-                    checked={permsRaw.container ?? CANONICAL_PERMISSION_DEFAULTS.container}
-                    onChange={(e) => handlePermissionChange('container', e.target.checked)}
-                    disabled={!permissionDefaultsHydrated}
-                  />
-                  <span className="toggle-slider"></span>
-                </label>
-                <span style={{ fontSize: '0.85rem', color: permsRaw.container ? '#a6e3a1' : '#f38ba8' }}>
-                  {!permissionDefaultsHydrated ? '—' : (permsRaw.container ? 'Enabled' : 'Disabled')}
-                </span>
+          {/* One per-ENTRY policy editor per session resource, over the rows
+              permissionEntryRows derives from the SERVED vocabulary: every served
+              resource that is not display_only, in SERVED order, with the fallback
+              nine shown only while the vocabulary is unavailable. Entries, their
+              ORDER, the served labels, the policy tokens and the "why this cannot
+              be edited" reason all come from the served vocabulary
+              (GET /api/permission-vocab, owned by security/resource_catalog.py
+              ENTRY_VOCAB / ENTRY_POLICIES): nothing is invented here. Each editor
+              hands back the resource's ENTRY MAP ({entry: policy}) and that map is
+              written straight into the raw grant map — which is the shape
+              PUT /api/session/{id}/permissions accepts (a per-entry dict). */}
+          {permissionDefaultsHydrated &&
+            permissionEntryRows(permissionVocab).map(({ resource, label }) => (
+              <div key={resource} style={{ marginBottom: '1rem' }}>
+                <label style={labelStyle}><strong>{label}</strong></label>
+                <EntryPolicyControl
+                  resource={resource}
+                  vocab={permissionVocab}
+                  value={permsRaw[resource]}
+                  onChange={(next) => handlePermissionChange(resource, next)}
+                />
               </div>
-            )}
-            <small style={{ color: '#6c7086', fontSize: '0.75rem', marginTop: '0.25rem', display: 'block' }}>
-              Allow container operations.
-            </small>
-          </div>
-
-          <div style={{ marginBottom: '1rem' }}>
-            <label style={labelStyle}><strong>Network</strong></label>
-            {isEntryMap(permsRaw.network) ? (
-              <EntryMapGrantSummary grain="network" value={displayGrant('network')} completed={grantIsCompleted('network')} />
-            ) : (
-              <>
-                <select
-                  value={grainLevel(permsRaw.network) ?? CANONICAL_PERMISSION_DEFAULTS.network}
-                  onChange={(e) => handlePermissionChange('network', e.target.value)}
-                  disabled={!permissionDefaultsHydrated || isDeniedValue(permsRaw.network)}
-                  style={inputStyle}
-                >
-                  {permissionOptionsFor('network', permsRaw.network).map(({ value, notOffered }) => (
-                    <option key={value} value={value} disabled={notOffered} style={permissionOptionStyle}>
-                      {permissionOptionLabel(value)}{notOffered ? ' (not offered)' : ''}
-                    </option>
-                  ))}
-                </select>
-                <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', marginTop: '0.3rem', color: '#cdd6f4', fontSize: '0.8rem' }}>
-                  <input
-                    type="checkbox"
-                    data-testid="perm-deny-network"
-                    checked={isDeniedValue(permsRaw.network)}
-                    onChange={(e) => handlePermissionChange('network', serializeGrain(grainLevel(permsRaw.network) ?? CANONICAL_PERMISSION_DEFAULTS.network, e.target.checked))}
-                    disabled={!permissionDefaultsHydrated}
-                  />
-                  Deny Network
-                </label>
-              </>
-            )}
-            <small style={{ color: '#6c7086', fontSize: '0.75rem', marginTop: '0.25rem', display: 'block' }}>
-              Allow the agent to make network requests.
-            </small>
-          </div>
-
-          <div style={{ marginBottom: '1rem' }}>
-            <label style={labelStyle}><strong>MCP</strong></label>
-            {isEntryMap(permsRaw.mcp) ? (
-              <EntryMapGrantSummary grain="mcp" value={displayGrant('mcp')} completed={grantIsCompleted('mcp')} />
-            ) : (
-              <>
-                <select
-                  value={grainLevel(permsRaw.mcp) ?? CANONICAL_PERMISSION_DEFAULTS.mcp}
-                  onChange={(e) => handlePermissionChange('mcp', e.target.value)}
-                  disabled={!permissionDefaultsHydrated || isDeniedValue(permsRaw.mcp)}
-                  style={inputStyle}
-                >
-                  {permissionOptionsFor('mcp', permsRaw.mcp).map(({ value, notOffered }) => (
-                    <option key={value} value={value} disabled={notOffered} style={permissionOptionStyle}>
-                      {permissionOptionLabel(value)}{notOffered ? ' (not offered)' : ''}
-                    </option>
-                  ))}
-                </select>
-                <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', marginTop: '0.3rem', color: '#cdd6f4', fontSize: '0.8rem' }}>
-                  <input
-                    type="checkbox"
-                    data-testid="perm-deny-mcp"
-                    checked={isDeniedValue(permsRaw.mcp)}
-                    onChange={(e) => handlePermissionChange('mcp', serializeGrain(grainLevel(permsRaw.mcp) ?? CANONICAL_PERMISSION_DEFAULTS.mcp, e.target.checked))}
-                    disabled={!permissionDefaultsHydrated}
-                  />
-                  Deny MCP
-                </label>
-              </>
-            )}
-            <small style={{ color: '#6c7086', fontSize: '0.75rem', marginTop: '0.25rem', display: 'block' }}>
-              Allow the agent to connect to external MCP servers.
-            </small>
-          </div>
-
-          <div style={{ marginBottom: '1rem' }}>
-            <label style={labelStyle}><strong>Host Bash</strong></label>
-            {isEntryMap(permsRaw.host_bash) ? (
-              <EntryMapGrantSummary grain="host_bash" value={displayGrant('host_bash')} completed={grantIsCompleted('host_bash')} />
-            ) : (
-              <>
-                <select
-                  value={grainLevel(permsRaw.host_bash) ?? CANONICAL_PERMISSION_DEFAULTS.host_bash}
-                  onChange={(e) => handlePermissionChange('host_bash', e.target.value)}
-                  disabled={!permissionDefaultsHydrated || isDeniedValue(permsRaw.host_bash)}
-                  style={inputStyle}
-                >
-                  {permissionOptionsFor('host_bash', permsRaw.host_bash).map(({ value, notOffered }) => (
-                    <option key={value} value={value} disabled={notOffered} style={permissionOptionStyle}>
-                      {permissionOptionLabel(value)}{notOffered ? ' (not offered)' : ''}
-                    </option>
-                  ))}
-                </select>
-                <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', marginTop: '0.3rem', color: '#cdd6f4', fontSize: '0.8rem' }}>
-                  <input
-                    type="checkbox"
-                    data-testid="perm-deny-host_bash"
-                    checked={isDeniedValue(permsRaw.host_bash)}
-                    onChange={(e) => handlePermissionChange('host_bash', serializeGrain(grainLevel(permsRaw.host_bash) ?? CANONICAL_PERMISSION_DEFAULTS.host_bash, e.target.checked))}
-                    disabled={!permissionDefaultsHydrated}
-                  />
-                  Deny Host Bash
-                </label>
-              </>
-            )}
-            <small style={{ color: '#6c7086', fontSize: '0.75rem', marginTop: '0.25rem', display: 'block' }}>
-              Supervised host-shell access outside the sandbox. "Ask" prompts for approval before each command.
-            </small>
-            {/* Quick action: writes host_bash:'allow' into the SESSION sidecar
-                (merged into the current grants), disabled once granted. It
-                writes the retired flat level, so it is NOT offered while the
-                grain is served as an entry map -- that grant is reported
-                read-only above with the reason.
-                */}
-            {!isEntryMap(permsRaw.host_bash) && (
-              <button
-                type="button"
-                onClick={handleGrantHostBash}
-                disabled={!permissionDefaultsHydrated || (grainLevel(permsRaw.host_bash) ?? CANONICAL_PERMISSION_DEFAULTS.host_bash) === 'allow'}
-                style={{ marginTop: '0.4rem', padding: '0.3rem 0.6rem', background: '#313244', color: '#cdd6f4', border: '1px solid #45475a', borderRadius: '4px', fontSize: '0.75rem', cursor: 'pointer' }}
-              >
-                Grant host_bash: allow to this session
-              </button>
-            )}
-            {grantHostBashError && (
-              <div style={{ color: '#f38ba8', fontSize: '0.75rem', marginTop: '0.25rem' }}>
-                {grantHostBashError}
-              </div>
-            )}
-          </div>
-
-          <div style={{ marginBottom: '1rem' }}>
-            <label style={labelStyle}><strong>CI</strong></label>
-            {isEntryMap(permsRaw.ci) ? (
-              <EntryMapGrantSummary grain="ci" value={displayGrant('ci')} completed={grantIsCompleted('ci')} />
-            ) : (
-              <>
-                <select
-                  value={grainLevel(permsRaw.ci) ?? CANONICAL_PERMISSION_DEFAULTS.ci}
-                  onChange={(e) => handlePermissionChange('ci', e.target.value)}
-                  disabled={!permissionDefaultsHydrated || isDeniedValue(permsRaw.ci)}
-                  style={inputStyle}
-                >
-                  {permissionOptionsFor('ci', permsRaw.ci).map(({ value, notOffered }) => (
-                    <option key={value} value={value} disabled={notOffered} style={permissionOptionStyle}>
-                      {permissionOptionLabel(value)}{notOffered ? ' (not offered)' : ''}
-                    </option>
-                  ))}
-                </select>
-                <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', marginTop: '0.3rem', color: '#cdd6f4', fontSize: '0.8rem' }}>
-                  <input
-                    type="checkbox"
-                    data-testid="perm-deny-ci"
-                    checked={isDeniedValue(permsRaw.ci)}
-                    onChange={(e) => handlePermissionChange('ci', serializeGrain(grainLevel(permsRaw.ci) ?? CANONICAL_PERMISSION_DEFAULTS.ci, e.target.checked))}
-                    disabled={!permissionDefaultsHydrated}
-                  />
-                  Deny CI
-                </label>
-              </>
-            )}
-            <small style={{ color: '#6c7086', fontSize: '0.75rem', marginTop: '0.25rem', display: 'block' }}>
-              Allow the agent to read CI run results. "Read" permits listing workflow runs; "Banned" refuses every CI lookup.
-            </small>
-          </div>
-
-          {/* credential:read is deliberately withheld from the UI: it is consulted nowhere
-              in the backend - only credential:use is, at agent/core/tool_executor.py:1024 - so offering it would promise a grant that does not exist. */}
-          <div style={{ marginBottom: '1rem' }}>
-            <label style={labelStyle}><strong>Credential</strong></label>
-            {isEntryMap(permsRaw.credential) ? (
-              <EntryMapGrantSummary grain="credential" value={displayGrant('credential')} completed={grantIsCompleted('credential')} />
-            ) : (
-              <>
-                <select
-                  value={grainLevel(permsRaw.credential) ?? CANONICAL_PERMISSION_DEFAULTS.credential}
-                  onChange={(e) => handlePermissionChange('credential', e.target.value)}
-                  disabled={!permissionDefaultsHydrated || isDeniedValue(permsRaw.credential)}
-                  style={inputStyle}
-                >
-                  {permissionOptionsFor('credential', permsRaw.credential).map(({ value, notOffered }) => (
-                    <option key={value} value={value} disabled={notOffered} style={permissionOptionStyle}>
-                      {permissionOptionLabel(value)}{notOffered ? ' (not offered)' : ''}
-                    </option>
-                  ))}
-                </select>
-                <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', marginTop: '0.3rem', color: '#cdd6f4', fontSize: '0.8rem' }}>
-                  <input
-                    type="checkbox"
-                    data-testid="perm-deny-credential"
-                    checked={isDeniedValue(permsRaw.credential)}
-                    onChange={(e) => handlePermissionChange('credential', serializeGrain(grainLevel(permsRaw.credential) ?? CANONICAL_PERMISSION_DEFAULTS.credential, e.target.checked))}
-                    disabled={!permissionDefaultsHydrated}
-                  />
-                  Deny Credential
-                </label>
-              </>
-            )}
-            <small style={{ color: '#6c7086', fontSize: '0.75rem', marginTop: '0.25rem', display: 'block' }}>
-              {'Allow the agent to use vault credentials. "Use" permits resolving {{credential:...}} placeholders in tool arguments; "Banned" refuses credential injection.'}
-            </small>
-          </div>
-
-          <div style={{ marginBottom: '1rem' }}>
-            <label style={labelStyle}><strong>Visual</strong></label>
-            {isEntryMap(permsRaw.visual) ? (
-              <EntryMapGrantSummary grain="visual" value={displayGrant('visual')} completed={grantIsCompleted('visual')} />
-            ) : (
-              <>
-                <select
-                  value={grainLevel(permsRaw.visual) ?? CANONICAL_PERMISSION_DEFAULTS.visual}
-                  onChange={(e) => handlePermissionChange('visual', e.target.value)}
-                  disabled={!permissionDefaultsHydrated || isDeniedValue(permsRaw.visual)}
-                  style={inputStyle}
-                >
-                  {permissionOptionsFor('visual', permsRaw.visual).map(({ value, notOffered }) => (
-                    <option key={value} value={value} disabled={notOffered} style={permissionOptionStyle}>
-                      {permissionOptionLabel(value)}{notOffered ? ' (not offered)' : ''}
-                    </option>
-                  ))}
-                </select>
-                <label style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', marginTop: '0.3rem', color: '#cdd6f4', fontSize: '0.8rem' }}>
-                  <input
-                    type="checkbox"
-                    data-testid="perm-deny-visual"
-                    checked={isDeniedValue(permsRaw.visual)}
-                    onChange={(e) => handlePermissionChange('visual', serializeGrain(grainLevel(permsRaw.visual) ?? CANONICAL_PERMISSION_DEFAULTS.visual, e.target.checked))}
-                    disabled={!permissionDefaultsHydrated}
-                  />
-                  Deny Visual
-                </label>
-              </>
-            )}
-            <small style={{ color: '#6c7086', fontSize: '0.75rem', marginTop: '0.25rem', display: 'block' }}>
-              Allow the agent to render an image of a workspace file. "View" permits the render (it also needs filesystem write and container access); "Ask" prompts before each render.
-            </small>
-          </div>
+            ))}
 
           <p style={{ color: '#6c7086', fontSize: '0.8rem', fontStyle: 'italic', borderTop: '1px solid #45475a', paddingTop: '0.75rem' }}>
             Changes take effect on the next tool call.
           </p>
+
+          {/* resolved_at of the session PERMISSIONS payload (NOT the resources
+              one, which SessionResourceList shows above). Same precedence as
+              the enforced profile: the store field wins, the tab-local GET
+              value is only a fallback. */}
+          {enforcedResolvedAt && (
+            <p data-testid="permissions-resolved-at" style={{ color: '#6c7086', fontSize: '0.8rem' }}>
+              Permissions resolved: {enforcedResolvedAt}
+            </p>
+          )}
         </div>
       )}
 

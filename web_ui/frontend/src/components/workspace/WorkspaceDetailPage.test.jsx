@@ -11,9 +11,10 @@
 
 import React from 'react'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, fireEvent, cleanup, act, waitFor } from '@testing-library/react'
+import { render, screen, fireEvent, cleanup, act, waitFor, within } from '@testing-library/react'
 import '@testing-library/jest-dom/vitest'
 import WorkspaceDetailPage from './WorkspaceDetailPage'
+import useStore from '../../store/useStore'
 
 const WORKSPACE_ID = 'ws-1'
 
@@ -23,6 +24,81 @@ const POSTURE_HOST =
   'Host resources allowed. This workspace is suitable only for trusted, supervised work.'
 const HOST_ENABLE_WARNING =
   'This allows resources to run on the host. Only enable for trusted, supervised workspaces.'
+
+// VERBATIM copy of security/resource_catalog.py ENTRY_VOCAB (order = display
+// order) + ENTRY_POLICIES, wrapped in the shape GET /api/permission-vocab
+// really serves (the same fixture ConfigPanel.test.jsx uses):
+//   { resource: { entries: [{name, label, ask_meaningful, display_only}],
+//                 policies: [...], display_only: bool } }
+// display_only is RESOURCE-level (not per entry) — true for the catalog rows
+// ENTRY_VOCAB declares no grain for (tty, jtag). The Permissions tab takes its
+// resource SET and display ORDER from this object — never from a local table.
+const ENTRY_VOCAB = {
+  git: {
+    read: { label: 'read the repository (status, diff, log)', ask_meaningful: true },
+    commit_on_feature_branches: { label: 'commit on a feature branch', ask_meaningful: true },
+    commit_all_branches: { label: 'commit on any branch, protected ones included', ask_meaningful: true },
+    push: { label: 'push to a remote', ask_meaningful: true },
+  },
+  filesystem: {
+    read: { label: 'read files', ask_meaningful: true },
+    write: { label: 'write files', ask_meaningful: true },
+  },
+  container: { use: { label: 'spawn and control containers', ask_meaningful: false } },
+  network: { use: { label: 'use the network', ask_meaningful: true } },
+  host_bash: { use: { label: 'run a shell command on the host', ask_meaningful: false } },
+  ee_solver: { use: { label: 'start an EE solver job on the host', ask_meaningful: false } },
+  mcp: {
+    connect: { label: 'connect to an MCP server', ask_meaningful: true },
+    call: { label: 'call an MCP tool', ask_meaningful: true },
+  },
+  ci: { read: { label: 'read CI runs', ask_meaningful: true } },
+  credential: { use: { label: 'inject credential values', ask_meaningful: true } },
+  visual: { view: { label: 'view and render artifacts', ask_meaningful: true } },
+}
+
+const ENTRY_POLICIES = ['deny', 'ask', 'allow']
+
+function buildServedVocab() {
+  const vocab = {}
+  for (const [name, spec] of Object.entries(ENTRY_VOCAB)) {
+    vocab[name] = {
+      entries: Object.entries(spec).map(([entry, row]) => ({
+        name: entry,
+        label: String(row.label || ''),
+        ask_meaningful: Boolean(row.ask_meaningful),
+        display_only: false,
+      })),
+      policies: ENTRY_POLICIES.slice(),
+      display_only: false,
+    }
+  }
+  // Catalog rows the ENTRY_VOCAB declares no grain for.
+  for (const name of ['tty', 'jtag']) {
+    vocab[name] = { entries: [], policies: [], display_only: true }
+  }
+  return vocab
+}
+
+const TEST_PERMISSION_VOCAB = buildServedVocab()
+
+// The permissions dict the editor PUTs for the untouched summary fixture: one
+// REAL BOOLEAN per SERVED ceiling key, in served order (the display_only rows
+// tty/jtag are never written). The served summary's legacy level tokens ('read',
+// 'ask') never travel back — the PUT validator refuses a level token for a
+// ceiling key and would 422 the whole Apply.
+const EXPECTED_CEILINGS = {
+  git: true,
+  filesystem: true,
+  container: false,
+  network: true,
+  host_bash: false,
+  ee_solver: false,
+  mcp: false,
+  ci: false,
+  credential: false,
+  visual: false,
+}
 
 function jsonOk(data, status = 200) {
   return { ok: true, status, json: async () => data, text: async () => JSON.stringify(data) }
@@ -176,6 +252,9 @@ afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
+  // The permission-vocab mirror is a global store slice: clear it so a seeded
+  // test never leaks its vocabulary into the next one.
+  useStore.getState().reset()
 })
 
 describe('WorkspaceDetailPage', () => {
@@ -320,7 +399,10 @@ describe('WorkspaceDetailPage', () => {
     expect(screen.getByText('Unsaved changes')).toBeInTheDocument()
   })
 
-  it('renders a resource card per catalog entry and applies a changed permission ceiling', async () => {
+  it('renders a card per SERVED vocab resource and applies a flipped ceiling switch', async () => {
+    // The resource SET and display ORDER come from the served permission
+    // vocabulary (GET /api/permission-vocab), never from a local table.
+    useStore.setState({ permissionVocab: TEST_PERMISSION_VOCAB })
     const summary = makeSummary()
     const putBodies = []
     stubFetchByUrl(
@@ -335,86 +417,112 @@ describe('WorkspaceDetailPage', () => {
     await screen.findByText('Research Sandbox')
     fireEvent.click(screen.getByRole('tab', { name: 'Permissions & Resources' }))
 
-    // All 6 canonical ceiling keys render as editor cards (validator order),
-    // not just the 3 catalog rows: catalog entries supply the display
-    // name/description/tools/context badge, the remaining keys (network, mcp,
-    // container) fall back to fixed display-name metadata.
-    expect(screen.getByText('Git')).toBeInTheDocument()
+    // 12 cards in SERVED order: the 10 non display_only resources render as
+    // switch cards and the 2 display_only rows (tty, jtag) as read-only cards
+    // after them. There is NO dropdown anywhere — the ceiling is BINARY.
+    expect(document.querySelectorAll('.wdp-resource-card').length).toBe(12)
+    expect(screen.queryAllByRole('combobox')).toHaveLength(0)
+    expect(
+      Array.from(document.querySelectorAll('.wdp-resource-name')).map((el) => el.textContent)
+    ).toEqual([
+      'Git',
+      'Filesystem',
+      'Container',
+      'Network',
+      'Host shell',
+      'ee_solver',
+      'MCP',
+      'ci',
+      'credential',
+      'visual',
+      'tty',
+      'jtag',
+    ])
+    // One switch per ceiling key — and NOTHING for the display_only rows.
+    expect(document.querySelectorAll('.wdp-resource-card .wdp-toggle')).toHaveLength(10)
+    for (const name of ['tty', 'jtag']) {
+      const card = within(screen.getByTestId(`perm-ceiling-readonly-${name}`))
+      expect(card.queryByRole('switch')).toBeNull()
+      expect(card.getByText('Not editable here.')).toBeInTheDocument()
+      // A display_only card makes no gating-status claim.
+      expect(card.queryByText('Enabled')).toBeNull()
+      expect(card.queryByText('Disabled')).toBeNull()
+    }
+
+    // Metadata: catalog rows supply label/description/context/tools, the keys
+    // the catalog omits fall back to CEILING_METADATA_FALLBACK (network, mcp,
+    // container here) and then to the raw resource name as the label.
     expect(screen.getByText('Version control access to repositories.')).toBeInTheDocument()
-    expect(screen.getByText('Filesystem')).toBeInTheDocument()
     expect(screen.getByText('Read and write access to workspace files.')).toBeInTheDocument()
-    expect(screen.getByText('Host shell')).toBeInTheDocument()
-    expect(screen.getByText('Network')).toBeInTheDocument()
-    expect(screen.getByText('MCP')).toBeInTheDocument()
-    expect(screen.getByText('Container')).toBeInTheDocument()
-    expect(document.querySelectorAll('.wdp-resource-card').length).toBe(6)
-    // Execution-context badges exist only on catalog rows (here: 3).
+    expect(screen.getByText('Execute commands directly on the host machine.')).toBeInTheDocument()
+    expect(
+      screen.getByText('Outbound network access from the execution context.')
+    ).toBeInTheDocument()
+    expect(screen.getByText('MCP server connections and tool access.')).toBeInTheDocument()
+    expect(
+      screen.getByText('Container-sandboxed code execution (Docker runtime).')
+    ).toBeInTheDocument()
+    // Execution-context badges exist only on catalog rows (3 of the 12 here).
     expect(screen.getAllByText('container')).toHaveLength(2)
+    expect(screen.getAllByText('host')).toHaveLength(1)
     // Tools render as individual chips (not a comma-joined string).
     expect(screen.getByText('git_read')).toBeInTheDocument()
     expect(screen.getByText('git_write')).toBeInTheDocument()
     expect(screen.getByText('read_file')).toBeInTheDocument()
     expect(screen.getByText('file_editor')).toBeInTheDocument()
     expect(screen.getByText('apply_edits')).toBeInTheDocument()
-    // Enabled = level !== banned (container false maps OFF), so git,
-    // filesystem and network are Enabled; host_bash, mcp and container are
-    // Disabled.
+    // A key neither the catalog nor the fallback table describes says so
+    // rather than inventing a description (ee_solver, ci, credential, visual,
+    // tty, jtag).
+    expect(screen.getAllByText('No description provided.')).toHaveLength(6)
+
+    // The switch reads the PERSISTED ceiling value: a deny spelling ('banned')
+    // and an absent key are OFF, a granted legacy level ('read'/'ask') is ON,
+    // and the boolean false is OFF.
+    const checked = (name) =>
+      screen.getByTestId(`perm-ceiling-${name}`).getAttribute('aria-checked')
+    expect(checked('git')).toBe('true') // 'read'
+    expect(checked('filesystem')).toBe('true') // 'read'
+    expect(checked('container')).toBe('false') // boolean false
+    expect(checked('network')).toBe('true') // 'ask'
+    expect(checked('mcp')).toBe('false') // 'banned'
+    expect(checked('host_bash')).toBe('false') // 'banned'
+    // Absent from summary.permissions → OFF (fail-closed).
+    expect(checked('ee_solver')).toBe('false')
+    expect(checked('ci')).toBe('false')
+    expect(checked('credential')).toBe('false')
+    expect(checked('visual')).toBe('false')
     expect(screen.getAllByText('Enabled')).toHaveLength(3)
-    expect(screen.getAllByText('Disabled')).toHaveLength(3)
+    expect(screen.getAllByText('Disabled')).toHaveLength(7)
 
-    // Five ceiling selects (git, filesystem, network, mcp, host_bash in
-    // ceiling order); container has NO dropdown — it is a real boolean switch
-    // (Off for false). Each select offers that key's full canonical ceiling
-    // vocabulary:
-    //   git            banned|ask|read|write_on_feature_branch|write
-    //   filesystem     banned|ask|read|write
-    //   network        banned|ask|write|outbound
-    //   mcp            banned|connect|full
-    //   host_bash      banned|ask|allow
-    const selects = screen.getAllByRole('combobox')
-    expect(selects).toHaveLength(5)
-    const optionValues = (index) =>
-      Array.from(selects[index].options).map((o) => o.value)
-    expect(optionValues(0)).toEqual([
-      'banned',
-      'ask',
-      'read',
-      'write_on_feature_branch',
-      'write',
-    ])
-    const generic = ['banned', 'ask', 'read', 'write']
-    expect(optionValues(1)).toEqual(generic)
-    expect(optionValues(2)).toEqual(['banned', 'ask', 'write', 'outbound'])
-    expect(optionValues(3)).toEqual(['banned', 'connect', 'full'])
-    expect(optionValues(4)).toEqual(['banned', 'ask', 'allow'])
-    const containerToggle = screen.getByRole('switch', { name: 'Toggle Container' })
-    expect(containerToggle).toHaveAttribute('aria-checked', 'false')
-
-    // Changing a dropdown marks pending state.
-    fireEvent.change(selects[0], { target: { value: 'write' } })
+    // Flipping a switch writes a REAL boolean: git was ON ('read'), so the
+    // click turns it OFF (false) — that boolean, not a level, is what the PUT
+    // carries.
+    const gitSwitch = screen.getByTestId('perm-ceiling-git')
+    fireEvent.click(gitSwitch)
+    expect(gitSwitch).toHaveAttribute('aria-checked', 'false')
     expect(screen.getByText('Unsaved changes')).toBeInTheDocument()
 
     const applyButton = screen.getByRole('button', { name: 'Apply Permissions' })
     expect(applyButton).not.toBeDisabled()
-    summary.permissions.git = 'write'
+    // Simulate the server persisting the flip so the refetch reflects it.
+    summary.permissions.git = false
     fireEvent.click(applyButton)
 
     await waitFor(() => expect(putBodies.length).toBe(1))
     // allow_host_resources is sent ONLY when the host toggle changed; a pure
     // permission edit omits it (the backend treats an absent key as unchanged).
+    // Every SERVED ceiling key travels as a REAL boolean — including the ones
+    // the user never touched, whose SAVED values are legacy level tokens
+    // ('read'/'ask') the PUT validator refuses.
     expect(putBodies[0]).toEqual({
-      permissions: {
-        git: 'write',
-        filesystem: 'read',
-        container: false,
-        network: 'ask',
-        mcp: 'banned',
-        host_bash: 'banned',
-      },
+      permissions: { ...EXPECTED_CEILINGS, git: false },
     })
 
-    // After the refetch the dropdown reflects the applied ceiling.
-    await waitFor(() => expect(screen.getAllByRole('combobox')[0].value).toBe('write'))
+    // After the refetch the switch still reads OFF and the draft is cleared.
+    await waitFor(() =>
+      expect(screen.getByTestId('perm-ceiling-git')).toHaveAttribute('aria-checked', 'false')
+    )
     expect(screen.queryByText('Unsaved changes')).toBeNull()
   })
 

@@ -1,6 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import { apiUrl } from '../apiBase';
-import { entryMapSummary } from '../data/permissionVocab';
+import {
+  entriesFor,
+  entryLabel,
+  entryMapSummary,
+  isEntryMap,
+  resourceInVocab,
+  servedEntry,
+} from '../data/permissionVocab';
+import { usePermissionVocab } from '../store/useStore';
 
 /*
  * SessionResourceList.jsx
@@ -21,8 +29,11 @@ import { entryMapSummary } from '../data/permissionVocab';
  * "workspace host-resource policy". `effective_level` may be the string
  * "banned", the boolean false (the container resource) OR — as the gate now
  * serves it — an ENTRY MAP: one policy per entry, e.g. filesystem
- * { read: 'allow', write: 'deny' }. An entry map is rendered as its own read
- * ("read: allow, write: deny"), never JSON and never '[object Object]'.
+ * { read: 'allow', write: 'deny' }. An entry map is rendered as its own read --
+ * one row per entry, named by the SERVED vocabulary label, carrying the STORED
+ * policy token, in SERVED order, with any entry the vocab does not name kept
+ * after them under its stored name (data-entry-served="false"). Never JSON and
+ * never '[object Object]'. The session grant axis is read the same way.
  * `workspace_ceiling` may be null (the ceiling has no entry for that resource).
  *
  * Honesty rules this panel enforces (the reason it exists):
@@ -52,11 +63,71 @@ function rawText(value) {
   // An ENTRY MAP states itself: every entry with its policy, as served.
   const summary = entryMapSummary(value);
   if (summary) return summary;
+  // The legacy two-axis grain: { level, policy }. Rendered as its two stored
+  // axes rather than as JSON, and never as '[object Object]'.
+  if (typeof value === 'object' && 'level' in value) {
+    const level = rawText(value.level);
+    return value.policy === null || value.policy === undefined
+      ? level
+      : `${level} \u00b7 policy: ${String(value.policy)}`;
+  }
   if (typeof value === 'object') return JSON.stringify(value);
   return String(value);
 }
 
+// One read of a stored ENTRY MAP against the SERVED vocabulary.
+//
+// The stored map is the truth about WHAT was granted; the served vocabulary is
+// the truth about how each entry is NAMED and in what order it is listed. So:
+// served entries that the map mentions come FIRST in served order, then any
+// stored entry the served vocabulary does not name is kept in stored order --
+// nothing stored is dropped, and nothing served-but-not-stored is invented.
+// Returns null when the value is NOT an entry map (the caller then falls back
+// to rawText, so scalar / boolean / legacy reads are unchanged).
+function entryRows(vocab, resource, map) {
+  if (!isEntryMap(map)) return null;
+  const stored = Object.keys(map);
+  const order = [];
+  const served = entriesFor(vocab, resource)
+    .map((entry) => entry && entry.name)
+    .filter((entry) => stored.indexOf(entry) !== -1);
+  served.forEach((entry) => order.push(entry));
+  stored.forEach((entry) => {
+    if (order.indexOf(entry) === -1) order.push(entry);
+  });
+  return order.map((entry) => ({
+    entry,
+    label: entryLabel(vocab, resource, entry),
+    policy: String(map[entry]),
+    served: resourceInVocab(vocab, resource) && servedEntry(vocab, resource, entry) !== null,
+  }));
+}
+
+// Renders one stored read: an ENTRY MAP becomes per-entry rows carrying the
+// SERVED label and the STORED policy token; anything else stays verbatim.
+function EntryMapRead({ vocab, resource, value, testid }) {
+  const rows = entryRows(vocab, resource, value);
+  if (!rows) return rawText(value);
+  return (
+    <span className="session-resource-entries" data-testid={testid}>
+      {rows.map((item, index) => (
+        <React.Fragment key={item.entry}>
+          {index > 0 ? ', ' : ''}
+          <span
+            className="session-resource-entry"
+            data-testid={`${testid}-entry-${item.entry}`}
+            data-entry-served={item.served ? 'true' : 'false'}
+          >
+            {item.label}: {item.policy}
+          </span>
+        </React.Fragment>
+      ))}
+    </span>
+  );
+}
+
 function SessionResourceRow({ row }) {
+  const vocab = usePermissionVocab();
   const name = row && row.name !== null && row.name !== undefined ? String(row.name) : '';
   // session_level (+ session_policy) are the STORED grant axes. The policy is
   // surfaced only when it is NOT "allow"; it is never recomputed here.
@@ -72,7 +143,15 @@ function SessionResourceRow({ row }) {
         <span className="container-row-name" title={name}>{name}</span>
 
         <span className="session-resource-field" data-testid={`session-resource-effective-${name}`}>
-          effective: <strong>{rawText(row && row.effective_level)}</strong>
+          effective:{' '}
+          <strong>
+            <EntryMapRead
+              vocab={vocab}
+              resource={name}
+              value={row && row.effective_level}
+              testid={`session-resource-effective-entries-${name}`}
+            />
+          </strong>
         </span>
 
         <span className="session-resource-field" data-testid={`session-resource-source-${name}`}>
@@ -80,7 +159,13 @@ function SessionResourceRow({ row }) {
         </span>
 
         <span className="session-resource-field" data-testid={`session-resource-session-${name}`}>
-          session: {rawText(row && row.session_level)}
+          session:{' '}
+          <EntryMapRead
+            vocab={vocab}
+            resource={name}
+            value={row && row.session_level}
+            testid={`session-resource-entries-${name}`}
+          />
           {showPolicy ? ` \u00b7 policy: ${policy}` : ''}
         </span>
 

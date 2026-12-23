@@ -136,3 +136,77 @@ comment is about *not* using `posix_spawn`). So C75's coverage of those forms is
 not a demonstrated bypass**: nothing in `tools/` currently uses a form the census would miss. Do not
 restate this as a live hole, and do not carry the dispatch's raw counts (3 / 9 / 17 / 66, or
 "13 sites") into a statement about `dev`.
+
+## 7. The permission ROW SET is served, not remembered
+
+Sections 0-6 above measured the *values* a panel reads. This section records the orthogonal truth
+the same pass settled: which code owns the *set of rows*, and what each frontend list still is.
+It is a statement about ownership, not about what any user is allowed to do.
+
+- **(a) The served vocabulary is the single owner of the row set.** `web_ui/backend/server.py`
+  `permission_vocab_endpoint` builds `GET /api/permission-vocab` from
+  `security/resource_catalog.py` `ENTRY_VOCAB` + `ENTRY_POLICIES`. The key order it emits is the
+  `resource_catalog_endpoint()` row order, with any `ENTRY_VOCAB` name the catalog does not list
+  appended afterwards. Measured from `agent/config/resource_catalog.json`, that row order is
+  `git`, `filesystem`, `container`, `host_bash`, `tty`, `jtag`, `network`, `mcp`, `ci`,
+  `credential`, `visual`, `ee_solver` (12 rows). That is deliberately NOT the order `ENTRY_VOCAB`
+  itself declares (`git`, `filesystem`, `container`, `network`, `host_bash`, `ee_solver`, `mcp`,
+  `ci`, `credential`, `visual`): the catalog wins. The served row SHAPE is
+  `{entries: [{name, label, ask_meaningful, display_only}], policies: ['deny', 'ask', 'allow'],
+  display_only: bool}`, where `display_only` is RESOURCE-level and true for the rows `ENTRY_VOCAB`
+  declares no grain for - `tty` and `jtag`, served with `entries: []` and `policies: []`.
+- **(b) The frontend is order-agnostic.** Every per-entry reader takes the payload's own keys
+  (`Object.keys(vocab)`) in the order the backend sent them and never re-sorts them into a
+  remembered order. A spec fixture whose key order happens to mirror `ENTRY_VOCAB` therefore pins
+  nothing about display order; the specs pin "the panel follows the served order".
+- **(c) Four frontend row lists survive, and every one of them is a fallback, not the authority.**
+  Each was read in the tree and its length counted; nothing else under `web_ui/frontend/src` holds
+  a permission row list.
+  - `web_ui/frontend/src/store/workspaceStore.js` `PERMISSION_RESOURCE_NAMES` - **6** keys
+    (`git`, `filesystem`, `container`, `network`, `mcp`, `host_bash`). Consumed by
+    `permissionRows(vocab, effectivePermissions, workspaceCeiling)` in the same module, which uses
+    `Object.keys(vocab)` filtered to plain-object rows whenever `isVocabAvailable(vocab)` is true
+    and falls back to this list only when it is false; it returns `[]` when `effectivePermissions`
+    is unreadable.
+  - `web_ui/frontend/src/components/SessionWorkspaceTab.jsx` `LEGACY_CATEGORY_ORDER` - **9** keys
+    (`git`, `filesystem`, `container`, `network`, `mcp`, `host_bash`, `ci`, `credential`,
+    `visual`). Consumed by `permissionCategoryOrder(vocab, effectivePermissions)`, which takes the
+    served order when the vocab is available, does NOT drop `display_only` rows, and appends any
+    key a held grant names that neither source lists, alphabetically.
+  - `web_ui/frontend/src/components/chat/PermissionsNotice.jsx` `CANONICAL_PERMISSION_ORDER` -
+    **9** keys in a DIFFERENT order from the list above (`filesystem`, `network`, `git`, `mcp`,
+    `host_bash`, `container`, `ci`, `credential`, `visual`). Consumed by
+    `orderPermissionEntries(map, vocab)` through the module-local `permissionGrainOrder(vocab)`;
+    like the previous list it keeps `display_only` rows.
+  - `web_ui/frontend/src/components/ConfigPanel.jsx` `PERMISSION_ENTRY_RESOURCES` - **9** rows
+    (`git`, `filesystem`, `container`, `network`, `mcp`, `host_bash`, `ci`, `credential`,
+    `visual`). Consumed by `permissionEntryRows(vocab)`, which returns the SERVED rows in SERVED
+    order when `isVocabAvailable(vocab)` is true, draws NO card for a `display_only` row (`tty`,
+    `jtag`), takes a curated label from this table where it has one and otherwise builds one with
+    `resourceTitleLabel` (de-underscored Title Case: `ee_solver` renders as "Ee Solver"), and
+    returns these legacy nine rows only when the vocab is unavailable.
+- **(d) Effective values are per-entry policy maps, and the ceiling has one source.** A session
+  grant's `effective` value is a per-ENTRY policy map (`{entryName: 'deny' | 'ask' | 'allow'}`),
+  not a scalar level; a workspace row carries the raw `effective` value the backend serves. A
+  row's ceiling is the workspace's OWN `workspace_ceiling` value for that resource and nothing
+  else - an absent `workspace_ceiling` entry leaves `ceiling` `undefined`. There is no frontend
+  ceiling table: `PERMISSION_CEILINGS` has no definition anywhere in the tree (only a comment and
+  specs that assert its absence), and with it went the `else if (purpose)` fallback in
+  `web_ui/frontend/src/store/workspaceStore.js` `fetchWorkspaceConfig`: rows now come from
+  `permissionRows(...)` fed with the store's `permissionVocab`, and they stay EMPTY when the read
+  fails (Contract 5) instead of reporting a fabricated ceiling.
+- **(e) Residual scalar readers that are still present.** Each was checked to confirm it is not a
+  second row-set authority:
+  - `web_ui/frontend/src/components/workspace/ContainerListPanel.jsx` `badgeText` (via
+    `permissionsOf` / `badgeSourceOf`) reads a DIFFERENT map - the container record's own
+    intent/live envelope grant dict (a boolean `network` on/off, a `filesystem` level), not the
+    session's `effective_permissions`.
+  - `web_ui/frontend/src/store/workspaceStore.js` `buildWorkspace` still maps the offline purpose
+    preset's scalar `purpose.defaults.permissions` values to `{name, ceiling: effective,
+    effective}` for the seed workspace.
+  - `web_ui/frontend/src/components/SessionTab.jsx` `hostBashEnabled` honours a legacy scalar
+    (`'allow'`, `true`, `'true'`) only in the branch where `!isEntryMap(hostBashGrant)`.
+  - `web_ui/frontend/src/data/permissionVocab.js` `grainLevel` returns `undefined` for an entry
+    map; it is a scalar-level helper only.
+  - `web_ui/frontend/src/components/chat/PermissionsNotice.jsx` `chipLabel` is reached only for
+    non-entry-map values - the component renders entry maps through its `isEntryMap(value)` branch.

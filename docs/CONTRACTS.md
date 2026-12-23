@@ -237,7 +237,7 @@ string and the host-execution card are gated on it, and the unknown branch carri
 `wdp-posture-unknown` class instead of the green `-safe` or amber `-host` colour that would read as a
 verdict. `web_ui/frontend/src/store/workspaceStore.js:416` — `permissions = []` in the
 `fetchWorkspaceConfig` else-branch; the `else if (purpose)` fallback that published
-`purpose.defaults.permissions` as `effective` (with a ceiling fabricated from `PERMISSION_CEILINGS`) is
+`purpose.defaults.permissions` as `effective` (with a ceiling fabricated from a hard-coded table, the since-deleted `PERMISSION_CEILINGS`) is
 deleted, and the truthful branch keeps
 `ceiling: Object.prototype.hasOwnProperty.call(wc, name) ? wc[name] : undefined` so an absent ceiling
 stays undefined and the panel renders its em-dash.

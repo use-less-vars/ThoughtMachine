@@ -1229,6 +1229,61 @@ describe('SessionTab — host_bash danger badge', () => {
     expect(badge()).toBeNull();
   });
 
+  // The grant now arrives as an ENTRY MAP (host_bash { use: <policy> }); the
+  // badge still lights only when the entry is actually ENABLED.
+  it('flags an entry-map host_bash grant ({ use: \'allow\' }) as dangerous', async () => {
+    renderTab({ sessionId: 'sess-1' });
+    const ws = await loadWithHostBash('banned');
+    expect(document.querySelector('.session-header-rename-btn')).not.toBeNull();
+    expect(badge()).toBeNull();
+
+    act(() =>
+      ws.receive({
+        type: 'config_changed',
+        session_id: 'sess-1',
+        config: { mode: 'custom', session_permissions: { host_bash: { use: 'allow' } } },
+        permissions: { host_bash: { use: 'allow' } },
+      })
+    );
+    await waitFor(() => {
+      expect(badge()).not.toBeNull();
+    });
+    expect(badge().textContent).toContain('host_bash');
+  });
+
+  it('does not flag a denied entry-map host_bash grant ({ use: \'deny\' })', async () => {
+    renderTab({ sessionId: 'sess-1' });
+    const ws = await loadWithHostBash('banned');
+    act(() =>
+      ws.receive({
+        type: 'config_changed',
+        session_id: 'sess-1',
+        config: { mode: 'custom', session_permissions: { host_bash: { use: 'deny' } } },
+        permissions: { host_bash: { use: 'deny' } },
+      })
+    );
+    await waitFor(() => {
+      expect(badge()).toBeNull();
+    });
+    expect(document.querySelector('.session-header-rename-btn')).not.toBeNull();
+  });
+
+  it('does not flag an ask-gated entry-map host_bash grant ({ use: \'ask\' })', async () => {
+    renderTab({ sessionId: 'sess-1' });
+    const ws = await loadWithHostBash('banned');
+    act(() =>
+      ws.receive({
+        type: 'config_changed',
+        session_id: 'sess-1',
+        config: { mode: 'custom', session_permissions: { host_bash: { use: 'ask' } } },
+        permissions: { host_bash: { use: 'ask' } },
+      })
+    );
+    await waitFor(() => {
+      expect(badge()).toBeNull();
+    });
+  });
+
   // ── Server-decided state ────────────────────────────────────────────────
   // The badge is NOT derived from the grant alone any more: the server decides
   // it and ships `host_bash_state`, a TOP-LEVEL sibling of the permission dict

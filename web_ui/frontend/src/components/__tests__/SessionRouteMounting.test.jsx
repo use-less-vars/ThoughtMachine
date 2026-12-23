@@ -179,23 +179,23 @@ describe('SessionTab body mounts only on session routes', () => {
     expect(document.querySelector('.tab-wrapper')).toBeNull()
     expect(screen.queryByText(/Loading session/)).not.toBeInTheDocument()
 
-    // The workspace route view renders instead. WorkspaceDetailPage mounts;
-    // the Permissions & Resources tab always renders the 6 canonical ceiling
-    // editor cards (fixed CEILING_KEY_ORDER) even though this stubbed summary
-    // has resource_catalog: [] — keys without a catalog row fall back to
-    // fixed display-name metadata (git/filesystem fall back to their raw key
-    // names), so no empty-catalog message is shown.
+    // The workspace route view renders instead. WorkspaceDetailPage mounts.
+    // The Permissions & Resources tab takes its resource SET from the SERVED
+    // permission vocabulary (GET /api/permission-vocab), never from a local
+    // table. This suite resets the store (permissionVocab {} = UNAVAILABLE)
+    // and stubs no vocab route, so the tab sits in its FAIL-CLOSED state: it
+    // states the reason and renders NO ceiling card and NO control at all.
     await screen.findByRole('tab', { name: 'Permissions & Resources' })
     fireEvent.click(screen.getByRole('tab', { name: 'Permissions & Resources' }))
     await screen.findByText('Resource permissions')
-    expect(document.querySelectorAll('.wdp-resource-card').length).toBe(6)
-    expect(screen.getAllByRole('combobox').length).toBe(5)
-    expect(screen.getByText('git')).toBeInTheDocument()
-    expect(screen.getByText('filesystem')).toBeInTheDocument()
-    expect(screen.getByText('Network')).toBeInTheDocument()
-    expect(screen.getByText('MCP')).toBeInTheDocument()
-    expect(screen.getByText('Container')).toBeInTheDocument()
-    expect(screen.getByText('Host bash')).toBeInTheDocument()
+    expect(screen.getByTestId('perm-ceiling-unavailable')).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        'Permission vocabulary unavailable — resource permissions cannot be edited here.'
+      )
+    ).toBeInTheDocument()
+    expect(document.querySelectorAll('.wdp-resource-card').length).toBe(0)
+    expect(screen.queryAllByRole('combobox').length).toBe(0)
     expect(screen.queryByText('No resource catalog available.')).toBeNull()
   })
 

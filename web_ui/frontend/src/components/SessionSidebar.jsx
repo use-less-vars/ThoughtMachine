@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react'
 import useWorkspaceStore from '../store/workspaceStore'
-import { effectivePermissionLabel, isDeniedValue, entryMapSummary } from '../data/permissionVocab'
+import { effectivePermissionLabel, isDeniedValue, isEntryMap, entryMapSummary } from '../data/permissionVocab'
 import './SessionSidebar.css'
 
 const WORKER_STATUS_COLORS = {
@@ -54,77 +54,72 @@ const renderPermissionValue = (value) => {
   return typeof value === 'boolean' ? (value ? 'Enabled' : 'Disabled') : (value ?? '—')
 }
 
-// ── Ceiling-scale rank (mirror of the backend comparison) ────────────────
-// The ceiling-vs-grant comparison uses the rank table that
-// security/security_gate.py apply_workspace_ceiling actually caps with
-// (security/resource_catalog.py WORKSPACE_CEILING_LEVELS_RANKS):
-//   banned(0) < read(1) == connect(1) == none(1) < ask(2)
-//       < write_on_feature_branch(2.5) < write(3) < outbound(4) == full(4)
-// Deliberately NOT permissionVocab.PERMISSION_RANK_ORDER: that is the *grant*
-// scale (_min_permission), where read < ask and write_on_feature_branch ties
-// write — it cannot order a ceiling (a write_on_feature_branch ceiling must sit
-// strictly between ask and write, and outbound must rank as unlimited).
-const CEILING_RANK = {
-  banned: 0,
-  read: 1,
-  connect: 1,
-  none: 1,
-  ask: 2,
-  // visual view grant: ranks ABOVE ask (2) at 2.5, mirror of the backend
-  // security.resource_catalog.WORKSPACE_CEILING_LEVELS_RANKS table.
-  view: 2.5,
-  write_on_feature_branch: 2.5,
-  write: 3,
-  // credential value-injection grant: same tier as write.
-  use: 3,
-  outbound: 4,
-  full: 4,
+// ── "Cap only" marker against a BINARY workspace ceiling ────────────────
+// The workspace ceiling is no longer an ordered level scale: it is BINARY.
+// A ceiling is UNLIMITED (the JSON boolean true, or any stored token that is
+// not one of the honest deny spellings) or DENIED (the boolean false, or the
+// spellings 'banned' / 'deny' / 'none' / 'false' / ''). There is therefore no
+// rank table to mirror any more and none is kept: the old CEILING_RANK /
+// HOST_BASH_CEILING_RANK scales cannot order a boolean ceiling, and a table
+// kept "just in case" would invent an ordering the backend no longer applies.
+const CEILING_DENY_TOKENS = new Set(['banned', 'deny', 'none', 'false', ''])
+
+// 'unlimited' | 'deny' | 'legacy' for a ceiling value; null when the value is
+// not a ceiling shape at all (absent / object / number) — an undecidable
+// ceiling never paints the marker.
+//   boolean true  -> 'unlimited'   (the ceiling caps nothing)
+//   boolean false -> 'deny'
+//   'true'        -> 'unlimited'
+//   deny spelling -> 'deny'
+//   any other string -> 'legacy': a stored legacy LEVEL token from an older
+//     payload. It is neither a boolean nor a deny spelling, so it is not a
+//     binary ceiling; the marker falls back to the grant-presence rule below
+//     rather than pretending the token orders a scale that no longer exists.
+const ceilingVerdict = (ceiling) => {
+  if (typeof ceiling === 'boolean') return ceiling ? 'unlimited' : 'deny'
+  if (typeof ceiling === 'string') {
+    const label = ceiling.trim().toLowerCase()
+    if (label === 'true') return 'unlimited'
+    if (CEILING_DENY_TOKENS.has(label)) return 'deny'
+    return 'legacy'
+  }
+  return null
 }
 
-// host_bash ranks on its OWN scale — banned(0) < ask(1) < allow(2) — not the
-// generic table above ('allow' is absent there and 'ask' means something
-// else); mirror of security/security_gate.py _HOST_BASH_CEILING_RANKS.
-const HOST_BASH_CEILING_RANK = { banned: 0, ask: 1, allow: 2 }
+// True when a session grant asks for something an entry-level ceiling denies:
+// an entry map with at least one non-deny policy.
+const entryMapAsksForSomething = (grant) =>
+  isEntryMap(grant) && Object.values(grant).some((policy) => policy !== 'deny')
 
-// Rank a ceiling OR session-grant value on `name`'s ceiling scale; null when
-// the value is not on that key's scale (rank undecidable). Mirrors
-// security/security_gate.py _ceiling_scale_rank. container is boolean.
-const ceilingScaleRank = (name, value) => {
-  // An entry map has no single level on any ceiling scale, so the comparison is
-  // undecidable (null) instead of coercing the object to '[object Object]'.
-  if (value && typeof value === 'object') return null
-  if (typeof value === 'boolean') {
-    return name === 'host_bash' ? (value ? 2 : 0) : (value ? 3 : 0)
-  }
-  const label = String(value).toLowerCase()
-  if (label === 'true' || label === 'false') {
-    const asBool = label === 'true'
-    return name === 'host_bash' ? (asBool ? 2 : 0) : (asBool ? 3 : 0)
-  }
-  const table = name === 'host_bash' ? HOST_BASH_CEILING_RANK : CEILING_RANK
-  const rank = table[label]
-  return rank === undefined ? null : rank
-}
-
-// "Cap only" marker condition. NOTE: the brief's original phrasing said
-// "weaker than the session default"; the mechanism-true condition is
-// "ceiling above the grant" — the workspace cap is MORE PERMISSIVE than what
-// the session itself grants, so the cap alone grants nothing and the session
-// grant has to be raised to enable the capability. A STRICTER ceiling (cap
-// below the grant) and an EQUAL one show no marker: those are real caps, not
-// an inert ceiling. Undecidable ranks (unknown value, absent ceiling, absent
-// session grant) never render the marker.
+// "Cap only" marker condition. A ceiling never grants anything on its own, so
+// the marker says exactly that: the ceiling contributes no capability and the
+// session grant is what has to be set.
+//   - an UNLIMITED ceiling (boolean true / 'true') renders NO marker;
+//   - a DENIED ceiling renders it when the session grant still asks for
+//     something — an entry map holding an 'allow' or 'ask' entry, or a legacy
+//     grant token the ceiling does not spell as a deny;
+//   - a LEGACY (non-boolean, non-deny) token renders it whenever a grant is
+//     present, byte-identical to what the old rank comparison produced for the
+//     payloads it was written for.
+// Absent ceiling, absent grant, an undecidable ceiling and a hard-blocked
+// (denied) grain never render it: the cap-only hint ("cap only — will not
+// grant; set the session grant to enable") would be a lie there.
 const isCapOnly = (name, ceiling, grant) => {
   if (ceiling === undefined || ceiling === null) return false
   if (grant === undefined || grant === null) return false
-  // A denied grain is HARD-BLOCKED whatever the ceiling says: the cap's
-  // permissiveness can no longer grant anything, so the cap-only hint ("cap
-  // only — will not grant; set the session grant to enable") would be a lie.
+  // A denied grain is HARD-BLOCKED whatever the ceiling says.
   if (isDeniedValue(grant)) return false
-  const ceilingRank = ceilingScaleRank(name, ceiling)
-  const grantRank = ceilingScaleRank(name, grant)
-  if (ceilingRank === null || grantRank === null) return false
-  return ceilingRank > grantRank
+  const verdict = ceilingVerdict(ceiling)
+  if (verdict === null || verdict === 'unlimited') return false
+  if (verdict === 'legacy') return true
+  // verdict === 'deny'. An ENTRY-MAP grant is compared ENTRY-WISE: the ceiling
+  // denies the resource outright, so an entry the session grants as 'allow' or
+  // 'ask' is an entry the ceiling does not back — that is the cap-only fact.
+  // A legacy scalar grant keeps the old answer (no marker): a denying ceiling
+  // has nothing to grant at any level, so there is no permissive cap to warn
+  // about.
+  if (isEntryMap(grant)) return entryMapAsksForSomething(grant)
+  return false
 }
 
 /**

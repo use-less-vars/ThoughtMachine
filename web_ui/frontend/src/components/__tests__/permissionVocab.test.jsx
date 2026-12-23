@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, cleanup } from '@testing-library/react';
+import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import ConfigPanel from '../ConfigPanel';
 import useStore from '../../store/useStore';
@@ -10,6 +10,7 @@ import {
   PERMISSION_RANK_ORDER,
   PILL_COLORS,
   getPill,
+  permissionPills,
   effectivePermissionLabel,
   DENY_POLICY,
   isDeniedValue,
@@ -84,9 +85,87 @@ const openPermissionsTab = () => {
   fireEvent.click(screen.getByRole('button', { name: 'Permissions' }));
 };
 
-// Permissions-tab select order (DOM order: Git, Filesystem, Network, MCP, Host Bash,
-// CI, Credential, Visual; Container is a checkbox, not a select).
-const TAB_RESOURCE_ORDER = ['git', 'filesystem', 'network', 'mcp', 'host_bash', 'ci', 'credential', 'visual'];
+// VERBATIM copy of security/resource_catalog.py ENTRY_VOCAB (order = display
+// order) + ENTRY_POLICIES, wrapped in the shape GET /api/permission-vocab
+// really serves (server.py ~5114-5130):
+//   { resource: { entries: [{name, label, ask_meaningful, display_only}],
+//                 policies: [...], display_only: bool } }
+// display_only is RESOURCE-level (not entries): true for the catalog rows
+// ENTRY_VOCAB declares no grain for (tty, jtag). Same fixture as
+// ConfigPanel.test.jsx / EntryPolicyControl.test.jsx -- nothing is invented.
+const ENTRY_VOCAB = {
+  git: {
+    read: { label: 'read the repository (status, diff, log)', ask_meaningful: true },
+    commit_on_feature_branches: { label: 'commit on a feature branch', ask_meaningful: true },
+    commit_all_branches: { label: 'commit on any branch, protected ones included', ask_meaningful: true },
+    push: { label: 'push to a remote', ask_meaningful: true },
+  },
+  filesystem: {
+    read: { label: 'read files', ask_meaningful: true },
+    write: { label: 'write files', ask_meaningful: true },
+  },
+  container: { use: { label: 'spawn and control containers', ask_meaningful: false } },
+  network: { use: { label: 'use the network', ask_meaningful: true } },
+  host_bash: { use: { label: 'run a shell command on the host', ask_meaningful: false } },
+  ee_solver: { use: { label: 'start an EE solver job on the host', ask_meaningful: false } },
+  mcp: {
+    connect: { label: 'connect to an MCP server', ask_meaningful: true },
+    call: { label: 'call an MCP tool', ask_meaningful: true },
+  },
+  ci: { read: { label: 'read CI runs', ask_meaningful: true } },
+  credential: { use: { label: 'inject credential values', ask_meaningful: true } },
+  visual: { view: { label: 'view and render artifacts', ask_meaningful: true } },
+};
+
+const ENTRY_POLICIES = ['deny', 'ask', 'allow'];
+
+function buildServedVocab() {
+  const vocab = {};
+  for (const [name, spec] of Object.entries(ENTRY_VOCAB)) {
+    const displayOnly = Object.keys(spec).length === 0;
+    vocab[name] = {
+      entries: Object.entries(spec).map(([entry, row]) => ({
+        name: entry,
+        label: String(row.label || ''),
+        ask_meaningful: Boolean(row.ask_meaningful),
+        display_only: false,
+      })),
+      policies: displayOnly ? [] : ENTRY_POLICIES.slice(),
+      display_only: displayOnly,
+    };
+  }
+  // Catalog rows the ENTRY_VOCAB declares no grain for.
+  for (const name of ['tty', 'jtag']) {
+    vocab[name] = { entries: [], policies: [], display_only: true };
+  }
+  return vocab;
+}
+
+const TEST_PERMISSION_VOCAB = buildServedVocab();
+
+// The per-ENTRY editors the Permissions tab renders, in the tab's display order
+// (ConfigPanel PERMISSION_ENTRY_RESOURCES). The tab names WHICH resources it
+// shows; the SERVED vocabulary names what each one CONTAINS.
+const SERVED_ENTRY_RESOURCES = [
+  'git', 'filesystem', 'container', 'network', 'mcp', 'host_bash', 'ci', 'credential', 'visual',
+];
+
+// Seed BOTH store slices the tab reads: permissionDefaults (fail-closed until
+// hydrated -- without it the entry editors do not render at all) and
+// permissionVocab (the served vocabulary that drives them).
+const seedServedVocab = () => {
+  useStore.setState({
+    permissionDefaults: {
+      git: 'read', filesystem: 'read', container: false, network: 'banned', mcp: 'banned',
+      host_bash: 'banned', ci: 'banned', credential: 'banned', visual: 'banned',
+    },
+  });
+  useStore.setState({ permissionVocab: TEST_PERMISSION_VOCAB });
+};
+
+const controlFor = (resource) =>
+  document.querySelector(`[data-testid="perm-entry-control-${resource}"]`);
+const entrySelects = (resource) => Array.from(controlFor(resource).querySelectorAll('select'));
 
 // Canonical levels the UI deliberately does NOT offer, because the backend never
 // consults them: credential:read is consulted nowhere (only credential:use is, at
@@ -94,7 +173,8 @@ const TAB_RESOURCE_ORDER = ['git', 'filesystem', 'network', 'mcp', 'host_bash', 
 // not exist. The frontend mirror no longer advertises 'read' either
 // (SESSION_RESOURCE_VOCAB.credential), so this map is belt-and-braces: it still
 // guards the rendered <option> list if a level is ever re-added to the mirror.
-const WITHHELD_UI_OPTIONS = { credential: ['read'] };
+// (The retired grain-level option list is gone: the served vocabulary now
+// decides every rendered option — see the per-entry describes below.)
 
 beforeEach(() => {
   useStore.getState().reset();
@@ -228,60 +308,59 @@ describe('effectivePermissionLabel (one word per state)', () => {
   });
 });
 
-describe('ConfigPanel permission option drift guard', () => {
-  it('renders exactly 8 permission selects (Git, Filesystem, Network, MCP, Host Bash, CI, Credential, Visual)', () => {
+describe('ConfigPanel per-entry controls are driven only by the served vocabulary', () => {
+  it('renders ONE select per SERVED entry per resource, in the SERVED entry order', () => {
+    seedServedVocab();
     renderPanel();
     openPermissionsTab();
-    const selects = Array.from(document.querySelectorAll('select'));
-    expect(selects).toHaveLength(TAB_RESOURCE_ORDER.length);
-  });
-
-  it('renders only option values from the canonical vocab, with none missing', () => {
-    renderPanel();
-    openPermissionsTab();
-    const selects = Array.from(document.querySelectorAll('select'));
-    expect(selects).toHaveLength(TAB_RESOURCE_ORDER.length);
-
-    selects.forEach((select, i) => {
-      const resource = TAB_RESOURCE_ORDER[i];
-      const renderedValues = Array.from(select.options).map((o) => o.value);
-      const withheld = WITHHELD_UI_OPTIONS[resource] || [];
-      const vocabValues = SESSION_RESOURCE_VOCAB[resource].map(String);
-      // every rendered option is a canonical value
-      expect(renderedValues.every((v) => vocabValues.includes(v))).toBe(true);
-      // and every canonical value not deliberately withheld is rendered (no drift
-      // like a missing 'outbound')
-      expect([...renderedValues].sort()).toEqual(
-        [...vocabValues.filter((v) => !withheld.includes(v))].sort()
+    SERVED_ENTRY_RESOURCES.forEach((resource) => {
+      expect(controlFor(resource)).not.toBeNull();
+      expect(entrySelects(resource).map((s) => s.getAttribute('data-testid'))).toEqual(
+        Object.keys(ENTRY_VOCAB[resource]).map((name) => `perm-entry-${resource}-${name}`)
       );
     });
   });
 
-  it('keeps the intended per-resource option ordering', () => {
+  it('offers exactly the SERVED policy tokens per entry and nothing else', () => {
+    seedServedVocab();
     renderPanel();
     openPermissionsTab();
-    const selects = Array.from(document.querySelectorAll('select'));
-    const optionValues = (i) => Array.from(selects[i].options).map((o) => o.value);
-
-    // permissive-first
-    expect(optionValues(0)).toEqual(['write', 'write_on_feature_branch', 'read', 'ask', 'banned']); // git
-    expect(optionValues(1)).toEqual(['write', 'read', 'banned']); // filesystem
-    expect(optionValues(2)).toEqual(['write', 'outbound', 'ask', 'banned']); // network (includes outbound)
-    expect(optionValues(3)).toEqual(['full', 'connect', 'banned']); // mcp
-    expect(optionValues(4)).toEqual(['allow', 'ask', 'banned']); // host_bash
-    expect(optionValues(5)).toEqual(['read', 'banned']); // ci
-    expect(optionValues(6)).toEqual(['use', 'banned']); // credential (read deliberately withheld)
-    expect(optionValues(7)).toEqual(['view', 'ask', 'banned']); // visual
+    SERVED_ENTRY_RESOURCES.forEach((resource) => {
+      entrySelects(resource).forEach((select) => {
+        // "unset" first (no policy chosen yet), then the served policies in the
+        // order the backend served them -- no invented option, ever.
+        expect(Array.from(select.options).map((o) => o.value)).toEqual(['', ...ENTRY_POLICIES]);
+      });
+    });
   });
 
-  it('capitalises rendered option labels', () => {
+  it('renders the SERVED entry labels verbatim (no local caption)', () => {
+    seedServedVocab();
     renderPanel();
     openPermissionsTab();
-    const selects = Array.from(document.querySelectorAll('select'));
-    const labels = Array.from(selects[2].options).map((o) => o.textContent.trim());
-    expect(labels).toEqual(['Write', 'Outbound', 'Ask', 'Banned']);
-    const gitLabels = Array.from(selects[0].options).map((o) => o.textContent.trim());
-    expect(gitLabels).toEqual(['Write', 'Write on feature branches', 'Read', 'Ask', 'Banned']);
+    SERVED_ENTRY_RESOURCES.forEach((resource) => {
+      const labels = Array.from(controlFor(resource).querySelectorAll('.entry-policy-label')).map(
+        (el) => el.textContent
+      );
+      expect(labels).toEqual(Object.values(ENTRY_VOCAB[resource]).map((row) => row.label));
+    });
+  });
+
+  it('offers ask disabled exactly where the served vocabulary says it is not meaningful', () => {
+    seedServedVocab();
+    renderPanel();
+    openPermissionsTab();
+    const askOption = (testId) =>
+      Array.from(screen.getByTestId(testId).options).find((o) => o.value === 'ask');
+    // container.use and host_bash.use carry ask_meaningful: false in ENTRY_VOCAB
+    expect(askOption('perm-entry-container-use').disabled).toBe(true);
+    expect(askOption('perm-entry-host_bash-use').disabled).toBe(true);
+    // git.read carries ask_meaningful: true
+    expect(askOption('perm-entry-git-read').disabled).toBe(false);
+    // an entry the served vocabulary does not name has NO control (credential
+    // names only 'use' -- the 'read' level that is consulted nowhere is gone)
+    expect(entrySelects('credential')).toHaveLength(1);
+    expect(screen.queryByTestId('perm-entry-credential-read')).toBeNull();
   });
 });
 
@@ -323,56 +402,184 @@ describe('deny axis vocabulary', () => {
   });
 });
 
-// ── A stored level the panel does not offer must still be NAMED ───────
-// A <select> whose value matches no <option> renders blank, hiding what the
-// session actually holds. The panel therefore appends ONE extra DISABLED
-// option naming the stored value, and leaves the stored value untouched.
-describe('withheld stored level is named, not hidden', () => {
-  const selectAt = (i) => document.querySelectorAll('select')[i];
-  const valuesOf = (sel) => Array.from(sel.options).map((o) => o.value);
-  const storedConfig = (grain, value) => ({
-    mode: 'custom',
-    session_permissions: { [grain]: value },
+// ── Stored state the served vocabulary does not name must still be NAMED ──
+// A session can hold a value the served vocabulary says nothing about: an
+// entry-map key the served ENTRY_VOCAB omits (e.g. credential:read, consulted
+// nowhere), a legacy single-level scalar ('ask'), or a two-axis pair
+// ({level, policy}). Hiding it would show a grant the session does not hold and
+// would silently DROP it on the next save (the PUT is a full replace), so each
+// one is printed as a named read-only line and preserved verbatim.
+describe('stored state the served vocabulary does not name is named, not hidden', () => {
+  function stubSessionPerms(raw) {
+    const calls = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url, init = {}) => {
+        const text = String(url);
+        if (text.includes('/api/session/s1/permissions')) {
+          const body = init.body ? JSON.parse(init.body) : null;
+          calls.push({ url: text, method: init.method || 'GET', body });
+          if (init.method === 'PUT') {
+            return {
+              ok: true,
+              status: 200,
+              json: async () => ({
+                raw: body,
+                effective: { ...body },
+                resolved_at: '2024-01-01T00:00:00Z',
+              }),
+              text: async () => '',
+            };
+          }
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({
+              raw: { ...raw },
+              effective: { ...raw },
+              resolved_at: '2024-01-01T00:00:00Z',
+            }),
+            text: async () => '',
+          };
+        }
+        return { ok: true, status: 200, json: async () => ({ tools: [] }), text: async () => '' };
+      })
+    );
+    return calls;
+  }
+  const putCount = (calls) => calls.filter((c) => c.method === 'PUT').length;
+  const lastPut = (calls) => calls.filter((c) => c.method === 'PUT').slice(-1)[0];
+  const choose = async (testId, policy) => {
+    await waitFor(() => {
+      fireEvent.change(screen.getByTestId(testId), { target: { value: policy } });
+      expect(screen.getByTestId(testId)).toHaveValue(policy);
+    });
+  };
+
+  it('names a stored entry key the served vocab omits and PRESERVES it on save', async () => {
+    seedServedVocab();
+    const calls = stubSessionPerms({
+      credential: { use: 'allow', read: 'allow' },
+      git: 'write',
+    });
+    renderPanel({ sessionId: 's1' });
+    openPermissionsTab();
+    // the served entry is editable and shows what the session holds
+    await waitFor(() =>
+      expect(screen.getByTestId('perm-entry-credential-use')).toHaveValue('allow')
+    );
+    // the unserved key (credential:read is consulted nowhere) is NAMED
+    const line = screen.getByTestId('perm-entry-unserved-credential-read');
+    expect(line.textContent).toContain('read');
+    expect(line.textContent).toContain('allow');
+    expect(line.textContent).not.toContain('[object Object]');
+    // ...and survives a save that edits another entry of the same resource
+    await choose('perm-entry-credential-use', 'deny');
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
+    await waitFor(() => expect(putCount(calls)).toBe(1));
+    expect(lastPut(calls).body.credential).toEqual({ use: 'deny', read: 'allow' });
   });
 
-  it('names a stored credential:read (consulted nowhere) as a disabled option', () => {
-    renderPanel(storedConfig('credential', 'read'));
+  it('names a stored legacy scalar and replaces it only once an entry is chosen', async () => {
+    seedServedVocab();
+    const calls = stubSessionPerms({ filesystem: 'ask', git: 'write' });
+    renderPanel({ sessionId: 's1' });
     openPermissionsTab();
-    const credential = selectAt(6);
-    const options = Array.from(credential.options);
-    expect(options.map((o) => o.value)).toEqual(['use', 'banned', 'read']);
-    expect(options[2].disabled).toBe(true);
-    expect(options[2].textContent.trim()).toBe('Read (not offered)');
-    // the control shows what the session actually holds, not the first option
-    expect(credential.value).toBe('read');
-    // and the offered options keep their own order and stay selectable
-    expect(options[0].disabled).toBe(false);
-    expect(options[1].disabled).toBe(false);
+    await waitFor(() => expect(screen.getByTestId('perm-entry-legacy-filesystem')).toBeTruthy());
+    const line = screen.getByTestId('perm-entry-legacy-filesystem');
+    expect(line.textContent).toContain('ask');
+    expect(line.textContent).not.toContain('[object Object]');
+    // a legacy scalar is NOT an entry policy: no served entry is pre-selected
+    expect(screen.getByTestId('perm-entry-filesystem-read')).toHaveValue('');
+    expect(screen.getByTestId('perm-entry-filesystem-write')).toHaveValue('');
+    await choose('perm-entry-filesystem-read', 'allow');
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
+    await waitFor(() => expect(putCount(calls)).toBe(1));
+    // choosing an entry replaces the single-level value with the entry map,
+    // and leaves every other resource's stored scalar alone
+    expect(lastPut(calls).body.filesystem).toEqual({ read: 'allow' });
+    expect(lastPut(calls).body.git).toBe('write');
   });
 
-  it('names a stored filesystem:ask, which the panel does not offer', () => {
-    renderPanel(storedConfig('filesystem', 'ask'));
+  it('adds no unserved or legacy line when every stored entry is served', async () => {
+    seedServedVocab();
+    stubSessionPerms({ filesystem: { read: 'allow' }, ci: { read: 'deny' } });
+    renderPanel({ sessionId: 's1' });
     openPermissionsTab();
-    const filesystem = selectAt(1);
-    const options = Array.from(filesystem.options);
-    expect(options.map((o) => o.value)).toEqual(['write', 'read', 'banned', 'ask']);
-    expect(options[3].disabled).toBe(true);
-    expect(options[3].textContent.trim()).toBe('Ask (not offered)');
-    expect(filesystem.value).toBe('ask');
+    await waitFor(() =>
+      expect(screen.getByTestId('perm-entry-filesystem-read')).toHaveValue('allow')
+    );
+    expect(screen.queryByTestId('perm-entry-legacy-filesystem')).toBeNull();
+    expect(screen.queryByTestId('perm-entry-legacy-ci')).toBeNull();
+    expect(document.querySelector('[data-testid^="perm-entry-unserved-"]')).toBeNull();
   });
 
-  it('adds no extra option when the stored level is one the panel offers', () => {
-    renderPanel(storedConfig('credential', 'use'));
+  it('names a stored two-axis pair ({level, policy}) without printing [object Object]', async () => {
+    seedServedVocab();
+    stubSessionPerms({ network: { level: 'write', policy: 'deny' }, git: 'write' });
+    renderPanel({ sessionId: 's1' });
     openPermissionsTab();
-    expect(valuesOf(selectAt(6))).toEqual(['use', 'banned']);
+    await waitFor(() => expect(screen.getByTestId('perm-entry-legacy-network')).toBeTruthy());
+    const line = screen.getByTestId('perm-entry-legacy-network');
+    expect(line.textContent).toContain('write');
+    expect(line.textContent).toContain('deny');
+    expect(document.body.textContent).not.toContain('[object Object]');
+  });
+});
+
+// ── permissionPills: ONE pill per ENTRY for the entry-map axis ──────────────
+// The pill defect: getPill({use:'allow'}) went through String(map) and produced
+// '[object Object]'. A grant value that is an entry map now expands to one pill
+// per entry; a legacy scalar keeps yielding exactly the one pill it always did.
+describe('permissionPills (entry-map axis)', () => {
+  const VOCAB = {
+    filesystem: {
+      entries: [
+        { name: 'read', label: 'Read files', ask_meaningful: false, display_only: false },
+        { name: 'write', label: 'Write files', ask_meaningful: false, display_only: false },
+      ],
+      policies: ['deny', 'ask', 'allow'],
+      display_only: false,
+    },
+    host_bash: {
+      entries: [{ name: 'use', label: 'Run a shell command on the host', ask_meaningful: false, display_only: false }],
+      policies: ['deny', 'ask', 'allow'],
+      display_only: false,
+    },
+  };
+
+  it('keeps a LEGACY scalar grant as the single pill it always was', () => {
+    expect(permissionPills('write', VOCAB, 'git')).toEqual([
+      { key: 'write', value: 'write', label: 'Write', tone: { bg: '#a6e3a1', fg: '#1e1e2e' } },
+    ]);
+    expect(permissionPills(true, VOCAB, 'container')[0].label).toBe('Enabled');
   });
 
-  it('unwraps a denied two-axis value before deciding, so no phantom option appears', () => {
-    renderPanel(storedConfig('network', { level: 'write', policy: 'deny' }));
-    openPermissionsTab();
-    const network = selectAt(2);
-    expect(valuesOf(network)).toEqual(['write', 'outbound', 'ask', 'banned']);
-    // denied: the level control is locked, the deny box is what is left to edit
-    expect(network.disabled).toBe(true);
+  it('expands an ENTRY MAP into one pill per entry, in SERVED order, with the stored policy tone', () => {
+    const pills = permissionPills({ write: 'deny', read: 'allow' }, VOCAB, 'filesystem');
+    expect(pills.map((p) => p.key)).toEqual(['read', 'write']);
+    expect(pills.map((p) => p.label)).toEqual(['Read files: allow', 'Write files: deny']);
+    expect(pills[0].tone).toEqual({ bg: PILL_COLORS.allow.bg, fg: PILL_COLORS.allow.fg });
+    expect(pills[1].tone).toEqual({ bg: PILL_COLORS.banned.bg, fg: PILL_COLORS.banned.fg });
+  });
+
+  it('keeps a stored-but-unserved entry after the served ones, under its raw name', () => {
+    const pills = permissionPills({ exec: 'ask', read: 'allow' }, VOCAB, 'filesystem');
+    expect(pills.map((p) => p.key)).toEqual(['read', 'exec']);
+    expect(pills[1].label).toBe('exec: ask');
+  });
+
+  it('falls back to raw entry names when the vocabulary is UNAVAILABLE ({})', () => {
+    const pills = permissionPills({ use: 'allow' }, {}, 'host_bash');
+    expect(pills).toEqual([
+      { key: 'use', value: 'allow', label: 'use: allow', tone: { bg: '#a6e3a1', fg: '#1e1e2e' } },
+    ]);
+  });
+
+  it('never stringifies a map: no pill label or getPill answer reads "[object Object]"', () => {
+    const pills = permissionPills({ use: 'allow' }, VOCAB, 'host_bash');
+    pills.forEach((p) => expect(p.label).not.toContain('[object Object]'));
+    // Even the legacy accessor must not print a map as '[object Object]'.
+    expect(getPill({ use: 'allow' }).label).not.toContain('[object Object]');
   });
 });

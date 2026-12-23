@@ -20,7 +20,8 @@
  */
 
 import React, { useEffect, useMemo, useRef, useState, useCallback } from 'react'
-import useStore from '../store/useStore'
+import useStore, { usePermissionVocab } from '../store/useStore'
+import { entriesFor, isEntryMap } from '../data/permissionVocab'
 import useSessionTabsStore from '../sessionTabsStore'
 import ChatPanel from './ChatPanel'
 import QueryBar from './QueryBar'
@@ -236,12 +237,14 @@ function SessionTab({ sessionId, tabId, hubReady, staggerMs = 0, loadOnConnect =
   // ── Host-shell danger flag ──
   // host_bash runs commands on the HOST, outside the sandbox, so an ENABLED
   // grant must never read as just another permission: it earns a danger badge
-  // in the header. Levels rank banned < ask < allow (mirrors
-  // data/permissionVocab.js SESSION_RESOURCE_VOCAB.host_bash and
-  // security/security_gate.py _HOST_BASH_CEILING_RANKS); 'allow' and the
-  // boolean true are the ENABLED forms. Every other value (ask / banned /
-  // false / absent) shows NOTHING — an unknown grant is never painted as
-  // dangerous.
+  // in the header. The grant is read in the shape the security gate now
+  // serves: an ENTRY MAP (host_bash { use: 'deny' | 'ask' | 'allow' }), whose
+  // entries come from the SERVED vocabulary (GET /api/permission-vocab,
+  // read through data/permissionVocab.js) — ENABLED only when EVERY served
+  // host_bash entry is 'allow'. A legacy scalar grant ('allow' / the boolean
+  // true) is still honoured as the FALLBACK shape; every other value (ask /
+  // banned / false / absent) shows NOTHING — an unknown grant is never
+  // painted as dangerous.
   //
   // ONE source for the GRANT, and it is the live WS-sourced EFFECTIVE grant.
   // The fallback to the config snapshot is deliberately GONE: a config snapshot
@@ -264,8 +267,18 @@ function SessionTab({ sessionId, tabId, hubReady, staggerMs = 0, loadOnConnect =
   // An ABSENT state string (an older producer that never sends the sibling)
   // falls back to the original grant-only rule, byte-identical to the badge
   // this replaced, so nothing regresses for such a payload.
+  const permissionVocab = usePermissionVocab()
   const hostBashGrant = sessionConfig?.permissions?.host_bash
-  const hostBashEnabled = hostBashGrant === 'allow' || hostBashGrant === true || hostBashGrant === 'true'
+  // Entry map: ENABLED when every entry the SERVED vocab names for host_bash is
+  // 'allow'. When the vocab is UNAVAILABLE ({} -> no entries) the grant's own
+  // values decide, so an unserved vocab never silently hides a real grant.
+  const hostBashEntryNames = entriesFor(permissionVocab, 'host_bash').map((entry) => entry.name)
+  const hostBashEntryMapValues = isEntryMap(hostBashGrant) ? Object.values(hostBashGrant) : []
+  const hostBashEnabled = isEntryMap(hostBashGrant)
+    ? (hostBashEntryNames.length > 0
+      ? hostBashEntryNames.every((name) => hostBashGrant[name] === 'allow')
+      : hostBashEntryMapValues.length > 0 && hostBashEntryMapValues.every((policy) => policy === 'allow'))
+    : (hostBashGrant === 'allow' || hostBashGrant === true || hostBashGrant === 'true')
   const hostBashState = sessionConfig?.hostBashState
   const hostBashBadge =
     hostBashState === 'armed' ? 'armed'
