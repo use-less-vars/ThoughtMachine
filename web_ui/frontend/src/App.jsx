@@ -1422,6 +1422,15 @@ export default function App() {
     dockerHint && typeof dockerHint === 'string' && dockerHint.trim()
       ? dockerHint
       : 'see the backend startup log for details'
+  // Docker is OPTIONAL (W8): the backend's cached probe ships a one-line
+  // "Docker not available - optional: <reason>" note. Show that single chip
+  // instead of a resolution hint when it is present.
+  const dockerOptionalNote =
+    dockerHealth?.docker_availability?.available === false
+      && typeof dockerHealth.docker_availability.note === 'string'
+      && dockerHealth.docker_availability.note.trim()
+      ? dockerHealth.docker_availability.note
+      : null
 
   // Keep-mounted session deck: every tab activated on the session layer
   // stays mounted (hidden unless it is the active one), so switching tabs
@@ -1448,7 +1457,7 @@ export default function App() {
       )}
       {!backendDown && dockerAvailable === false && (
         <div className="docker-health-banner" role="alert">
-          ⚠ Docker unavailable — {degradedText}
+          {dockerOptionalNote ? `⚠ ${dockerOptionalNote}` : `⚠ Docker unavailable — ${degradedText}`}
         </div>
       )}
       <div className="app-main">
