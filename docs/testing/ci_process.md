@@ -103,7 +103,7 @@ collection count drops (an empty selection cannot pass silently). The
   health endpoint on Linux. Does not prove the frontend, the test suite, or any
   other platform — `install.sh` only has to exit 0.
 - **`windows-smoke`** — runs `install_thoughtmachine.bat` under real `cmd.exe` up to
-  the `--- Node.js ---` banner (deliberately killed there), then venv + imports +
+  the --- Node.js --- banner (deliberately killed there), then venv + imports +
   `scripts/smoke_windows.ps1`, which polls `/api/health`. Proves the batch file's
   Python section parses and executes and the backend boots on Windows. Does not
   prove the batch file completes, and runs no pytest.
@@ -160,7 +160,7 @@ collection count drops (an empty selection cannot pass silently). The
   (`platform-matrix.yml`) runs `npm ci` and the Vitest suite and asserts a
   collected-test floor. **This gap is closed.** The job is now blocking (no
   `continue-on-error`), so a red frontend run fails the workflow, and it uploads
-  `vitest-report.json` as an artifact on failure. Still open: whatever `install.sh`
+  vitest-report.json as an artifact on failure. Still open: whatever `install.sh`
   does with Node is unasserted beyond "the installer exited 0".
 - Docker-marked and `e2e`-marked tests are excluded from every suite job except
   `linux-install-smoke`, which runs one of them on Linux only.
