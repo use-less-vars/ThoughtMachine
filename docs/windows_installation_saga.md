@@ -251,7 +251,7 @@ if errorlevel 1 goto wait_for_vite
 
 ### 5.1 check_tm.bat (`0adaa94`)
 
-A comprehensive diagnostic script that checks everything:
+`check_tm.bat` is now a thin alias shim: it runs only the `scripts/doctor_checks.py` doctor checks (`--check-node`, `--check-docker`, `--check-dotthoughtmachine`) and pauses. It no longer builds the frontend or starts the server — `start_thoughtmachine.bat` does that; the list below is the historical diagnostic it replaced (`0adaa94`).
 - Is Python installed? What version?
 - Is the virtual environment present?
 - Are all required packages installed?
