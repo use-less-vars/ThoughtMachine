@@ -82,18 +82,37 @@ in this worktree are linked here, so that every link above resolves.
 - [archive/status-archive-gen48-55.md](archive/status-archive-gen48-55.md) - Status archive, generations 48-55
 - [archive_arch_a.md](archive_arch_a.md) - Architecture logs A, pre-July 2026
 - [archive_arch_b.md](archive_arch_b.md) - Architecture and guides B, July 2026
+- [brief_design_2026-12-17.md](brief_design_2026-12-17.md) - Brief design (the context a spawned worker is handed)
+- [bugs_and_fixes.md](../personal/bugs_and_fixes.md) - Bugs and fixes log (append-only ledger)
+- [bugs_and_fixes_archive_2026-12-13.md](../personal/bugs_and_fixes_archive_2026-12-13.md) - Bugs and Fixes (archive, 2026-12-13)
 - [CI_PROCESS.md](CI_PROCESS.md) - What CI actually runs
+- [contract_kb_link_design_2026-12-16.md](contract_kb_link_design_2026-12-16.md) - Contract ledger to artefact edges (staleness for contract claims)
 - [design_container_lifecycle_and_reclamation.md](design_container_lifecycle_and_reclamation.md) - Container lifecycle and reclamation
+- [design_permission_bins_shape.md](design_permission_bins_shape.md) - Design Pass 2b - Permission Bins (vocabulary x bin): shape
+- [design_permission_facts_ownership.md](design_permission_facts_ownership.md) - design/permission-facts-ownership - Decision Document (Pass 2c)
+- [design_permission_model_intent_vs_domain.md](design_permission_model_intent_vs_domain.md) - design/permission-model: intent vs domain
 - [development_guides.md](development_guides.md) - Development guides
+- [envelope_truth_tickets_2026-12-16.md](envelope_truth_tickets_2026-12-16.md) - Envelope-truth tickets - worker status, claims and waits
+- [execution_tooling_limitations.md](execution_tooling_limitations.md) - Execution tooling limitations ledger
+- [f1_permission_ui_part2_ticket_2026-12-16.md](f1_permission_ui_part2_ticket_2026-12-16.md) - F1 permission UI part 2 - ci/credential/visual controls in ConfigPanel
 - [hall_of_fame.md](hall_of_fame.md) - The Hall of Fame
-- [ideas_and_brainstorming.md](ideas_and_brainstorming.md) - Ideas and brainstorming
+- [handoffs.md](../personal/handoffs.md) - Handoffs - dated operator handoff snapshots, newest last
+- [kb_field_evaluation.md](kb_field_evaluation.md) - Field evaluation ledger - KB v0.1
 - [lessons_learned.md](../personal/lessons_learned.md) - What cost us time
+- [long_running_tool_signals_design_2026-12-16.md](long_running_tool_signals_design_2026-12-16.md) - Long-running tool signals - pause, stop and completion notification
+- [mac_hardening_campaign.md](mac_hardening_campaign.md) - Mac hardening campaign
 - [machine_history_and_vision.md](machine_history_and_vision.md) - How the boundary was found
 - [MACHINERY_NOTES.md](MACHINERY_NOTES.md) - Measured faults in the substrate
+- [o3_mcp_chokepoint_design_2026-12-16.md](o3_mcp_chokepoint_design_2026-12-16.md) - O3 - MCP tool-call-time spawn, and the host_run_async spec
 - [operator-dashboard.md](operator-dashboard.md) - Operator dashboard
 - [operator_observations.md](operator_observations.md) - Operator observations
 - [ORCHESTRATOR_GUIDE.md](ORCHESTRATOR_GUIDE.md) - Run workers, distrust briefs
+- [product_decisions.md](product_decisions.md) - Product decisions (running list)
+- [ratchet_hardening_plan_2026-12-15.md](ratchet_hardening_plan_2026-12-15.md) - Ratchet hardening - journal class exemption and baseline duplicate keys
+- [resource_arc_contract.md](resource_arc_contract.md) - The Resource arc - definition, gate, port, audit, job, receipt, residual
+- [resource_model_design_2026-12-17.md](resource_model_design_2026-12-17.md) - Design pass - the Resource model (add a resource to the machine safely and gated)
 - [roadmap.md](roadmap.md) - Roadmap
+- [scope_and_import_model.md](scope_and_import_model.md) - The scope and import model - referenced vs copied, presets, and the list-only slice
 - [security_architecture.md](security_architecture.md) - Security architecture, lay of the land
 - [self_description_reconciliation.md](self_description_reconciliation.md) - Self-description reconciliation
 - [v3_roadmap.md](v3_roadmap.md) - V3 roadmap
