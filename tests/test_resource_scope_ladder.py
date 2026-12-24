@@ -340,19 +340,19 @@ class TestCredentialRefAndNetworkAllowlistFields:
         assert definition_revision(plain) == definition_revision(SOLVER_DEFINITION), (
             "the defaults are inert: an undeclared solver hashes as before"
         )
-        with_ref = self._definition(credential_ref="SOLVER_API_TOKEN")
+        with_ref = self._definition(needs_credentials=("SOLVER_API_TOKEN",))
         with_list = self._definition(network_allowlist=("api.example.com",))
         assert definition_revision(with_ref) != definition_revision(plain)
         assert definition_revision(with_list) != definition_revision(plain)
         assert definition_revision(with_list) != definition_revision(with_ref)
         assert definition_revision(with_ref) == definition_revision(
-            self._definition(credential_ref="SOLVER_API_TOKEN")
+            self._definition(needs_credentials=("SOLVER_API_TOKEN",))
         ), "the hash stays pure"
 
     def test_a_declared_credential_ref_refuses_a_stale_pin_and_admits_after_repinning(
         self, ladder, monkeypatch
     ):
-        changed = self._definition(credential_ref="SOLVER_API_TOKEN")
+        changed = self._definition(needs_credentials=("SOLVER_API_TOKEN",))
         assert definition_revision(changed) != definition_revision(SOLVER_DEFINITION)
         monkeypatch.setitem(
             solver_mod.SOLVER_DEFINITIONS, (changed.kind, changed.name), changed
@@ -375,7 +375,7 @@ class TestCredentialRefAndNetworkAllowlistFields:
         assert payload["outcome"] == "started"
         assert len(ladder.calls) == 1
         kwargs = ladder.calls[0]["kwargs"]
-        assert kwargs["credential_ref"] == "SOLVER_API_TOKEN"
+        assert kwargs["credential_ref"] == ("SOLVER_API_TOKEN",)
         assert kwargs["network_allowlist"] == ()
 
     def test_a_non_empty_network_allowlist_is_refused_by_the_adapter_before_any_spawn(

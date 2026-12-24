@@ -249,7 +249,9 @@ class TestCallerSuppliedCredential:
         assert "env" not in keywords
         assert "credential_inject" not in keywords
         # The two declared-inert fields are FORWARDED (as keywords) and nothing
-        # else: the adapter never resolves the credential itself.
+        # else: the adapter never resolves the credential itself.  R1-2: the
+        # port's credential_ref param is fed the definition's needs_credentials
+        # DECLARATION (names read from the shipped ee_solver definition).
         assert "credential_ref" in keywords
         assert "network_allowlist" in keywords
         forwarded = {
@@ -257,9 +259,13 @@ class TestCallerSuppliedCredential:
             for kw in calls[0].keywords
             if kw.arg in {"credential_ref", "network_allowlist"}
         }
+        expected_source = {
+            "credential_ref": "needs_credentials",
+            "network_allowlist": "network_allowlist",
+        }
         for arg, value in forwarded.items():
             assert isinstance(value, ast.Attribute), f"{arg} must come from the definition"
-            assert value.attr == arg
+            assert value.attr == expected_source[arg]
             assert isinstance(value.value, ast.Name) and value.value.id == "definition"
 
     def test_the_solver_tool_never_touches_the_credential_reader(self):
@@ -308,14 +314,14 @@ class TestInheritedCredential:
 
 
 def _credential_definition(**overrides):
-    """The default solver, plus the inert ``credential_ref`` declaration."""
+    """The default solver, plus the inert ``needs_credentials`` declaration."""
     base = dict(
         kind=SOLVER_DEFINITION.kind,
         name=SOLVER_DEFINITION.name,
         executable=SOLVER_DEFINITION.executable,
         argument_schema=SOLVER_DEFINITION.argument_schema,
         timeout=SOLVER_DEFINITION.timeout,
-        credential_ref=CRED_NAME,
+        needs_credentials=(CRED_NAME,),
     )
     base.update(overrides)
     return solver_mod.SolverDefinition(**base)
