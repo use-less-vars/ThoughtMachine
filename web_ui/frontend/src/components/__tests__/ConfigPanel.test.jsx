@@ -1099,8 +1099,10 @@ describe('Permissions tab — permissions resolved_at', () => {
 //   * WITHOUT one ({} -- the endpoint's failure return) -- the legacy nine, in
 //     the legacy order and with the legacy labels (fail-closed: an unanswered
 //     vocabulary must not empty the tab);
-//   * LABEL -- the curated label when PERMISSION_ENTRY_RESOURCES names the
-//     resource, else the de-underscored Title Case of the key.
+//   * LABEL -- the SERVED row label when the row carries one (trimmed; an
+//     absent, blank or non-string label counts as none), then the curated label
+//     when PERMISSION_ENTRY_RESOURCES names the resource, then the
+//     de-underscored Title Case of the key.
 describe('Permissions tab -- entry editor rows derive from the served vocabulary', () => {
   const LEGACY_ROWS = [
     { resource: 'git', label: 'Git' },
@@ -1205,6 +1207,31 @@ describe('Permissions tab -- entry editor rows derive from the served vocabulary
     expect(
       permissionEntryRows({ some_new_grain: { entries: [], policies: ['deny'], display_only: false } })
     ).toEqual([{ resource: 'some_new_grain', label: 'Some New Grain' }]);
+  });
+
+  it('(e) a served row carrying its own label is labelled by THAT, over the curated label', () => {
+    expect(
+      permissionEntryRows({
+        visual: { entries: [], policies: ['deny'], display_only: false, label: 'JTAG' },
+      })
+    ).toEqual([{ resource: 'visual', label: 'JTAG' }]);
+  });
+
+  it('(f) a served row with no label keeps the curated label; a whitespace-only label counts as none', () => {
+    expect(
+      permissionEntryRows({ visual: { entries: [], policies: ['deny'], display_only: false } })
+    ).toEqual([{ resource: 'visual', label: 'Visual' }]);
+    expect(
+      permissionEntryRows({
+        visual: { entries: [], policies: ['deny'], display_only: false, label: '   ' },
+      })
+    ).toEqual([{ resource: 'visual', label: 'Visual' }]);
+  });
+
+  it('(g) a label-less served row outside the curated nine falls back to de-underscored Title Case', () => {
+    expect(
+      permissionEntryRows({ ee_solver: { entries: [], policies: ['deny'], display_only: false } })
+    ).toEqual([{ resource: 'ee_solver', label: 'Ee Solver' }]);
   });
 });
 
