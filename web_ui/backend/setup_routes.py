@@ -4,9 +4,15 @@
 install usable yet?" -- as a flat list of checks::
 
     {"ok": bool, "checks": [{"id": ..., "status": "ok"|"warn"|"fail",
-                             "detail": "short text"}, ...]}
+                             "detail": "short text",
+                             "advisory": bool}, ...]}
 
 ``ok`` is True exactly when NO check reports ``"fail"``.
+
+Every check carries its own ``"advisory"`` flag (``true`` for the five
+advisory ids, ``false`` for the three required ones), so a consumer never
+has to hard-code the id list to tell "this warning cannot fail the
+install" from "this required check is unhappy".
 
 Required (may fail): the home directory resolves, the vault root is actually
 writable (a real temp-file write, not an ``os.access`` guess), and the web UI
@@ -60,8 +66,16 @@ def _short(text: Any) -> str:
     return out or type(text).__name__
 
 
-def _result(check_id: str, status: str, detail: str) -> Dict[str, str]:
-    return {"id": check_id, "status": status, "detail": detail}
+def _result(
+    check_id: str, status: str, detail: str, advisory: bool
+) -> Dict[str, Any]:
+    """One check row: the four keys the endpoint promises, never fewer."""
+    return {
+        "id": check_id,
+        "status": status,
+        "detail": detail,
+        "advisory": advisory,
+    }
 
 
 # ── required checks ───────────────────────────────────────────────────────
@@ -208,7 +222,8 @@ _CHECKS: Tuple[Tuple[str, Callable[[], Tuple[str, str]]], ...] = (
 #: Check ids that are ADVISORY: they may report ``"ok"`` or ``"warn"`` only, so
 #: neither a raising probe nor an unexpected status token can turn one into a
 #: ``"fail"`` -- and so neither can flip the top-level ``ok``.  Every other id
-#: in ``_CHECKS`` is REQUIRED and may fail.
+#: in ``_CHECKS`` is REQUIRED and may fail.  Membership here is also what the
+#: per-check ``"advisory"`` boolean in the response reports.
 _ADVISORY_CHECK_IDS: frozenset = frozenset({"python", "git", "dist", "docker", "port"})
 
 
@@ -227,12 +242,17 @@ def run_checks() -> list:
             status, detail = fn()
         except Exception as exc:  # noqa: BLE001 - a probe must never raise
             results.append(
-                _result(check_id, degraded, _short(f"{type(exc).__name__}: {exc}"))
+                _result(
+                    check_id,
+                    degraded,
+                    _short(f"{type(exc).__name__}: {exc}"),
+                    advisory,
+                )
             )
             continue
         if status not in ("ok", "warn", "fail") or (advisory and status == "fail"):
             status, detail = degraded, _short(f"unexpected status {status!r}: {detail}")
-        results.append(_result(check_id, status, _short(detail)))
+        results.append(_result(check_id, status, _short(detail), advisory))
     return results
 
 

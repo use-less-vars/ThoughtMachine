@@ -4,9 +4,11 @@ The route answers the one first-run question ("is this install usable yet?")
 as a flat list of checks::
 
     {"ok": bool, "checks": [{"id": ..., "status": "ok"|"warn"|"fail",
-                             "detail": ...}, ...]}
+                             "detail": ..., "advisory": bool}, ...]}
 
-``ok`` is True exactly when NO check reports ``"fail"``.  The required checks
+``ok`` is True exactly when NO check reports ``"fail"``, and every row says
+whether it is ``"advisory"`` (a warning that cannot fail the install) or
+required.  The required checks
 (home, vault_writable, auth_token) may fail; the advisory ones (python, git,
 dist, docker, port) report ``ok``/``warn`` only -- Docker in particular is
 optional on every platform, so an absent daemon must be a one-line note and
@@ -78,7 +80,7 @@ def _stub_environment(monkeypatch, tmp_path) -> Path:
     return vault
 
 
-def _by_id(payload: Dict[str, Any]) -> Dict[str, Dict[str, str]]:
+def _by_id(payload: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
     return {check["id"]: check for check in payload["checks"]}
 
 
@@ -92,7 +94,8 @@ def test_payload_reports_all_eight_checks_in_order(monkeypatch, tmp_path):
     assert payload["ok"] is True
     assert [c["id"] for c in payload["checks"]] == EXPECTED_IDS
     for check in payload["checks"]:
-        assert set(check) == {"id", "status", "detail"}
+        assert set(check) == {"id", "status", "detail", "advisory"}
+        assert isinstance(check["advisory"], bool)
         assert check["status"] in ("ok", "warn", "fail")
         assert isinstance(check["detail"], str) and check["detail"].strip()
         assert "\n" not in check["detail"]
@@ -424,6 +427,93 @@ def test_only_the_five_documented_advisory_ids_are_advisory():
     assert set(setup_routes._ADVISORY_CHECK_IDS) <= {
         check_id for check_id, _fn in setup_routes._CHECKS
     }
+
+
+# ── the per-check advisory flag ──────────────────────────────────────────
+
+
+def test_every_check_declares_whether_it_is_advisory(monkeypatch, tmp_path):
+    """Every row carries an ``advisory`` boolean next to its status."""
+    _stub_environment(monkeypatch, tmp_path)
+
+    payload = setup_routes.setup_status()
+
+    flags = {check["id"]: check["advisory"] for check in payload["checks"]}
+    assert flags == {
+        "home": False,
+        "vault_writable": False,
+        "auth_token": False,
+        "python": True,
+        "git": True,
+        "dist": True,
+        "docker": True,
+        "port": True,
+    }
+    for value in flags.values():
+        assert isinstance(value, bool)
+
+
+def test_the_advisory_flag_comes_from_the_advisory_id_set(monkeypatch):
+    table = (
+        ("home", lambda: ("ok", "fine")),
+        ("docker", lambda: ("warn", "not available")),
+        ("port", lambda: ("ok", "listening")),
+    )
+    monkeypatch.setattr(setup_routes, "_CHECKS", table)
+
+    by_id = _by_id(setup_routes.setup_status())
+
+    assert by_id["home"]["advisory"] is False
+    assert by_id["docker"]["advisory"] is True
+    assert by_id["port"]["advisory"] is True
+
+
+def test_a_degraded_advisory_check_still_reports_advisory_true(monkeypatch):
+    """Degrading to ``warn`` must not lose the check's advisory flag."""
+
+    def _boom():
+        raise OSError("Too many open files")
+
+    table = (
+        ("home", lambda: ("ok", "fine")),
+        ("docker", _boom),
+        ("git", lambda: ("fail", "not supposed to escape")),
+    )
+    monkeypatch.setattr(setup_routes, "_CHECKS", table)
+
+    payload = setup_routes.setup_status()
+
+    by_id = _by_id(payload)
+    assert by_id["docker"]["status"] == "warn"
+    assert by_id["docker"]["advisory"] is True
+    assert by_id["git"]["status"] == "warn"
+    assert by_id["git"]["advisory"] is True
+    assert payload["ok"] is True
+
+
+def test_a_failing_required_check_reports_advisory_false(monkeypatch):
+    table = (("vault_writable", lambda: ("fail", "not writable")),)
+    monkeypatch.setattr(setup_routes, "_CHECKS", table)
+
+    payload = setup_routes.setup_status()
+
+    check = payload["checks"][0]
+    assert check["status"] == "fail"
+    assert check["advisory"] is False
+    assert payload["ok"] is False
+
+
+def test_the_advisory_flag_reaches_the_http_response(monkeypatch, tmp_path):
+    _stub_environment(monkeypatch, tmp_path)
+    app = FastAPI()
+    app.include_router(setup_routes.router)
+
+    payload = TestClient(app).get("/api/setup/status").json()
+
+    assert {c["id"]: c["advisory"] for c in payload["checks"]}["docker"] is True
+    assert {c["id"]: c["advisory"] for c in payload["checks"]}["home"] is False
+    for check in payload["checks"]:
+        assert isinstance(check["advisory"], bool)
 
 
 # ── port probe ───────────────────────────────────────────────────────────
