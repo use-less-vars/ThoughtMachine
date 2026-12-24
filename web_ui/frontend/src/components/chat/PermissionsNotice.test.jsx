@@ -344,6 +344,24 @@ describe('PermissionsNotice — an entry-map grain is one chip per entry', () =>
     ])
     expect(container.textContent).not.toContain('[object Object]')
   })
+
+  it('a two-axis pair (an object) emits no data-value, never the string "[object Object]"', () => {
+    const container = render(
+      <PermissionsNotice
+        text={'Your permissions have been updated. Current permissions: {}.'}
+        metadata={{
+          kind: 'permissions_changed',
+          effective_permissions: { filesystem: { level: 'write', policy: 'deny' } },
+        }}
+      />
+    ).container
+    const chips = Array.from(container.querySelectorAll('.permission-chip'))
+    expect(chips).toHaveLength(1)
+    const chip = chips[0]
+    expect(chip.hasAttribute('data-value')).toBe(false)
+    expect(chip.textContent).not.toContain('[object Object]')
+    expect(chip.outerHTML).not.toContain('[object Object]')
+  })
 })
 
 // ==========================================================================

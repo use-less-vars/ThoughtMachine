@@ -177,6 +177,17 @@ function chipLabel(value, pill) {
   return isOutcome ? effectivePermissionLabel(value) : pill.label
 }
 
+/* The stored token a chip's `data-value` names. A token is a string, a number
+ * or a boolean, and String() of each is that token. A two-axis pair
+ * ({ level, policy }) is an OBJECT: String(pair) is the placeholder
+ * '[object Object]', which names nothing and matches no assertion, so an
+ * object contributes NO data-value at all (React omits an undefined
+ * attribute). Saying nothing beats saying a placeholder. */
+function chipDataValue(value) {
+  if (value !== null && typeof value === 'object') return undefined
+  return String(value)
+}
+
 /* Props: { text, metadata } — `text` is the notice body with the backend's
  * bracketed envelope already stripped by MessageBubble. */
 export default function PermissionsNotice({ text, metadata }) {
@@ -229,7 +240,7 @@ export default function PermissionsNotice({ text, metadata }) {
               key={grain}
               className="permission-chip"
               data-grain={grain}
-              data-value={String(value)}
+              data-value={chipDataValue(value)}
               style={{ backgroundColor: pill.bg, color: pill.fg }}
             >
               <span className="permission-chip-grain">{grainLabel(grain)}</span>
