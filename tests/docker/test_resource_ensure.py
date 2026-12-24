@@ -256,13 +256,14 @@ def _labels_for(mgr, kind="git"):
 
 
 def _make_manager(monkeypatch, images=None, containers=None, docker_mod=None,
-                  session_permissions=None):
+                  session_permissions=None, network_mode="none"):
     if docker_mod is None:
         docker_mod = _FakeDockerModule(images=images, containers=containers)
     monkeypatch.setattr(rcm, "docker", docker_mod)
     return rcm.ResourceContainerManager(
         workspace_id="ws-1",
         workspace_path="/tmp/tm-ensure-ws",
+        network_mode=network_mode,
         session_permissions=session_permissions,
     )
 
@@ -561,3 +562,137 @@ def test_vault_seed_divergence_empty_when_matching(monkeypatch):
     """With the vault seeded byte-identical to the repo seeds (the autouse
     fixture's baseline), divergence reporting returns []."""
     assert rcm.report_vault_seed_divergence() == []
+
+
+# ------------------------------------------------------- permission fingerprint
+
+
+def test_revoked_network_grant_is_not_reused(monkeypatch):
+    """R3 (grants narrow, never widen): a resource container created while the
+    workspace had a network grant must NOT be reused after the grant is
+    revoked.
+
+    The manager re-derives the effective envelope on every call (its
+    ``network_mode`` is 'none' here, exactly as ``provision_workspace_resource``
+    / ``tools/git_info_tool`` resolve it from a network-denied permission
+    profile), while the live container was created with ``bridge``.  Reuse
+    must therefore be refused: the drifted container is removed and a fresh
+    container is created with the NARROWED network mode.
+    """
+    images = _images_present()
+    mgr = _make_manager(
+        monkeypatch,
+        images=images,
+        session_permissions={"container": True, "network": "none", "git": True},
+    )
+    assert mgr.network_mode == "none"
+    container = _FakeContainer(
+        container_id="c-bridge",
+        name=mgr.container_name,
+        image_id="sha256:img-current",
+        status="running",
+        labels=mgr._labels(),
+        attrs={"HostConfig": {"NetworkMode": "bridge"}},
+    )
+    containers = _FakeContainers([container])
+    monkeypatch.setattr(mgr.client, "containers", containers)
+
+    result = mgr.ensure_resource("git")
+
+    assert container.remove_calls == 1, (
+        "network-drifted resource container was reused instead of removed: "
+        f"result={result!r}"
+    )
+    assert len(containers.run_calls) == 1
+    assert result["mode"] == "containerized"
+    assert result["container_id"] != "c-bridge"
+    assert containers.run_calls[0].get("network_mode") == "none"
+
+
+def test_narrower_live_envelope_is_reused(monkeypatch):
+    """The envelope comparison is ONE-WAY: a live container NARROWER than the
+    current grant is not drift.
+
+    The admission gate may narrow a create via ``Transform``, so a container
+    can legitimately end up on ``none`` while the resolved grant is
+    ``bridge``.  Treating that as stale would reap+recreate the container on
+    every call (an endless create/reap thrash within one grant).
+    """
+    images = _images_present()
+    mgr = _make_manager(
+        monkeypatch,
+        images=images,
+        session_permissions={"container": True, "network": "bridge", "git": True},
+        network_mode="bridge",
+    )
+    assert mgr.network_mode == "bridge"
+    container = _FakeContainer(
+        container_id="c-narrow",
+        name=mgr.container_name,
+        image_id="sha256:img-current",
+        status="running",
+        labels=mgr._labels(),
+        attrs={"HostConfig": {"NetworkMode": "none"}},
+    )
+    containers = _FakeContainers([container])
+    monkeypatch.setattr(mgr.client, "containers", containers)
+
+    result = mgr.ensure_resource("git")
+
+    assert container.remove_calls == 0
+    assert len(containers.run_calls) == 0
+    assert result["mode"] == "containerized"
+    assert result["container_id"] == "c-narrow"
+
+
+class _UnreadableAttrsContainer(_FakeContainer):
+    """A container whose ``attrs`` cannot be READ at all.
+
+    Mirrors the docker SDK's ``attrs`` property, which re-inspects the
+    container via the daemon and raises when that inspect fails.  The legacy
+    read paths (``_hardening_conformance`` / ``_exec_live_isolation``) each
+    catch this and report the distinct ``attrs_unreadable`` /
+    ``(None, None)`` "cannot tell" verdicts.
+    """
+
+    @property
+    def attrs(self):
+        raise RuntimeError("daemon refused container inspect")
+
+    @attrs.setter
+    def attrs(self, _value):
+        pass
+
+
+def test_unreadable_attrs_container_is_not_reused(monkeypatch):
+    """R3: ``attrs_unreadable`` is FAIL-CLOSED for resource placement.
+
+    An unreadable container is UNKNOWN authority -- neither conformant nor
+    drifted -- and unknown authority is not a birth certificate.  So a
+    container we cannot inspect must NOT be handed back for reuse: it is
+    marked stale, reaped through the lifecycle funnel and recreated under the
+    envelope resolved now.  (Legacy fail-soft reuse filtered the
+    ``attrs_unreadable`` sentinel out and reused it; that soft spot is
+    exactly what the 2026-12-22 ruling closed.)
+    """
+    images = _images_present()
+    mgr = _make_manager(monkeypatch, images=images)
+    container = _UnreadableAttrsContainer(
+        container_id="c-unreadable",
+        name=mgr.container_name,
+        image_id="sha256:img-current",
+        status="running",
+        labels=mgr._labels(),
+    )
+    containers = _FakeContainers([container])
+    monkeypatch.setattr(mgr.client, "containers", containers)
+
+    result = mgr.ensure_resource("git")
+
+    assert container.remove_calls == 1, (
+        "unreadable-attrs resource container was reused instead of removed: "
+        f"result={result!r}"
+    )
+    assert len(containers.run_calls) == 1
+    assert result["mode"] == "containerized"
+    assert result["container_id"] != "c-unreadable"
