@@ -10090,34 +10090,71 @@ class Worker(ToolBase):
                     self.worker_name, excluded_name,
                 )
             for tool_name, cls in capability_registry.resolved.items():
-                # Spawn-time category filter (FAIL CLOSED): a tool needing a
-                # category the SESSION does not expose is removed from THIS
-                # worker's tool set.  Removals are never silent — each one is
-                # carried into the spawn result (``removed_tools``) and into
-                # the warning logged once the thread has been started.
-                tool_cats = cls.get_required_categories({})
-                if tool_cats and GATE_AVAILABLE and check_required_categories is not None:
-                    ok, _err = check_required_categories(
-                        required=tool_cats,
-                        effective=spawn_session_permissions,
-                        tool_name=tool_name,
-                        tool_args={},
-                        description=(
-                            f"Worker '{self.worker_name}' spawn-time category"
-                            f" check for {tool_name}"
-                        ),
-                        is_worker_context=True,
-                    )
-                    if not ok:
-                        _reason = (
-                            f"requires {', '.join(tool_cats)}, not available "
-                            "in this session"
+                # Spawn-time category filter (FAIL CLOSED): a tool is removed
+                # from THIS worker's tool set only when it can do NOTHING under
+                # the session -- when NO variant of its requirement set is
+                # grantable.  A params-dependent tool declares one variant per
+                # legal call shape (``ToolBase.get_required_category_variants``),
+                # so the params-less UNION no longer strips the operations the
+                # session WAS granted (GitWriteTool under a
+                # ``write_on_feature_branch`` grant).  Removals are never
+                # silent -- each one is carried into the spawn result
+                # (``removed_tools``) and into the warning logged once the
+                # thread has been started.
+                #
+                # An EMPTY variant list degrades to the params-less probe, so an
+                # override that enumerates nothing stays FAIL-CLOSED.
+                tool_variants: list[list[str]] = [
+                    list(_cats) for _cats in cls.get_required_category_variants()
+                ] or [list(cls.get_required_categories({}))]
+                if GATE_AVAILABLE and check_required_categories is not None:
+                    # A variant with NO requirement is grantable by definition:
+                    # the tool has a call shape that asks the gate for nothing.
+                    _grantable = any(not _cats for _cats in tool_variants)
+                    _variant_errors: list[str] = []
+                    if not _grantable:
+                        for _cats in tool_variants:
+                            _ok, _err = check_required_categories(
+                                required=_cats,
+                                effective=spawn_session_permissions,
+                                tool_name=tool_name,
+                                tool_args={},
+                                description=(
+                                    f"Worker '{self.worker_name}' spawn-time"
+                                    f" category check for {tool_name}"
+                                ),
+                                is_worker_context=True,
+                            )
+                            if _ok:
+                                _grantable = True
+                                break
+                            if _err and _err not in _variant_errors:
+                                _variant_errors.append(_err)
+                    if not _grantable:
+                        # The UNION of every variant -- what the tool could
+                        # need across all its legal call shapes, i.e. exactly
+                        # the list the params-less probe reported before.
+                        _required: list[str] = list(
+                            dict.fromkeys(
+                                _cat for _cats in tool_variants for _cat in _cats
+                            )
                         )
+                        if len(tool_variants) == 1:
+                            _reason = (
+                                f"requires {', '.join(_required)}, not available "
+                                "in this session"
+                            )
+                        else:
+                            _reason = (
+                                "no operation is grantable: requires any one of "
+                                f"{'; '.join(', '.join(_c) for _c in tool_variants)},"
+                                " not available in this session"
+                            )
                         removed_tools.append({
                             "tool": tool_name,
                             "reason": _reason,
-                            "required": list(tool_cats),
-                            "detail": _err,
+                            "required": _required,
+                            "detail": "; ".join(_variant_errors),
                         })
                         missing_tools.append(f"{tool_name} ({_reason})")
                         tool_classes.pop(tool_name, None)
