@@ -81,6 +81,18 @@ _GIT_OP_STRONG_ENTRY: dict = {
     "worktree_remove": "commit_all_branches",
 }
 
+# Ops PINNED EXPLICITLY to the NARROWER feature-branch entry. They would
+# otherwise reach it only through ``_GIT_OP_DEFAULT_ENTRY``; the pin makes the
+# classification explicit so a later addition to ``_GIT_OP_STRONG_ENTRY``
+# cannot silently move them onto the shared all-branches grain.
+# ``worktree_add`` creates a NEW worktree at its OWN path on a branch that is
+# not checked out anywhere else: it is feature-branch-class, exactly like the
+# feature-branch commit it exists to make possible, so a
+# ``write_on_feature_branch`` session must be able to reach it.
+_GIT_OP_FEATURE_BRANCH_ENTRY: dict = {
+    "worktree_add": "commit_on_feature_branches",
+}
+
 # The DEFAULT entry for every other write op (the narrower commit entry).
 _GIT_OP_DEFAULT_ENTRY: str = "commit_on_feature_branches"
 
@@ -279,7 +291,10 @@ class GitWriteTool(GitReadTool):
         """
         if not isinstance(op, str):
             return _GIT_OP_DEFAULT_ENTRY
-        return _GIT_OP_STRONG_ENTRY.get(op, _GIT_OP_DEFAULT_ENTRY)
+        return _GIT_OP_STRONG_ENTRY.get(
+            op,
+            _GIT_OP_FEATURE_BRANCH_ENTRY.get(op, _GIT_OP_DEFAULT_ENTRY),
+        )
 
     @classmethod
     def get_required_categories(cls, params: dict | None = None) -> list[str]:

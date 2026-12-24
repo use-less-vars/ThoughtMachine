@@ -39,6 +39,7 @@ from tools.git_write_tool import (
     GitWriteTool,
     _GIT_ENTRY_AUTHORIZERS,
     _GIT_OP_DEFAULT_ENTRY,
+    _GIT_OP_FEATURE_BRANCH_ENTRY,
     _GIT_OP_STRONG_ENTRY,
 )
 
@@ -300,3 +301,77 @@ def test_outer_gate_refuses_a_write_grant_for_push():
     )
     assert ok is False
     assert "Permission denied: Tool requires git:push" in msg
+
+# ── worktree_add is FEATURE-BRANCH-class, not an all-branches op ────────────
+
+
+def test_worktree_add_is_pinned_to_the_feature_branch_entry():
+    """``worktree_add`` spends the SAME entry a feature-branch commit spends.
+
+    It creates a NEW worktree at its OWN path on a branch nobody else has
+    checked out, so it is feature-branch-class: the classification is pinned
+    EXPLICITLY (``_GIT_OP_FEATURE_BRANCH_ENTRY``) rather than reached through
+    the default fallback, so it can never drift onto the shared grain.
+    """
+    assert _GIT_OP_FEATURE_BRANCH_ENTRY["worktree_add"] == "commit_on_feature_branches"
+    assert "worktree_add" not in _GIT_OP_STRONG_ENTRY
+    assert GitWriteTool._op_git_entry("worktree_add") == "commit_on_feature_branches"
+    assert GitWriteTool.get_required_categories({"operation": "worktree_add"}) == [
+        "git:commit_on_feature_branches", "filesystem:write",
+    ]
+
+
+def test_worktree_add_is_permitted_with_the_feature_branch_grain_alone():
+    """(a) A ``write_on_feature_branch`` session reaches ``worktree_add``.
+
+    Both the in-tool gate and the OUTER gate admit it with the narrow entry
+    alone -- ``commit_all_branches`` is DENIED in this map.
+    """
+    assert _WOFB_MAP["commit_all_branches"] == "deny"
+    tool = _tool(_WOFB_MAP, "worktree_add", path=".worktrees/lane", branch="feat/x")
+    assert tool._git_write_allowed() is True
+    eff = _eff("write_on_feature_branch")
+    assert eff["git"] == _WOFB_MAP
+    ok, msg = check_required_categories(
+        GitWriteTool.get_required_categories({"operation": "worktree_add"}),
+        dict(eff), "GitWriteTool", {}, "add worktree", event_bus=None,
+    )
+    assert ok is True and msg == ""
+
+
+def test_worktree_add_is_denied_when_no_git_write_grain_is_held():
+    """(b) No git write grain at all -> ``worktree_add`` is refused."""
+    for git_map in (_READ_MAP, {}, {"read": "allow"}):
+        tool = _tool(git_map, "worktree_add", path=".worktrees/lane", branch="feat/x")
+        assert tool._git_write_allowed() is False
+    # ... and the outer gate refuses it too (the entry is denied).
+    eff = get_effective_permissions(
+        SessionPermissions(git="read", filesystem="write"), _FULL_CAPS
+    )
+    ok, msg = check_required_categories(
+        GitWriteTool.get_required_categories({"operation": "worktree_add"}),
+        dict(eff), "GitWriteTool", {}, "add worktree", event_bus=None,
+    )
+    assert ok is False
+    assert "Permission denied: Tool requires git:commit_on_feature_branches" in msg
+
+
+def test_shared_grain_ops_keep_their_entry_unchanged():
+    """(c) ``push`` / ``branch_delete`` / ``worktree_remove`` did NOT move.
+
+    Their mapping is the pre-existing one: ``push`` -> ``push`` and the two
+    destructive ops -> ``commit_all_branches``. Only ``worktree_add`` was
+    re-pinned, so a feature-branch session is still refused all three.
+    """
+    assert GitWriteTool._op_git_entry("push") == "push"
+    assert GitWriteTool.get_required_categories({"operation": "push"}) == [
+        "git:push", "filesystem:write", "network:use",
+    ]
+    for op in ("branch_delete", "worktree_remove"):
+        assert _GIT_OP_STRONG_ENTRY[op] == "commit_all_branches"
+        assert GitWriteTool._op_git_entry(op) == "commit_all_branches"
+        assert GitWriteTool.get_required_categories({"operation": op}) == [
+            "git:commit_all_branches", "filesystem:write",
+        ]
+        assert _tool(_WOFB_MAP, op)._git_write_allowed() is False
+    assert _tool(_WOFB_MAP, "push")._git_write_allowed() is False
