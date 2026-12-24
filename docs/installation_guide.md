@@ -133,7 +133,7 @@ install_thoughtmachine.bat [--with-rag]
   will be disabled.`
 - Creates `.venv`, runs `pip install -r requirements.txt`, then
   `npm install && npm run build` inside `web_ui\frontend`.
-- Writes a log to `install.log`.
+- Writes a log to `logs\install.log` (the `logs` folder is created if missing).
 
 Next steps (printed by the installer):
 
@@ -263,7 +263,7 @@ User data (config, workspaces, session state) lives in `~/.thoughtmachine` /
 
 - Run `./start_thoughtmachine.sh --doctor` (Linux) and paste its full output
   into any bug report — the doctor output is the first thing maintainers ask
-  for. On Windows, include the contents of `install.log` and the output of
+  for. On Windows, include the contents of `logs\install.log` and the output of
   `python start_windows.py`.
 - Ports 8000/5173 busy → the launcher refuses to start. Kill the stale
   processes (`kill_thoughtmachine.bat` on Windows) and retry.

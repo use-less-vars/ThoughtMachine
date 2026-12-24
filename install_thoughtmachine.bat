@@ -15,7 +15,8 @@ setlocal enabledelayedexpansion
 cd /d "%~dp0"
 
 set "SCRIPT_DIR=%~dp0"
-set "LOG=%SCRIPT_DIR%install.log"
+if not exist "%SCRIPT_DIR%logs" mkdir "%SCRIPT_DIR%logs"
+set "LOG=%SCRIPT_DIR%logs\install.log"
 echo Install started: %date% %time% > "%LOG%"
 
 echo ============================================
