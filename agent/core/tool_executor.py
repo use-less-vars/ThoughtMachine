@@ -590,6 +590,13 @@ class ToolExecutor:
             tool_result_msg = {'role': 'tool', 'tool_call_id': tool_call['id'], 'content': tool_result}
             if tool_type == 'respond':
                 tool_result_msg['response_type'] = tool_execution_result.get('response_type')
+            # An image attachment (ViewImageTool) rides the SAME ``images`` key a
+            # pasted image uses on a user message, so token accounting,
+            # retention, GC and provider conversion apply unchanged.  The key is
+            # never invented: absent unless the tool actually attached an image.
+            _attachment_ids = tool_execution_result.get('attachment_ids') or []
+            if _attachment_ids:
+                tool_result_msg['images'] = list(_attachment_ids)
             add_tool_result(tool_result_msg)
             tool_tokens = self.agent.token_counter.estimate_tokens(tool_result) if self.agent is not None else self._estimate_tokens_fallback(tool_result)
             update_token_func(tool_tokens)
@@ -1176,7 +1183,21 @@ class ToolExecutor:
             elif isinstance(tool_instance, SummarizeTool):
                 return {'result': tool_result, 'tool_type': 'summary', 'summary_text': tool_instance.summary, 'summary_keep_recent_turns': tool_instance.keep_recent_turns}
             else:
-                return {'result': tool_result, 'tool_type': 'normal'}
+                _single_result = {'result': tool_result, 'tool_type': 'normal'}
+                # An image-attachment tool (ViewImageTool) mints one id per call
+                # and parks it on the instance.  Carry it out on the existing
+                # result dict so the batch loop can put it on the transcript
+                # tool message.  The success path stays key-less otherwise (no
+                # invented 'success' key).
+                if getattr(tool_instance, 'returns_image_attachment', False):
+                    _attachment_ids = [
+                        _id
+                        for _id in (getattr(tool_instance, '_image_attachment_ids', None) or [])
+                        if isinstance(_id, str) and _id
+                    ]
+                    if _attachment_ids:
+                        _single_result['attachment_ids'] = _attachment_ids
+                return _single_result
         except ValidationError as e:
             return {'result': f'Invalid arguments: {e}', 'tool_type': 'normal', 'success': False}
         except Exception as e:

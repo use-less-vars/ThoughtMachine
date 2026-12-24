@@ -50,6 +50,7 @@ _ALL_TOOLS = [
     # Execution
     "DockerCodeRunner",
     "VisualTool",
+    "ViewImageTool",
     "ContainerStartTool",
     "ContainerExecTool",
     "ContainerStopTool",
@@ -84,6 +85,7 @@ AGENT_TOOLS = [
     "DirectoryTreeTool",
     "DockerCodeRunner",
     "VisualTool",
+    "ViewImageTool",
     "ContainerStartTool",
     "ContainerExecTool",
     "ContainerStopTool",
