@@ -1,0 +1,96 @@
+{
+  "schema_version": 1,
+  "order": 2,
+  "name": "container",
+  "kind": "resource",
+  "label": "Container",
+  "description": "Container lifecycle and sandboxed code execution (Docker runtime).",
+  "builtin": true,
+  "display_only": false,
+  "placement": "container",
+  "runs": {
+    "mode": "tool",
+    "tool": "DockerCodeRunner",
+    "dockerfile_reference": "docker/resource/default_runtime.Dockerfile"
+  },
+  "entries": [
+    {
+      "name": "use",
+      "label": "spawn and control containers",
+      "ask_meaningful": false
+    }
+  ],
+  "operations": [
+    {
+      "tool": "DockerCodeRunner",
+      "op": "*",
+      "entry": "use"
+    },
+    {
+      "tool": "VisualTool",
+      "op": "*",
+      "entry": "use"
+    },
+    {
+      "tool": "ContainerStartTool",
+      "op": "*",
+      "entry": "use"
+    },
+    {
+      "tool": "ContainerExecTool",
+      "op": "*",
+      "entry": "use"
+    },
+    {
+      "tool": "ContainerStopTool",
+      "op": "*",
+      "entry": "use"
+    },
+    {
+      "tool": "ContainerRestartTool",
+      "op": "*",
+      "entry": "use"
+    },
+    {
+      "tool": "ContainerRemoveTool",
+      "op": "*",
+      "entry": "use"
+    },
+    {
+      "tool": "ContainerStatusTool",
+      "op": "*",
+      "entry": "use"
+    },
+    {
+      "tool": "ContainerListTool",
+      "op": "*",
+      "entry": "use"
+    },
+    {
+      "tool": "ContainerBuildTool",
+      "op": "*",
+      "entry": "use"
+    },
+    {
+      "tool": "ContainerLogsTool",
+      "op": "*",
+      "entry": "use"
+    }
+  ],
+  "needs": {},
+  "workspace_switch": "allow_docker",
+  "default_policy": {},
+  "legacy": {
+    "session_values": [
+      true,
+      false
+    ],
+    "ceiling": {
+      "vocab": null,
+      "allow_tokens": [
+        "write",
+        "full"
+      ]
+    }
+  }
+}

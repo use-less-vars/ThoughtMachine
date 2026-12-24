@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "order": 7,
+  "name": "ci",
+  "kind": "resource",
+  "label": "CI",
+  "description": "Read-only CI pipeline status/log monitoring.",
+  "builtin": true,
+  "display_only": false,
+  "placement": "host",
+  "runs": {
+    "mode": "tool",
+    "tool": "CiReadTool"
+  },
+  "entries": [
+    {
+      "name": "read",
+      "label": "read CI runs",
+      "ask_meaningful": true
+    }
+  ],
+  "operations": [
+    {
+      "tool": "CiReadTool",
+      "op": "*",
+      "entry": "read"
+    }
+  ],
+  "needs": {},
+  "workspace_switch": "allow_host_resources",
+  "default_policy": {},
+  "legacy": {
+    "session_values": [
+      "banned",
+      "read"
+    ],
+    "ceiling": {
+      "vocab": [
+        "banned",
+        "read"
+      ],
+      "allow_tokens": [
+        "read"
+      ]
+    }
+  }
+}

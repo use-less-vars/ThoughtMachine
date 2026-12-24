@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "order": 5,
+  "name": "ee_solver",
+  "kind": "resource",
+  "label": "EE Solver",
+  "description": "Start a declared EE solver job on the host machine via the host_solver tool; the gate requires the ee_solver:use entry.",
+  "builtin": true,
+  "display_only": false,
+  "placement": "host",
+  "runs": {
+    "mode": "tool",
+    "tool": "HostSolverTool"
+  },
+  "entries": [
+    {
+      "name": "use",
+      "label": "start an EE solver job on the host",
+      "ask_meaningful": false
+    }
+  ],
+  "operations": [
+    {
+      "tool": "HostSolverTool",
+      "op": "*",
+      "entry": "use"
+    }
+  ],
+  "needs": {},
+  "workspace_switch": "allow_host_resources",
+  "default_policy": {},
+  "legacy": {
+    "session_values": [
+      "banned",
+      "use"
+    ],
+    "ceiling": {
+      "vocab": null,
+      "allow_tokens": [
+        "use"
+      ]
+    }
+  }
+}

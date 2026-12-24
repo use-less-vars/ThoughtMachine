@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "order": 6,
+  "name": "mcp",
+  "kind": "resource",
+  "label": "MCP",
+  "description": "External MCP server tool integrations.",
+  "builtin": true,
+  "display_only": false,
+  "placement": "host",
+  "runs": {
+    "mode": "builtin",
+    "builtin": "mcp"
+  },
+  "entries": [
+    {
+      "name": "connect",
+      "label": "connect to an MCP server",
+      "ask_meaningful": true
+    },
+    {
+      "name": "call",
+      "label": "call an MCP tool",
+      "ask_meaningful": true
+    }
+  ],
+  "operations": [],
+  "needs": {},
+  "workspace_switch": null,
+  "default_policy": {},
+  "legacy": {
+    "session_values": [
+      "banned",
+      "connect",
+      "full"
+    ],
+    "ceiling": {
+      "vocab": [
+        "banned",
+        "connect",
+        "full"
+      ],
+      "allow_tokens": [
+        "full"
+      ]
+    }
+  }
+}

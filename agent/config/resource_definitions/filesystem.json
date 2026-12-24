@@ -1,0 +1,157 @@
+{
+  "schema_version": 1,
+  "order": 1,
+  "name": "filesystem",
+  "kind": "resource",
+  "label": "Filesystem",
+  "description": "File read/write access to the workspace tree.",
+  "builtin": true,
+  "display_only": false,
+  "placement": "container",
+  "runs": {
+    "mode": "tool",
+    "tool": "ReadFile"
+  },
+  "entries": [
+    {
+      "name": "read",
+      "label": "read files",
+      "ask_meaningful": true
+    },
+    {
+      "name": "write",
+      "label": "write files",
+      "ask_meaningful": true
+    }
+  ],
+  "operations": [
+    {
+      "tool": "FileEditor",
+      "op": "*",
+      "entry": "write"
+    },
+    {
+      "tool": "ReadFile",
+      "op": "*",
+      "entry": "read"
+    },
+    {
+      "tool": "ReadFileTool",
+      "op": "*",
+      "entry": "read"
+    },
+    {
+      "tool": "FilePreviewTool",
+      "op": "*",
+      "entry": "read"
+    },
+    {
+      "tool": "DirectoryTreeTool",
+      "op": "*",
+      "entry": "read"
+    },
+    {
+      "tool": "GlobTool",
+      "op": "*",
+      "entry": "read"
+    },
+    {
+      "tool": "FileSearchTool",
+      "op": "*",
+      "entry": "read"
+    },
+    {
+      "tool": "ApplyEdits",
+      "op": "*",
+      "entry": "write"
+    },
+    {
+      "tool": "CodeModifier",
+      "op": "*",
+      "entry": "write"
+    },
+    {
+      "tool": "RefactorTool",
+      "op": "*",
+      "entry": "write"
+    },
+    {
+      "tool": "SearchCodebaseTool",
+      "op": "*",
+      "entry": "read"
+    },
+    {
+      "tool": "DirectoryCreator",
+      "op": "*",
+      "entry": "write"
+    },
+    {
+      "tool": "DockerCodeRunner",
+      "op": "*",
+      "entry": "write"
+    },
+    {
+      "tool": "VisualTool",
+      "op": "*",
+      "entry": "write"
+    },
+    {
+      "tool": "ContainerExecTool",
+      "op": "*",
+      "entry": "write"
+    },
+    {
+      "tool": "FieldViewer",
+      "op": "*",
+      "entry": "read"
+    },
+    {
+      "tool": "FileMover",
+      "op": "*",
+      "entry": "write"
+    },
+    {
+      "tool": "FileSummaryTool",
+      "op": "*",
+      "entry": "read"
+    },
+    {
+      "tool": "KnowledgeBaseTool",
+      "op": "*",
+      "entry": "write"
+    },
+    {
+      "tool": "ProgressReport",
+      "op": "*",
+      "entry": "write"
+    },
+    {
+      "tool": "WorkingDocument",
+      "op": "*",
+      "entry": "write"
+    }
+  ],
+  "needs": {},
+  "workspace_switch": null,
+  "default_policy": {},
+  "legacy": {
+    "session_values": [
+      "banned",
+      "ask",
+      "read",
+      "write"
+    ],
+    "ceiling": {
+      "vocab": [
+        "banned",
+        "ask",
+        "read",
+        "write"
+      ],
+      "allow_tokens": [
+        "write",
+        "full"
+      ]
+    }
+  }
+}

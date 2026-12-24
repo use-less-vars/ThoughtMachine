@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "order": 3,
+  "name": "network",
+  "kind": "resource",
+  "label": "Network",
+  "description": "Outbound network access (HTTP requests, downloads, API calls).",
+  "builtin": true,
+  "display_only": false,
+  "placement": "host",
+  "runs": {
+    "mode": "builtin",
+    "builtin": "network"
+  },
+  "entries": [
+    {
+      "name": "use",
+      "label": "use the network",
+      "ask_meaningful": true
+    }
+  ],
+  "operations": [],
+  "needs": {},
+  "workspace_switch": null,
+  "default_policy": {},
+  "legacy": {
+    "session_values": [
+      "banned",
+      "ask",
+      "write",
+      "outbound"
+    ],
+    "ceiling": {
+      "vocab": [
+        "banned",
+        "ask",
+        "write",
+        "outbound"
+      ],
+      "allow_tokens": [
+        "outbound"
+      ]
+    }
+  }
+}

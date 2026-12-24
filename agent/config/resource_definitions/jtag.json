@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "order": 11,
+  "name": "jtag",
+  "kind": "resource",
+  "label": "JTAG",
+  "description": "JTAG hardware debug probe access.",
+  "builtin": true,
+  "display_only": true
+}

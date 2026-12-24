@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "order": 10,
+  "name": "tty",
+  "kind": "resource",
+  "label": "TTY",
+  "description": "Interactive terminal sessions.",
+  "builtin": true,
+  "display_only": true
+}
