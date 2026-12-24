@@ -56,7 +56,7 @@
 - [ ] Verify pause/resume works across WebSocket (status updates reflected in UI)
 
 
-Open browser DevTools > Network > WS (WebSocket) and look for messages to `ws://localhost:8000/ws/{session_id}`.
+Open browser DevTools > Network > WS (WebSocket) and look for messages to `ws://127.0.0.1:8000/ws/{session_id}`.
 
 Expected WebSocket message types for workers:
 

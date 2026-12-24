@@ -17,7 +17,7 @@ Without Docker the app still starts, but its container features are switched off
 2. Type `cd ` with a space after it, drag the thoughtmachine folder into the Terminal window, then press Return.
 3. Type `./start_thoughtmachine.sh` and press Return.
 4. It checks its required tools, prints a health table, then runs eight numbered checks in its own order: [1/8] Python environment, [2/8] Docker, [3/8] stale containers, [4/8] port 8000, [5/8] Node.js, [6/8] your `~/.thoughtmachine` folder, [7/8] locale, [8/8] ready.
-5. Then it builds the frontend if that is needed and prints `Open: http://localhost:8000`.
+5. Then it builds the frontend if that is needed and prints `Open: http://127.0.0.1:8000`.
 6. Open that address in your browser.
 
 No argument means production mode: one process, with the backend serving the built frontend on port 8000. Ctrl-C in Terminal stops it.

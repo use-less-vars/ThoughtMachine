@@ -82,8 +82,9 @@ Next step: ./start_thoughtmachine.sh
 ### Running on Linux
 
 ```bash
-./start_thoughtmachine.sh            # dev mode: backend + Vite frontend
-./start_thoughtmachine.sh --prod     # backend serves the built frontend
+./start_thoughtmachine.sh            # production (default): backend serves the built frontend
+./start_thoughtmachine.sh --dev      # dev mode: backend + Vite frontend
+./start_thoughtmachine.sh --prod     # accepted for compatibility; production is the default
 ./start_thoughtmachine.sh --check-only
 ./start_thoughtmachine.sh --doctor
 ```
@@ -112,8 +113,8 @@ Next step: ./start_thoughtmachine.sh
   (`Vault not writable. Fix with: sudo chown -R $USER ~/.thoughtmachine`), and
   locale (`LANG set to C.UTF-8`).
 
-In dev mode the backend listens on http://localhost:8000 and the Vite frontend
-on http://localhost:5173. Backend startup logs are mirrored to
+In dev mode the backend listens on http://127.0.0.1:8000 and the Vite frontend
+on http://127.0.0.1:5173. Backend startup logs are mirrored to
 `logs/backend_startup.log`.
 
 ## Windows installation
@@ -137,18 +138,23 @@ install_thoughtmachine.bat [--with-rag]
 Next steps (printed by the installer):
 
 ```
-python start_windows.py             # dev: backend + Vite frontend
-python start_windows.py --prod      # serves the built frontend
+python start_windows.py             # production (default): serves the built frontend
+python start_windows.py --dev       # dev: backend + Vite frontend
 ```
 
-Open http://127.0.0.1:8000 (backend) or http://127.0.0.1:5173 (dev frontend).
-User config lives at `%USERPROFILE%\.thoughtmachine\agent_config.json`.
+Open http://127.0.0.1:8000 (production default) or http://127.0.0.1:5173
+(dev mode, `--dev`). Both launchers print `127.0.0.1` rather than
+`localhost`, because `localhost` may resolve to IPv6 `::1` while the
+backend listens on IPv4 loopback.
+User config lives at %USERPROFILE%\.thoughtmachine\agent_config.json.
 
 `start_windows.py` (the Phase 1 rewrite) requires the venv created by the
 installer, verifies the venv Python is >= 3.11, warns (does not fail) if Docker
 Desktop is missing, frees ports 8000/5173 by killing stale listeners, starts
 the backend (`.venv\Scripts\python.exe -m web_ui.backend.server`), waits for
-health, then starts Vite. `Ctrl+C` shuts everything down cleanly.
+health, then starts Vite. Production is the default (the backend serves the
+built frontend); `--dev` adds the Vite dev server. `Ctrl+C` shuts
+everything down cleanly.
 
 To stop everything forcefully:
 

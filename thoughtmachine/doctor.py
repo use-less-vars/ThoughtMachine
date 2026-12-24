@@ -21,6 +21,7 @@ module-level so tests can monkeypatch them.
 """
 
 from __future__ import annotations
+from thoughtmachine.vault import vault_root
 
 import os
 import shutil
@@ -204,7 +205,7 @@ def _check_vault_repair() -> Dict[str, Any]:
     except Exception:
         return {"check": name, "status": "PASS", "fix": ""}
     env_root = os.environ.get("THOUGHTMACHINE_VAULT_ROOT")
-    root = env_root if env_root else os.path.expanduser("~/.thoughtmachine")
+    root = env_root if env_root else str(vault_root())
     if not os.path.isdir(root):
         return {"check": name, "status": "PASS", "fix": ""}
     try:

@@ -24,6 +24,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 from agent.config.provider_profile import ProviderManager
+from thoughtmachine.vault import vault_root
 from thoughtmachine.workspace_registry import WorkspaceRegistry
 from llm_providers.factory import ProviderFactory
 from llm_providers.exceptions import ProviderError
@@ -31,7 +32,7 @@ from llm_providers.exceptions import ProviderError
 
 router = APIRouter(prefix="/api/onboarding")
 
-_VAULT_DIR = Path.home() / ".thoughtmachine"
+_VAULT_DIR = vault_root()
 _MARKER_FILE = _VAULT_DIR / "onboarding_complete.json"
 
 

@@ -25,6 +25,7 @@ agent itself never crashes because of audit logging.
 """
 
 from __future__ import annotations
+from thoughtmachine.vault import vault_root
 
 import logging
 import os
@@ -62,7 +63,7 @@ def _default_log_path() -> str:
         # Import failed (e.g. partially initialised ``agent`` package during a
         # circular import): reproduce get_log_root()'s logic without importing.
         root = os.environ.get("THOUGHTMACHINE_VAULT_ROOT")
-        base = Path(root) if root else Path(os.path.expanduser("~")) / ".thoughtmachine"
+        base = Path(root) if root else vault_root()
         return str(base / "logs" / _DEFAULT_LOG_NAME)
 
 

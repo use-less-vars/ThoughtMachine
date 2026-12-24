@@ -153,7 +153,7 @@ class TestGetTemplates:
             f"Expected default, got {names}"
         )
 
-    def test_logs_warning_for_invalid_files(self, client, tmp_path, caplog):
+    def test_logs_warning_for_invalid_files(self, client, tmp_path, caplog, monkeypatch):
         """Invalid template files produce a warning log message."""
         templates_dir = tmp_path / ".thoughtmachine" / "worker_templates"
         templates_dir.mkdir(parents=True)
@@ -163,10 +163,9 @@ class TestGetTemplates:
         (templates_dir / "garbage.json").write_text("{not valid json}")
 
         caplog.set_level(logging.WARNING)
-
-        with patch.object(pathlib.Path, "home") as mock_home:
-            mock_home.return_value = tmp_path
-            client.get("/api/workspace/templates")
+        monkeypatch.setenv("THOUGHTMACHINE_HOME", str(tmp_path))
+        monkeypatch.delenv("THOUGHTMACHINE_VAULT_ROOT", raising=False)
+        client.get("/api/workspace/templates")
 
         assert any(
             "garbage.json" in record.message

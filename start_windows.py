@@ -13,8 +13,11 @@ Why this exists:
       extra console windows pop up.
 
 Usage:
-    python start_windows.py            # dev mode (backend + Vite)
-    python start_windows.py --prod     # prod mode (backend serves dist/)
+    python start_windows.py            # production: backend serves dist/ (127.0.0.1:8000)
+    python start_windows.py --dev      # dev mode: backend + Vite (127.0.0.1:5173)
+
+Production is the default. --prod / -p are still accepted as compatibility
+aliases for the default behaviour.
 
 This file is intentionally pure ASCII (no non-ASCII characters).
 """
@@ -45,6 +48,7 @@ FRONTEND_DIR = os.path.join(SCRIPT_DIR, "web_ui", "frontend")
 VENV_DIR = os.path.join(SCRIPT_DIR, ".venv")
 
 _processes = []
+_active_ports = ()
 
 
 def _run(cmd, timeout=30, **kwargs):
@@ -221,8 +225,15 @@ def _wait_for_port_busy(port, timeout=PORT_WAIT_TIMEOUT, interval=1.0):
     return False
 
 
-def _terminate_all():
-    """Force-kill every spawned child process tree."""
+def _terminate_all(ports=None):
+    """Force-kill every spawned child process tree, then sweep the ports.
+
+    *ports* defaults to ``_active_ports`` (the ports this run owns). The sweep
+    runs AFTER the tree kills: the tree kill is the primary mechanism, and a
+    listener that outlived it (a detached grandchild, or a Vite window someone
+    else started) is still stopped by the PID that owns the port - which is
+    what keeps a leaked Vite on 5173 from surviving the launcher.
+    """
     for proc in _processes:
         if proc.poll() is None:
             try:
@@ -233,6 +244,12 @@ def _terminate_all():
                 proc.terminate()
             except OSError:
                 pass
+    sweep = _active_ports if ports is None else ports
+    if sweep:
+        try:
+            stop_port_listeners(sweep)
+        except Exception:
+            pass
 
 
 def _handle_sigint(signum, frame):
@@ -242,15 +259,71 @@ def _handle_sigint(signum, frame):
     _terminate_all()
 
 
-def main(argv=None):
+def ports_to_free(dev_mode):
+    """Return the (port, label) pairs this run may free.
+
+    The backend port is always ours. The Vite dev port is only ours in dev
+    mode - in production nothing listens on it, so touching it could kill an
+    unrelated local server.
+    """
+    ports = ((BACKEND_PORT, "backend"),)
+    if dev_mode:
+        ports = ports + ((FRONTEND_PORT, "frontend"),)
+    return ports
+
+
+def stop_port_listeners(ports, check=None, killer=None):
+    """Kill whatever listens on each (port, label) pair; return the pids killed.
+
+    *check* defaults to :func:`check_port_free` and *killer* to
+    :func:`kill_process_tree`, both resolved at call time so a caller (and a
+    test) can substitute them.
+    """
+    find_pid = check or check_port_free
+    kill = killer or kill_process_tree
+    killed = []
+    for port, _label in ports:
+        free, pid = find_pid(port)
+        if free or pid is None:
+            continue
+        if kill(pid):
+            killed.append(pid)
+    return killed
+
+
+def build_parser():
+    """Return the argument parser for start_windows.py.
+
+    Production is the default: the backend serves the built frontend from
+    web_ui/frontend/dist on 127.0.0.1:8000. --dev opts into the Vite path
+    (127.0.0.1:5173); --prod / -p stay accepted as no-op compatibility
+    aliases for the default.
+    """
     parser = argparse.ArgumentParser(prog="start_windows.py")
     parser.add_argument(
-        "--prod",
+        "--dev",
+        "-d",
         action="store_true",
-        help="serve the built frontend from web_ui/frontend/dist (no Vite)",
+        help="dev mode: also run the Vite dev server on 127.0.0.1:5173 (needs Node.js)",
+    )
+    parser.add_argument(
+        "--prod",
+        "-p",
+        action="store_true",
+        help="accepted for compatibility; production is now the default",
     )
     parser.add_argument("--host", default="127.0.0.1")
+    return parser
+
+
+def main(argv=None):
+    parser = build_parser()
     args = parser.parse_args(argv)
+    dev_mode = bool(args.dev)
+    # The ports this run owns stay known to the shutdown path so Ctrl+C (or any
+    # exit) can sweep a listener that outlived its process tree.
+    global _active_ports
+    _active_ports = tuple(ports_to_free(dev_mode))
 
     # 0. The venv must exist (created by install_thoughtmachine.bat).
     venv_python = venv_python_path()
@@ -278,7 +351,7 @@ def main(argv=None):
         print(DOCKER_WARNING)
 
     # 3. Node.js is required for the dev frontend only.
-    if not args.prod:
+    if dev_mode:
         node_ok, node_ver = check_node_version()
         if not node_ok:
             print(
@@ -295,7 +368,7 @@ def main(argv=None):
         print("[start_windows] Node.js %s detected." % node_ver)
 
     # 4. Free the ports we need (kill stale listeners where possible).
-    for port, label in ((BACKEND_PORT, "backend"), (FRONTEND_PORT, "frontend")):
+    for port, label in ports_to_free(dev_mode):
         free, pid = check_port_free(port)
         if not free:
             print("[start_windows] Port %d (%s) is in use (PID %s)." % (port, label, pid))
@@ -309,7 +382,7 @@ def main(argv=None):
     # 5. Start the backend.
     creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
     backend_cmd = [venv_python, "-m", "web_ui.backend.server"]
-    if args.prod:
+    if not dev_mode:
         backend_cmd.append("--serve-frontend")
     print("[start_windows] Starting backend: %s (cwd: %s)" % (" ".join(backend_cmd), SCRIPT_DIR))
     try:
@@ -330,7 +403,7 @@ def main(argv=None):
 
     # 7. Start Vite (dev mode only).
     vite = None
-    if not args.prod:
+    if dev_mode:
         vite_argv = resolve_vite_command(FRONTEND_DIR)
         if vite_argv is None:
             print(

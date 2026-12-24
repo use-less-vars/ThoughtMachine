@@ -17,6 +17,7 @@ import json
 import logging
 import os
 import shutil
+import tempfile
 from pathlib import Path
 
 
@@ -26,17 +27,241 @@ logger = logging.getLogger(__name__)
 # ── Paths ──────────────────────────────────────────────────────────────────
 
 
+# ── Home directory resolution ────────────────────────────────────────────────
+#
+# ONE resolver owns "where is the user's home directory".  ``Path.home()`` /
+# ``os.path.expanduser("~")`` raise ``RuntimeError("Could not determine home
+# directory.")`` in a stripped subprocess environment (no ``USERPROFILE`` and
+# no ``HOME`` -- the Windows first-run case), which used to take the vault root
+# -- and with it the whole backend -- down.  The chain below always yields a
+# usable path.
+#
+# ``Path.home()`` is rung 2 -- AHEAD of the env vars -- because it is the
+# canonical answer: on POSIX it derives from ``HOME``, on Windows from
+# ``USERPROFILE`` / ``HOMEDRIVE``+``HOMEPATH``, and it is the seam callers and
+# tests patch to redirect the vault.  Reading the env vars first made the
+# resolver ignore a patched ``Path.home()`` (and let a ``USERPROFILE`` leaking
+# in from a cross-platform environment outrank the ``HOME`` POSIX actually
+# uses), so the vault root silently escaped the directory the caller chose.
+# The env rungs below ``Path.home()`` are the BACKUP for the stripped
+# environment in which ``Path.home()`` raises, and they are ordered per OS.
+
+#: Env var that overrides the user's home directory (rung 1 of the chain).
+HOME_ENV_VAR = "THOUGHTMACHINE_HOME"
+
+#: Leaf directory used when the home directory has to be synthesised.
+_FALLBACK_APP_DIR = "ThoughtMachine"
+
+#: Fallback sources already warned about in this process (one warning each).
+_WARNED_FALLBACK_SOURCES: set[str] = set()
+
+
+def _env_path(name: str) -> str | None:
+    """Return the stripped value of env var *name*, or ``None`` when unset/empty."""
+    raw = os.environ.get(name)
+    if not raw:
+        return None
+    raw = raw.strip()
+    return raw or None
+
+
+def _is_windows() -> bool:
+    """Return True when running on Windows (patchable seam).
+
+    Tests must patch this rather than ``os.name``: ``pathlib`` keys off
+    ``os.name`` and would refuse to construct a ``PosixPath``.
+    """
+    return os.name == "nt"
+
+
+def _windows_known_folder_profile() -> str | None:
+    """Return the Windows profile directory via ``SHGetKnownFolderPath``.
+
+    ``FOLDERID_Profile`` = {5E6C858F-0E22-4760-9AFE-EA3317B67173}.  Windows
+    only; one rung of the fallback chain, so it returns ``None`` on ANY failure
+    and never raises.  Patchable seam for tests.
+    """
+    if not _is_windows():
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class _GUID(ctypes.Structure):
+            _fields_ = [
+                ("Data1", wintypes.DWORD),
+                ("Data2", wintypes.WORD),
+                ("Data3", wintypes.WORD),
+                ("Data4", ctypes.c_ubyte * 8),
+            ]
+
+        folder_id = _GUID(
+            0x5E6C858F,
+            0x0E22,
+            0x4760,
+            (ctypes.c_ubyte * 8)(0x9A, 0xFE, 0xEA, 0x33, 0x17, 0xB6, 0x71, 0x73),
+        )
+        out_ptr = ctypes.c_wchar_p()
+        hr = ctypes.windll.shell32.SHGetKnownFolderPath(
+            ctypes.byref(folder_id), 0, None, ctypes.byref(out_ptr)
+        )
+        if hr != 0:
+            return None
+        try:
+            value = out_ptr.value
+        finally:
+            try:
+                ctypes.windll.ole32.CoTaskMemFree(out_ptr)
+            except Exception:
+                pass
+        return (value or "").strip() or None
+    except Exception:
+        return None
+
+
+def _path_home() -> str | None:
+    """Return ``pathlib.Path.home()`` as a string, or ``None`` when unresolved.
+
+    ``Path.home()`` is the canonical "where does the OS itself say home is"
+    answer and the seam that redirects the vault, so it is a rung of its own.
+    It RAISES ``RuntimeError`` in a stripped environment, so any failure --
+    including a literal, unresolved ``~`` -- is reported as ``None`` and the
+    chain continues.  Patchable seam for tests.
+    """
+    try:
+        value = str(Path.home())
+    except Exception:
+        return None
+    value = value.strip()
+    if not value or value.startswith("~"):
+        return None
+    return value
+
+
+def _env_home_vars() -> tuple[str, ...]:
+    """Return the standard home env vars for this OS, most specific first.
+
+    Windows ranks ``USERPROFILE`` above ``HOME`` (a POSIX-alike leftover).
+    POSIX ranks ``HOME`` above ``USERPROFILE``: a variable the OS itself never
+    reads must not outrank the one it does.  Patchable seam via
+    :func:`_is_windows`.
+    """
+    if _is_windows():
+        return ("USERPROFILE", "HOME")
+    return ("HOME", "USERPROFILE")
+
+
+def _home_dir_candidate() -> tuple[str, str]:
+    """Walk the ordered fallback chain; return ``(source_name, path_string)``.
+
+    Never raises and never touches the filesystem: the last rung is always
+    synthesizable.  Ordered:
+
+    1. ``THOUGHTMACHINE_HOME``
+    2. ``pathlib.Path.home()`` when it resolved
+    3. ``USERPROFILE`` then ``HOME`` on Windows; ``HOME`` then ``USERPROFILE``
+       on POSIX (the backup for a stripped environment, where rung 2 raised)
+    4. Windows KnownFolder ``FOLDERID_Profile``
+    5. ``HOMEDRIVE`` + ``HOMEPATH``
+    6. ``%LOCALAPPDATA%/ThoughtMachine``
+    7. ``os.path.expanduser("~")`` when it actually resolved, else
+       ``tempfile.gettempdir()/ThoughtMachine``
+    """
+    # 1) explicit override
+    value = _env_path(HOME_ENV_VAR)
+    if value:
+        return (HOME_ENV_VAR, value)
+
+    # 2) the canonical answer from the OS (and the seam callers patch)
+    value = _path_home()
+    if value:
+        return ("Path.home()", value)
+
+    # 3) the standard per-OS home variables -- backup for a stripped env
+    for name in _env_home_vars():
+        value = _env_path(name)
+        if value:
+            return (name, value)
+
+    # 4) Windows KnownFolder (FOLDERID_Profile) via ctypes
+    try:
+        known = _windows_known_folder_profile()
+    except Exception:
+        known = None
+    if known:
+        return ("WINDOWS_KNOWN_FOLDER_PROFILE", known)
+
+    # 5) HOMEDRIVE + HOMEPATH (concatenated, the way ntpath does it)
+    drive = _env_path("HOMEDRIVE")
+    home_path = _env_path("HOMEPATH")
+    if drive and home_path:
+        joined = drive.rstrip("\\/")
+        if not home_path.startswith(("\\", "/")):
+            joined += "\\"
+        joined += home_path
+        if joined.strip():
+            return ("HOMEDRIVE+HOMEPATH", joined)
+
+    # 6) %LOCALAPPDATA%\ThoughtMachine
+    local_app_data = _env_path("LOCALAPPDATA")
+    if local_app_data:
+        return ("LOCALAPPDATA", os.path.join(local_app_data, _FALLBACK_APP_DIR))
+
+    # 7) expanduser("~") only when it came back resolved, else the temp dir
+    try:
+        expanded = os.path.expanduser("~")
+    except Exception:
+        expanded = ""
+    if expanded and not expanded.startswith("~"):
+        return ("expanduser(~)", expanded)
+    return ("tempdir", os.path.join(tempfile.gettempdir(), _FALLBACK_APP_DIR))
+
+
+def resolve_home_dir() -> Path:
+    """Return a usable user home directory; never raises.
+
+    Ordered fallback chain (first hit wins):
+
+    1. ``THOUGHTMACHINE_HOME``
+    2. ``pathlib.Path.home()`` when it resolved -- the canonical answer, ahead
+       of the env vars so a patched ``Path.home()`` is always honoured
+    3. ``USERPROFILE`` then ``HOME`` on Windows, ``HOME`` then ``USERPROFILE``
+       on POSIX (backup for a stripped environment, where rung 2 raised)
+    4. Windows KnownFolder ``FOLDERID_Profile`` (Windows only)
+    5. ``HOMEDRIVE`` + ``HOMEPATH``
+    6. ``%LOCALAPPDATA%/ThoughtMachine``
+    7. ``os.path.expanduser("~")`` when it resolved, else
+       ``tempfile.gettempdir()/ThoughtMachine``
+
+    When ``THOUGHTMACHINE_HOME`` is not what decided the answer, ONE WARNING
+    names the source that did (logged once per source per process).  No
+    directory is created and no filesystem probing is done here.
+    """
+    source, value = _home_dir_candidate()
+    path = Path(value)
+    if source != HOME_ENV_VAR and source not in _WARNED_FALLBACK_SOURCES:
+        _WARNED_FALLBACK_SOURCES.add(source)
+        logger.warning(
+            "ThoughtMachine home directory resolved via fallback source %s: %s "
+            "(set %s to choose it explicitly)",
+            source, path, HOME_ENV_VAR,
+        )
+    return path
+
+
 def vault_root() -> Path:
     """Return the absolute path to the user's ThoughtMachine vault directory.
 
     Honors the ``THOUGHTMACHINE_VAULT_ROOT`` environment variable when set
     (useful for tests and multi-profile setups); otherwise returns
-    ``~/.thoughtmachine/`` on Linux/macOS or the equivalent on Windows.
+    ``<home>/.thoughtmachine``, where ``<home>`` comes from
+    :func:`resolve_home_dir` -- which never raises, so a stripped environment
+    yields a fallback vault instead of an error.
     """
     override = os.environ.get("THOUGHTMACHINE_VAULT_ROOT")
     if override:
         return Path(override).expanduser().resolve()
-    return Path.home() / ".thoughtmachine"
+    return resolve_home_dir() / ".thoughtmachine"
 
 
 # ── Vault structure ─────────────────────────────────────────────────────────

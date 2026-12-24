@@ -14,7 +14,7 @@ cd web_ui/frontend && npm install && npm run build && cd ../..
 
 # 3. Run the result
 ./dist/ThoughtMachine/ThoughtMachine
-# → Opens http://localhost:8000 in your browser
+# → Opens http://127.0.0.1:8000 in your browser
 ```
 
 ## Quick Start (Windows)
@@ -83,7 +83,7 @@ On first launch, ThoughtMachine automatically:
 3. Creates `~/.thoughtmachine/sessions/` for session persistence
 4. Logs details to console
 
-Point your browser to **http://localhost:8000** and configure your API key
+Point your browser to **http://127.0.0.1:8000** and configure your API key
 in the Settings panel.
 
 ## Troubleshooting

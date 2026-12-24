@@ -7,11 +7,16 @@ REM  ! If you edit this file, mirror the same change in the shell script.
 REM==============================================================================
 REM  Forcefully stop all ThoughtMachine processes.
 REM
-REM  Kills:
-REM    - Python processes running the web backend (port 8000)
-REM    - Vite dev server processes (ports 5173-5177)
-REM    - Any python.exe processes related to ThoughtMachine
+REM  Kills by OWNER PID of the listening socket, so it does not matter who
+REM  started the process - its own window, another console, or the Python
+REM  supervisor:
+REM    - the Python web backend (port 8000)
+REM    - the Vite dev server (ports 5173-5177)
+REM  Every owner PID is taken down WITH its children (taskkill /T /F /PID), so
+REM  the node.exe behind vite.cmd and any uvicorn workers die with it.
 REM
+REM  Idempotent, quiet and fast: ONE enumeration pass (no per-port PowerShell
+REM  spawn), bounded loops, and no output when nothing is listening.
 REM  Safe to run even when nothing is running (errors suppressed).
 REM==============================================================================
 
@@ -29,29 +34,23 @@ for /f "usebackq delims=" %%r in (`powershell -NoProfile -ExecutionPolicy Bypass
 )
 if not defined TM_KILL_PIDS set "TM_KILL_PIDS=UNKNOWN"
 
-REM -- Kill Vite dev servers (ports 5173-5177) ----------------------------------
-for %%p in (5173 5174 5175 5176 5177) do (
-    REM Single-line PowerShell - avoids batch multiline parsing errors
-    powershell -Command "$p=Get-NetTCPConnection -LocalPort %%p -ErrorAction SilentlyContinue|Where-Object{$_.State -eq 'Listen'}|Select-Object -First 1;if($p){Stop-Process -Id $p.OwningProcess -Force -ErrorAction SilentlyContinue}" 2>nul
-    if not errorlevel 1 (
-        echo   Killed process using port %%p
+REM -- Kill each OWNER pid together with its whole process tree ------------------
+REM taskkill /T is the tree kill: it is what takes the Vite node.exe child down
+REM with the cmd.exe that started it. One pass over the enumerated pid list, so
+REM the cost does not depend on how many ports were scanned.
+if /i not "!TM_KILL_PIDS!"=="NONE" if /i not "!TM_KILL_PIDS!"=="UNKNOWN" (
+    for %%q in (!TM_KILL_PIDS:,= !) do (
+        taskkill /T /F /PID %%q >nul 2>&1
     )
 )
 
-REM -- Kill Python backend (port 8000) ------------------------------------------
-powershell -Command "$p=Get-NetTCPConnection -LocalPort 8000 -ErrorAction SilentlyContinue|Where-Object{$_.State -eq 'Listen'}|Select-Object -First 1;if($p){Stop-Process -Id $p.OwningProcess -Force -ErrorAction SilentlyContinue}" 2>nul
-if not errorlevel 1 (
-    echo   Killed python backend using port 8000
-)
-
-REM -- Kill any remaining thoughtmachine-related python.exe ---------------------
-REM (catches processes that may not have an active listening port)
-taskkill /f /fi "WINDOWTITLE eq ThoughtMachine Backend*" >nul 2>&1
-taskkill /f /fi "WINDOWTITLE eq Vite Dev Server*" >nul 2>&1
-
-REM -- Also try by window title (for start "" /wait windows) --------------------
-taskkill /f /fi "WINDOWTITLE eq Administrator:  ThoughtMachine Backend*" >nul 2>&1
-taskkill /f /fi "WINDOWTITLE eq Administrator:  Vite Dev Server*" >nul 2>&1
+REM -- Fallback: kill by window title -------------------------------------------
+REM Catches a server started in its own window (`start "Vite Dev Server" ...`)
+REM that has no listening socket yet, or whose port was already released.
+taskkill /f /t /fi "WINDOWTITLE eq Vite Dev Server*" >nul 2>&1
+taskkill /f /t /fi "WINDOWTITLE eq Administrator:  Vite Dev Server*" >nul 2>&1
+taskkill /f /t /fi "WINDOWTITLE eq ThoughtMachine Backend*" >nul 2>&1
+taskkill /f /t /fi "WINDOWTITLE eq Administrator:  ThoughtMachine Backend*" >nul 2>&1
 
 if /i "%TM_KILL_PIDS%"=="NONE" (
     echo No ThoughtMachine process was listening on ports 5173-5177 / 8000 - nothing to stop.

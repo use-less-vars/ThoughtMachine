@@ -163,9 +163,33 @@ fi
 printf 'kill_switch|%s|pids=%s|cmds=%s\n' \
     "$(date +%Y-%m-%dT%H:%M:%S%z)" "$KILL_PIDS_CSV" "$KILL_CMDS" >> "$DEATH_LOG"
 
+# --- children: what the .bat takes with `taskkill /T` -------------------------
+# Parity with the batch twin: a listener's children outlive a bare `kill -9` of
+# the parent (the node.exe behind a vite.sh wrapper, a uvicorn worker), so they
+# are collected BEFORE the parents die -- once a parent is gone its children are
+# reparented and no longer findable by parent pid.  `pgrep` is optional: when it
+# is absent the parent kill below is exactly what it was.
+HAVE_PGREP=0
+command -v pgrep >/dev/null 2>&1 && HAVE_PGREP=1
+KILL_CHILDREN=""
+if [ "$HAVE_PGREP" = "1" ]; then
+    for _pid in $KILL_PIDS; do
+        for _child in $(pgrep -P "$_pid" 2>/dev/null || true); do
+            for _gc in $(pgrep -P "$_child" 2>/dev/null || true); do
+                KILL_CHILDREN="$KILL_CHILDREN $_gc"
+            done
+            KILL_CHILDREN="$KILL_CHILDREN $_child"
+        done
+    done
+fi
+
 # --- kill: the pids this script itself enumerated -----------------------------
 # The signal is the shell's own `kill`, not the tool that enumerated.
 # Receipt first, kill second -- unchanged: the witness must not be the victim.
+# Children first, then the listeners themselves.
+for _pid in $KILL_CHILDREN; do
+    kill -9 "$_pid" 2>/dev/null
+done
 for _pid in $KILL_PIDS; do
     kill -9 "$_pid" 2>/dev/null
 done

@@ -14,13 +14,15 @@ from typing import Optional
 
 from fastapi import APIRouter, Query, Request
 
+from thoughtmachine.vault import vault_root
+
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/system")
 
 # ── Filesystem helpers ──────────────────────────────────────────────────────
 
-_WORKSPACES_DIR = Path.home() / ".thoughtmachine" / "workspaces"
+_WORKSPACES_DIR = vault_root() / "workspaces"
 
 
 def _collect_workers_from_fs() -> list[dict]:

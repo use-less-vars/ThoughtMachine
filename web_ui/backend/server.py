@@ -235,6 +235,7 @@ from web_ui.backend.onboarding_routes import router as onboarding_router
 from web_ui.backend.config_routes import router as config_router
 from web_ui.backend.logging_routes import router as logging_router
 from web_ui.backend.health_routes import router as health_router
+from web_ui.backend.setup_routes import router as setup_router
 from web_ui.backend.local_gate import (
     LOCAL_CLIENT_HOSTS as _LOCAL_CLIENT_HOSTS,
     TEST_HARNESS_CLIENT_HOSTS as _TEST_HARNESS_CLIENT_HOSTS,
@@ -587,7 +588,7 @@ def _migrate_old_workspaces() -> int:
     Returns the number of workspaces migrated.
     """
     count = 0
-    base_dir = Path.home() / ".thoughtmachine" / "workspaces"
+    base_dir = _vault.vault_root() / "workspaces"
     if not base_dir.is_dir():
         return 0
 
@@ -3443,7 +3444,7 @@ async def websocket_endpoint(ws: WebSocket, project: Optional[str] = None):
                         try:
                             from pathlib import Path as _Path
                             import json as _json
-                            ws_config_path = _Path("~").expanduser() / ".thoughtmachine" / "workspaces" / bridge.workspace_id / "config.json"
+                            ws_config_path = _vault.vault_root() / "workspaces" / bridge.workspace_id / "config.json"
                             if ws_config_path.is_file():
                                 ws_data = _json.loads(ws_config_path.read_text(encoding="utf-8"))
                                 ws_project_path = ws_data.get("root", "")
@@ -4642,6 +4643,7 @@ app.include_router(workspace_router)
 app.include_router(onboarding_router)
 app.include_router(config_router)
 app.include_router(health_router)
+app.include_router(setup_router)
 
 app.include_router(logging_router)
 
@@ -4852,7 +4854,7 @@ async def create_directory(request: Request, body: dict):
 @app.get("/api/user-home")
 async def user_home():
     """Return the user's home directory path."""
-    return {"home": str(Path.home())}
+    return {"home": str(_vault.resolve_home_dir())}
 
 
 # --- Loopback-only notion, shared with the ingress gate ----------------------
@@ -7006,107 +7008,46 @@ def health_containers(request: Request):
     where reason is exactly one of daemon_down | permission_denied |
     lib_missing | import_failed | docker_host_unreachable, or null when
     Docker is available.
+
+    Docker is OPTIONAL (W8): the probe is done ONCE and cached by
+    infra.docker_availability (with a 30s -> 60s -> 300s re-probe backoff),
+    so polling this endpoint no longer re-runs the SDK or re-logs the raw
+    pipe/CreateFile error on every request.  The "docker_availability" key
+    is the tiny read-only summary the UI renders as a status chip.
     """
     checked_at = datetime.now(timezone.utc).isoformat()
-    client = None
     try:
-        import docker as _docker
-        client = _docker.from_env()
-        # Log exactly what endpoint the SDK resolved so CI/doctor runs can
-        # prove DOCKER_HOST was honored (no silent socket fallback).
-        log("INFO", "server.health_containers",
-            f"docker client resolved base_url={client.api.base_url} "
-            f"(DOCKER_HOST={os.environ.get('DOCKER_HOST')!r})")
-        client.ping()
-        version = None
-        try:
-            version = client.version().get("Version")
-        except Exception:
-            version = None
-        log("INFO", "server.health_containers",
-            "Docker daemon reachable"
-            + (f" (version {version})" if version else ""))
-        return {
-            "status": "ok",
-            "docker": {
-                "available": True,
-                "reason": None,
-                "hint": None,
-                "version": version,
-                "error": None,
-            },
-            "checked_at": checked_at,
+        from infra.docker_availability import probe as _probe_docker
+        status = _probe_docker()
+    except Exception as exc:  # the probe never raises; belt and braces
+        status = {
+            "available": False,
+            "reason": "unknown",
+            "note": "Docker not available - optional: unknown",
+            "legacy_reason": "docker_host_unreachable",
+            "hint": None,
+            "version": None,
+            "error": str(exc),
         }
-    except ImportError as exc:
-        # Docker SDK missing, or a docker-backed tool failed to import.
-        # Distinguish via the import-failure registry tools/__init__ keeps.
-        reason = "lib_missing"
-        hint = "Install the Docker SDK: .venv/bin/pip install docker"
-        try:
-            import tools
-            failed = [
-                f for f in getattr(tools, "IMPORT_FAILURES", [])
-                if f.get("tool") in ("DockerCodeRunner", "container_control")
-            ]
-            if failed:
-                reason = "import_failed"
-                hint = (
-                    "The Docker tool failed to load: "
-                    f"{failed[0].get('error')} — check the server logs"
-                )
-        except Exception:
-            pass
-        log("ERROR", "server.health_containers",
-            f"Docker SDK unavailable: {exc}")
-        return {
-            "status": "degraded",
-            "docker": {
-                "available": False,
-                "reason": reason,
-                "hint": hint,
-                "version": None,
-                "error": str(exc),
-            },
-            "checked_at": checked_at,
-        }
-    except Exception as exc:
-        msg = str(exc).lower()
-        if isinstance(exc, PermissionError) or "permission denied" in msg:
-            reason = "permission_denied"
-            hint = (
-                "Add your user to the docker group (sudo usermod -aG docker $USER) "
-                "and re-login, or run the server as a docker-group user."
-            )
-        elif any(token in msg for token in (
-                "connection refused", "cannot connect", "socket",
-                "connect", "timeout", "daemon")):
-            reason = "daemon_down"
-            hint = "Start the Docker daemon: sudo systemctl enable --now docker"
-        else:
-            reason = "docker_host_unreachable"
-            hint = (
-                f"Docker host unreachable: {str(exc)[:200]} — "
-                "check DOCKER_HOST and docker context."
-            )
-        log("ERROR", "server.health_containers",
-            f"Docker daemon unreachable: {exc}")
-        return {
-            "status": "degraded",
-            "docker": {
-                "available": False,
-                "reason": reason,
-                "hint": hint,
-                "version": None,
-                "error": str(exc),
-            },
-            "checked_at": checked_at,
-        }
-    finally:
-        if client is not None:
-            try:
-                client.close()
-            except Exception:
-                pass
+    if not isinstance(status, dict):
+        status = {}
+    available = bool(status.get("available"))
+    return {
+        "status": "ok" if available else "degraded",
+        "docker": {
+            "available": available,
+            "reason": None if available else status.get("legacy_reason"),
+            "hint": None if available else status.get("hint"),
+            "version": status.get("version"),
+            "error": None if available else status.get("error"),
+        },
+        "docker_availability": {
+            "available": available,
+            "reason": status.get("reason"),
+            "note": status.get("note"),
+        },
+        "checked_at": checked_at,
+    }
 
 
 @app.get("/")
@@ -7122,7 +7063,7 @@ async def root():
             status_code=503,
         )
     # Dev mode — backend only serves API. Frontend is on the Vite dev server.
-    return RedirectResponse(url="http://localhost:5173")
+    return RedirectResponse(url="http://127.0.0.1:5173")
 
 
 
@@ -7157,6 +7098,28 @@ def _session_has_conversation(session) -> bool:
 #  Direct execution
 # ══════════════════════════════════════════════════════════════════════════════
 
+def _frontend_build_argv(frontend_dir: Path) -> tuple[list[str], str]:
+    """Return ``(argv, label)`` for the production frontend build.
+
+    The argv comes from ``infra.frontend_build_cmd.node_tool_argv`` so that on
+    Windows the npm/vite ``.cmd`` shim is run through ``cmd.exe /c`` instead of
+    being handed to ``CreateProcess`` (which fails with WinError 193).
+    """
+    from infra.frontend_build_cmd import is_windows, node_tool_argv
+
+    node_bin_dir = frontend_dir / "node_modules" / ".bin"
+    windows = is_windows()
+    # On Windows the runnable shim is vite.cmd; the extension-less "vite" next
+    # to it is a POSIX shell script and cannot be executed there.
+    vite_bin = node_bin_dir / ("vite.cmd" if windows else "vite")
+    if vite_bin.exists() and (windows or os.access(str(vite_bin), os.X_OK)):
+        # Invoke the project-local vite binary by absolute path, mirroring
+        # start_thoughtmachine.sh: neither npm nor a PATH lookup is needed.
+        return node_tool_argv(str(vite_bin), "build"), f'local vite binary at {vite_bin}'
+    npm_cmd = os.environ.get('TM_NPM_CMD') or 'npm'
+    return node_tool_argv(npm_cmd, "run", "build"), f'Using npm build ({npm_cmd} run build)'
+
+
 def _build_frontend() -> bool:
     """Run the frontend build (local vite binary when present, else npm).
 
@@ -7169,20 +7132,12 @@ def _build_frontend() -> bool:
 
     log('INFO', 'server', f'Building frontend in {frontend_dir}...')
     node_bin_dir = frontend_dir / "node_modules" / ".bin"
-    vite_bin = node_bin_dir / "vite"
     # Prepend node_modules/.bin so that npm scripts (``sh -c vite``) and any
     # transitively spawned binaries resolve the project-local executables.
     build_env = os.environ.copy()
     build_env["PATH"] = str(node_bin_dir) + os.pathsep + build_env.get("PATH", "")
-    if vite_bin.exists() and os.access(str(vite_bin), os.X_OK):
-        # Invoke the project-local vite binary by absolute path, mirroring
-        # start_thoughtmachine.sh: neither npm nor a PATH lookup is needed.
-        cmd = [str(vite_bin), "build"]
-        log('INFO', 'server', f'Using local vite binary at {vite_bin}')
-    else:
-        npm_cmd = os.environ.get('TM_NPM_CMD') or 'npm'
-        cmd = [npm_cmd, "run", "build"]
-        log('INFO', 'server', f'Using npm build ({npm_cmd} run build)')
+    cmd, label = _frontend_build_argv(frontend_dir)
+    log('INFO', 'server', f'Using {label}')
     try:
         result = subprocess.run(
             cmd,
@@ -7198,7 +7153,7 @@ def _build_frontend() -> bool:
         log('INFO', 'server', 'Frontend build succeeded.')
         return True
     except FileNotFoundError:
-        log('ERROR', 'server', 'npm not found — is Node.js installed?')
+        log('ERROR', 'server', 'npm/vite not found — is Node.js installed?')
         return False
     except subprocess.TimeoutExpired:
         log('ERROR', 'server', 'Frontend build timed out (120s).')
@@ -7242,6 +7197,33 @@ def _dist_is_fresh(dist: Path, frontend_dir: Path) -> bool:
         return False
 
 
+def _gate_decision(frontend_dir: Path) -> Optional[str]:
+    """Ask ``scripts/frontend_build_gate.py`` whether the build may be skipped.
+
+    Returns ``'skip'`` when the gate certifies that the existing ``dist/``
+    matches the current frontend inputs, ``'build'`` when it must be rebuilt,
+    and ``None`` when the gate cannot be consulted (missing file, import or
+    runtime failure) — the caller then falls back to its own fresh
+    check.  The gate is loaded by path: ``scripts/`` is not a package.
+    """
+    gate_path = (Path(__file__).resolve().parents[2]
+                 / 'scripts' / 'frontend_build_gate.py')
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location(
+            '_tm_frontend_build_gate', gate_path)
+        if spec is None or spec.loader is None:
+            return None
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        spec.loader.exec_module(module)
+        decision, _digest, _reason = module._reason_and_decision(
+            Path(frontend_dir), 'npm run build', False)
+    except Exception:
+        return None
+    return decision if decision in ('skip', 'build') else None
+
+
 def _setup_frontend_serving() -> bool:
     """Build frontend (if needed) and mount static file serving.
 
@@ -7261,6 +7243,13 @@ def _setup_frontend_serving() -> bool:
 
     if os.environ.get("TM_SKIP_FRONTEND_BUILD") == "1":
         # Explicit kill-switch: never rebuild, serve whatever dist is present.
+        if not has_dist:
+            log('ERROR', 'server',
+                f'TM_SKIP_FRONTEND_BUILD=1 but {dist / "index.html"} does not '
+                f'exist — there is no built frontend to serve. '
+                f'Fix this by unsetting TM_SKIP_FRONTEND_BUILD and restarting, '
+                f'or by running "npm run build" in {frontend_dir}.')
+            return False
         log('INFO', 'server',
             f'TM_SKIP_FRONTEND_BUILD=1 — skipping frontend rebuild (dist={dist})')
     elif not has_deps and has_dist:
@@ -7269,6 +7258,9 @@ def _setup_frontend_serving() -> bool:
         log('WARNING', 'server',
             f'Frontend dependencies not installed in {frontend_dir} — skipping '
             f'rebuild and serving existing dist at {dist}')
+    elif _gate_decision(frontend_dir) == 'skip':
+        log('INFO', 'server',
+            'Skipping frontend build (gate: inputs unchanged since last build)')
     elif _dist_is_fresh(dist, frontend_dir):
         # dist/index.html is strictly newer than package.json, the top-level
         # frontend root files and everything under src/ — nothing to rebuild.

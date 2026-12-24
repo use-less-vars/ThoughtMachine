@@ -68,9 +68,13 @@ Then, from a `cmd` prompt:
 
 ```batch
 install_thoughtmachine.bat        REM venv + Python deps + npm install + frontend build
-start_thoughtmachine.bat          REM development mode — open http://127.0.0.1:5173
-start_thoughtmachine.bat --prod   REM production mode — open http://127.0.0.1:8000
+start_thoughtmachine.bat          REM production mode — open http://127.0.0.1:8000
+start_thoughtmachine.bat --dev    REM development mode — open http://127.0.0.1:5173
 ```
+
+Both launchers print `http://127.0.0.1:8000` rather than `localhost`,
+because `localhost` may resolve to the IPv6 `::1` while the backend listens
+on IPv4 loopback.
 
 The installer refuses to continue if Python is older than 3.11 or Node.js older
 than 18. Docker Desktop is optional on Windows — without it, the containerized
@@ -80,7 +84,7 @@ tools degrade gracefully and the rest of the agent keeps working.
 
 | Component | Description | Access |
 |---|---|---|
-| Web UI | React + FastAPI + WebSocket browser interface | Launcher prints the URL: `.sh` defaults to :8000 (prod); `.bat` defaults to :5173 (dev) |
+| Web UI | React + FastAPI + WebSocket browser interface | Launcher prints the URL: both `.sh` and `.bat` default to production on :8000; `--dev` opts into the Vite dev server on :5173 |
 | CLI / API | Programmatic access to the agent | FastAPI server, port 8000 |
 | Docker sandbox | Isolated code execution | Requires a Docker engine (optional — tools degrade gracefully without it) |
 | Engineer mode | Orchestrator + worker sub-agents, structured protocol, WorkingDocument | Create an Engineer session in the Web UI |

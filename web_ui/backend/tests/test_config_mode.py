@@ -47,8 +47,11 @@ def mock_thoughtmachine(monkeypatch):
         engineer_content, encoding="utf-8"
     )
 
-    # Patch Path.home() to point at our temporary directory
+    # Patch Path.home() to point at our temporary directory, and tell the
+    # vault resolver to use it too: ``vault_root()`` reads THOUGHTMACHINE_HOME
+    # first and ignores ``Path.home()``.
     monkeypatch.setattr(Path, "home", lambda: tmp)
+    monkeypatch.setenv("THOUGHTMACHINE_HOME", str(tmp))
 
     yield tm_dir
 

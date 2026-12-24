@@ -240,7 +240,7 @@ async def get_worker_templates() -> List[Dict[str, Any]]:
     message; remaining valid templates are still returned.
     """
     # Resolve template directories
-    user_dir = Path.home() / ".thoughtmachine" / "worker_templates"
+    user_dir = vault_root() / "worker_templates"
     repo_dir = (
         Path(__file__).resolve().parents[2]
         / "resources"
