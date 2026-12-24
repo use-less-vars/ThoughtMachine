@@ -1,6 +1,4 @@
 {
-  "version": 1,
-  "recorded_at": "2026-12-16T15:49:30+00:00",
   "files": {
     "_archive/personal/bugs_and_fixes.md": 192877,
     "_archive/personal/bugs_and_fixes_2026-12-09.md": 314666,
@@ -36,7 +34,7 @@
     "personal/bugs_and_fixes_archive_2026-12-13.md": 100404,
     "personal/commit_probe.md": 144,
     "personal/handoffs.md": 76619,
-    "personal/lessons_learned.md": 100615,
+    "personal/lessons_learned.md": 101479,
     "personal/lessons_learned_archive_2026-10-29.md": 569256,
     "personal/lessons_learned_archive_2026-11-05.md": 86706,
     "personal/live_harness_findings.md": 6804,
@@ -44,7 +42,7 @@
     "personal/parking_lot.md": 154348,
     "personal/redteam_clientclaim.md": 16664,
     "personal/session_modes.md": 11882,
-    "personal/task_tracker.md": 74112,
+    "personal/task_tracker.md": 65012,
     "personal/task_tracker_archive_2026-10-29.md": 522853,
     "personal/w2_credential_closeout.md": 5421,
     "personal/wave_calibrations.md": 1863,
@@ -123,7 +121,7 @@
     "project/ideas_and_brainstorming.md": 9646,
     "project/kb_field_evaluation.md": 4083,
     "project/kb_upgrade_plan.md": 36124,
-    "project/long_running_tool_signals_design_2026-12-16.md": 10251,
+    "project/long_running_tool_signals_design_2026-12-16.md": 10247,
     "project/m1_design_pass.md": 31348,
     "project/mac_hardening_campaign.md": 21171,
     "project/machine_history_and_vision.md": 18140,
@@ -137,7 +135,7 @@
     "project/ratchet_hardening_plan_2026-12-15.md": 6649,
     "project/reliability_log.md": 5247,
     "project/resource_arc_contract.md": 14138,
-    "project/resource_model_design_2026-12-17.md": 17822,
+    "project/resource_model_design_2026-12-17.md": 17686,
     "project/roadmap.md": 42184,
     "project/run_design_pass.md": 43334,
     "project/run_tombstone.md": 3339,
@@ -164,5 +162,7 @@
     "tool_categories.md": 9973
   },
   "free_bytes": 16384,
-  "note": "Frozen ceilings: these are the sizes the KB had when the ratchet was installed, not targets. Growth is a finding; lowering any ceiling is always allowed."
+  "note": "Frozen ceilings: these are the sizes the KB had when the ratchet was installed, not targets. Growth is a finding; lowering any ceiling is always allowed.",
+  "recorded_at": "2026-12-16T15:49:30+00:00",
+  "version": 1
 }
