@@ -111,29 +111,31 @@ no-op.
 import logging
 from typing import Any, Dict, Optional
 
+from thoughtmachine.resource_definitions import loader as _definitions_loader
+
 logger = logging.getLogger(__name__)
 
+# ── GENERATED VIEWS (design §1.6) ────────────────────────────────────────────
+# ``RESOURCE_CATALOG``, ``ENTRY_VOCAB``, ``WORKSPACE_CEILING_VOCAB``,
+# ``WORKSPACE_CEILING_ALLOW_TOKENS`` and the ``_deny_entries`` map below are
+# NOT hand-written: they are the GENERATED views of the one-file-per-resource
+# definitions in ``thoughtmachine/resource_definitions/*.json``, read (and
+# validated FAIL-CLOSED at import) by
+# ``thoughtmachine/resource_definitions/loader.py``.  Changing a permission
+# vocabulary therefore means editing the DEFINITION FILE, never this module.
+#
+# The loader is imported NORMALLY: it lives in the ``thoughtmachine`` package,
+# whose ``__init__.py`` is EMPTY, while ``agent/config/__init__.py`` eagerly
+# imports ``agent.config.models`` -> ``thoughtmachine.security`` -> this
+# module, so importing it as ``agent.config.resource_definitions`` would be an
+# import cycle here.  ``loader.py`` itself imports only the standard library,
+# so the import runs the same fail-closed validation.
+
+#: The definitions, loaded and validated ONCE at import (fail-closed).
+_DEFINITIONS = _definitions_loader.load_definitions()
+
 #: Canonical resource name -> allowed values (validated verbatim).
-RESOURCE_CATALOG = {
-    "git": ["banned", "ask", "read", "write", "write_on_feature_branch"],
-    "filesystem": ["banned", "ask", "read", "write"],
-    "container": [True, False],
-    "network": ["banned", "ask", "write", "outbound"],
-    "mcp": ["banned", "connect", "full"],
-    "host_bash": ["banned", "ask", "allow"],
-    "ci": ["banned", "read"],
-    "credential": ["banned", "use"],
-    "visual": ["banned", "ask", "view"],
-    # ``ee_solver``: the workspace HOST SOLVER is a resource in its own right
-    # (design §1) -- it used to borrow ``host_bash``.  Its entry vocabulary is
-    # the single entry ``use`` (see :data:`ENTRY_VOCAB`); the row here carries
-    # the matching two-value scale so the resource is a first-class member of
-    # the canonical key set (``PERMISSION_SCHEMA``, the workspace ceiling key
-    # set, ``FRESH_WORKSPACE_DEFAULT_PERMISSIONS``).  It has NO legacy stored
-    # spelling, so ``LEGACY_ENTRY_EXPANSION['ee_solver']`` stays empty and the
-    # safe default is the explicit deny map (``_safe_default_entry_map``).
-    "ee_solver": ["banned", "use"],
-}
+RESOURCE_CATALOG: Dict[str, list] = _definitions_loader.resource_catalog_view(_DEFINITIONS)
 
 
 #: Canonical ENTRY vocabulary per resource: resource -> ordered
@@ -150,62 +152,9 @@ RESOURCE_CATALOG = {
 #: solver tool refuses any grain but allow) and ``container`` (the grant is
 #: read through the boolean short-circuit before any policy is consulted).
 #: ``ask`` stays STORABLE on every entry; ``ask_meaningful`` is a UI hint.
-ENTRY_VOCAB: Dict[str, Dict[str, Dict[str, Any]]] = {
-    "git": {
-        "read": {
-            "label": "read the repository (status, diff, log)",
-            "ask_meaningful": True,
-        },
-        "commit_on_feature_branches": {
-            "label": "commit on a feature branch",
-            "ask_meaningful": True,
-        },
-        "commit_all_branches": {
-            "label": "commit on any branch, protected ones included",
-            "ask_meaningful": True,
-        },
-        "push": {
-            "label": "push to a remote",
-            "ask_meaningful": True,
-        },
-    },
-    "filesystem": {
-        "read": {"label": "read files", "ask_meaningful": True},
-        "write": {"label": "write files", "ask_meaningful": True},
-    },
-    "container": {
-        "use": {
-            "label": "spawn and control containers",
-            "ask_meaningful": False,
-        },
-    },
-    "network": {
-        "use": {"label": "use the network", "ask_meaningful": True},
-    },
-    "host_bash": {
-        "use": {
-            "label": "run a shell command on the host",
-            "ask_meaningful": False,
-        },
-    },
-    "ee_solver": {
-        "use": {
-            "label": "start an EE solver job on the host",
-            "ask_meaningful": False,
-        },
-    },
-    "mcp": {
-        "connect": {"label": "connect to an MCP server", "ask_meaningful": True},
-        "call": {"label": "call an MCP tool", "ask_meaningful": True},
-    },
-    "ci": {"read": {"label": "read CI runs", "ask_meaningful": True}},
-    "credential": {
-        "use": {"label": "inject credential values", "ask_meaningful": True},
-    },
-    "visual": {
-        "view": {"label": "view and render artifacts", "ask_meaningful": True},
-    },
-}
+ENTRY_VOCAB: Dict[str, Dict[str, Dict[str, Any]]] = (
+    _definitions_loader.entry_vocab_view(_DEFINITIONS)
+)
 
 #: Set of canonical resource keys (for membership checks / introspection).
 #: The ENTRY vocabulary is the wider, authoritative set: ``ee_solver`` is a
@@ -220,9 +169,13 @@ canonical_resource_keys = set(RESOURCE_CATALOG) | set(ENTRY_VOCAB)
 ENTRY_POLICIES: tuple = ("deny", "ask", "allow")
 
 
+#: Generated: resource -> {entry: "deny"} for EVERY entry of the resource.
+_DENY_ENTRIES: Dict[str, Dict[str, str]] = _definitions_loader.deny_entries_view(_DEFINITIONS)
+
+
 def _deny_entries(resource: str) -> Dict[str, str]:
     """Explicit ``deny`` map naming EVERY entry of *resource*."""
-    return {entry: "deny" for entry in ENTRY_VOCAB.get(resource, {})}
+    return dict(_DENY_ENTRIES.get(resource, {}))
 
 #: Per-grain ordered TIER ladders: canonical resource key -> tiers, lowest
 #: first.  The ORDER IS THE LADDER and the tier index is the priority, so two
@@ -331,18 +284,9 @@ GRANT_LEVEL_RANKS: Dict[str, float] = {
 #: still means ALLOWED: a grain's top/unrestricted token.  It replaces the
 #: deleted ``WORKSPACE_CEILING_LEVELS_RANKS`` rank table -- no ceiling rank
 #: ladder remains anywhere on the ceiling path.
-WORKSPACE_CEILING_ALLOW_TOKENS: Dict[str, tuple] = {
-    "git": ("write",),
-    "filesystem": ("write", "full"),
-    "network": ("outbound",),
-    "mcp": ("full",),
-    "host_bash": ("allow",),
-    "ci": ("read",),
-    "credential": ("use",),
-    "visual": ("view",),
-    "container": ("write", "full"),
-    "ee_solver": ("use",),
-}
+WORKSPACE_CEILING_ALLOW_TOKENS: Dict[str, tuple] = (
+    _definitions_loader.workspace_ceiling_allow_tokens_view(_DEFINITIONS)
+)
 
 #: Legacy ceiling spellings that mean DENIED (an honest deny, no report line).
 CEILING_DENY_TOKENS: tuple = ("banned", "deny", "none", "false")
@@ -374,16 +318,9 @@ WORKSPACE_CEILING_LEGACY_VALUE_ALIASES: Dict[str, str] = {
 #: This vocabulary governs LEVELS on a recognised ceiling resource; an
 #: unrecognised ceiling RESOURCE KEY is a broader refusal -- the whole
 #: effective set is denied (see ``apply_workspace_ceiling``).
-WORKSPACE_CEILING_VOCAB: Dict[str, tuple] = {
-    "git": ("banned", "ask", "read", "write_on_feature_branch", "write"),
-    "filesystem": ("banned", "ask", "read", "write"),
-    "network": ("banned", "ask", "write", "outbound"),
-    "mcp": ("banned", "connect", "full"),
-    "host_bash": ("banned", "ask", "allow"),
-    "ci": ("banned", "read"),
-    "credential": ("banned", "use"),
-    "visual": ("banned", "ask", "view"),
-}
+WORKSPACE_CEILING_VOCAB: Dict[str, tuple] = (
+    _definitions_loader.workspace_ceiling_vocab_view(_DEFINITIONS)
+)
 
 #: Git-grain *breadth* ranks (broader grant = SMALLER number), consumed by
 #: ``thoughtmachine.vault_repair`` to fold the legacy ``git_read`` /

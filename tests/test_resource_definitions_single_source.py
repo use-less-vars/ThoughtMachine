@@ -1,6 +1,6 @@
 """The one-file-per-resource definitions reproduce today's constants EXACTLY.
 
-``agent/config/resource_definitions/*.json`` is the single source of truth for
+``thoughtmachine/resource_definitions/*.json`` is the single source of truth for
 the resource/permission vocabulary (design §1.2/§1.6).  Until
 ``security/resource_catalog.py`` is rewired to READ the generated views
 (slice 1b) both statements exist, so this file pins them against each other:
@@ -25,7 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import pytest
 
-from agent.config.resource_definitions import loader
+from thoughtmachine.resource_definitions import loader
 from security import resource_catalog as rc
 
 
@@ -254,12 +254,173 @@ def test_non_integer_order_refuses(tmp_path, bad):
         loader.load_definitions(copy)
 
 
-def test_default_policy_overrides_the_deny_map(tmp_path):
-    """``deny_entries_view`` is the deny map MERGED with the declared policy."""
+def test_deny_map_ignores_a_declared_default_policy(tmp_path):
+    """``deny_entries_view`` is a PURE deny map -- never merged with ``default_policy``.
+
+    It is the explicit fail-closed fallback (``_deny_entries``), reached when a
+    grant is unreadable; folding a declared ``default_policy`` of ``allow`` (or
+    ``ask``) into it would turn that fallback into a WIDENING table.
+    """
     copy = _copy_defs(tmp_path)
-    _mutate(copy, "git", lambda d: d.update(default_policy={"read": "ask"}))
+    _mutate(copy, "git", lambda d: d.update(default_policy={"read": "allow"}))
     view = loader.deny_entries_view(loader.load_definitions(copy))
     expected = rc._deny_entries("git")
-    expected["read"] = "ask"
     assert view["git"] == expected
+    assert set(expected.values()) == {"deny"}
     assert list(view["git"]) == list(rc.ENTRY_VOCAB["git"])
+
+
+# ── FAIL-CLOSED: the ``legacy`` block the generated views read ────────────────
+#
+# ``resource_catalog_view``, ``workspace_ceiling_vocab_view`` and
+# ``workspace_ceiling_allow_tokens_view`` index ``defn["legacy"]`` directly, so
+# a malformed block must be a NAMED refusal at load time, never a KeyError (or
+# a silently dropped row) at import.
+
+
+def test_missing_legacy_block_refuses(tmp_path):
+    copy = _copy_defs(tmp_path)
+    _mutate(copy, "git", lambda d: d.pop("legacy"))
+    with pytest.raises(loader.DefinitionInvalid, match=r"git\.json: legacy:"):
+        loader.load_definitions(copy)
+
+
+@pytest.mark.parametrize("bad", [None, "banned", [], 3, True])
+def test_non_object_legacy_block_refuses(tmp_path, bad):
+    copy = _copy_defs(tmp_path)
+    _mutate(copy, "git", lambda d: d.update(legacy=bad))
+    with pytest.raises(loader.DefinitionInvalid, match=r"git\.json: legacy:"):
+        loader.load_definitions(copy)
+
+
+def test_unknown_key_in_legacy_block_refuses(tmp_path):
+    copy = _copy_defs(tmp_path)
+    _mutate(copy, "git", lambda d: d["legacy"].update(levels={"read": "read"}))
+    with pytest.raises(loader.DefinitionInvalid, match=r"git\.json: legacy: unknown key"):
+        loader.load_definitions(copy)
+
+
+def test_legacy_block_without_session_values_refuses(tmp_path):
+    copy = _copy_defs(tmp_path)
+    _mutate(copy, "git", lambda d: d["legacy"].pop("session_values"))
+    with pytest.raises(loader.DefinitionInvalid, match=r"git\.json: legacy\.session_values:"):
+        loader.load_definitions(copy)
+
+
+@pytest.mark.parametrize("bad", [[], "banned", {"read": "read"}, 3, None])
+def test_legacy_session_values_must_be_a_non_empty_list(tmp_path, bad):
+    copy = _copy_defs(tmp_path)
+    _mutate(copy, "git", lambda d: d["legacy"].update(session_values=bad))
+    with pytest.raises(loader.DefinitionInvalid, match=r"git\.json: legacy\.session_values:"):
+        loader.load_definitions(copy)
+
+
+def test_legacy_session_values_blank_string_refuses(tmp_path):
+    copy = _copy_defs(tmp_path)
+    _mutate(copy, "git", lambda d: d["legacy"].update(session_values=["read", "  "]))
+    with pytest.raises(loader.DefinitionInvalid, match=r"git\.json: legacy\.session_values\[1\]:"):
+        loader.load_definitions(copy)
+
+
+@pytest.mark.parametrize("bad", [1, 0, 3.5, None, {}, []])
+def test_legacy_session_value_that_is_neither_string_nor_bool_refuses(tmp_path, bad):
+    """``1``/``0`` are REFUSED: the boolean grain wants REAL booleans."""
+    copy = _copy_defs(tmp_path)
+    _mutate(copy, "git", lambda d: d["legacy"].update(session_values=["read", bad]))
+    with pytest.raises(
+        loader.DefinitionInvalid,
+        match=r"git\.json: legacy\.session_values\[1\]: .*must be a string or a real boolean",
+    ):
+        loader.load_definitions(copy)
+
+
+def test_duplicate_legacy_session_value_refuses(tmp_path):
+    copy = _copy_defs(tmp_path)
+    _mutate(copy, "git", lambda d: d["legacy"].update(session_values=["read", "write", "read"]))
+    with pytest.raises(
+        loader.DefinitionInvalid,
+        match=r"git\.json: legacy\.session_values\[2\]: duplicate legacy level value",
+    ):
+        loader.load_definitions(copy)
+
+
+def test_duplicate_boolean_legacy_session_value_refuses(tmp_path):
+    copy = _copy_defs(tmp_path)
+    _mutate(copy, "container", lambda d: d["legacy"].update(session_values=[True, False, True]))
+    with pytest.raises(
+        loader.DefinitionInvalid,
+        match=r"container\.json: legacy\.session_values\[2\]: duplicate legacy level value",
+    ):
+        loader.load_definitions(copy)
+
+
+def test_legacy_block_without_ceiling_refuses(tmp_path):
+    copy = _copy_defs(tmp_path)
+    _mutate(copy, "git", lambda d: d["legacy"].pop("ceiling"))
+    with pytest.raises(loader.DefinitionInvalid, match=r"git\.json: legacy\.ceiling:"):
+        loader.load_definitions(copy)
+
+
+@pytest.mark.parametrize("bad", [None, "write", [], True])
+def test_non_object_legacy_ceiling_refuses(tmp_path, bad):
+    copy = _copy_defs(tmp_path)
+    _mutate(copy, "git", lambda d: d["legacy"].update(ceiling=bad))
+    with pytest.raises(loader.DefinitionInvalid, match=r"git\.json: legacy\.ceiling:"):
+        loader.load_definitions(copy)
+
+
+def test_unknown_key_in_legacy_ceiling_refuses(tmp_path):
+    copy = _copy_defs(tmp_path)
+    _mutate(copy, "git", lambda d: d["legacy"]["ceiling"].update(tokens=["write"]))
+    with pytest.raises(loader.DefinitionInvalid, match=r"git\.json: legacy\.ceiling: unknown key"):
+        loader.load_definitions(copy)
+
+
+def test_legacy_ceiling_without_a_vocab_key_refuses(tmp_path):
+    """``vocab`` may be ``null`` but the key must be DECLARED, never defaulted."""
+    copy = _copy_defs(tmp_path)
+    _mutate(copy, "git", lambda d: d["legacy"]["ceiling"].pop("vocab"))
+    with pytest.raises(loader.DefinitionInvalid, match=r"git\.json: legacy\.ceiling\.vocab:"):
+        loader.load_definitions(copy)
+
+
+def test_legacy_ceiling_null_vocab_is_legal(tmp_path):
+    """A boolean-only ceiling (``container``) declares ``vocab: null``."""
+    copy = _copy_defs(tmp_path)
+    _mutate(copy, "container", lambda d: d["legacy"]["ceiling"].update(vocab=None))
+    defs = loader.load_definitions(copy)
+    assert "container" not in loader.workspace_ceiling_vocab_view(defs)
+    assert defs["container"]["legacy"]["ceiling"]["allow_tokens"]
+
+
+@pytest.mark.parametrize("bad", [[], "write", {"write": True}, 3])
+def test_legacy_ceiling_vocab_must_be_a_non_empty_list(tmp_path, bad):
+    copy = _copy_defs(tmp_path)
+    _mutate(copy, "git", lambda d: d["legacy"]["ceiling"].update(vocab=bad))
+    with pytest.raises(loader.DefinitionInvalid, match=r"git\.json: legacy\.ceiling\.vocab:"):
+        loader.load_definitions(copy)
+
+
+@pytest.mark.parametrize("bad", [["   "], [3], ["write", "write"], ["write", None]])
+def test_legacy_ceiling_vocab_bad_token_refuses(tmp_path, bad):
+    copy = _copy_defs(tmp_path)
+    _mutate(copy, "git", lambda d: d["legacy"]["ceiling"].update(vocab=bad))
+    with pytest.raises(loader.DefinitionInvalid, match=r"git\.json: legacy\.ceiling\.vocab\["):
+        loader.load_definitions(copy)
+
+
+def test_legacy_ceiling_without_allow_tokens_refuses(tmp_path):
+    copy = _copy_defs(tmp_path)
+    _mutate(copy, "git", lambda d: d["legacy"]["ceiling"].pop("allow_tokens"))
+    with pytest.raises(
+        loader.DefinitionInvalid, match=r"git\.json: legacy\.ceiling\.allow_tokens:"
+    ):
+        loader.load_definitions(copy)
+
+
+@pytest.mark.parametrize("bad", [[], "write", {k: True for k in ("write",)}, [""], ["write", "write"]])
+def test_legacy_ceiling_allow_tokens_bad_value_refuses(tmp_path, bad):
+    copy = _copy_defs(tmp_path)
+    _mutate(copy, "git", lambda d: d["legacy"]["ceiling"].update(allow_tokens=bad))
+    with pytest.raises(loader.DefinitionInvalid, match=r"git\.json: legacy\.ceiling\.allow_tokens"):
+        loader.load_definitions(copy)

@@ -1,6 +1,6 @@
 """Load and validate the one-file-per-resource definitions (design §1.2/§1.6).
 
-This module is the single reader of ``agent/config/resource_definitions/*.json``.
+This module is the single reader of ``thoughtmachine/resource_definitions/*.json``.
 It is **fail-closed**: :func:`load_definitions` raises :class:`DefinitionInvalid`
 (naming the definition FILE and the offending FIELD) on the first violation, and
 it refuses a missing or empty directory rather than returning an empty registry
@@ -95,6 +95,12 @@ _DISPLAY_ONLY_FORBIDDEN: Tuple[str, ...] = (
     "entries", "placement", "runs", "operations", "needs", "workspace_switch",
     "default_policy", "legacy",
 )
+
+#: Closed set of keys a grantable definition's ``legacy`` block may carry.
+_LEGACY_KEYS: Tuple[str, ...] = ("session_values", "ceiling")
+
+#: Closed set of keys ``legacy.ceiling`` may carry (``vocab`` is nullable).
+_LEGACY_CEILING_KEYS: Tuple[str, ...] = ("vocab", "allow_tokens")
 
 
 class DefinitionInvalid(ValueError):
@@ -254,6 +260,89 @@ def _validate(
     # -- rule 4: the tool census -------------------------------------------
     _validate_operations(source, defn.get("operations", []), _entry_meta, tool_declarations)
 
+    # -- the legacy level/ceiling surface ----------------------------------
+    _validate_legacy(source, defn)
+
+
+def _validate_legacy(source: str, defn: Mapping[str, Any]) -> None:
+    """Validate the ``legacy`` block the four generated views read.
+
+    A grantable definition MUST carry it: :func:`resource_catalog_view`,
+    :func:`workspace_ceiling_vocab_view` and
+    :func:`workspace_ceiling_allow_tokens_view` index ``defn["legacy"]``, so a
+    missing block would surface as a ``KeyError`` at import instead of a named
+    refusal.  ``legacy`` carries the RETIRED level / ceiling-token surface that
+    ``security.resource_catalog`` still reads for stored legacy grants:
+
+    * ``session_values`` -- the retired per-session LEVEL vocabulary of
+      :data:`security.resource_catalog.RESOURCE_CATALOG`; strings, or REAL
+      booleans on the boolean ``container`` grain (``1``/``0``/``"true"`` are
+      refused, as ``_value_is_valid`` insists);
+    * ``ceiling.vocab`` -- the legacy ceiling token whitelist, or ``null`` for a
+      ceiling that was always boolean-only (``container``, ``ee_solver``);
+    * ``ceiling.allow_tokens`` -- the legacy spellings that mean ALLOWED.
+    """
+    legacy = defn.get("legacy")
+    if not isinstance(legacy, dict):
+        raise _fail(source, "legacy",
+                    "a grantable definition needs a ``legacy`` object carrying "
+                    "session_values and ceiling (the generated views read it)")
+    unknown = sorted(set(legacy) - set(_LEGACY_KEYS))
+    if unknown:
+        raise _fail(source, "legacy",
+                    f"unknown key(s) {unknown} (only {_LEGACY_KEYS} are read)")
+
+    session_values = legacy.get("session_values")
+    if not isinstance(session_values, list) or not session_values:
+        raise _fail(source, "legacy.session_values",
+                    "a non-empty list of legacy level values is required")
+    seen: List[Tuple[bool, Any]] = []
+    for index, value in enumerate(session_values):
+        if isinstance(value, str):
+            if not value.strip():
+                raise _fail(source, f"legacy.session_values[{index}]",
+                            "a non-empty string is required")
+        elif not isinstance(value, bool):
+            raise _fail(source, f"legacy.session_values[{index}]",
+                        f"{value!r} must be a string or a real boolean")
+        key = (isinstance(value, bool), value)
+        if key in seen:
+            raise _fail(source, f"legacy.session_values[{index}]",
+                        f"duplicate legacy level value {value!r}")
+        seen.append(key)
+
+    ceiling = legacy.get("ceiling")
+    if not isinstance(ceiling, dict):
+        raise _fail(source, "legacy.ceiling",
+                    "must be an object with vocab and allow_tokens")
+    unknown = sorted(set(ceiling) - set(_LEGACY_CEILING_KEYS))
+    if unknown:
+        raise _fail(source, "legacy.ceiling",
+                    f"unknown key(s) {unknown} (only {_LEGACY_CEILING_KEYS} are read)")
+    if "vocab" not in ceiling:
+        raise _fail(source, "legacy.ceiling.vocab",
+                    "required: the legacy ceiling token whitelist, or null for a "
+                    "boolean-only ceiling")
+    vocab = ceiling["vocab"]
+    if vocab is not None:
+        _validate_legacy_tokens(source, "legacy.ceiling.vocab", vocab)
+    _validate_legacy_tokens(source, "legacy.ceiling.allow_tokens",
+                            ceiling.get("allow_tokens"))
+
+
+def _validate_legacy_tokens(source: str, field: str, tokens: Any) -> None:
+    """A non-empty, duplicate-free list of non-empty STRING tokens."""
+    if not isinstance(tokens, list) or not tokens:
+        raise _fail(source, field, "a non-empty list of token strings is required")
+    seen: List[str] = []
+    for index, token in enumerate(tokens):
+        if not isinstance(token, str) or not token.strip():
+            raise _fail(source, f"{field}[{index}]",
+                        f"{token!r} must be a non-empty string token")
+        if token in seen:
+            raise _fail(source, f"{field}[{index}]", f"duplicate token {token!r}")
+        seen.append(token)
+
 
 def _validate_entries(source: str, entries: Sequence[Any]) -> Dict[str, bool]:
     """Validate ``entries``; return ``{entry name: ask_meaningful}``."""
@@ -407,12 +496,15 @@ def workspace_ceiling_allow_tokens_view(
 
 
 def deny_entries_view(defs: Mapping[str, Mapping[str, Any]]) -> Dict[str, Dict[str, str]]:
-    """``_deny_entries``: every entry of every resource, policy ``deny``."""
+    """``_deny_entries``: every entry of every resource, policy ``deny``.
+
+    A PURE deny map -- the declared ``default_policy`` is deliberately NOT
+    merged in.  This view is the explicit fail-closed fallback
+    (``security.resource_catalog._deny_entries``), reached precisely when a
+    grant is unreadable; folding a ``default_policy`` of ``allow`` (or
+    ``ask``) into it would turn the fallback into a WIDENING table.
+    """
     return {
-        resource: {
-            **{entry: "deny" for entry in vocab},
-            **{e: p for e, p in dict(policy).items()},
-        }
+        resource: {entry: "deny" for entry in vocab}
         for resource, vocab in entry_vocab_view(defs).items()
-        for policy in [((defs.get(resource) or {}).get("default_policy") or {})]
     }
