@@ -1,3 +1,9 @@
+---
+tier: 0
+title: Permission facts ownership (Pass 2c) - SUPERSEDED 2026-12-20
+owner: main
+---
+
 # design/permission-facts-ownership — Decision Document (Pass 2c)
 
 > SUPERSEDED 2026-12-20 — the permission model was re-ruled: a resource declares a vocabulary of named entries and each entry carries its own policy of deny, ask or allow, evaluated after the binary workspace ceiling and the host-execution switch (neither prompts), with an absent entry meaning deny. The fact-ownership analysis below is still the record of who owns each fact, but the single-level-per-grain shape and any ranking or monotonicity reasoning in it no longer govern. Design doc of record: docs/design-named-vocab-entry-policy-2026-12-20.md.
