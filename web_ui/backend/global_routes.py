@@ -37,7 +37,7 @@ from pydantic import BaseModel
 from thoughtmachine.vault import vault_root
 from session.session_registry import SessionRegistry
 from thoughtmachine.workspace_registry import WorkspaceRegistry
-from thoughtmachine.validation import validate_single_path_segment
+from thoughtmachine.validation import validate_credential_name
 from tools.host_resource_policy import workspace_allows_host_resources
 from agent.config.provider_profile import ProviderManager
 from agent.events import EventType, create_event, global_event_bus
@@ -344,8 +344,14 @@ _MAX_CREDENTIAL_NAME_LEN = 128
 
 
 def _validate_credential_name(name: str) -> Optional[str]:
-    """Return an error message for an invalid credential name, else None."""
-    return validate_single_path_segment(
+    """Return an error message for an invalid credential name, else None.
+
+    The rule is the shared one (``thoughtmachine.validation``): a single path
+    segment that ALSO matches ``CREDENTIAL_NAME_RE`` -- the shape the host port
+    consumes, because a credential name becomes the child env KEY verbatim.  A
+    name the port would refuse is refused here at CREATION, never stored.
+    """
+    return validate_credential_name(
         name, kind="credential name", max_length=_MAX_CREDENTIAL_NAME_LEN
     )
 

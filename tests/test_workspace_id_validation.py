@@ -112,7 +112,12 @@ def test_credential_name_validation_is_shared_not_duplicated():
         _validate_credential_name(chr(92))
         == "credential name must be a single path segment"
     )
-    assert _validate_credential_name("ok-name") is None
+    assert _validate_credential_name("OK_NAME") is None
+    assert (
+        _validate_credential_name("ok-name")
+        == "credential name must match ^[A-Z][A-Z0-9_]*$ (a usable environment "
+        "variable name: it becomes the child env key verbatim)"
+    )
     assert (
         _validate_credential_name("x" * 129)
         == "credential name must be at most 128 characters"

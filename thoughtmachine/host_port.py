@@ -87,6 +87,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, NamedTuple, Optional
 
+from thoughtmachine.validation import CREDENTIAL_NAME_RE
 from thoughtmachine.vault import vault_root
 
 __all__ = [
@@ -931,8 +932,11 @@ def _signal_group(proc: "subprocess.Popen[str]", sig: int) -> None:
 
 #: A vault credential entry is used as the child env KEY name itself, so the
 #: name has to be a usable env key -- the port never invents one (see
-#: :func:`_credential_env`).
-_CREDENTIAL_ENV_KEY = re.compile(r"^[A-Z][A-Z0-9_]*$")
+#: :func:`_credential_env`).  The pattern is NOT defined here: it is the one
+#: authority in ``thoughtmachine.validation.CREDENTIAL_NAME_RE``, which the
+#: credential CREATOR (``web_ui/backend/global_routes.py``) matches against too,
+#: so what can be stored and what can be consumed are the same shape.
+_CREDENTIAL_ENV_KEY = CREDENTIAL_NAME_RE
 
 
 def _credential_env(
@@ -962,7 +966,7 @@ def _credential_env(
     that is still not an exact ``str`` refuses rather than handing the mask --
     or an unvalidated object -- to the child.
     """
-    if not isinstance(credential_ref, str) or not _CREDENTIAL_ENV_KEY.match(
+    if not isinstance(credential_ref, str) or not _CREDENTIAL_ENV_KEY.fullmatch(
         credential_ref
     ):
         _refuse(
