@@ -128,11 +128,17 @@ from agent.config.defaults import (
     _host_ids,
 )
 
-# Docker per-container user-drift predicate (module-level
-# ``infra.container_manager._user_drift_axis``) is reused directly here.
+# Docker per-container drift predicates (module-level
+# ``infra.container_manager._user_drift_axis`` for the user axis, and
+# ``_exec_live_isolation`` / ``_exec_network_rank`` for the envelope axis) are
+# reused directly here.
 # One-way dependency, no import cycle: ``infra.container_manager`` never
 # imports this module (it merely references it in comments).
-from infra.container_manager import _user_drift_axis
+from infra.container_manager import (
+    _exec_live_isolation,
+    _exec_network_rank,
+    _user_drift_axis,
+)
 from infra.container_destroy_audit import emit_destroy_audit
 from thoughtmachine.audit_logger import audit_event
 
@@ -1414,12 +1420,81 @@ class ResourceContainerManager:
         if _user_drift_axis(container, host_user() or "0:0") is not None:
             stale = True
 
+        # The ENVELOPE axis (R3: grants narrow, never widen).  The live
+        # container was created under whatever network grant was effective
+        # THEN; ``self.network_mode`` is the grant resolved NOW (the callers
+        # ``provision_workspace_resource`` / ``tools/git_info_tool`` re-resolve
+        # it from the current permission profile on every call).  A live
+        # container whose network isolation is MORE PERMISSIVE than the grant
+        # resolved now survived a narrowing grant, so it is stale: reap it
+        # (through the same lifecycle funnel below) and recreate it under the
+        # narrowed envelope.
+        #
+        # The comparison is deliberately ONE-WAY.  A live container NARROWER
+        # than the grant is not drift (the admission gate may narrow the create
+        # via ``Transform``), so re-running ``ensure_resource`` cannot thrash a
+        # container between create and reap.  A structurally absent
+        # ``HostConfig.NetworkMode`` is not drift either (``_exec_live_isolation``
+        # returns None), mirroring the user axis.
+        #
+        # UNREADABLE ATTRS ARE FAIL-CLOSED (R3; operator ruling 2026-12-22
+        # Q2/Q3: "``attrs_unreadable`` fail-closed").  A container whose attrs
+        # cannot be READ AT ALL is UNKNOWN authority -- neither "conforms" nor
+        # "drifted" -- and unknown authority is not a birth certificate.  The
+        # legacy fail-soft reuse (the ``attrs_unreadable`` sentinel filtered
+        # out in ``container_manager._start_drift_decision``) is NOT repeated
+        # here: such a container is marked STALE and the lifecycle funnel below
+        # reaps it before we recreate under the envelope resolved NOW.
+        # ``strict=True`` is what separates this from attrs that are LEGIBLE but
+        # structurally missing ``HostConfig`` (no drift, reused).
+        _envelope_unreadable = False
+        try:
+            _live_net, _ = _exec_live_isolation(container, strict=True)
+        except Exception as _exc:
+            _LOG.warning(
+                "resource container %s attrs_unreadable: attrs could not be "
+                "read (%r); marking stale (fail-closed: an unreadable "
+                "container is unknown authority and is not reused)",
+                getattr(container, "id", None),
+                _exc,
+            )
+            _envelope_unreadable = True
+            _live_net = None
+        _live_rank = _exec_network_rank(_live_net)
+        _granted_rank = _exec_network_rank(self.network_mode)
+        if _envelope_unreadable:
+            stale = True
+        elif (
+            _live_rank is not None
+            and _granted_rank is not None
+            and _live_rank > _granted_rank
+        ):
+            _LOG.warning(
+                "resource container %s network envelope drifted wider than the "
+                "current grant (live=%s granted=%s); marking stale",
+                getattr(container, "id", None),
+                _live_net,
+                self.network_mode,
+            )
+            stale = True
+
         if stale:
             # The lifecycle funnel is the single arbiter of whether the
             # container may be destroyed.  An explicit reap intent always wins
             # (ONE CONTAINER_LIFECYCLE event); only on that decision do we
             # remove+recreate.  A (defensive) non-destroy decision leaves the
             # container alive and falls back to the host.
+            #
+            # REFUSAL, NOT REUSE: once ``stale`` is decided the container below
+            # is NEVER handed back.  Every exit from this block is either a
+            # FRESH container (the recreate succeeded) or a REFUSAL
+            # (``host_fallback``): a refused reap, a failed ``remove`` and a
+            # failed ``_create_resource_container`` each return
+            # ``host_fallback`` with ``fallback_used=True``, and each failure is
+            # caught here (never raised uncaught).  In particular a RECREATION
+            # FAILURE can never fall through to the shared reuse path at the
+            # bottom of this method, so a stale/unreadable container is never
+            # returned as the resource.
             from infra.container_lifecycle import (
                 ContainerIntent as _CLIntent,
                 ContainerLifecycle as _CLLifecycle,
