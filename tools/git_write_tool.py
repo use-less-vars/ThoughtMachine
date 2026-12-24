@@ -336,6 +336,64 @@ class GitWriteTool(GitReadTool):
             return ["git:push", "filesystem:write", "network:use"]
         return [f"git:{entry}", "filesystem:write"]
 
+    @classmethod
+    def _legal_operations(cls) -> tuple[str, ...]:
+        """The CLOSED set of legal ``operation`` values, read off the field.
+
+        Read from the ``Literal[...]`` annotation rather than a second
+        hand-kept tuple, so the enumeration cannot drift from the values the
+        model actually accepts (pydantic refuses anything else before the
+        gate).  An unreadable annotation returns ``()``, which makes
+        :meth:`get_required_category_variants` fall back to the params-less
+        union -- FAIL-CLOSED.
+        """
+        from typing import get_args
+
+        field = cls.model_fields.get("operation")
+        annotation = getattr(field, "annotation", None)
+        return tuple(
+            value for value in get_args(annotation) if isinstance(value, str)
+        )
+
+    @classmethod
+    def get_required_category_variants(
+        cls, params: dict | None = None
+    ) -> list[list[str]]:
+        """One requirement set per legal ``operation``, deduplicated.
+
+        The params-less probe (:meth:`get_required_categories` with no params)
+        returns the UNION of the three non-push git entries, and
+        ``check_required_categories`` ANDs it -- so a
+        ``write_on_feature_branch`` session (``commit_on_feature_branches``
+        allowed, ``commit_all_branches`` denied) fails that union and a caller
+        that filters by category strips GitWriteTool entirely, including the
+        feature-branch commit the session WAS granted.  Enumerating the CLOSED
+        operation set answers the question such a caller actually asks: "can
+        this tool do ANYTHING at all under this session?".
+
+        The per-operation requirements come from :meth:`get_required_categories`
+        itself, so the op -> entry table stays in ONE place.  The stronger
+        entries still appear here exactly where they are spent (``push``;
+        ``init`` / ``branch_delete`` / ``worktree_remove``), which is why a
+        session without them keeps the tool only for as long as it keeps a
+        weaker operation -- and a session with no write grain at all keeps
+        none, so the tool is still removed.
+
+        ``params`` is ignored (signature parity only): a variant list IS the
+        enumeration of parameter shapes.
+        """
+        variants: list[list[str]] = []
+        seen: set[tuple[str, ...]] = set()
+        for operation in cls._legal_operations():
+            categories = tuple(cls.get_required_categories({"operation": operation}))
+            if categories in seen:
+                continue
+            seen.add(categories)
+            variants.append(list(categories))
+        if not variants:
+            return super().get_required_category_variants(params)
+        return variants
+
     def _required_git_entry(self) -> str:
         """The ONE ``git`` ENTRY this WRITE call spends.
 

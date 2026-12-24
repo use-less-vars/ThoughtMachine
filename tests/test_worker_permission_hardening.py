@@ -320,6 +320,107 @@ class TestSpawnResultVisibility:
         assert "DockerCodeRunner" not in tool_classes
 
 
+class TestSpawnFilterParamsDependentTool:
+    """A params-dependent tool survives while ANY of its operations is grantable.
+
+    ``GitWriteTool.get_required_categories({})`` answers a params-less probe
+    with the UNION of the three non-push git entries, and
+    ``check_required_categories`` ANDs it -- so the spawn filter used to strip
+    GitWriteTool from a ``write_on_feature_branch`` worker whose
+    ``commit_all_branches`` entry is denied, including the feature-branch
+    commit that session WAS granted.  The filter now asks
+    ``get_required_category_variants()`` and removes a tool only when NO
+    variant is grantable.  The per-call gate is untouched (the refusal in (c)
+    is the SAME ``check_required_categories`` call the worker's ToolExecutor
+    makes with the ACTUAL arguments, ``agent/core/tool_executor.py:817``).
+    """
+
+    @staticmethod
+    def _effective(git, filesystem):
+        """The gate-shaped effective profile (what a worker's session carries)."""
+        from security.security_gate import get_effective_permissions
+        from thoughtmachine.security import SessionPermissions
+        from thoughtmachine.workspace_capabilities import WorkspaceCapabilities
+
+        return get_effective_permissions(
+            SessionPermissions(git=git, filesystem=filesystem),
+            WorkspaceCapabilities(),
+        )
+
+    def _spawn_with_tools(self, harness, git, filesystem):
+        harness.set_definitions([
+            {"name": "hw1", "status": "ready", "tools": ["GitWriteTool"]}
+        ])
+        result = _spawn_worker(
+            harness,
+            session_permissions=dict(self._effective(git, filesystem)),
+        )
+        assert result.get("spawned") is True, result
+        return result, harness.thread_cls.call_args.kwargs["tool_classes"]
+
+    def test_wofb_session_keeps_git_write_tool(self, spawn_harness):
+        """(a) write_on_feature_branch: commit_all_branches DENY, tool KEPT."""
+        result, tool_classes = self._spawn_with_tools(
+            spawn_harness, "write_on_feature_branch", "write"
+        )
+        assert "GitWriteTool" in tool_classes
+        assert "GitWriteTool" not in [
+            r["tool"] for r in result.get("removed_tools", [])
+        ]
+
+    def test_read_only_git_session_still_removes_git_write_tool(self, spawn_harness):
+        """(b) git:read only (no write grain at all): STILL removed (fail-closed)."""
+        result, tool_classes = self._spawn_with_tools(spawn_harness, "read", "read")
+        # An EMPTIED map reaches the thread as ``None`` (worker_thread.py:10269),
+        # so "no tool classes at all" and "GitWriteTool absent" are one fact.
+        assert "GitWriteTool" not in (tool_classes or {})
+        removed = result["removed_tools"]
+        assert [r["tool"] for r in removed] == ["GitWriteTool"]
+        assert "no operation is grantable" in removed[0]["reason"]
+        assert removed[0]["required"] == [
+            "git:commit_on_feature_branches", "filesystem:write",
+            "git:commit_all_branches", "git:read", "network:use", "git:push",
+        ]
+        assert removed[0]["detail"]
+
+    def test_wofb_session_per_call_gate_still_refuses_the_stronger_ops(self):
+        """(c) the per-call gate is NOT weakened: commit allowed, push/branch_delete refused."""
+        from security.security_gate import check_required_categories
+
+        eff = dict(self._effective("write_on_feature_branch", "write"))
+
+        def _gate(operation):
+            return check_required_categories(
+                required=_ProductionGitWriteTool.get_required_categories(
+                    {"operation": operation}
+                ),
+                effective=dict(eff),
+                tool_name="GitWriteTool",
+                tool_args={"operation": operation},
+                description="git write",
+                is_worker_context=True,
+            )
+
+        ok, msg = _gate("commit")
+        assert ok is True and msg == ""
+        ok, msg = _gate("push")
+        assert ok is False and "Tool requires git:push" in msg
+        ok, msg = _gate("branch_delete")
+        assert ok is False and "Tool requires git:commit_all_branches" in msg
+        # ... and the in-tool re-check agrees, op by op.
+        for operation, expected in (
+            ("commit", True), ("stage", True), ("push", False),
+            ("branch_delete", False), ("worktree_remove", False),
+        ):
+            tool = _ProductionGitWriteTool(
+                operation=operation,
+                file_path=["note.txt"],
+                message="agent commit",
+                effective_permissions=dict(eff),
+            )
+            assert tool._git_write_allowed() is expected, operation
+
+
 class TestMaxWorkersCap:
     """Per-session live-worker cap: safe default 3, config key lowers/raises."""
 

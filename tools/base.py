@@ -171,6 +171,37 @@ class ToolBase(BaseModel):
         """
         return cls.required_categories
 
+    @classmethod
+    def get_required_category_variants(
+        cls, params: dict | None = None
+    ) -> list[list[str]]:
+        """Return EVERY requirement set this tool can demand, one per call shape.
+
+        A tool whose requirements depend on ``params`` (``operation``, ``mode``,
+        ...) answers a params-less probe with the UNION of what it could ever
+        need.  ``security_gate.check_required_categories`` ANDs the list it is
+        given, so a session granted exactly ONE of those call shapes fails the
+        union -- and a caller that filters a tool set by category (the worker
+        spawn filter) then strips the whole tool, including the shape the
+        session WAS granted.  Callers in that position ask THIS method instead:
+        each variant is one legal call shape's exact requirement list, the
+        inner list is ANDed and the outer list is ORed, so a tool with AT LEAST
+        ONE grantable variant can still do something real and must survive.
+
+        The default is the single params-less variant, so a tool whose
+        requirements do not depend on its arguments keeps byte-identical
+        behaviour (its union IS its requirement).
+
+        ``params`` is accepted for signature parity with
+        :meth:`get_required_categories` and is IGNORED: a variant list IS the
+        enumeration of parameter shapes.
+
+        Returns:
+            A list of requirement lists; every inner list is ANDed by the
+            gate, and the caller ORs over the outer list.
+        """
+        return [list(cls.get_required_categories({}))]
+
     # Logger instance for tool debugging
     _logger: Optional[logging.Logger] = None
     _agent_logger: Optional[Any] = None
