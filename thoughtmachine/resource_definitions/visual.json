@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "order": 9,
+  "name": "visual",
+  "kind": "resource",
+  "label": "Visual",
+  "description": "Screenshots one file from the workspace (file:///workspace/...) in an ephemeral container and returns its path; no network access, one render per call. Requires a provisioned render image; refuses to run until one is admitted.",
+  "builtin": true,
+  "display_only": false,
+  "placement": "container",
+  "runs": {
+    "mode": "tool",
+    "tool": "VisualTool"
+  },
+  "entries": [
+    {
+      "name": "view",
+      "label": "view and render artifacts",
+      "ask_meaningful": true
+    }
+  ],
+  "operations": [
+    {
+      "tool": "VisualTool",
+      "op": "*",
+      "entry": "view"
+    }
+  ],
+  "needs": {},
+  "workspace_switch": "allow_docker",
+  "default_policy": {},
+  "legacy": {
+    "session_values": [
+      "banned",
+      "ask",
+      "view"
+    ],
+    "ceiling": {
+      "vocab": [
+        "banned",
+        "ask",
+        "view"
+      ],
+      "allow_tokens": [
+        "view"
+      ]
+    }
+  }
+}

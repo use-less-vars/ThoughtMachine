@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "order": 4,
+  "name": "host_bash",
+  "kind": "resource",
+  "label": "Host Bash",
+  "description": "Supervised shell command execution on the host machine.",
+  "builtin": true,
+  "display_only": false,
+  "placement": "host",
+  "runs": {
+    "mode": "tool",
+    "tool": "HostBashTool"
+  },
+  "entries": [
+    {
+      "name": "use",
+      "label": "run a shell command on the host",
+      "ask_meaningful": false
+    }
+  ],
+  "operations": [
+    {
+      "tool": "HostBashTool",
+      "op": "*",
+      "entry": "use"
+    }
+  ],
+  "needs": {},
+  "workspace_switch": "allow_host_resources",
+  "default_policy": {},
+  "legacy": {
+    "session_values": [
+      "banned",
+      "ask",
+      "allow"
+    ],
+    "ceiling": {
+      "vocab": [
+        "banned",
+        "ask",
+        "allow"
+      ],
+      "allow_tokens": [
+        "allow"
+      ]
+    }
+  }
+}

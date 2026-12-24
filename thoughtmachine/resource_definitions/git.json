@@ -1,0 +1,84 @@
+{
+  "schema_version": 1,
+  "order": 0,
+  "name": "git",
+  "kind": "resource",
+  "label": "Git",
+  "description": "Git repository operations (read and write) via the git tools.",
+  "builtin": true,
+  "display_only": false,
+  "placement": "container",
+  "runs": {
+    "mode": "tool",
+    "tool": "GitReadTool",
+    "dockerfile_reference": "docker/resource/git_overlay.Dockerfile"
+  },
+  "entries": [
+    {
+      "name": "read",
+      "label": "read the repository (status, diff, log)",
+      "ask_meaningful": true
+    },
+    {
+      "name": "commit_on_feature_branches",
+      "label": "commit on a feature branch",
+      "ask_meaningful": true
+    },
+    {
+      "name": "commit_all_branches",
+      "label": "commit on any branch, protected ones included",
+      "ask_meaningful": true
+    },
+    {
+      "name": "push",
+      "label": "push to a remote",
+      "ask_meaningful": true
+    }
+  ],
+  "operations": [
+    {
+      "tool": "GitReadTool",
+      "op": "*",
+      "entry": "read"
+    },
+    {
+      "tool": "GitWriteTool",
+      "op": "*",
+      "entry": "read"
+    },
+    {
+      "tool": "GitWriteTool",
+      "op": "*",
+      "entry": "commit_on_feature_branches"
+    },
+    {
+      "tool": "GitWriteTool",
+      "op": "*",
+      "entry": "commit_all_branches"
+    }
+  ],
+  "needs": {},
+  "workspace_switch": null,
+  "default_policy": {},
+  "legacy": {
+    "session_values": [
+      "banned",
+      "ask",
+      "read",
+      "write",
+      "write_on_feature_branch"
+    ],
+    "ceiling": {
+      "vocab": [
+        "banned",
+        "ask",
+        "read",
+        "write_on_feature_branch",
+        "write"
+      ],
+      "allow_tokens": [
+        "write"
+      ]
+    }
+  }
+}
