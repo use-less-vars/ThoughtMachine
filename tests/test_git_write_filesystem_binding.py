@@ -14,12 +14,14 @@ Coverage:
   the session's actual grain.
 * (d) a ``git:read`` operation is still ALLOWED under ``filesystem:read``
   (reads carry no filesystem:write requirement).
-* ``get_required_categories`` now advertises ``filesystem:write`` for every
-  write op alongside the git ENTRY that op spends (design §1.4: the flat
-  ``git:write`` requirement is retired -- a write op requires
-  ``git:commit_all_branches``, and the params-falsy default is the entry
-  expansion of the old ``git:write``: read + commit_on_feature_branches +
-  commit_all_branches).
+* ``get_required_categories`` advertises ``filesystem:write`` for every write
+  op alongside the git ENTRY that op spends (design §1.4: the flat
+  ``git:write`` requirement is retired).  The entry is chosen PER OPERATION:
+  ``init`` / ``branch_delete`` / ``worktree_remove`` spend the stronger
+  ``git:commit_all_branches``; every other write op spends the narrower
+  ``git:commit_on_feature_branches`` (its branch restriction is enforced
+  tool-side); the params-falsy default is the entry expansion of the old
+  ``git:write``: read + commit_on_feature_branches + commit_all_branches.
 
 All git subprocess execution is mocked/absent: no real git binary is required.
 """
@@ -47,16 +49,24 @@ def _tool(**params):
     "op",
     [
         "commit", "init", "branch_create", "checkout", "stage", "unstage",
-        "worktree_add", "worktree_remove", "stash_push", "stash_pop",
+        "worktree_add", "branch_delete", "worktree_remove", "stash_push",
+        "stash_pop",
     ],
 )
 def test_get_required_categories_requires_filesystem_write(op):
     cats = GitWriteTool.get_required_categories({"operation": op})
-    # SUPERSEDES the legacy flat ``git:write`` requirement: under N+1 each
-    # requirement names ONE entry of the git grain, so a plain write op
-    # requires ``git:commit_all_branches``.
-    assert "git:commit_all_branches" in cats
-    assert "filesystem:write" in cats
+    # Each requirement names ONE entry of the git grain and the entry is now
+    # chosen PER OPERATION (the op-specific gate): the DESTRUCTIVE ops
+    # (init / branch_delete / worktree_remove) spend the stronger
+    # ``git:commit_all_branches``, every other write op spends the narrower
+    # ``git:commit_on_feature_branches`` (whose branch restriction is enforced
+    # tool-side at execute() time).
+    expected = (
+        "git:commit_all_branches"
+        if op in ("init", "branch_delete", "worktree_remove")
+        else "git:commit_on_feature_branches"
+    )
+    assert cats == [expected, "filesystem:write"]
 
 
 def test_get_required_categories_clone_requires_filesystem_and_network():
