@@ -1,0 +1,328 @@
+{
+  "tool": "kb_split_md",
+  "version": "1.0.0",
+  "created_at": "2026-12-24T01:02:15+00:00",
+  "splitter": "tools.knowledge_base._kb_split_blocks",
+  "target_bytes": 65536,
+  "kb_root": "/workspace/.thoughtmachine/knowledge",
+  "target": "personal/task_tracker.md",
+  "archive": "_archive/personal/task_tracker_2026-12-24.md",
+  "backup": ".thoughtmachine/working_docs/task_tracker.md.bak-2026-12-24",
+  "original_bytes": 74859,
+  "original_sha256": "2a935e0ca7724f2e28553f361e2e3faada519f9ae6e92f1e4b350a4eed1182b5",
+  "preamble_length": 1016,
+  "preamble_sha256": "4567b3d5e5230f436a9de2ea28ca83ff936989ccf71d375722a22a7cb23fe08a",
+  "block_count": 37,
+  "split_index": 6,
+  "kept_bytes": 63727,
+  "kept_blocks": 31,
+  "moved_bytes": 10116,
+  "moved_blocks": 6,
+  "boundary_heading": "2026-11-18 — ## PROGRESS 2026-11-18 (worker runtime pass) — step 1 of 5 l...",
+  "blocks": [
+    {
+      "index": 0,
+      "offset": 1016,
+      "length": 85,
+      "sha256": "157be84517d474be9c6a4933c10a99fd712161bd45a8e5fd15b34f3509cdd07e",
+      "heading": "2026-11-18 — ## ACTIVE PLAN — \"bring the guarantee machine to a good poin...",
+      "destination": "archive"
+    },
+    {
+      "index": 1,
+      "offset": 1101,
+      "length": 2099,
+      "sha256": "fa60934d418c265d5a0a0bc956dac9685cdd24b9866cb58e52189768a70e1ea5",
+      "heading": "ACTIVE PLAN — \"bring the guarantee machine to a good point\" (2026-11-18)",
+      "destination": "archive"
+    },
+    {
+      "index": 2,
+      "offset": 3200,
+      "length": 85,
+      "sha256": "f3c64a72c0aa07e01405427ce226abdcabf3c6a954468f7070820e418906a961",
+      "heading": "2026-11-18 — ## STATUS 2026-11-18 — PR 1 READY TO PUSH on `ci/contract-le...",
+      "destination": "archive"
+    },
+    {
+      "index": 3,
+      "offset": 3285,
+      "length": 3374,
+      "sha256": "ba19385a82a684c19a22016c91d2bd877a5371212104fcb070829b7285713bb3",
+      "heading": "STATUS 2026-11-18 — PR 1 READY TO PUSH on `ci/contract-ledger-tripwire`",
+      "destination": "archive"
+    },
+    {
+      "index": 4,
+      "offset": 6659,
+      "length": 85,
+      "sha256": "934c63f1226ef8775ab2a89f06cfac7508bc9e49ac616e22c58cfbe89b9ddaa7",
+      "heading": "2026-11-18 — ## PICK UP HERE 2026-11-18 — handoff for the next session (w...",
+      "destination": "archive"
+    },
+    {
+      "index": 5,
+      "offset": 6744,
+      "length": 4388,
+      "sha256": "8b834b4aecddad419a218fe9091248d33b71993c060a479e74ab765058201e14",
+      "heading": "PICK UP HERE 2026-11-18 — handoff for the next session (worker runtime design pass)",
+      "destination": "archive"
+    },
+    {
+      "index": 6,
+      "offset": 11132,
+      "length": 85,
+      "sha256": "ac94c95f70639ea339e87dc17150e27cdfa1e68c921e7f6581ee07c919087edb",
+      "heading": "2026-11-18 — ## PROGRESS 2026-11-18 (worker runtime pass) — step 1 of 5 l...",
+      "destination": "live"
+    },
+    {
+      "index": 7,
+      "offset": 11217,
+      "length": 1721,
+      "sha256": "514e5a32e5eab7101087179cffeb7e9191fc26113bd2b61d05cf4b3e3e2fae4d",
+      "heading": "PROGRESS 2026-11-18 (worker runtime pass) — step 1 of 5 landed",
+      "destination": "live"
+    },
+    {
+      "index": 8,
+      "offset": 12938,
+      "length": 85,
+      "sha256": "bbdde4d9d5345cfe6da3cf75ccfd4c1c08d307652a3b1d66bdd6e59f4db8c3d6",
+      "heading": "2026-11-19 — ## Gen 70 — Lead onboarding audit: filed findings (record, d...",
+      "destination": "live"
+    },
+    {
+      "index": 9,
+      "offset": 13023,
+      "length": 6059,
+      "sha256": "13f22c905777507d1b56a619fea5f20c2547fc38c5fdae3b481e7f89c9dacd4a",
+      "heading": "Gen 70 — Lead onboarding audit: filed findings (record, did NOT fix). PRIORITIES.md is not writable via the KB tool, so these need pasting across. Proposed IDs C95+ (next free is at least C95: C94 exists only as branch `c94-ruleset-gate` with no entry).",
+      "destination": "live"
+    },
+    {
+      "index": 10,
+      "offset": 19082,
+      "length": 83,
+      "sha256": "b8c8813ce52e296ca088f95fa610dba2a058a08c3a6afe8876259b1eff69512b",
+      "heading": "2026-11-19 — ## CLAIM + baseline correction (from lead, orchestrator seat...",
+      "destination": "live"
+    },
+    {
+      "index": 11,
+      "offset": 19165,
+      "length": 1450,
+      "sha256": "26bff62ee1918f8d769e8a743fede7e62f5c81252bdbe337a023cab6c2ed8e45",
+      "heading": "CLAIM + baseline correction (from lead, orchestrator seat)",
+      "destination": "live"
+    },
+    {
+      "index": 12,
+      "offset": 20615,
+      "length": 2319,
+      "sha256": "9a7beed5a395ed42a550bb4e7a6e9158d51801cb679a177a8f0e22ec81037737",
+      "heading": "LEAD RULINGS this turn",
+      "destination": "live"
+    },
+    {
+      "index": 13,
+      "offset": 22934,
+      "length": 219,
+      "sha256": "2f22c8a51cac463c3ea949df8d542512b204cb87364f440cce7cdaa3dc89e75e",
+      "heading": "GO given",
+      "destination": "live"
+    },
+    {
+      "index": 14,
+      "offset": 23153,
+      "length": 2281,
+      "sha256": "5c98ac604f30280c7b7cf37306a81e7a7665fe7973dd4a54c0d9fa13c00b265c",
+      "heading": "2026-11-21 — **2026-11-21 (J2) — state anchor and open queue.** Verify be...",
+      "destination": "live"
+    },
+    {
+      "index": 15,
+      "offset": 25434,
+      "length": 2242,
+      "sha256": "6cad370592a69c88eea35a6928a7cc78ad03bc51d9f1e5e9d60663a5dcce1624",
+      "heading": "2026-11-21 — ### WHERE I WAS (session checkpoint, before starting the ima...",
+      "destination": "live"
+    },
+    {
+      "index": 16,
+      "offset": 27676,
+      "length": 15,
+      "sha256": "e98d692ebe24fda58a08dd6e1427f11acd0d3ce86971e0620003b18dcb784d04",
+      "heading": "2026-11-22",
+      "destination": "live"
+    },
+    {
+      "index": 17,
+      "offset": 27691,
+      "length": 5143,
+      "sha256": "de3059eaa4f9b96b80b8109826f7ddc77d3be1d88e54cf1b0f8fb4bea130dded",
+      "heading": "RULINGS FROM MAIN — approved 2026-11-22 (authoritative; do not re-derive, do not re-litigate)",
+      "destination": "live"
+    },
+    {
+      "index": 18,
+      "offset": 32834,
+      "length": 2836,
+      "sha256": "fb54caf95b5bb3f80c5defff4b5be705fd93d3855a985ff2f86e7a0dd2cd8513",
+      "heading": "State at end of Gen 67 AFK session (dev = 6634d47a)",
+      "destination": "live"
+    },
+    {
+      "index": 19,
+      "offset": 35670,
+      "length": 15,
+      "sha256": "5b972b82c0a159512bc26eae90487c238a7ae84d1cd90ed14a5bfc95d2d07575",
+      "heading": "Open Items",
+      "destination": "live"
+    },
+    {
+      "index": 20,
+      "offset": 35685,
+      "length": 2637,
+      "sha256": "3afddda76281498a59e5db606a2d60dd8d99f5e45102f7e7f0ecb93af3ff4ac3",
+      "heading": "2026-11-23 — 2026-11-22 (Gen 67) — **CORRECTION, RETRACTING MY OWN ENTRY ...",
+      "destination": "live"
+    },
+    {
+      "index": 21,
+      "offset": 38322,
+      "length": 3277,
+      "sha256": "ac9a8b4b99d217ed227a5d9b876405e1e7cec4142f216ecb533ac71d4c2c6fa0",
+      "heading": "2026-11-22 — 2026-11-22 (Gen 67) — FOURTH PR CUT AND COMMITTED, UNPUSHED:...",
+      "destination": "live"
+    },
+    {
+      "index": 22,
+      "offset": 41599,
+      "length": 3920,
+      "sha256": "f519a33f53ec097373cc89a130d31cbbf39fd358c7d3aa35d7f478e546fdb934",
+      "heading": "2026-11-22 — 2026-11-22 (Gen 67) — CI FAILURES FIXED ON BRANCHES, UNPUSHE...",
+      "destination": "live"
+    },
+    {
+      "index": 23,
+      "offset": 45519,
+      "length": 5781,
+      "sha256": "6cd310e903986edca5435f14d208923e302a7e5c082d35923f5e03860532d29a",
+      "heading": "2026-11-22 · Gen 67 · pre-restart handoff (dev 9de79d42)",
+      "destination": "live"
+    },
+    {
+      "index": 24,
+      "offset": 51300,
+      "length": 1173,
+      "sha256": "243d01cae7bb5b678867baff6900e2d36d5b7d968811535d23db10ecc3cec4d7",
+      "heading": "container retention ledger fix — step 1 committed, 2/3/4 pending",
+      "destination": "live"
+    },
+    {
+      "index": 25,
+      "offset": 52473,
+      "length": 1482,
+      "sha256": "27275d368e84567a1299092a61a3682a6e26c9f1babed215009e3e06cd2d8122",
+      "heading": "2026-11-27 — open items found while doing (ii)/(iii)",
+      "destination": "live"
+    },
+    {
+      "index": 26,
+      "offset": 53955,
+      "length": 2063,
+      "sha256": "f812a2e37ddae2108f5ede0e82659e711428be57b6d7c710a3dd75d8b584dfee",
+      "heading": "2026-12-02 (Gen 74 close) — three items, one blocked on a ruling",
+      "destination": "live"
+    },
+    {
+      "index": 27,
+      "offset": 56018,
+      "length": 2028,
+      "sha256": "704505993c8b2754e2c1dd1b156f73405f237de06cbf95c2a503eb04383b48c4",
+      "heading": "2026-12-02 — CORRECTION: `docs/DESIGN_STATE_MACHINE.md` DOES NOT EXIST (item 3 above was wrong)",
+      "destination": "live"
+    },
+    {
+      "index": 28,
+      "offset": 58046,
+      "length": 1833,
+      "sha256": "3173269dafa708dc38c541437a0f95bdfec0e1ec76b3a935ef2e0b17d358ac28",
+      "heading": "2026-11-25 (dispatch 069) — two C-items filed by the engineer: silent draft loss, and agent self-misdescription",
+      "destination": "live"
+    },
+    {
+      "index": 29,
+      "offset": 59879,
+      "length": 2360,
+      "sha256": "5a5ba864685c619f04f638fc180399c62cf20464d062c734cfc55b2cf88c3407",
+      "heading": "2026-12-06 — - **RULING NEEDED — PR #580 is blocked by a policy contradic...",
+      "destination": "live"
+    },
+    {
+      "index": 30,
+      "offset": 62239,
+      "length": 2222,
+      "sha256": "d169b7157271b611e3e9b3ec62d7ec220654edfe0a96d5f0d0c00130ebb69a4f",
+      "heading": "2026-12-07 — Supersedes the #580 \"migration impossible\" ruling with measured 54/0 evidence",
+      "destination": "live"
+    },
+    {
+      "index": 31,
+      "offset": 64461,
+      "length": 2335,
+      "sha256": "e0fc7ec1ea739be0d3bb14c7d7dcd58e35876c3a753037f8d813ffc5dd259f43",
+      "heading": "Gen 70 (Agent 2) — all three deliveries CLOSED, first ever push",
+      "destination": "live"
+    },
+    {
+      "index": 32,
+      "offset": 66796,
+      "length": 2561,
+      "sha256": "d63e0e2a26facffa41097dbd9eb26bec3231ec62667ba580c3360332dc42b061",
+      "heading": "2026-12-13 — Gen 71 (2026-12-12) — operator-raised backlog, none of it me...",
+      "destination": "live"
+    },
+    {
+      "index": 33,
+      "offset": 69357,
+      "length": 2769,
+      "sha256": "ea852a12c760b06ba4ccb4fa6bb83713715be29842db1b3f35668c1a1a926ab0",
+      "heading": "2026-12-13 — 2026-12-13 17:52 — OPERATOR RULINGS after the merged stack (...",
+      "destination": "live"
+    },
+    {
+      "index": 34,
+      "offset": 72126,
+      "length": 1987,
+      "sha256": "8158ea3219d672c0d10409e8d3796e3ed63eba2eb2947fde4818eff1843b42de",
+      "heading": "2026-12-14 — **[MEASURED] W12 status — 2026 (commit cdd0ea79 + 8a7fa39c, ...",
+      "destination": "live"
+    },
+    {
+      "index": 35,
+      "offset": 74113,
+      "length": 22,
+      "sha256": "02cc71b0bdf1d33c7ae5e1de6c5d848b7b0eba62d5d9f6b75420693d42e1be36",
+      "heading": "UI lane (Agent 2)",
+      "destination": "live"
+    },
+    {
+      "index": 36,
+      "offset": 74135,
+      "length": 724,
+      "sha256": "4b76dbc898f301ef4f8d62af0006f96096a11ac26b531496ed519db63eca2e40",
+      "heading": "2026-12-19 — [MEASURED] 2026-12-19 — UI slice 4 landed as **PR #808** (ht...",
+      "destination": "live"
+    }
+  ],
+  "pointer": {
+    "line": "Relocated: 6 older blocks (10116 B) -> `_archive/personal/task_tracker_2026-12-24.md` [kb-relocated: archive=_archive/personal/task_tracker_2026-12-24.md; blocks=6; bytes=10116; split=2026-11-18; sha256=7fbe445df5d414ca39f2038ec8425263edbae08794c6d21d2afcfdb0cc4611b3]",
+    "offset": 1016,
+    "sha256": "d26a95651016d679a2bca96a91e85ef6764e68552eec75d6938a7aca79ea1574",
+    "archive": "_archive/personal/task_tracker_2026-12-24.md",
+    "blocks": 6,
+    "bytes": 10116
+  }
+}
