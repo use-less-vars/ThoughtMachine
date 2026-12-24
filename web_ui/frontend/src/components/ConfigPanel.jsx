@@ -19,8 +19,11 @@ import { isEntryMap, entryMapSummary, isVocabAvailable } from '../data/permissio
 //  1. the FAIL-CLOSED fallback rows while the vocabulary is UNAVAILABLE ({} --
 //     the endpoint's own failure return -- or not fetched yet): these nine, in
 //     this order, with these labels, which is the behaviour the tab always had;
-//  2. the curated LABELS of the nine it names ('CI', 'MCP', 'Host Bash', ...). A
-//     served resource outside it is labelled by de-underscored Title Case (see
+//  2. a PRE-FALLBACK LABEL source for the nine it names ('CI', 'MCP', 'Host Bash',
+//     ...) ONLY: a served resource that carries its own label (the backend
+//     display_name) is labelled by THAT, so these curated labels are used only
+//     for a resource the backend serves with NO label. A resource this table
+//     does not name still falls back to de-underscored Title Case (see
 //     resourceTitleLabel) -- no label is invented here for the nine.
 const PERMISSION_ENTRY_RESOURCES = [
   { resource: 'git', label: 'Git' },
@@ -61,8 +64,10 @@ const resourceTitleLabel = (resource) =>
 //    labels. Fail-closed, exactly like sessionPermissionKeys: an unavailable
 //    vocabulary must not empty the tab.
 //
-// LABEL: the curated label when PERMISSION_ENTRY_RESOURCES names the resource,
-// else the de-underscored Title Case of the key.
+// LABEL: the SERVED label when the row carries one (the backend's display_name,
+// trimmed; absent, blank or non-string counts as no label), then the curated
+// label when PERMISSION_ENTRY_RESOURCES names the resource, then the
+// de-underscored Title Case of the key.
 export function permissionEntryRows(vocab) {
   if (!isVocabAvailable(vocab)) {
     return PERMISSION_ENTRY_RESOURCES.map(({ resource, label }) => ({ resource, label }));
@@ -73,8 +78,10 @@ export function permissionEntryRows(vocab) {
       return row && typeof row === 'object' && !Array.isArray(row) && row.display_only !== true;
     })
     .map((resource) => {
+      const servedRow = vocab[resource];
+      const servedLabel = typeof servedRow.label === 'string' ? servedRow.label.trim() : '';
       const curated = PERMISSION_ENTRY_RESOURCES.find((entry) => entry.resource === resource);
-      return { resource, label: curated ? curated.label : resourceTitleLabel(resource) };
+      return { resource, label: servedLabel || (curated ? curated.label : resourceTitleLabel(resource)) };
     });
 }
 
