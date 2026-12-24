@@ -281,6 +281,35 @@ def test_built_frontend_dist_is_ok(monkeypatch, tmp_path):
     assert str(dist) in detail
 
 
+def test_a_non_mapping_docker_probe_result_is_a_warn(monkeypatch, tmp_path):
+    """A malformed docker probe block must not become a ``fail``."""
+    _stub_environment(monkeypatch, tmp_path)
+    _stub_docker(monkeypatch, "not a mapping")
+
+    payload = setup_routes.setup_status()
+
+    check = _by_id(payload)["docker"]
+    assert check["status"] == "warn"
+    assert payload["ok"] is True
+
+
+def test_a_socket_error_in_the_port_probe_is_a_warn(monkeypatch, tmp_path):
+    """The real port probe raising (e.g. no sockets left) is advisory."""
+    _stub_environment(monkeypatch, tmp_path)
+
+    def _socket_boom(_port):
+        raise OSError("Too many open files")
+
+    monkeypatch.setattr(setup_routes, "_port_listening", _socket_boom)
+
+    payload = setup_routes.setup_status()
+
+    check = _by_id(payload)["port"]
+    assert check["status"] == "warn"
+    assert "OSError" in check["detail"]
+    assert payload["ok"] is True
+
+
 def test_unavailable_docker_is_a_warn_not_a_fail(monkeypatch, tmp_path):
     _stub_environment(monkeypatch, tmp_path)
     _stub_docker(
@@ -307,6 +336,94 @@ def test_docker_probe_import_failure_is_a_warn(monkeypatch):
 
     assert status == "warn"
     assert "optional" in detail.lower()
+
+
+def test_advisory_probe_exceptions_never_fail_and_keep_ok_true(monkeypatch):
+    """A raising ADVISORY probe degrades to ``warn`` -- never ``fail``.
+
+    The documented contract: advisory checks (python, git, dist, docker, port)
+    report ``ok``/``warn`` only, so their exception can never flip the
+    top-level ``ok``.  Only a REQUIRED check may fail it.
+    """
+
+    def _boom():
+        raise OSError("Too many open files")
+
+    table = (
+        ("home", lambda: ("ok", "fine")),
+        ("vault_writable", lambda: ("ok", "fine")),
+        ("auth_token", lambda: ("ok", "fine")),
+        ("docker", _boom),
+        ("port", _boom),
+    )
+    monkeypatch.setattr(setup_routes, "_CHECKS", table)
+
+    payload = setup_routes.setup_status()
+
+    by_id = _by_id(payload)
+    assert by_id["docker"]["status"] == "warn"
+    assert by_id["port"]["status"] == "warn"
+    assert "OSError" in by_id["port"]["detail"]
+    assert payload["ok"] is True
+
+
+def test_a_required_check_exception_still_fails_and_flips_ok(monkeypatch):
+    def _boom():
+        raise RuntimeError("vault on fire")
+
+    table = (
+        ("home", lambda: ("ok", "fine")),
+        ("vault_writable", _boom),
+        ("docker", lambda: ("ok", "Docker available")),
+    )
+    monkeypatch.setattr(setup_routes, "_CHECKS", table)
+
+    payload = setup_routes.setup_status()
+
+    by_id = _by_id(payload)
+    assert by_id["vault_writable"]["status"] == "fail"
+    assert by_id["docker"]["status"] == "ok"
+    assert payload["ok"] is False
+
+
+def test_an_advisory_check_returning_fail_is_degraded_to_warn(monkeypatch):
+    table = (
+        ("home", lambda: ("ok", "fine")),
+        ("docker", lambda: ("fail", "not supposed to escape")),
+    )
+    monkeypatch.setattr(setup_routes, "_CHECKS", table)
+
+    payload = setup_routes.setup_status()
+
+    check = _by_id(payload)["docker"]
+    assert check["status"] == "warn"
+    assert payload["ok"] is True
+
+
+def test_an_advisory_check_returning_an_unknown_status_is_a_warn(monkeypatch):
+    table = (
+        ("home", lambda: ("ok", "fine")),
+        ("port", lambda: ("maybe", "not a status")),
+    )
+    monkeypatch.setattr(setup_routes, "_CHECKS", table)
+
+    payload = setup_routes.setup_status()
+
+    assert _by_id(payload)["port"]["status"] == "warn"
+    assert payload["ok"] is True
+
+
+def test_only_the_five_documented_advisory_ids_are_advisory():
+    assert set(setup_routes._ADVISORY_CHECK_IDS) == {
+        "python",
+        "git",
+        "dist",
+        "docker",
+        "port",
+    }
+    assert set(setup_routes._ADVISORY_CHECK_IDS) <= {
+        check_id for check_id, _fn in setup_routes._CHECKS
+    }
 
 
 # ── port probe ───────────────────────────────────────────────────────────
