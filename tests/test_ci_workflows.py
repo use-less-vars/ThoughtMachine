@@ -256,3 +256,55 @@ def test_macos_launcher_job_is_gating_on_macos():
     assert job["runs-on"] == "macos-latest"
     assert "continue-on-error" not in job
 
+
+def test_macos_jobs_informational_on_prs_and_nightly():
+    """macOS policy (2026-12-24): no macOS job is a required PR check.
+
+    The Docker availability probe is gone, the two remaining macOS jobs stay
+    gating inside their own run, and the full suite runs on a PR only when the
+    PR carries the `run-macos` label. Both macOS workflows keep the nightly
+    schedule and the manual dispatch entry point.
+    """
+    macos_text = (WORKFLOWS_DIR / "platform-matrix-macos.yml").read_text(
+        encoding="utf-8"
+    )
+    _, smoke_text = _workflow()
+    texts = {
+        "platform-matrix-macos.yml": macos_text,
+        "cross-platform-smoke.yml": smoke_text,
+    }
+
+    # Plain-text fallback (runs even if PyYAML is absent).
+    for name, text in texts.items():
+        assert "schedule:" in text, f"{name} lost its nightly schedule"
+        assert "workflow_dispatch:" in text, f"{name} lost workflow_dispatch"
+    for name, job_id in (
+        ("platform-matrix-macos.yml", "macos-suite"),
+        ("cross-platform-smoke.yml", "macos-launcher"),
+    ):
+        block = _job_text(texts[name], job_id)
+        assert block.strip(), f"empty {job_id} block"
+        assert "run-macos" in block and "pull_request" in block, job_id
+    install_block = _job_text(macos_text, "macos-install-smoke")
+    assert install_block.strip(), "empty macos-install-smoke block"
+    assert "pull_request" in install_block
+
+    if yaml is None:
+        pytest.skip("PyYAML not available in this environment")
+
+    macos_data = yaml.safe_load(macos_text)
+    smoke_data = yaml.safe_load(smoke_text)
+    assert "macos-docker-probe" not in macos_data["jobs"]
+
+    suite_if = macos_data["jobs"]["macos-suite"]["if"]
+    assert "pull_request" in suite_if and "run-macos" in suite_if
+    launcher_if = smoke_data["jobs"]["macos-launcher"]["if"]
+    assert "pull_request" in launcher_if and "run-macos" in launcher_if
+    install_if = macos_data["jobs"]["macos-install-smoke"]["if"]
+    assert "pull_request" in install_if
+    assert "run-macos" not in install_if
+
+    for data in (macos_data, smoke_data):
+        on = data.get("on") or data.get(True)
+        assert "schedule" in on, "nightly schedule missing"
+        assert "workflow_dispatch" in on, "workflow_dispatch missing"

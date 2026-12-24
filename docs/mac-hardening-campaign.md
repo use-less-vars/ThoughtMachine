@@ -55,8 +55,8 @@ product and are listed so that a green 1-3 is not mistaken for a working system.
 | platform matrix | macOS column documented, `Open http://127.0.0.1:8000`, dev mode on :5173 | README.md:26-53 `[MEASURED]` |
 | install guide | macOS/`install.sh`/launcher row marked Supported; Node "not vendored"; Docker "launcher boots degraded" | docs/installation_guide.md:9-30 `[MEASURED]` |
 | named uid gap | macOS Docker Desktop `--user uid:gid` bind-mount ownership stated UNVERIFIED | docs/CAPABILITIES.md:216-221 `[MEASURED]` |
-| macOS CI | `macos-install-smoke` asserts `/api/health`; `macos-docker-probe` states what it cannot prove | docs/testing/ci_process.md:112-139 `[MEASURED]` |
-| CI substrate comment | VirtioFS/gRPC-FUSE file-sharing layer named, host-uid non-equivalence stated | platform-matrix-macos.yml:292-307 `[MEASURED]` |
+| macOS CI | `macos-install-smoke` asserts `/api/health`; the Docker availability probe was removed 2026-12-24 (hosted macOS has no Docker daemon) | docs/testing/ci_process.md:112-139 `[MEASURED]` |
+| CI substrate comment | VirtioFS/gRPC-FUSE file-sharing layer named, host-uid non-equivalence stated (probe job removed 2026-12-24) | platform-matrix-macos.yml:302-303 `[MEASURED]` |
 
 A macOS CI job already exists and already names the substrate gap in its own comment. The
 campaign is therefore about closing specific gaps, not about establishing macOS support.
@@ -176,7 +176,7 @@ honestly.
 | memory | Docker Desktop runs a Linux VM; a multi-GB resident footprint is normal and not a leak. The exact default picked by a given Docker Desktop version is not established here. | leave it alone; size it to the machine rather than chasing it | `[TOLD]` for the shape, `[NOT MEASURED]` for any figure |
 | file sharing | Docker Desktop → Settings → General → "Choose file sharing implementation for your containers" → VirtioFS | select VirtioFS; it is the faster of the two on Apple Silicon | `[TOLD]` |
 | Rosetta | Features → "Use Rosetta for x86_64/amd64 emulation" is the toggle that lets Intel images run on Apple Silicon | enable it only if an image is x86_64-only | `[TOLD]` |
-| substrate in code | the repository has no osxfs/virtiofs/gRPC-FUSE branch in runtime code; the concept appears only in docs and in the CI probe's own comment | nothing to configure | `[MEASURED]` (platform-matrix-macos.yml:302-307, docs/CAPABILITIES.md:216-221) |
+| substrate in code | the repository has no osxfs/virtiofs/gRPC-FUSE branch in runtime code; the concept appears only in docs and in the CI probe's own comment | nothing to configure | `[MEASURED]` (platform-matrix-macos.yml:302-303, docs/CAPABILITIES.md:216-221) |
 | uid mapping | bind-mount ownership is mediated by the VM's uid mapping, so `--user uid:gid` does not behave as on native Linux. This is documented as UNVERIFIED, not tested. | accept it, or avoid host-ownership assumptions in the workspace | `[MEASURED]` as documentation; `[NOT MEASURED]` as behaviour |
 
 ## 6. What we have not measured

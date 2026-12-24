@@ -61,7 +61,7 @@ instead, which is visible in `git status`, whereas a skip would not have been.
 frontend suite, refusing a run whose `total < 650`. The pytest driver was the *local* slice; the
 suite is the gate. Why a subprocess driver at all: `web_ui/frontend/node_modules` is gitignored
 (`.gitignore:48`) and the `e2e`-marked jobs are excluded from three workflows
-(`platform-matrix.yml:100`, `platform-matrix-macos.yml:102`, `python-version-matrix.yml:156`),
+(`platform-matrix.yml:100`, `platform-matrix-macos.yml:111`, `python-version-matrix.yml:156`),
 so a Python test is the only portable way to run one spec without a built frontend.
 
 ## 3. The declared contract: three collapsed, three GAP

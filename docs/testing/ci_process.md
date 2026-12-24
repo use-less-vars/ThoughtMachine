@@ -24,15 +24,19 @@ with one exception: `contract-gate.yml` runs only for PRs whose **base is `dev`*
 | Workflow | Jobs | Notes |
 | --- | --- | --- |
 | `contract-gate.yml` | `contract-gate`, `mutation-gate` | both gating; reports `Contract gate (docs/CONTRACTS.md)` (`:44`) and `Mutation gate (contracts)` (`:148`); PRs into `dev` only, plus dispatch |
-| `cross-platform-smoke.yml` | `linux-install`, `windows-smoke`, `macos-launcher` | all gating |
+| `cross-platform-smoke.yml` | `linux-install`, `windows-smoke`, `macos-launcher` | all gating; `macos-launcher` is NOT a required context and runs on PRs only when the PR is labelled `run-macos` |
 | `first_start_ci.yml` | `first-start` | gating |
 | `platform-matrix.yml` | `ubuntu-suite`, `linux-install-smoke`, `linux-e2e-auth`, `windows-import-smoke`, `windows-thin-pytest`, `web-ui-backend-suite`, `web-ui-frontend-suite` | 7 jobs, all gating |
-| `platform-matrix-macos.yml` | `macos-suite`, `macos-install-smoke`, `macos-docker-probe` | all gating; none of the three is a required context |
+| `platform-matrix-macos.yml` | `macos-suite`, `macos-install-smoke` | both gating; neither is a required context (`macos-docker-probe` was removed 2026-12-24) |
 | `python-version-matrix.yml` | `unit-tests` (Python 3.11–3.14), `installer-contract`, `windows-python-314` | all gating |
 
-All three macOS jobs gate — the job-level `continue-on-error` was removed — and none is
-a required context, so a red macOS job fails `platform-matrix-macos.yml`'s run without
-blocking a merge. The same is true of the six names in
+Both macOS jobs gate — the job-level `continue-on-error` was removed — and neither is a
+required context, so a red macOS job fails `platform-matrix-macos.yml`'s run without
+blocking a merge. **Policy as of 2026-12-24: macOS is NOT a required PR check.** The macOS
+jobs run on push to `dev`, on the nightly schedule (03:30 UTC), on `workflow_dispatch`, and
+on a PR carrying the `run-macos` label; the PR path runs only `macOS - full test suite`
+(`macos-suite`), `macos-install-smoke` is non-PR only (`if: github.event_name !=
+'pull_request'`), and the Docker availability probe was removed 2026-12-24. The same is true of the six names in
 `scripts/apply_branch_protection.sh`'s `PROPOSED_NOT_ENFORCED` array: they run, they can
 be red, and the ruleset does not gate on them (`docs/BRANCH_PROTECTION.md` lists them by
 name).
@@ -68,9 +72,9 @@ Gating (a failure fails its own workflow run):
 - `python-version-matrix.yml` — `unit-tests`, `installer-contract`,
   `windows-python-314`.
 - `first_start_ci.yml` — `first-start`.
-- `platform-matrix-macos.yml` — `macos-suite`, `macos-install-smoke`,
-  `macos-docker-probe` (gating since the job-level `continue-on-error` was
-  removed; none of the three is in `REQUIRED_CHECKS`).
+- `platform-matrix-macos.yml` — `macos-suite`, `macos-install-smoke`
+  (gating since the job-level `continue-on-error` was removed; neither is in
+  `REQUIRED_CHECKS`; informational on PRs, `run-macos` label re-enables).
 
 There is no advisory job in the tree, so the list above is the complete set of gating
 jobs. `web-ui-backend-suite` — formerly the one advisory job, because
@@ -99,7 +103,7 @@ collection count drops (an empty selection cannot pass silently). The
   health endpoint on Linux. Does not prove the frontend, the test suite, or any
   other platform — `install.sh` only has to exit 0.
 - **`windows-smoke`** — runs `install_thoughtmachine.bat` under real `cmd.exe` up to
-  the `--- Node.js ---` banner (deliberately killed there), then venv + imports +
+  the --- Node.js --- banner (deliberately killed there), then venv + imports +
   `scripts/smoke_windows.ps1`, which polls `/api/health`. Proves the batch file's
   Python section parses and executes and the backend boots on Windows. Does not
   prove the batch file completes, and runs no pytest.
@@ -114,10 +118,12 @@ collection count drops (an empty selection cannot pass silently). The
   prove the application starts** — there is no uvicorn, no `/api/health`. That
   assertion is omitted deliberately (its preflight depends on venv/node/vault/locale
   state that cannot be proven deterministically), and the macOS Docker substrate
-  (Docker Desktop + VirtioFS) is left to `macos-docker-probe`.
+  (Docker Desktop + VirtioFS) is not asserted anywhere — `macos-docker-probe` was removed 2026-12-24.
 - **`macos-suite`** — the same suite as `ubuntu-suite`, gating (no
-  `continue-on-error`). It is not in `REQUIRED_CHECKS`, so it cannot block a
-  merge; it can no longer conclude green while red, and that was the mask.
+  `continue-on-error`). It is not in `REQUIRED_CHECKS`, so it cannot block a merge.
+  What changed is that it gates the run: it can no longer conclude green while red, and that was the mask.
+  Policy (2026-12-24): informational on PRs — runs on push to `dev`, nightly 03:30 UTC,
+  `workflow_dispatch`, and a PR labelled `run-macos`.
 - **`macos-install-smoke`** — gating install/start attempts that bypass the
   launcher and call `uvicorn` directly. The installer failure path is still
   swallowed inside its step
@@ -129,14 +135,10 @@ collection count drops (an empty selection cannot pass silently). The
   intervals, otherwise the step exits non-zero, naming the port, the attempt
   count and the window and stating that the backend was launched but never
   reachable. `/api/health/containers` stays informational and says so in the log
-  (Docker presence is `macos-docker-probe`'s assertion; asserting it here would
+  (Docker presence is not asserted on macOS since `macos-docker-probe` was removed 2026-12-24; asserting it here would
   report "Docker missing" as "macOS startup broken"). A green run here now means
   the environment existed and the backend answered `/api/health`; it does not
   prove the installer exited 0.
-- **`macos-docker-probe`** — gating: does the Docker CLI and Docker Desktop exist,
-  does `docker info` answer, do container `--user` and `git` behave. Its own comment
-  states what it cannot prove: macOS bind-mount host-ownership under VirtioFS/gRPC-FUSE
-  is not native-Linux uid mapping.
 - **`unit-tests`** (python-version-matrix) — the Linux suite on Python 3.11, 3.12,
   3.13 and 3.14, `fail-fast: false` so every version reports.
 - **`installer-contract`** — static assertions about the installers themselves:
@@ -158,7 +160,7 @@ collection count drops (an empty selection cannot pass silently). The
   (`platform-matrix.yml`) runs `npm ci` and the Vitest suite and asserts a
   collected-test floor. **This gap is closed.** The job is now blocking (no
   `continue-on-error`), so a red frontend run fails the workflow, and it uploads
-  `vitest-report.json` as an artifact on failure. Still open: whatever `install.sh`
+  vitest-report.json as an artifact on failure. Still open: whatever `install.sh`
   does with Node is unasserted beyond "the installer exited 0".
 - Docker-marked and `e2e`-marked tests are excluded from every suite job except
   `linux-install-smoke`, which runs one of them on Linux only.
