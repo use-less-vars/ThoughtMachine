@@ -8,6 +8,7 @@ These tests deliberately use their OWN fakes (no imports from
 ``test_resource_image_ensure``) so the suites stay independent.
 """
 
+import logging
 import os
 import shutil
 from pathlib import Path
@@ -664,7 +665,7 @@ class _UnreadableAttrsContainer(_FakeContainer):
         pass
 
 
-def test_unreadable_attrs_container_is_not_reused(monkeypatch):
+def test_unreadable_attrs_container_is_not_reused(monkeypatch, caplog):
     """R3: ``attrs_unreadable`` is FAIL-CLOSED for resource placement.
 
     An unreadable container is UNKNOWN authority -- neither conformant nor
@@ -687,7 +688,8 @@ def test_unreadable_attrs_container_is_not_reused(monkeypatch):
     containers = _FakeContainers([container])
     monkeypatch.setattr(mgr.client, "containers", containers)
 
-    result = mgr.ensure_resource("git")
+    with caplog.at_level(logging.WARNING):
+        result = mgr.ensure_resource("git")
 
     assert container.remove_calls == 1, (
         "unreadable-attrs resource container was reused instead of removed: "
@@ -696,3 +698,10 @@ def test_unreadable_attrs_container_is_not_reused(monkeypatch):
     assert len(containers.run_calls) == 1
     assert result["mode"] == "containerized"
     assert result["container_id"] != "c-unreadable"
+    # The recreate happens under the grant resolved NOW (never a widened one).
+    assert containers.run_calls[0]["network_mode"] == mgr.network_mode == "none"
+    # The audit/log line must NAME the fail-closed verdict token at WARNING.
+    assert any(
+        rec.levelno == logging.WARNING and "attrs_unreadable" in rec.getMessage()
+        for rec in caplog.records
+    ), f"no attrs_unreadable WARNING logged: {[r.getMessage() for r in caplog.records]!r}"

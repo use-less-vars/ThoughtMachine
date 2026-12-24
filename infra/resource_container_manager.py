@@ -1452,9 +1452,9 @@ class ResourceContainerManager:
             _live_net, _ = _exec_live_isolation(container, strict=True)
         except Exception as _exc:
             _LOG.warning(
-                "resource container %s attrs could not be read (%r); marking "
-                "stale (fail-closed: an unreadable container is unknown "
-                "authority and is not reused)",
+                "resource container %s attrs_unreadable: attrs could not be "
+                "read (%r); marking stale (fail-closed: an unreadable "
+                "container is unknown authority and is not reused)",
                 getattr(container, "id", None),
                 _exc,
             )
@@ -1484,6 +1484,17 @@ class ResourceContainerManager:
             # (ONE CONTAINER_LIFECYCLE event); only on that decision do we
             # remove+recreate.  A (defensive) non-destroy decision leaves the
             # container alive and falls back to the host.
+            #
+            # REFUSAL, NOT REUSE: once ``stale`` is decided the container below
+            # is NEVER handed back.  Every exit from this block is either a
+            # FRESH container (the recreate succeeded) or a REFUSAL
+            # (``host_fallback``): a refused reap, a failed ``remove`` and a
+            # failed ``_create_resource_container`` each return
+            # ``host_fallback`` with ``fallback_used=True``, and each failure is
+            # caught here (never raised uncaught).  In particular a RECREATION
+            # FAILURE can never fall through to the shared reuse path at the
+            # bottom of this method, so a stale/unreadable container is never
+            # returned as the resource.
             from infra.container_lifecycle import (
                 ContainerIntent as _CLIntent,
                 ContainerLifecycle as _CLLifecycle,
