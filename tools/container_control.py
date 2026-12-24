@@ -55,6 +55,8 @@ from agent.config.defaults import (
 # from drifting into three subtly different allow-lists.
 from thoughtmachine.container_record.lifecycle_policy import (
     REMOVABLE_LIFECYCLE_CLASSES as _REMOVABLE_LIFECYCLE_CLASSES,
+    RESOURCE_IMAGE as _RESOURCE_IMAGE,
+    is_resource_like as _is_resource_like,
 )
 
 logger = logging.getLogger(__name__)
@@ -279,6 +281,18 @@ class ContainerStartTool(_ContainerControlBase):
     def execute(self) -> str:
         start_time = time.time()
         try:
+            # RESOURCE-class requests are refused BEFORE any manager call: a
+            # resource container owns its own lifecycle (policy
+            # ``agent_reachable=False``), so an agent session/worker must not
+            # create one -- it could neither exec into nor remove what it made.
+            _refusal = _resource_start_refusal(self.image, self.name)
+            if _refusal is not None:
+                return self._respond(
+                    False,
+                    duration=time.time() - start_time,
+                    error=_refusal,
+                    code=START_BLOCKED_RESOURCE_CLASS,
+                )
             manager = self._make_manager()
             start_kwargs = dict(
                 image=self.image,
@@ -1368,6 +1382,35 @@ def _occupant_fields(container) -> dict:
     if worker is not None:
         fields["occupant_worker"] = worker
     return fields
+
+
+#: Stable, machine-readable refusal code returned by ``ContainerStartTool``
+#: when the requested start is RESOURCE-class (the ``tm-resource-git`` image,
+#: or a ``tm-res-`` container name).  Resource containers own their own
+#: lifecycle (``agent_reachable=False``), so an agent session or worker may
+#: not create one; the refusal is reported in the tool's JSON ``code`` field.
+START_BLOCKED_RESOURCE_CLASS = "resource_class_not_startable"
+
+
+def _resource_start_refusal(image, name) -> Optional[str]:
+    """Refusal message when a START request names a RESOURCE-class container.
+
+    Delegates identity to the shared, pure probe
+    :func:`thoughtmachine.container_record.lifecycle_policy.is_resource_like`
+    -- the SAME single source of truth the manager and the removal fence use --
+    so the tool cannot drift into a slightly different idea of "resource"
+    than the lifecycle policy that declares the class ``agent_reachable=False``.
+    Returns ``None`` for every ordinary workspace request.
+    """
+    if not _is_resource_like({}, name=name, image_tags=image):
+        return None
+    return (
+        "refused: this request is resource-class "
+        f"(image {_RESOURCE_IMAGE!r} or a name beginning with 'tm-res-'), and a "
+        "resource container owns its own lifecycle -- it cannot be started "
+        "from an agent session or worker. Start an ordinary workspace "
+        f"container instead (e.g. image {DEFAULT_IMAGE!r})"
+    )
 
 
 #: Stable, machine-readable codes for "why this session may NOT remove the
