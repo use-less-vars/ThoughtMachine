@@ -112,10 +112,11 @@ Per-worker runtime artefacts written under the vault worker dir (``command.json`
 are never repo files, so the existence check does not apply to them.
 
 A citation whose path sits in checkout-local, gitignored scratch space -- the
-vault's ``.thoughtmachine/tmp/``, an embedded container worktree under
-``.worktrees/``, or the short ``wt/`` spelling of the same thing -- is a LOCAL
-RECEIPT, not a failure. ``.gitignore`` excludes all three (the ``tmp/`` rule
-covers ``.thoughtmachine/tmp/`` at any depth, and ``.worktrees/`` and the
+vault's ``.thoughtmachine/tmp/`` and ``.thoughtmachine/pr/``, an embedded
+container worktree under ``.worktrees/``, or the short ``wt/`` spelling of the
+same thing -- is a LOCAL RECEIPT, not a failure. ``.gitignore`` excludes all of
+them (the ``tmp/`` rule covers ``.thoughtmachine/tmp/`` at any depth,
+``.thoughtmachine/pr/`` is gitignored outright, and ``.worktrees/`` and the
 root-anchored ``/wt/`` cover the nested checkouts), so such a file can exist in
 the checkout that wrote the document and in NO clone: this gate can neither
 confirm nor refute it, and reporting ``file not found in worktree`` would be the
@@ -182,13 +183,19 @@ SKIP_DIRS = {".git", "node_modules", ".worktrees", "__pycache__", ".mypy_cache",
 RUNTIME_ARTEFACTS = {"command.json", "context.json", "status.json", "heartbeat.json"}
 
 #: Checkout-local, gitignored scratch prefixes -- the vault's tmp dir, the
-#: embedded container worktrees, and their root-anchored short spelling. Every
-#: one of them is excluded by .gitignore (``tmp/`` matches `.thoughtmachine/tmp/`
-#: at any depth; ``.worktrees/`` and ``/wt/`` cover the nested checkouts), so a
-#: file under one of them can exist in THIS checkout and in no clone. A citation
-#: of such a path is a LOCAL RECEIPT: named in its own non-failing bucket, and
-#: never verified -- see the module docstring.
-LOCAL_RECEIPT_PREFIXES = (".thoughtmachine/tmp/", ".worktrees/", "wt/")
+#: embedded container worktrees, their root-anchored short spelling, and the
+#: vault's PR-body scratch dir. Every one of them is excluded by .gitignore
+#: (``tmp/`` matches `.thoughtmachine/tmp/` at any depth; ``.worktrees/`` and
+#: ``/wt/`` cover the nested checkouts; ``.thoughtmachine/pr/`` is gitignored
+#: outright), so a file under one of them can exist in THIS checkout and in no
+#: clone. A citation of such a path is a LOCAL RECEIPT: named in its own
+#: non-failing bucket, and never verified -- see the module docstring.
+LOCAL_RECEIPT_PREFIXES = (
+    ".thoughtmachine/tmp/",
+    ".thoughtmachine/pr/",
+    ".worktrees/",
+    "wt/",
+)
 
 
 def is_local_receipt(path: str) -> bool:
