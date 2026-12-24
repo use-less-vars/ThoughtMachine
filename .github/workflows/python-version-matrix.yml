@@ -11,6 +11,12 @@
 #     3.14 is where pip cp314 wheel availability actually gets exercised,
 #     so a failure here is the early-warning signal this change is about.
 #
+#     A fifth, EXPERIMENTAL leg probes Python 3.15. It is allow-failure
+#     (continue-on-error, keyed on the matrix entry) and is NOT part of the
+#     supported promise: both installers only *warn* at 3.15+, so nothing
+#     here claims 3.15 support. 3.11 stays in the matrix - its security EOL
+#     is October 2027 - so dropping it would break a supported line.
+#
 #   * installer-contract - static assertions that the installer scripts
 #     really are floor-only: they probe python3.14 FIRST, the winget
 #     auto-install pins Python.Python.3.14, and the 3.15+ warning threshold
@@ -42,7 +48,22 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # The SUPPORTED lines: this is the promise the installers make
+        # (floor-only, no upper ceiling) and these four legs stay GATING.
         python-version: ['3.11', '3.12', '3.13', '3.14']
+        include:
+          # EXPERIMENTAL probe leg. Python 3.15 is NOT one of the supported
+          # lines (install_thoughtmachine.sh/.bat only *warn* at 3.15+), so
+          # this leg is an early-warning probe: it is allow-failure (see the
+          # job-level continue-on-error below) and must never be added to the
+          # branch-protection required checks.
+          - python-version: '3.15'
+            experimental: true
+    # KEYED ON THE MATRIX ENTRY, never a bare `continue-on-error: true`:
+    # a job-level unconditional true would neuter all four supported legs.
+    # For the base combinations matrix.experimental is undefined, so the
+    # expression evaluates false and 3.11-3.14 keep failing the build.
+    continue-on-error: ${{ matrix.experimental == true }}
     # ── Docker Hub rate limiting (anonymous pulls) ─────────────────────────
     # Docker Hub limits ANONYMOUS pulls to 100 per 6 hours per source IP.
     # GitHub-hosted runners share their egress IP with other jobs (and other

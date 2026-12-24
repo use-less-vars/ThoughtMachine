@@ -308,3 +308,55 @@ def test_macos_jobs_informational_on_prs_and_nightly():
         on = data.get("on") or data.get(True)
         assert "schedule" in on, "nightly schedule missing"
         assert "workflow_dispatch" in on, "workflow_dispatch missing"
+
+
+def test_python_matrix_315_leg_is_experimental_and_311_stays():
+    """3.15 is an EXPERIMENTAL allow-failure probe; 3.11-3.14 stay gating.
+
+    The supported promise is floor-only with no upper ceiling, so the four
+    3.11-3.14 legs must keep failing the build. The 3.15 leg is added via
+    the matrix `include` and the job-level continue-on-error is an EXPRESSION
+    keyed on that matrix entry - a bare `continue-on-error: true` would
+    neuter every supported leg.
+    """
+    assert PYTHON_MATRIX_WORKFLOW.is_file(), PYTHON_MATRIX_WORKFLOW
+    text = PYTHON_MATRIX_WORKFLOW.read_text(encoding="utf-8")
+
+    # Plain-text fallback (runs even if PyYAML is absent).
+    block = _job_text(text, "unit-tests")
+    assert block.strip(), "empty unit-tests block"
+    assert "3.11" in block, "the supported 3.11 leg must stay in the matrix"
+    assert "3.15" in block, "the experimental 3.15 leg is missing"
+    assert "continue-on-error: ${{ matrix.experimental == true }}" in block
+    # Comments are stripped first: the matrix-keyed block documents the bare
+    # form it must NOT use, and that prose must not trip this assertion.
+    non_comment = "\n".join(
+        line for line in block.splitlines() if not line.lstrip().startswith("#")
+    )
+    assert not re.search(r"continue-on-error:\s*true\b", non_comment), (
+        "a bare continue-on-error: true would neuter all four supported legs"
+    )
+
+    if yaml is None:
+        pytest.skip("PyYAML not available in this environment")
+
+    data = yaml.safe_load(text)
+    job = data["jobs"]["unit-tests"]
+    matrix = job["strategy"]["matrix"]
+
+    # Strict: 3.15 must never enter the gating python-version list.
+    assert matrix["python-version"] == ["3.11", "3.12", "3.13", "3.14"], (
+        "3.15 must NOT be added to the supported python-version list"
+    )
+
+    include = matrix.get("include", [])
+    experimental = [
+        entry
+        for entry in include
+        if isinstance(entry, dict) and entry.get("python-version") == "3.15"
+    ]
+    assert len(experimental) == 1, include
+    assert experimental[0].get("experimental") is True
+
+    assert job.get("continue-on-error") == "${{ matrix.experimental == true }}"
+
