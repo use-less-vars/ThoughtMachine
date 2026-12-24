@@ -51,6 +51,53 @@ _GIT_WRITE_ENTRIES: tuple = (
     "commit_all_branches",
 )
 
+# Per-OPERATION ``git`` ENTRY: the ONE entry each write operation SPENDS.
+# The table is the op-specific form of the retired "one flat git:write
+# requirement for every verb" model:
+#
+# * ``push``            -> ``push`` (its own entry; never granted by a commit
+#                          entry, and never granted by the ``write`` level);
+# * ``clone``/``fetch``/``pull`` -> ``read`` (they read a remote);
+# * ``init`` / ``branch_delete`` / ``worktree_remove`` -> ``commit_all_branches``:
+#                          the STRONGER grant, because initialising a repository,
+#                          deleting a ref or removing a worktree acts on state a
+#                          feature-branch commit grant does not cover;
+# * every other write   -> ``commit_on_feature_branches`` (the NARROWER entry:
+#                          adopting a work branch, staging, committing...).  The
+#                          feature-branch-ONLY restriction of that entry is
+#                          enforced tool-side at execute() time (the current
+#                          branch is read then, see
+#                          ``_git_write_restricted_to_feature_branch``), which
+#                          is why the branch-type decision never has to be made
+#                          at the outer gate (design 10.2: no cross-entry
+#                          implication, the tool declares the narrower entry).
+_GIT_OP_STRONG_ENTRY: dict = {
+    "clone": "read",
+    "fetch": "read",
+    "pull": "read",
+    "push": "push",
+    "init": "commit_all_branches",
+    "branch_delete": "commit_all_branches",
+    "worktree_remove": "commit_all_branches",
+}
+
+# The DEFAULT entry for every other write op (the narrower commit entry).
+_GIT_OP_DEFAULT_ENTRY: str = "commit_on_feature_branches"
+
+# Which entries AUTHORIZE a call that spends a given entry.  A grant on a
+# STRONGER entry authorizes a weaker spend (``commit_all_branches`` authorizes
+# a feature-branch commit), NEVER the other way around, and ``push`` is
+# authorized by ``push`` alone (no commit entry implies it).
+_GIT_ENTRY_AUTHORIZERS: dict = {
+    "read": ("read",),
+    "push": ("push",),
+    "commit_on_feature_branches": (
+        "commit_on_feature_branches",
+        "commit_all_branches",
+    ),
+    "commit_all_branches": ("commit_all_branches",),
+}
+
 # Refusal when a commit would have to run WITHOUT any resolvable identity. The
 # tool never invents a fallback and never falls back to an operator/agent
 # identity: a commit attributed to the wrong author is worse than a refused
@@ -219,61 +266,73 @@ class GitWriteTool(GitReadTool):
     _PROTECTED_BRANCHES: ClassVar[tuple] = ("dev", "master", "main")
 
     @classmethod
+    def _op_git_entry(cls, op: str) -> str:
+        """The ONE ``git`` entry the given operation SPENDS.
+
+        See ``_GIT_OP_STRONG_ENTRY`` / ``_GIT_OP_DEFAULT_ENTRY``: ``push``
+        spends ``push``, ``clone``/``fetch``/``pull`` spend ``read``,
+        ``init``, ``branch_delete`` and ``worktree_remove`` spend
+        ``commit_all_branches`` (the STRONGER grant), and every other write
+        op spends
+        ``commit_on_feature_branches`` (whose branch restriction is enforced
+        tool-side).
+        """
+        if not isinstance(op, str):
+            return _GIT_OP_DEFAULT_ENTRY
+        return _GIT_OP_STRONG_ENTRY.get(op, _GIT_OP_DEFAULT_ENTRY)
+
+    @classmethod
     def get_required_categories(cls, params: dict | None = None) -> list[str]:
         """Return the ``resource:entry`` requirements of one git operation.
 
-        Each requirement names ONE entry of ``security.resource_catalog.ENTRY_VOCAB``:
+        Each requirement names ONE entry of ``security.resource_catalog.ENTRY_VOCAB``,
+        and the entry is chosen PER OPERATION (``_op_git_entry``):
 
         * ``push``  -> ``git:push`` + ``filesystem:write`` + ``network:use``
         * ``clone`` -> ``git:read`` + ``filesystem:write`` + ``network:use``
           (a clone reads a remote and writes the new tree)
         * ``fetch``/``pull`` -> ``git:read`` + ``network:use``
-        * every other write (``commit``, ``init``, ``branch_create``, ``checkout``,
-          ``stage``, ``unstage``, ``worktree_*``, ``stash_*``, ``restore_path``)
-          -> the commit entry + ``filesystem:write``: ``git:commit_all_branches``
-          by default, and ``git:commit_on_feature_branches`` ONLY when this call
-          names an ``expected_branch`` that is not a protected branch (that
-          guard makes the commit refuse on any OTHER branch, so the weaker entry
-          can never be spent on a protected branch).
+        * ``init`` / ``branch_delete`` / ``worktree_remove`` ->
+          ``git:commit_all_branches`` + ``filesystem:write`` (the STRONGER
+          grant: a ``write_on_feature_branch`` session may not initialise a
+          repository, delete a branch or remove a worktree)
+        * every other write (``commit``, ``branch_create``,
+          ``checkout``, ``stage``, ``unstage``, ``worktree_add``, ``stash_*``,
+          ``restore_path``) -> ``git:commit_on_feature_branches`` +
+          ``filesystem:write``.  The NARROWER entry is declared because the
+          feature-branch restriction is enforced tool-side at execute() time
+          (``_git_write_restricted_to_feature_branch``); the branch type is not
+          knowable at the outer gate, and proclaiming the stronger entry there
+          would deny a ``write_on_feature_branch`` session the feature-branch
+          commit it WAS granted.
         * no params at all -> the three non-push git entries (the exact expansion
           of the old ``git:write`` requirement; ``push`` was never granted by it).
-
-        The FEATURE-BRANCH narrowing itself stays tool-side (the current branch is
-        read at execute() time, ``_git_write_restricted_to_feature_branch``), and
-        an unknown/unresolvable branch therefore requires the STRONGER entry.
         """
         if not params:
             return ["git:read", "git:commit_on_feature_branches",
                     "git:commit_all_branches"]
         op = params.get("operation", "")
-        if op == "clone":
-            return ["git:read", "filesystem:write", "network:use"]
-        if op == "push":
-            return ["git:push", "filesystem:write", "network:use"]
-        if op in ("fetch", "pull"):
+        entry = cls._op_git_entry(op)
+        if entry == "read":
+            if op == "clone":
+                return ["git:read", "filesystem:write", "network:use"]
             return ["git:read", "network:use"]
-        expected = params.get("expected_branch")
-        if (
-            isinstance(expected, str)
-            and expected.strip()
-            and expected.strip() not in cls._PROTECTED_BRANCHES
-        ):
-            return ["git:commit_on_feature_branches", "filesystem:write"]
-        return ["git:commit_all_branches", "filesystem:write"]
+        if entry == "push":
+            return ["git:push", "filesystem:write", "network:use"]
+        return [f"git:{entry}", "filesystem:write"]
 
     def _required_git_entry(self) -> str:
         """The ONE ``git`` ENTRY this WRITE call spends.
 
         Same convention as :meth:`get_required_categories` (this override IS
         that table reduced to its single ``git`` requirement): ``push`` ->
-        ``push``, ``clone``/``fetch``/``pull`` -> ``read``, every other write
-        -> the commit entry, ``commit_on_feature_branches`` only when the call
-        names a non-blank ``expected_branch`` outside
-        ``_PROTECTED_BRANCHES``, else ``commit_all_branches``.  The in-tool
-        re-check of the inherited exec paths therefore asks exactly the entry
-        the outer gate asked for, never the retired ``git:write`` spelling
-        (which is pinned to ``commit_on_feature_branches`` whatever the
-        operation is).
+        ``push``, ``clone``/``fetch``/``pull`` -> ``read``,
+        ``init``/``branch_delete``/``worktree_remove`` ->
+        ``commit_all_branches``, every other write ->
+        ``commit_on_feature_branches``.  The in-tool re-check of
+        the inherited exec paths therefore asks exactly the entry the outer
+        gate asked for, never the retired ``git:write`` spelling (which is
+        pinned to ``commit_on_feature_branches`` whatever the operation is).
         """
         categories = type(self).get_required_categories(
             {"operation": self.operation, "expected_branch": self.expected_branch}
@@ -281,7 +340,7 @@ class GitWriteTool(GitReadTool):
         for category in categories:
             if isinstance(category, str) and category.startswith("git:"):
                 return category.split(":", 1)[1]
-        return super()._required_git_entry()
+        return type(self)._op_git_entry(self.operation)
 
     tool: Literal["GitWriteTool"] = "GitWriteTool"
 
@@ -430,12 +489,20 @@ class GitWriteTool(GitReadTool):
         ``_git_write_restricted_to_feature_branch``).
         """
         entries = self._git_entry_policies()
+        # OP-SPECIFIC: the check asks the entry THIS operation spends (push ->
+        # push, init/branch_delete/worktree_remove -> commit_all_branches,
+        # every other write -> commit_on_feature_branches) plus any entry STRONGER
+        # than it.  A ``push`` or ``read`` entry never authorizes a commit, and
+        # the feature-branch commit entry never authorizes a branch delete or a
+        # worktree removal.
+        spent = self._required_git_entry()
+        authorizers = _GIT_ENTRY_AUTHORIZERS.get(spent, (spent,))
         # ``ask`` on the SAME entry defers to the outer ToolExecutor gate,
         # which already prompted the user and approved this call; an ``ask``
-        # on any OTHER entry (``read``, ``push``) settles nothing here.
+        # on any OTHER entry settles nothing here.
         return any(
             entries.get(entry) in ("allow", "ask")
-            for entry in _GIT_WRITE_ENTRIES
+            for entry in authorizers
         )
 
     def _git_write_restricted_to_feature_branch(self) -> bool:

@@ -899,16 +899,24 @@ class TestNoRawFlagsExposed:
 
     def test_write_categories_required(self):
         # Old pin: the coarse single-grain list ``["git:write", "filesystem:write"]``
-        # (and ``network:outbound`` for clone).  Requirements are now per ENTRY:
-        # a write with no narrowing ``expected_branch`` names the stronger commit
-        # entry ``git:commit_all_branches``; clone names ``git:read`` +
+        # (and ``network:outbound`` for clone).  Requirements are now per ENTRY,
+        # and the ENTRY IS CHOSEN PER OPERATION (the op-specific gate): every
+        # ordinary write op names the NARROWER ``git:commit_on_feature_branches``
+        # (its branch restriction is enforced tool-side at execute() time), the
+        # destructive ref/worktree ops name the stronger
+        # ``git:commit_all_branches``, and clone names ``git:read`` +
         # ``network:use``.
-        for op in ("branch_create", "checkout", "stage", "unstage", "commit"):
+        for op in (
+            "branch_create", "checkout", "stage", "unstage", "commit",
+            "worktree_add", "stash_push", "stash_pop", "stash_drop",
+            "restore_path",
+        ):
             assert GitWriteTool.get_required_categories({"operation": op}) == [
-                "git:commit_all_branches", "filesystem:write",
+                "git:commit_on_feature_branches", "filesystem:write",
             ]
-        # ``stage``/``unstage`` also span the remaining write operations.
-        for op in ("worktree_add", "worktree_remove", "stash_push", "stash_pop", "init"):
+        # Initialising a repo / deleting a branch / removing a worktree acts on
+        # state a feature-branch commit grant does not cover -> STRONGER entry.
+        for op in ("init", "branch_delete", "worktree_remove"):
             assert GitWriteTool.get_required_categories({"operation": op}) == [
                 "git:commit_all_branches", "filesystem:write",
             ]

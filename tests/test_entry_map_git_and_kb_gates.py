@@ -104,8 +104,19 @@ class TestGitWriteRequiredEntry:
         tool = _write_tool({"git": {"push": "allow"}}, operation="push")
         assert tool._git_requirement() == "git:push"
 
-    def test_commit_spends_commit_all_branches(self):
-        tool = _write_tool({"git": {"commit_all_branches": "allow"}})
+    def test_commit_spends_commit_on_feature_branches(self):
+        # OP-SPECIFIC gate: a plain commit declares the NARROWER entry -- the
+        # branch-type decision is made tool-side at execute() time, so the
+        # outer gate must not demand the any-branch entry (that would deny a
+        # ``write_on_feature_branch`` session the commit it WAS granted).
+        tool = _write_tool({"git": {"commit_on_feature_branches": "allow"}})
+        assert tool._git_requirement() == "git:commit_on_feature_branches"
+
+    @pytest.mark.parametrize("op", ["branch_delete", "worktree_remove"])
+    def test_destructive_ops_spend_commit_all_branches(self, op):
+        # Deleting a ref / removing a worktree destroys state a feature-branch
+        # commit grant does not cover: these ops spend the STRONGER entry.
+        tool = _write_tool({"git": {"commit_all_branches": "allow"}}, operation=op)
         assert tool._git_requirement() == "git:commit_all_branches"
 
     def test_commit_with_expected_branch_spends_the_feature_branch_entry(self):

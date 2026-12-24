@@ -35,7 +35,21 @@ from tools.git_write_tool import GitWriteTool
 
 FLAG_ERROR = 'Error: git:write denied: session git_write permission is not "write"'
 
-WRITE_FS = {"git": "write", "filesystem": "write"}
+# The PUSHING session grant.  ``push`` is its OWN git ENTRY: the ``write``
+# legacy level expands to ``read`` + ``commit_on_feature_branches`` +
+# ``commit_all_branches`` and deliberately NOT ``push``
+# (security/resource_catalog.py: ENTRY_VOCAB["git"] carries the four entries
+# separately and LEGACY_ENTRY_EXPANSION["git"]["write"] names only the three
+# non-push ones), so a push-capable session has to carry the ``push`` entry.
+WRITE_FS = {
+    "git": {
+        "read": "allow",
+        "commit_on_feature_branches": "allow",
+        "commit_all_branches": "allow",
+        "push": "allow",
+    },
+    "filesystem": "write",
+}
 CREDENTIAL_SEAM = {"git_environment": {ASKPASS_SECRET_ENV: "ghp_fake_credential"}}
 
 NO_GIT = pytest.mark.skipif(
