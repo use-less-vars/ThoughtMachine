@@ -11,8 +11,10 @@ Two different mechanisms carry the name in this file, and they are kept apart on
 purpose:
 
 * **What the script compares against.** `scripts/apply_branch_protection.sh`
-  (`ENFORCED_CHECKS`, fourteen names: the thirteen below plus `macOS - full test
-  suite`, promoted 2026-12-02 and **not yet** in the ruleset) is a **read-only
+  (`ENFORCED_CHECKS`, twelve names since 2026-12-24: the enforced contexts below,
+  with both macOS contexts removed — **macOS jobs are NOT required PR checks**; they
+  run on push to dev, nightly at 03:30 UTC, on workflow_dispatch, and on a PR labelled
+  `run-macos`) is a **read-only
   verifier**:
   `--verify` reads the live ruleset and fails when the two disagree, and every write path
   (`--apply`, `--unprotect`) refuses, because the classic endpoint it used to target
@@ -80,10 +82,10 @@ disagree the moment an entry is stored twice, and neither count is the membershi
 There is no second, de-duplicated list to carry any more: the stored order above *is*
 the sort order, so one list is both. The thirteen names are spelled exactly as
 `scripts/apply_branch_protection.sh` spells them — the `ENFORCED_CHECKS` array opens at
-`:108` and closes at `:126`, and holds **fourteen** entries: the thirteen above plus
-`macOS - full test suite`, promoted 2026-12-02 into the list while ruleset 24214086
-still lacks it, so `--verify` reports it `MISSING` (exit 1) until an operator PUTs that
-context. The six contexts that run but stop no merge sit in a **separate** array,
+`:108` and holds **twelve** entries: the enforced contexts above, with both macOS
+names (`macOS - full test suite`, `macOS launcher preflight (gating)`) removed on
+2026-12-24 — macOS is informational, not a required PR check — so `--verify` reports the
+ruleset's still-stored macOS contexts as EXTRA until an operator deletes them. The six contexts that run but stop no merge sit in a **separate** array,
 `PROPOSED_NOT_ENFORCED` at `:135-142`, so that a verifier cannot compare against them
 by accident. The two macOS names still deliberately out sit in neither array (`:145-155`).
 
@@ -100,7 +102,7 @@ this tree, so no required check here is a name no job will ever report.
 | Linux install + check-only + backend smoke | `cross-platform-smoke.yml:44` | linux-install (`:43`) | ubuntu-latest (`:45`) |
 | Mutation gate (contracts) | `contract-gate.yml:148` | mutation-gate (`:147`) | ubuntu-latest (`:149`) |
 | Linux - install/startup smoke (blocking) | `platform-matrix.yml:113` | linux-install-smoke (`:112`) | ubuntu-latest (`:114`) |
-| macOS launcher preflight (gating) | `cross-platform-smoke.yml:254` | macos-launcher (`:253`) | **macos-latest** (`:255`) |
+| macOS launcher preflight (gating) | `cross-platform-smoke.yml:258` | macos-launcher (`:257`) | **macos-latest** (`:260`) |
 | Ubuntu - full test suite | `platform-matrix.yml:68` | ubuntu-suite (`:67`) | ubuntu-latest (`:69`) |
 | Unit tests - Python 3.11 | `python-version-matrix.yml:39` | unit-tests, `matrix.python-version` = 3.11 (`:44`) | ubuntu-latest (`:40`) |
 | Unit tests - Python 3.12 | same job | unit-tests, 3.12 | ubuntu-latest |
@@ -149,9 +151,9 @@ measured absent from the thirteen stored entries. The `note` column distinguishe
 | Windows - thin pytest slice | `platform-matrix.yml:383` | windows-thin-pytest (`:382`) | windows-latest (`:384`) | in `PROPOSED_NOT_ENFORCED`, **not** enforced |
 | Windows Python 3.14 gate proof | `python-version-matrix.yml:235` | windows-python-314 (`:234`) | windows-latest (`:236`) | in `PROPOSED_NOT_ENFORCED`, **not** enforced |
 | Windows venv + smoke script | `cross-platform-smoke.yml:124` | windows-smoke (`:123`) | windows-latest (`:125`) | in `PROPOSED_NOT_ENFORCED`, **not** enforced |
-| macOS - full test suite | `platform-matrix-macos.yml:75` | macos-suite (`:74`) | macos-latest (`:76`) | **promoted 2026-12-02**: in `ENFORCED_CHECKS`, **not** yet in ruleset 24214086 — `--verify` reports it MISSING until the operator PUTs it |
-| macOS - install/startup smoke | `platform-matrix-macos.yml:133` | macos-install-smoke (`:132`) | macos-latest (`:134`) | deliberately out |
-| macOS - Docker availability probe | `platform-matrix-macos.yml:310` | macos-docker-probe (`:309`) | macos-latest (`:311`) | deliberately out |
+| macOS - full test suite | `platform-matrix-macos.yml:83` | macos-suite (`:82`) | macos-latest (`:84`) | **NOT required** since 2026-12-24 (removed from `ENFORCED_CHECKS`): informational — push to dev, nightly 03:30 UTC, workflow_dispatch, PR labelled `run-macos` |
+| macOS - install/startup smoke | `platform-matrix-macos.yml:142` | macos-install-smoke (`:141`) | macos-latest (`:143`) | non-PR only (`if: github.event_name != 'pull_request'`), not required |
+| macOS - Docker availability probe | — | — | — | **job removed 2026-12-24**: hosted macOS runners have no Docker daemon |
 
 ## The declared-versus-enforced gap, now by name
 
@@ -168,54 +170,46 @@ and it is enforced, and six remain. The measured consequence of it having been o
 the ruleset is already recorded: `327d931f` (#424) merged with that job **red** and `dev`
 carried the failure until a human repaired it by hand (#426, `b8587e5`).
 
-## macOS: exactly one required context, and it is not from the macOS workflow
+## macOS: no required context, informational only (2026-12-24)
 
-Read off the thirteen stored entries: **one** macOS context is required,
-`macOS launcher preflight (gating)` (`cross-platform-smoke.yml:254`, `runs-on:
-macos-latest` at `:255`). All three names in `platform-matrix-macos.yml` are measured
-**absent from the ruleset** — those are the three macOS rows above; one of them is now
-in `ENFORCED_CHECKS` (third paragraph below), the other two are still out.
+**Policy as of 2026-12-24: macOS jobs are NOT required PR checks.** They run on push to
+`dev`, on the nightly schedule at 03:30 UTC, on `workflow_dispatch`, and on a PR that
+carries the `run-macos` label. The PR path runs only `macOS - full test suite`
+(`macos-suite`, `platform-matrix-macos.yml`); `macOS - install/startup smoke`
+(`macos-install-smoke`) is non-PR (`if: github.event_name != 'pull_request'`), and the
+Docker availability probe (`macos-docker-probe`) was removed 2026-12-24 — hosted macOS
+runners have no Docker daemon to probe, and it was the job that hung for 42m. Both macOS
+contexts that ruleset 24214086 still stores (`macOS - full test suite` and `macOS
+launcher preflight (gating)`, `cross-platform-smoke.yml:258`) were removed from
+`ENFORCED_CHECKS` on 2026-12-24; deleting them from the ruleset is operator cleanup.
 
-So "no macOS check is required" is false as stated, and this file does not say it. The
-measured statement is narrower and true: **the macOS-advisory workflow contributes
-nothing to the ruleset's required set, while one macOS runner context does gate a
-merge.** The two facts are easy to collapse into each other, which is why both are
-written down.
+Why: hosted `macos-latest` runner starvation — jobs queue for tens of minutes and
+macOS runs (#423/#424) sat **Queued** for over two hours. A run that never gets a
+runner creates **no check-run at all**: `gh pr checks` counted 19 with `0 pending`
+while the PR page said "All checks have passed". While a macOS context was required,
+that starved queue stalled every merge; one macOS job hung 42m17s. Unrequired, a macOS
+run that never reports is invisible to the merge gate, which is the intended state for
+an informational platform.
 
-`macOS - full test suite` is **promoted** as of 2026-12-02: it is in `ENFORCED_CHECKS` in
-the script and is **not** in ruleset 24214086, so `--verify` reports it `MISSING` until
-an operator PUTs that context. The justification is measured, not argued. It passes on
-`dev`: run #425 (`Platform Matrix (macOS)`) went green in **15m33s**, so it does not gate
-a merge on a broken runner. It is a real suite and not a substrate probe: `-m "not docker
-and not e2e"` at `platform-matrix-macos.yml:102` deselects the Docker-marked tests at
-collection. And required-ness, not workflow correctness, is the fix: on PRs #551/#552 the
-macOS runs (#423/#424) sat **Queued** for over two hours under runner starvation, and a
-run that never gets a runner creates **no check-run at all** — `gh pr checks` counted 19
-with `0 pending` while the PR page said "All checks have passed". An unrequired check
-that never reports is invisible to the merge gate; a required one parks the PR at
-"Expected — waiting for status to be reported". The cost is named: a starved macOS queue
-now stalls merges instead of passing them.
-
-What keeps the other two macOS names out is a recorded decision, not a reading of the
-workflow text: `macOS - install/startup smoke` and `macOS - Docker availability probe`
-have as their subject a **named substrate gap** (Docker Desktop + VirtioFS on the hosted
-macOS runner), not a test suite. They are *not* dormant: `platform-matrix-macos.yml:52-54`
-says so in its own header — *"No job here is advisory: a red macOS job fails this
-workflow's run. The three check names are absent from REQUIRED_CHECKS, so that red does
-not block a merge -- but a green run now means the jobs passed."* No job in any of the six
-workflows carries `continue-on-error`, so all 22 names gate their own workflow run and
-nine of them stop no merge (22 names − 13 enforced by the ruleset = 9; with the script's
-14-name list, one of those nine stops a merge once the operator PUTs it).
+What keeps the macOS names out is a recorded decision, not a reading of the workflow
+text: `macOS - install/startup smoke` has as its subject a **named substrate gap** (Docker
+Desktop + VirtioFS on the hosted macOS runner), not a test suite, and the job that named
+that gap directly (`macos-docker-probe`) was deleted 2026-12-24. The remaining job is *not*
+dormant: `platform-matrix-macos.yml:53-55` says so in its own header -- *"No job here is
+advisory: a red macOS job fails this workflow's run. The three check names are absent from
+REQUIRED_CHECKS, so that red does not block a merge -- but a green run now means the jobs
+passed."* No job in any of the six workflows carries `continue-on-error`, so every job name
+gates its own workflow run; the tree now produces 21 check-run names (18 jobs,
+`macos-docker-probe` removed 2026-12-24), of which 12 are in `ENFORCED_CHECKS` and the
+ruleset still stores 13 (two of them macOS).
 
 ## Two facts that live outside the tables
 
-`platform-matrix-macos.yml:57` gives its workflow the name **Platform Matrix (macOS,
-advisory)**. A required context is matched against the **job** name, never the workflow
-name, and no job name in that file contains "advisory" — nor does any of the thirteen
-stored contexts, nor any of the twenty-two check-run names. The word is cosmetic: the
-workflow's three jobs gate their own run (a red job fails it) and none of them is
-required by the ruleset (one, `macOS - full test suite`, is in `ENFORCED_CHECKS` pending
-the operator PUT).
+`platform-matrix-macos.yml:57` gives its workflow the name **Platform Matrix
+(macOS)**. A required context is matched against the **job** name, never the workflow
+name, and no job name in that file is a required context: since 2026-12-24 macOS is
+informational only (push to `dev`, nightly 03:30 UTC, `workflow_dispatch`, PR labelled
+`run-macos`), and none of its jobs is in `ENFORCED_CHECKS`.
 
 Second, `strict_required_status_checks_policy` is **false** on ruleset 24214086 (reading
 of 2026-12-01). A PR whose branch is behind `dev` is therefore not held at "BEHIND" as a

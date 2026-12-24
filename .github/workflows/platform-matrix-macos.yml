@@ -56,10 +56,18 @@
 # ---------------------------------------------------------------------------
 name: Platform Matrix (macOS)
 
+# POLICY (2026-12-24): macOS is NOT a required PR check. These jobs run on push to
+# dev, on the nightly schedule (03:30 UTC), on workflow_dispatch, and on a PR that
+# carries the `run-macos` label. The PR path runs only `macos-suite` (the full
+# suite, `macOS - full test suite`); `macos-install-smoke` is non-PR only.
+
 on:
   push:
     branches: [dev, master]
   pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "30 3 * * *"
 
 permissions:
   contents: read
@@ -74,6 +82,7 @@ jobs:
   macos-suite:
     name: macOS - full test suite
     runs-on: macos-latest
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'run-macos')
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -132,6 +141,7 @@ jobs:
   macos-install-smoke:
     name: macOS - install/startup smoke
     runs-on: macos-latest
+    if: github.event_name != 'pull_request'
     env:
       PORT: "8000"
     steps:
@@ -217,7 +227,7 @@ jobs:
         # ASSERTS /api/health. /api/health/containers is informational only: its
         # availability depends on the container manager being usable on the
         # runner, and Docker presence is decided by the separate
-        # macos-docker-probe job. Asserting it here would report "Docker missing"
+        # macos-docker-probe job (REMOVED 2026-12-24: hosted macOS has no Docker daemon). Asserting it here would report "Docker missing"
         # as "macOS startup broken" -- a false red is the same defect as a false
         # green.
         run: |
@@ -242,7 +252,7 @@ jobs:
           if curl -fsS "http://127.0.0.1:${PORT}/api/health/containers" -o /tmp/health_containers.json; then
             echo "HEALTH_CONTAINERS (informational, not asserted): $(cat /tmp/health_containers.json)"
           else
-            echo "HEALTH_CONTAINERS_UNREACHABLE (informational, not asserted; Docker presence is decided by macos-docker-probe)"
+            echo "HEALTH_CONTAINERS_UNREACHABLE (informational, not asserted; the macos-docker-probe job was removed 2026-12-24, hosted macOS has no Docker daemon)"
           fi
 
           # Release the port before deciding, so a failing job does not leave a
@@ -288,65 +298,6 @@ jobs:
         if: always()
         run: pkill -f "uvicorn web_ui.backend.server:app" 2>/dev/null || true
 
-  # -------------------------------------------------------------------------
-  # macOS: Docker Desktop availability probe (gating: a red probe fails this
-  # workflow's run; the probe skips cleanly when Docker is absent).
-  #
-  # WHAT THIS PROVES (when Docker Desktop is present and the daemon is up):
-  #   * the Docker CLI + daemon are reachable from the macOS runner,
-  #   * `docker run --user` reports the in-container uid, and
-  #   * `git status` works *inside a container against the bind-mounted
-  #     workspace* (i.e. the mount is readable/writable in-container).
-  #
-  # WHAT THIS DOES NOT PROVE:
-  #   * It does NOT prove Linux bind-mount host-ownership semantics: on macOS,
-  #     Docker Desktop runs containers inside a Linux VM using a file-sharing
-  #     layer (VirtioFS/gRPC-FUSE), so uid/gid mapping between the macOS host
-  #     and the container is NOT the same as on a native Linux host. The
-  #     in-container uid shown here is the container's uid, not the macOS
-  #     host user's uid.
-  # -------------------------------------------------------------------------
-  macos-docker-probe:
-    name: macOS - Docker availability probe
-    runs-on: macos-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Probe Docker CLI and daemon
-        run: |
-          set -x
-          if command -v docker >/dev/null 2>&1; then
-            echo "DOCKER_CLI: present ($(command -v docker))"
-            docker --version || true
-          else
-            echo "DOCKER_CLI: absent"
-          fi
-
-          if ls -d /Applications/Docker.app* >/dev/null 2>&1; then
-            echo "DOCKER_DESKTOP_APP: present"
-          else
-            echo "DOCKER_DESKTOP_APP: absent"
-          fi
-
-          if command -v docker >/dev/null 2>&1; then
-            if docker info >/dev/null 2>&1; then
-              echo "DOCKER_DAEMON: reachable"
-              echo "--- branch: present + startable ---"
-              docker run --rm --user "$(id -u):$(id -g)" alpine:3 sh -c 'echo in-container-id=$(id -u):$(id -g)'
-            else
-              echo "DOCKER_DAEMON: not reachable (branch: needs-install / not-running)"
-            fi
-          else
-            echo "DOCKER_DAEMON: unavailable (branch: unavailable)"
-          fi
-
-      - name: git status inside container against bind-mounted workspace
-        run: |
-          if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
-            docker run --rm --user "$(id -u):$(id -g)" \
-              -v "${GITHUB_WORKSPACE}:/workspace" -w /workspace \
-              alpine:3 sh -c 'command -v git >/dev/null 2>&1 && git status --porcelain=v1 | head -n 5 || echo "git not present in probe image"'
-          else
-            echo "Skipping in-container git status: Docker unavailable."
-          fi
+  
+  # macos-docker-probe (job id macos-docker-probe) was REMOVED on 2026-12-24: hosted
+  # macOS runners have no Docker daemon to probe, and it was the job that hung 42m.

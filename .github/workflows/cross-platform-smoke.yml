@@ -29,6 +29,9 @@ on:
   push:
     branches: [dev, master]
   pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "30 3 * * *"
 
 concurrency:
   # Keyed on the commit SHA too: a rerun of an OLD run has an old SHA, so it lands in its own group and cannot cancel a newer run (cancel-in-progress then only collapses duplicate runs of the SAME commit).
@@ -254,6 +257,7 @@ jobs:
   macos-launcher:
     name: macOS launcher preflight (gating)
     runs-on: macos-latest
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'run-macos')
     steps:
       - name: Checkout
         uses: actions/checkout@v4

@@ -249,10 +249,10 @@ These are factual, present-tense limitations — not roadmap items.
    - `SECURITY.md` covers only secret-handling; `docs/security_layer.md` is obsolete.
    - Per `docs/testing/test_inventory.md`, some areas are not covered by tests (e.g. the
      Respond tool, ToolPreset, and Vault).
-8. **All four macOS CI jobs gate.** `macos-launcher` (`cross-platform-smoke.yml`) gates
-   since commit `b2203217` ("...add a gating macOS launcher preflight"), and the other three
-   — `macos-suite`, `macos-install-smoke`, `macos-docker-probe`
-   (`platform-matrix-macos.yml`) — gate too: their job-level `continue-on-error: true` was
+8. **Every macOS CI job gates, and none is a required PR check** (informational on PRs,
+   nightly 03:30 UTC, `workflow_dispatch`, PR labelled `run-macos`). `macos-launcher` (`cross-platform-smoke.yml`) gates
+   since commit `b2203217` ("...add a gating macOS launcher preflight"), and the other two
+   — `macos-suite`, `macos-install-smoke` (`platform-matrix-macos.yml`; `macos-docker-probe` was removed 2026-12-24) — gate too: their job-level `continue-on-error: true` was
    removed, so a red job fails that workflow's run. Only the launcher preflight blocks a
    merge: `macOS launcher preflight (gating)` is one of the 13 required contexts in
    `ENFORCED_CHECKS`. The other three are in neither array, so a red from them blocks no
@@ -266,8 +266,8 @@ These are factual, present-tense limitations — not roadmap items.
    `/api/health` must answer within 30 attempts at 2s (a backend that never starts fails
    the step, naming port, attempt count and window), while `/api/health/containers` remains
    informational and is labelled as such in the log — Docker presence is
-   `macos-docker-probe`'s assertion, and asserting it here would report a missing Docker as
-   a broken macOS startup. The gating job proves the launcher paths; `macos-suite` proves
+   informational and is labelled as such in the log — macOS has no Docker daemon to assert
+   (`macos-docker-probe` was removed 2026-12-24), and asserting it here would report a missing Docker as
    the Docker-free suite on macOS.
 
 ---

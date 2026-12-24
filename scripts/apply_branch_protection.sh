@@ -120,8 +120,10 @@ ENFORCED_CHECKS=(
   "Unit tests - Python 3.12"
   "Unit tests - Python 3.13"
   "Unit tests - Python 3.14"
-  "macOS - full test suite"                     # job macos-suite (platform-matrix-macos.yml) -- PROMOTED, see below
-  "macOS launcher preflight (gating)"           # job macos-launcher (cross-platform-smoke.yml)
+  # macOS checks are NOT required as of 2026-12-24: they are informational and
+  # run nightly (03:30 UTC) + on the `run-macos` PR label, so neither
+  # "macOS - full test suite" (platform-matrix-macos.yml) nor
+  # "macOS launcher preflight (gating)" (cross-platform-smoke.yml) is listed here.
   "web-ui-frontend-suite"                       # job web-ui-frontend-suite (platform-matrix.yml)
 )
 
