@@ -34,3 +34,4 @@ was measured.
 - 2026-12-03 - housekeeping 037 - four-tier KB paradigm specified in docs/DESIGN_KNOWLEDGE_BASE.md - the KB had ~100k tokens of append-only logs and nothing said which file was current truth
 - 2026-12-03 - housekeeping 037 - skeleton created (ORIENTATION, RULES, LORE, LOG, CONTRACTS, DISPATCH/, TRASH/, PRIVATE/) and scripts/kb_audit.py added - nothing expired or checked for orphans before this
 - 2026-12-14 - Gen 71/72 handoff - [ARCHITECTURE_HANDOFF_GEN71.md](ARCHITECTURE_HANDOFF_GEN71.md) added: measured claims only, §0 corrects the Gen 70 draft's four failed claims and §3 is the interrupt bug - supersedes the draft, read it before trusting the machine model
+- 2026-12-24 - housekeeping - 20 tracked orphan docs linked from ORIENTATION section 4 for reachability; project/ideas_and_brainstorming.md retired (deleted) - the section index listed only what it already linked, so 20 tracked docs had no inbound link
