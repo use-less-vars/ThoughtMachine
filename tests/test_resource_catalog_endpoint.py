@@ -37,7 +37,12 @@ _EXPECTED_KEYS = {
     "risk_level",
     "ui_category",
     "required_workspace_switch",
+    "placement",
+    "needs",
 }
+
+_DISPLAY_ONLY = {"tty", "jtag"}
+_PLACEMENTS = {"container", "host", "sandbox"}
 
 
 @pytest.fixture(scope="module")
@@ -89,7 +94,7 @@ def test_resource_catalog_returns_bare_array(client):
 
 @pytest.mark.trust_harness
 def test_resource_catalog_nine_resources_with_exact_keys(client):
-    """Each entry carries exactly the 8 declared resource keys."""
+    """Each entry carries exactly the 13 declared resource keys."""
     resp = client.get("/api/resource-catalog")
 
     assert resp.status_code == 200
@@ -120,3 +125,61 @@ def test_resource_catalog_git_entry_exact_fields(client):
         "write",
         "write_on_feature_branch",
     ]
+
+
+@pytest.mark.trust_harness
+def test_every_entry_carries_a_placement_from_the_closed_set(client):
+    """A real row's placement is its own execution_mode; a display-only row
+    carries none (placement is incompatible with display_only)."""
+    body = client.get("/api/resource-catalog").json()
+
+    for entry in body:
+        if entry["name"] in _DISPLAY_ONLY:
+            assert entry["placement"] is None, entry["name"]
+        else:
+            assert entry["placement"] in _PLACEMENTS, entry["name"]
+            assert entry["placement"] == entry["execution_mode"], entry["name"]
+
+
+@pytest.mark.trust_harness
+def test_every_entry_carries_needs_with_credentials(client):
+    """A real row declares needs.credentials (a list, possibly empty); a
+    display-only row declares no needs at all."""
+    body = client.get("/api/resource-catalog").json()
+
+    for entry in body:
+        needs = entry["needs"]
+        if entry["name"] in _DISPLAY_ONLY:
+            assert needs is None, entry["name"]
+            continue
+        assert isinstance(needs, dict), entry["name"]
+        assert isinstance(needs.get("credentials"), list), entry["name"]
+        for name in needs["credentials"]:
+            assert isinstance(name, str) and name, (entry["name"], name)
+            assert name.upper() == name, (entry["name"], name)
+
+
+@pytest.mark.trust_harness
+def test_needs_credentials_are_the_declared_solver_credential_refs(client):
+    """``needs.credentials`` is READ from the solver definitions, never
+    invented: exactly the ``credential_ref`` names the declared solvers need,
+    on the resource whose tools drive those solvers, empty everywhere else."""
+    from tools.host_solver_tool import SOLVER_DEFINITIONS
+
+    expected = sorted(
+        {
+            d.credential_ref
+            for d in SOLVER_DEFINITIONS.values()
+            if isinstance(d.credential_ref, str) and d.credential_ref
+        }
+    )
+    body = client.get("/api/resource-catalog").json()
+
+    for entry in body:
+        needs = entry["needs"]
+        if needs is None:
+            continue
+        if "host_solver" in entry["tools"]:
+            assert sorted(needs["credentials"]) == expected, entry["name"]
+        else:
+            assert needs["credentials"] == [], entry["name"]
