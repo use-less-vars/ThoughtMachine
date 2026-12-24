@@ -20,7 +20,9 @@ is never echoed here (operator finding W8: a Windows first run where Docker
 Desktop cannot start must not turn the status probe into an error wall).
 
 No check may raise: every one runs inside a guard that converts an exception
-into ``{"status": "fail", "detail": <short text>}``.
+into ``{"status": "fail", "detail": <short text>}`` for a required check and
+``{"status": "warn", "detail": <short text>}`` for an advisory one -- so an
+advisory probe can never fail the install.
 """
 
 from __future__ import annotations
@@ -203,18 +205,33 @@ _CHECKS: Tuple[Tuple[str, Callable[[], Tuple[str, str]]], ...] = (
     ("port", _check_port),
 )
 
+#: Check ids that are ADVISORY: they may report ``"ok"`` or ``"warn"`` only, so
+#: neither a raising probe nor an unexpected status token can turn one into a
+#: ``"fail"`` -- and so neither can flip the top-level ``ok``.  Every other id
+#: in ``_CHECKS`` is REQUIRED and may fail.
+_ADVISORY_CHECK_IDS: frozenset = frozenset({"python", "git", "dist", "docker", "port"})
+
 
 def run_checks() -> list:
-    """Run every check; an exception becomes a FAIL, never an escaping error."""
+    """Run every check; an exception never escapes as an error.
+
+    A REQUIRED check that raises (or returns an unexpected status token)
+    becomes a ``"fail"``; an ADVISORY one becomes a ``"warn"``, because the
+    contract is that advisory checks report ``"ok"``/``"warn"`` only.
+    """
     results = []
     for check_id, fn in _CHECKS:
+        advisory = check_id in _ADVISORY_CHECK_IDS
+        degraded = "warn" if advisory else "fail"
         try:
             status, detail = fn()
         except Exception as exc:  # noqa: BLE001 - a probe must never raise
-            results.append(_result(check_id, "fail", _short(f"{type(exc).__name__}: {exc}")))
+            results.append(
+                _result(check_id, degraded, _short(f"{type(exc).__name__}: {exc}"))
+            )
             continue
-        if status not in ("ok", "warn", "fail"):
-            status, detail = "fail", _short(f"unexpected status {status!r}: {detail}")
+        if status not in ("ok", "warn", "fail") or (advisory and status == "fail"):
+            status, detail = degraded, _short(f"unexpected status {status!r}: {detail}")
         results.append(_result(check_id, status, _short(detail)))
     return results
 
