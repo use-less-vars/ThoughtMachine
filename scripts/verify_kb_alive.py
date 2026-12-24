@@ -17,9 +17,10 @@ WHAT IS MEASURED
   both see exactly this set.  The cost is stated rather than hidden: the KB is
   gitignored by policy, so an untracked document is NOT measured by this gate,
   and its staleness is not "checked and passed".
-* **``*.md`` only**, and **anything under ``_archive/`` is EXCLUDED**: an
-  archived document is aged history, not current knowledge, and its expiry is
-  not the build's business.
+* **``*.md`` only**, and **anything under ``_archive/`` is EXCLUDED**, as is an
+  archived SIBLING (a basename ending ``_archive_YYYY-MM-DD.md``): an archived
+  document is aged history, not current knowledge, and its expiry is not the
+  build's business.
 * Classification is ``kb_schema.staleness`` and nothing else.  There is no
   private date parser, no second opinion and no YAML library here, and nothing
   is imported from ``scripts/kb_audit.py`` or ``scripts/verify_doc_citations.py``
@@ -71,6 +72,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import re
 import sys
 from collections.abc import Iterable, Sequence, Set as AbstractSet
 from dataclasses import dataclass
@@ -100,6 +102,12 @@ DEFAULT_KB_ROOT = ".thoughtmachine/knowledge"
 #: Directory name whose contents are aged entries, not current knowledge: never
 #: measured by this gate, wherever it appears under the KB root.
 ARCHIVE_DIR = "_archive"
+
+#: Basename of an archived document written as a SIBLING of the current one
+#: (``personal/lessons_learned_archive_2026-10-29.md``): same exclusion as
+#: ``ARCHIVE_DIR``, decided on the basename because there is no ``_archive/``
+#: directory component to match.
+ARCHIVE_BASENAME_RE = re.compile(r"_archive_\d{4}-\d{2}-\d{2}\.md$")
 
 EXIT_CLEAN = 0
 EXIT_FINDINGS = 1
@@ -249,8 +257,9 @@ def _tracked_kb_docs(repo_root: Path) -> list[str] | None:
     list, because "no tracked documents" and "git said nothing" must not look
     alike to the caller.
 
-    Filtering happens here, on the raw tracked list: only ``*.md``, and nothing
-    under an ``_archive/`` directory (aged entries are not current knowledge).
+    Filtering happens here, on the raw tracked list: only ``*.md``, nothing
+    under an ``_archive/`` directory, and no archived SIBLING whose basename
+    matches ``ARCHIVE_BASENAME_RE`` (aged entries are not current knowledge).
     """
     answer = _ls_files(repo_root)
     if answer is None:
@@ -269,6 +278,8 @@ def _tracked_kb_docs(repo_root: Path) -> list[str] | None:
         if not key.endswith(".md"):
             continue
         if ARCHIVE_DIR in key.split("/")[:-1]:
+            continue
+        if ARCHIVE_BASENAME_RE.search(key.rsplit("/", 1)[-1]):
             continue
         keys.append(key)
     return sorted(set(keys))
@@ -399,7 +410,8 @@ def main(argv: list[str] | None = None) -> int:
     print(f"  repo root : {repo_root.as_posix()}")
     print(f"  kb root   : {kb_root.as_posix()}")
     print(f"  tracked   : {len(verdicts)} *.md document(s) (git ls-files; untracked "
-          f"files are invisible here, {ARCHIVE_DIR}/ excluded)")
+          f"files are invisible here, {ARCHIVE_DIR}/ and *{ARCHIVE_DIR}_<date>.md "
+          f"siblings excluded)")
     print(f"  register  : LEGACY_ALIVE_DOCS holds {len(LEGACY_ALIVE_DOCS)} entry/entries")
     return report(verdicts, LEGACY_ALIVE_DOCS)
 

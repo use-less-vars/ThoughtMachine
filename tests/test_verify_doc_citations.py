@@ -473,6 +473,7 @@ def test_the_local_receipt_predicate_is_prefix_exact():
     # and turn every vault-tmp receipt back into a tracked-looking path.
     assert CHECKER.is_local_receipt(".thoughtmachine/tmp/x.md")
     assert CHECKER.is_local_receipt("./.thoughtmachine/tmp/x.md")
+    assert CHECKER.is_local_receipt(".thoughtmachine/pr/body.md")
     assert CHECKER.is_local_receipt(".worktrees/y/log.txt")
     assert CHECKER.is_local_receipt("wt/y/log.txt")
     assert not CHECKER.is_local_receipt("thoughtmachine/tmp/x.md")

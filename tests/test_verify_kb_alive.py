@@ -154,6 +154,17 @@ def test_an_archived_document_is_excluded_from_the_measured_set(monkeypatch, tmp
     assert "stale=0" in out, out
 
 
+def test_an_archived_sibling_document_is_excluded_from_the_measured_set(monkeypatch,
+                                                                        tmp_path,
+                                                                        capsys):
+    key = "personal/lessons_learned_archive_2026-10-29.md"
+    rc = _gate(monkeypatch, tmp_path, docs={key: STALE_META}, tracked=(key,))
+    out = _out(capsys)
+    assert rc == 0, out
+    assert key not in out, out
+    assert "stale=0" in out, out
+
+
 def test_a_register_entry_that_names_no_tracked_document_is_an_advisory(monkeypatch,
                                                                         tmp_path,
                                                                         capsys):
