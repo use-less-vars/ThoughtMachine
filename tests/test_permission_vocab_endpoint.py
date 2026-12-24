@@ -5,7 +5,8 @@ the ONE owner, ``security.resource_catalog`` -- so the panel never keeps a
 divergent hand-written copy of it.  The body is a JSON object KEYED BY
 RESOURCE NAME, each value carrying that resource's ``entries`` (display
 order, each with ``label`` / ``ask_meaningful`` / ``display_only``), its
-``policies`` and a resource-level ``display_only``.
+``policies``, a resource-level ``display_only`` and the resource-level
+``label`` (the catalog row's ``display_name``).
 
 Every expectation below is a LITERAL (an independent expectation, NOT derived
 from the production constant); the last test closes the loop in the other
@@ -98,13 +99,25 @@ _GIT_BLOCK = {
     ],
     "policies": ["deny", "ask", "allow"],
     "display_only": False,
+    "label": "Git",
 }
 
 # LITERAL display-only block: no toggles, no policy, and the resource-level
 # flag a reader sees either way.
-_TTY_BLOCK = {"entries": [], "policies": [], "display_only": True}
+_TTY_BLOCK = {
+    "entries": [],
+    "policies": [],
+    "display_only": True,
+    "label": "TTY",
+}
+_JTAG_BLOCK = {
+    "entries": [],
+    "policies": [],
+    "display_only": True,
+    "label": "JTAG",
+}
 
-_RESOURCE_KEYS = {"entries", "policies", "display_only"}
+_RESOURCE_KEYS = {"entries", "policies", "display_only", "label"}
 _ENTRY_KEYS = {"name", "label", "ask_meaningful", "display_only"}
 
 
@@ -203,7 +216,9 @@ def test_entry_names_per_resource_are_the_declared_vocabulary(client):
     """Each resource serves exactly its declared entries, in display order."""
     body = _vocab(client)
 
-    served = {name: [e["name"] for e in block["entries"]] for name, block in body.items()}
+    served = {
+        name: [e["name"] for e in block["entries"]] for name, block in body.items()
+    }
     assert served == _EXPECTED_ENTRIES
 
 
@@ -254,7 +269,31 @@ def test_jtag_is_the_literal_display_only_block(client):
     """``jtag`` is the second display-only catalog row."""
     body = _vocab(client)
 
-    assert body["jtag"] == _TTY_BLOCK
+    assert body["jtag"] == _JTAG_BLOCK
+
+
+@pytest.mark.trust_harness
+def test_every_resource_block_carries_its_catalog_label(client):
+    """The resource-level ``label`` IS the catalog row's ``display_name``, read
+    from the same owner -- never Title-Cased out of the resource name (``TTY``
+    and ``JTAG`` prove it: Title-Case luck would serve ``Tty`` / ``Jtag``)."""
+    import json
+    from pathlib import Path
+
+    catalog_path = (
+        Path(__file__).resolve().parents[1]
+        / "agent"
+        / "config"
+        / "resource_catalog.json"
+    )
+    catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
+    expected = {row["name"]: row["display_name"] for row in catalog}
+    body = _vocab(client)
+
+    assert list(body.keys()) == list(expected.keys())
+    for name, block in body.items():
+        assert block["label"] == expected[name], name
+        assert isinstance(block["label"], str) and block["label"].strip(), name
 
 
 @pytest.mark.trust_harness

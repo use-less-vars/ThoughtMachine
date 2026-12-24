@@ -5021,6 +5021,79 @@ def vault_status_endpoint():
 # Source of truth for the resource catalog (repo-relative).
 _RESOURCE_CATALOG_PATH = Path(_project_root) / "agent" / "config" / "resource_catalog.json"
 
+#: The closed placement vocabulary (resource-model-design 1.2).  ``docker`` is a
+#: read alias for ``container`` and is never written here.
+_RESOURCE_PLACEMENTS = ("container", "host", "sandbox")
+
+#: The catalog ``tools`` name of the solver tool class whose definitions are the
+#: ONE owner of a solver's declared credential needs.
+_SOLVER_TOOL_NAME = "host_solver"
+
+
+def _entry_vocab_owner():
+    """Return ``security.resource_catalog.ENTRY_VOCAB``, or ``{}`` if unimportable.
+
+    The ONE owner of which resources carry real permission grains; a resource it
+    declares no grain for is a display-only catalog row.
+    """
+    try:
+        from security.resource_catalog import ENTRY_VOCAB
+
+        return ENTRY_VOCAB
+    except Exception:
+        return {}
+
+
+def _solver_declared_credentials():
+    """Return the credential names the declared host solvers need.
+
+    Owner: ``tools.host_solver_tool.SOLVER_DEFINITIONS`` -- each
+    ``SolverDefinition.credential_ref`` is the only per-resource credential name
+    declared anywhere in the tree, and it is declared, never resolved, there.
+    A definition naming none contributes nothing; an unimportable module
+    (partial checkout) yields no names.
+    """
+    try:
+        from tools.host_solver_tool import SOLVER_DEFINITIONS
+    except Exception:
+        return []
+    names = []
+    for definition in SOLVER_DEFINITIONS.values():
+        ref = getattr(definition, "credential_ref", None)
+        if isinstance(ref, str) and ref and ref not in names:
+            names.append(ref)
+    return names
+
+
+def _with_resource_declaration(row):
+    """Return one catalog row plus its DERIVED ``placement`` and ``needs``.
+
+    Neither is a second table (resource-model-design 1.2 / 1.6: the catalog row
+    is a generated view of the declaration): ``placement`` is the row's own
+    ``execution_mode`` when it is in the closed container|host|sandbox set, and
+    ``needs.credentials`` are the credential names declared by the solver
+    definitions the row's tool class drives.  A display-only row (no
+    ``ENTRY_VOCAB`` grain) carries NEITHER -- the design makes ``placement`` and
+    ``needs`` incompatible with ``display_only`` -- so both are ``None`` there.
+    """
+    if not isinstance(row, dict):
+        return row
+    display_only = not (_entry_vocab_owner().get(row.get("name")) or {})
+    declared = dict(row)
+    mode = row.get("execution_mode")
+    declared["placement"] = (
+        None if display_only or mode not in _RESOURCE_PLACEMENTS else mode
+    )
+    needs = None
+    if not display_only:
+        tools = row.get("tools")
+        credentials = []
+        if isinstance(tools, list) and _SOLVER_TOOL_NAME in tools:
+            credentials = _solver_declared_credentials()
+        needs = {"credentials": credentials}
+    declared["needs"] = needs
+    return declared
+
 
 @app.get("/api/resource-catalog")
 def resource_catalog_endpoint():
@@ -5035,11 +5108,15 @@ def resource_catalog_endpoint():
     exposing the repo source of truth to new consumers.  If the file cannot be
     read (packaged build / partial checkout) an empty in-memory fallback is
     returned instead of failing.
+
+    Every row is served with its DERIVED ``placement`` and ``needs`` (see
+    ``_with_resource_declaration``); the file itself is untouched, so the
+    catalog JSON stays the exact seed the schema manifest pins.
     """
     try:
         data = json.loads(_RESOURCE_CATALOG_PATH.read_text(encoding="utf-8"))
         if isinstance(data, list):
-            return data
+            return [_with_resource_declaration(row) for row in data]
     except Exception:
         pass
     return []
@@ -5080,7 +5157,11 @@ def permission_vocab_endpoint():
     The body is a JSON OBJECT KEYED BY RESOURCE NAME, in the resource catalog
     order already published by ``/api/resource-catalog``
     (``agent/config/resource_catalog.json``): ``{resource: {entries, policies,
-    display_only}}``.  A resource the ENTRY vocabulary declares NO grain for
+    display_only, label}}``.  ``label`` is the resource's own human label, read
+    from the SAME owner -- the catalog row's ``display_name`` (falling back to
+    the resource name only when the row declares none) -- so a UI never renders
+    a resource label by Title-Case luck.  A resource the ENTRY vocabulary
+    declares NO grain for
     (``tty``, ``jtag``) is still listed -- ``entries`` empty, ``policies``
     empty and ``display_only`` true -- while every real grain carries
     ``policies`` = the full policy token set.  Any ``ENTRY_VOCAB`` resource the
@@ -5100,12 +5181,16 @@ def permission_vocab_endpoint():
         return {}
 
     names = []
+    labels = {}
     catalog = resource_catalog_endpoint()
     if isinstance(catalog, list):
         for row in catalog:
             if isinstance(row, dict) and isinstance(row.get("name"), str):
                 if row["name"] not in names:
                     names.append(row["name"])
+                display_name = row.get("display_name")
+                if isinstance(display_name, str) and display_name.strip():
+                    labels.setdefault(row["name"], display_name)
     for name in ENTRY_VOCAB:
         if name not in names:
             names.append(name)
@@ -5128,6 +5213,7 @@ def permission_vocab_endpoint():
             ],
             "policies": [] if display_only else list(ENTRY_POLICIES),
             "display_only": display_only,
+            "label": labels.get(name, name),
         }
     return vocab
 
