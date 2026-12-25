@@ -4,7 +4,7 @@ This ledger names the invariants the machine actually guarantees, each with the 
 enforces it and a test that fails when the behaviour it pins is broken — proved by hand, where it has
 been proved, and marked GAP where it has not. Every test it names is run by
 the fast contract gate (`.github/workflows/contract-gate.yml`), which runs more than it names: the gate
-enumerates twenty-three test files today and this ledger cites thirteen of them, because
+enumerates twenty-eight test files today and this ledger cites sixteen of them, because
 `tests/test_contracts_ledger_parity.py` enforces *cited ⊆ run* rather than equality, and the uncited
 extras are gate-only additions explained in that workflow's own header. Parity with the other ledger —
 the invariant list in `.thoughtmachine/knowledge/project/architecture_invariants.md` — is enforced by
@@ -16,7 +16,7 @@ reach is stated below — so a green gate states that the named tests passed, wh
 the tests, not a proof about the control. It does not claim the wider suite is worthless — it claims that
 the invariants this ledger names are the merge-blocking ones: Contract Gate is among the contexts
 `dev` requires (measured; see *What CI actually runs — and what this document does not claim* below),
-so a change that turns one of the twenty-three files red cannot merge — provided the named test detects
+so a change that turns one of the twenty-eight files red cannot merge — provided the named test detects
 the break, which is the verdict column's claim and not the gate's — and a change that breaks anything
 else is still caught by the main matrix.
 
@@ -259,7 +259,7 @@ configuration exists for these suites: no Stryker config, no `mutation` script i
 `scripts/mutation_specs.py`) declares no JS subject, so it cannot see them. The two mutation proofs
 recorded in this contract's commit message are hand measurements, not a CI check, and nothing will
 re-run them.
-`.github/workflows/contract-gate.yml` is pytest-only over a hand-enumerated list of twenty-three files under
+`.github/workflows/contract-gate.yml` is pytest-only over a hand-enumerated list of twenty-eight files under
 `tests/`, so it cannot run these JS suites — which is also why the JS paths above are cited without the
 backticked repo-relative form that `tests/test_contracts_ledger_parity.py` parses. What does run them is
 `platform-matrix.yml`'s `web-ui-frontend-suite` job (vitest over `src`), which cannot detect a mutation.
@@ -391,6 +391,157 @@ upgrades the same truthy signal — `'PAUSED'` included — into a terminal `{'t
 and a `log_agent_end('stopped', ...)` record, so a paused agent's *event stream* still reads as
 stopped at that surface; this contract does not claim otherwise.
 
+## Contract 9: A credential value reaches a child process only through a grant-checked, name-audited resolution
+
+**Invariant:** Four things hold together, and each one fails closed.
+
+1. *No resolution without a grant, and none before the call.* The host port spends `credential` as
+   a port parameter and requires `normalize_session_grant("credential", ...).get("use", "deny") ==
+   "allow"` before it resolves a `credential_ref` (`thoughtmachine/host_port.py::_preflight:1212-1232`);
+   the tool-argument placeholder path requires `credential:use` through the gate and refuses when
+   the gate cannot answer (`agent/core/tool_executor.py:1068-1093`). `credential` is deliberately
+   not a row of the port's `AUTHORIZED_VALUES`: it is spent through a parameter, never named by a
+   caller. Resolution and injection happen at call time only, inside the host port
+   (`thoughtmachine/host_port.py::_credential_env:942-1010`), and an absent, unreadable or
+   unresolvable vault entry refuses the call rather than reaching the child
+   (`thoughtmachine/host_port.py:986-996`, `agent/credentials/injector.py:99`).
+2. *No value in argv, the audit trail, a log or an exception.* The port writes key NAMES only —
+   `credential_key_names`, `stripped_env_keys` — into its PRE row
+   (`thoughtmachine/host_port.py:1300-1319`), and promises in its own docstring that env values are
+   never written to the audit trail, a log or an exception message, key names only
+   (`thoughtmachine/host_port.py:1395-1396`). The tool path emits one `CREDENTIAL_USE` per name
+   with payload `{credential_name, tool_name, session_id}` (`agent/core/tool_executor.py:1117-1138`).
+   git's credential reaches git only through the environment, argv credential-free
+   (`tools/git_write_tool.py:2047-2054`), through exactly one carrier key
+   (`thoughtmachine/git_auth_env.py:50`) whose token lives in exactly one value
+   (`thoughtmachine/git_auth_env.py:75-146`, `tools/git_write_tool.py:2088-2094`).
+3. *No ambient credential-shaped env.* A caller env key matching `CREDENTIAL_SHAPED` is refused by
+   name unless `credential_inject=True` (`thoughtmachine/host_port.py:1169-1186`); otherwise every
+   inherited matching key is deleted from the child's environment copy and recorded by name
+   (`thoughtmachine/host_port.py:1265-1279`); under `credential_inject=True` every value must be an
+   exact `str`, so a `Secret` cannot stringify to `***`
+   (`thoughtmachine/host_port.py:1188-1202`). The sandboxed door is hermetic by default
+   (`security/sandboxed_execution.py:37-46`, `security/sandboxed_execution.py::_build_env:301-349`).
+4. *A reference is a pointer, not a value and not a grant.* The reference body must be exactly one
+   `{name: non-empty str}`, so a body carrying a `value` field is a 422
+   (`web_ui/backend/workspace_routes.py::_reference_body_value:4111-4149`); the value is never
+   accepted, stored or returned (`thoughtmachine/workspace_references.py:9-16`); a dangling
+   reference is listed as dangling and is never usable
+   (`thoughtmachine/workspace_references.py:33-43`). File tools cannot read the credential
+   directory (`thoughtmachine/security.py:74-81`), and the one writer of a vault credential goes
+   through an audited route (`web_ui/backend/global_routes.py:359-361`,
+   `web_ui/backend/global_routes.py:379-405`).
+
+**Enforcement site:** `thoughtmachine/host_port.py::_credential_env:942-1010`,
+`thoughtmachine/host_port.py::_preflight:1212-1232`, `thoughtmachine/host_port.py:1169-1202`,
+`thoughtmachine/host_port.py:1265-1319`, `agent/core/tool_executor.py:1068-1093`,
+`agent/core/tool_executor.py:1117-1138`, `agent/credentials/injector.py:73-99`,
+`agent/credentials/injector.py::_validate_key`, `thoughtmachine/validation.py:63-67`,
+`security/sandboxed_execution.py:37-46`, `thoughtmachine/git_auth_env.py:50`,
+`tools/git_write_tool.py:2047-2054`, `web_ui/backend/workspace_routes.py:4111-4149`,
+`thoughtmachine/workspace_references.py:9-16`, `thoughtmachine/security.py:74-81`,
+`web_ui/backend/global_routes.py:379-405`.
+
+**Mutation-proof test:** `tests/test_credential_grain_seam.py` — a banned `credential` grain refuses
+the placeholder outright: no `success` key, the result is `unresolved`, the injector is never
+constructed, no injection happens and no `CREDENTIAL_USE` event is written
+(`tests/test_credential_grain_seam.py:300-304`); `tests/test_host_solver_credentials.py` — a caller
+cannot hand a credential-shaped variable to the solver (the tool has no `env` field, and a direct
+port call with one is refused under `credential_inject=False` with no PRE row and no child), and
+an inherited credential-shaped variable is stripped from the child's copy with only its NAME in the
+PRE row's `stripped_env_keys` and its value nowhere in the audit file
+(`tests/test_host_solver_credentials.py:1-13`).
+
+**Verdict:** PARTIAL — the grant check, the names-only audit and the credential-shaped strip are
+enforced on the host port and on the tool placeholder path, and the git askpass carrier is single
+and env-only. Three measured holes keep this off ENFORCED: the agent's own `api_key` placeholder
+resolves with neither a `credential:use` check nor a `CREDENTIAL_USE` event
+(`agent/core/agent.py:1173-1210`); the sandboxed door builds its child environment from a fixed
+strip list and applies no credential-shaped scan at all
+(`security/sandboxed_execution.py::_build_env:301-349`, `security/sandboxed_execution.py:37-46`);
+and the vault reader validates a key's path shape but never applies `CREDENTIAL_NAME_RE`
+(`agent/credentials/injector.py::_validate_key`, `thoughtmachine/validation.py:63-67`). The grant
+is also coarse — `credential` has exactly one entry, `use`
+(`security/resource_catalog.py:209`, `security/resource_catalog.py:202-212`), so `credential:use`
+authorises any vault-resolvable name; per-name policy is [PLAN], not built. `needs.credentials` is
+likewise a declaration that gates nothing yet, because the one loader call passes no vault name
+list (`security/resource_catalog.py:135`, `thoughtmachine/resource_definitions/loader.py:395-400`).
+Scope, stated honestly: this contract does not claim a credential value never reaches the model's
+context — a value the model is handed is outside what these sites can see — and it assumes the
+host-trusted process is honest, because a child may read its own environment and exfiltrate what it
+was given; the OS user owning the vault is the trust anchor. A container placement has no
+credential injection path at all, and the git askpass carrier is a named, audited carrier
+(`thoughtmachine/git_auth_env.py:50`), not a proof that no other carrier can appear.
+
+## Contract 10: A user-declared resource can only name authority the vocabulary already has
+
+**Invariant:** Four things hold together, and each one fails closed.
+
+1. *A definition in the vault is not authority until the operator imports it.* The one ladder that
+   exists is global definition → workspace import → pinned revision: a resource is declared once in
+   the global layer, and a workspace reaches it only by a bare, revision-pinned import held in the
+   workspace config key `resources` (`tools/resource_registry.py::resolve_resource:137-193`,
+   `tools/resource_registry.py:48`); every refusal names the layer that refused
+   (`tools/resource_registry.py:40-42`). An operator-only import is the sole path from a
+   user-authored definition to authority, so nothing a session writes into the vault is authority
+   on its own.
+2. *A user resource cannot widen the entry vocabulary or the workspace ceiling.* The vocabulary is
+   the closed `ENTRY_VOCAB` from which the ceiling is derived
+   (`security/resource_catalog.py::ENTRY_VOCAB:155`), the loader's placements and workspace
+   switches are closed constants (`thoughtmachine/resource_definitions/loader.py::PLACEMENTS`,
+   `thoughtmachine/resource_definitions/loader.py::WORKSPACE_SWITCHES`), and the grant is read
+   through the one reader (`security/resource_catalog.py::normalize_session_grant:523`). A user
+   resource spends an EXISTING grain — `ee_solver:use` — so it is an instance, never a new grain.
+3. *No shadowing of a builtin name.* A workspace-scope definition may not redeclare a name the
+   global layer already declares; the load refuses it naming the layer rather than letting a
+   workspace-authored file stand in for a shipped definition.
+4. *A definition edited after the import is refused, not honoured.* The definition is pinned by a
+   16-hex content revision (`tools/resource_registry.py::definition_revision:51-63`); a mismatch
+   refuses naming the revision layer and the definition is never re-resolved silently.
+
+**Enforcement site:** `thoughtmachine/resource_definitions/loader.py::load_definitions:119-158` and
+`thoughtmachine/resource_definitions/loader.py::_validate:179-264` (schema, closed
+`PLACEMENTS`/`WORKSPACE_SWITCHES`, `needs.credentials` against the vault name list);
+`tools/resource_registry.py::resolve_resource:137-193` (the ladder and its three named refusal
+layers), `tools/resource_registry.py::definition_revision:51-63` (the pin),
+`tools/resource_registry.py::global_definition:66-75` (the global layer);
+`tools/host_solver_tool.py::SolverDefinition.build_argv:138-174` (declared argv only) and
+`tools/host_solver_tool.py::HostSolverTool.execute:567-759` (grant, switch, placement order),
+with `tools/host_resource_policy.py::workspace_allows_host_resources:61-74` and
+`security/resource_catalog.py::normalize_session_grant:523`; the spawn itself is the one host door
+(`thoughtmachine/host_port.py`).
+
+**Mutation-proof test:** `tests/test_resource_definitions_single_source.py` — the loader's
+credential-name rules are pinned: an ill-shaped `needs.credentials` name and a name absent from the
+vault both refuse (`tests/test_resource_definitions_single_source.py:204-218`, the two call sites
+that pass a vault name list being `tests/test_resource_definitions_single_source.py:208` and
+`tests/test_resource_definitions_single_source.py:215`). The refusals this invariant names for a
+workspace-scope definition — shadowing a builtin name, a `container` placement, a foreign
+`workspace_switch`, a revision mismatch — have no test because the code they would pin does not
+exist.
+
+**Verdict:** GAP — nothing in the tree can make a definition outside the shipped set into
+authority. There is no generic invocation tool: the host executors are `host_solver` and
+`host_bash` (`tools/host_solver_tool.py::SOLVER_DEFINITIONS:206-208`, `tools/host_bash_tool.py`),
+so a user resource would have to be a declared solver; the global layer the ladder resolves is the
+Python constant `SOLVER_DEFINITIONS`, never a definition file
+(`tools/resource_registry.py::global_definition:66-75`), so no vault-authored definition can
+resolve at all; and the loader's two optional rule inputs are unused, the single call passing
+neither a directory nor `tool_declarations` nor `vault_credential_names`
+(`security/resource_catalog.py:135`, `thoughtmachine/resource_definitions/loader.py:119-158`), so
+the definition directory is the package directory
+(`thoughtmachine/resource_definitions/loader.py::DEFINITIONS_DIR`) and `needs.credentials` gates
+nothing in production. Two hand-authored catalogues coexist — the definitions shipped under
+`thoughtmachine/resource_definitions/` and `agent/config/resource_catalog.json` — and are not
+derived from one another; placement and needs are derived at request time
+(`web_ui/backend/server.py::_solver_declared_credentials:5047-5065`), so a user resource has no UI
+row without a per-workspace read. Approved slice-1 defaults, NOT built: a workspace-scope
+definition directory in the vault, operator-only import, `runs.tool` limited to `HostSolverTool`,
+and host placement only. Scope, stated honestly: this row claims nothing today. The two refusals it
+names that do exist — declared argv and the pinned revision — belong to the solver path and would be
+inherited by a user resource, not newly proved, and the loader's schema closure is the loader's own
+shape check, not a workspace-scope shadowing refusal.
+
 ## Known gaps
 
 1. **Contract 3 — the literal default is unproven (CLOSED).** No test in the tree asserted
@@ -485,11 +636,11 @@ What the trigger blocks and job names add to that table:
   contract gate, while it does run the other five workflows. Those five run on `push` to `dev` and
   `master` and on `pull_request`.
 - `contract-gate` is the only workflow with any relationship to this document, and that relationship is
-  manual. It runs `python -m pytest -q -p no:cacheprovider` over a **hand-enumerated list of twenty-three
+  manual. It runs `python -m pytest -q -p no:cacheprovider` over a **hand-enumerated list of twenty-eight
   test files** — no glob, no `-m` expression. Two consequences worth knowing: a new test that proves a
   contract does not join the gate by existing (it must be added to the workflow *and* cited here), and
-  the parity check described in the previous section is itself one of the twenty-three, so it fails the
-  gate it is part of. Note the direction: the gate runs twenty-three files and this ledger cites thirteen of
+  the parity check described in the previous section is itself one of the twenty-eight, so it fails the
+  gate it is part of. Note the direction: the gate runs twenty-eight files and this ledger cites sixteen of
   them, because the parity check enforces *cited ⊆ run*, not equality. The job carries
   `timeout-minutes: 10` and separately reports wall time against a stated 120-second budget; that
   budget is observed, not enforced.
