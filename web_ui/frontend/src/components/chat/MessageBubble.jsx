@@ -471,7 +471,7 @@ function SystemNoticeText({ content, metadata }) {
   )
 }
 
-/* ── Attached images on a user message ──
+/* ── Attached images on a user message or a tool result ──
  *
  * The transcript NEVER carries image bytes: the server keeps metadata only
  * ({id, media_type, width, height}) and serves the bytes itself from
@@ -489,6 +489,9 @@ function SystemNoticeText({ content, metadata }) {
  * The placeholder is a LAST resort: it appears only when neither source can be
  * shown (no preview AND no durable url) or when the durable image actually
  * failed to load.
+ *
+ * An entry in ``images`` is EITHER that metadata object (a user message) OR the
+ * bare image id string (a tool result); both address the durable route above.
  */
 
 /** Durable byte URL for one server image id. */
@@ -533,8 +536,9 @@ function MessageImages({ msg, sessionId }) {
     <div className="message-images">
       {images.map((img, i) => {
         const mediaType = (img && img.media_type) || 'image'
-        const key = (img && img.id) || i
-        const src = previews[i] || durableImageSrc(sessionId, img && img.id) || null
+        const imageId = (img && typeof img === 'object') ? img.id : img
+        const key = imageId || i
+        const src = previews[i] || durableImageSrc(sessionId, imageId) || null
         if (!src || failedSrc[src]) {
           return (
             <div
@@ -643,7 +647,12 @@ function MessageContent({ msg, sessionId }) {
         </>
       )
     case 'tool_result':
-      return <TruncatableContent text={msg.content} />
+      return (
+        <>
+          <TruncatableContent text={msg.content} />
+          <MessageImages msg={msg} sessionId={sessionId} />
+        </>
+      )
     case 'system':
       return <SystemNoticeText content={msg.content} metadata={msg.metadata} />
     case 'paused_draft':

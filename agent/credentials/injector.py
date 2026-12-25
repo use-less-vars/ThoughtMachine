@@ -16,6 +16,10 @@ import re
 from pathlib import Path
 from typing import Optional
 
+from thoughtmachine.validation import (
+    CREDENTIAL_NAME_PATTERN,
+    CREDENTIAL_NAME_RE,
+)
 from thoughtmachine.vault import vault_root
 
 
@@ -185,3 +189,15 @@ class CredentialInjector:
         # Must be a relative single component
         if os.path.isabs(key):
             raise CredentialError("Invalid credential key: absolute path")
+
+        # The credential-name SHAPE -- the ONE authority is
+        # ``thoughtmachine.validation.CREDENTIAL_NAME_RE`` (imported, never
+        # copied).  A credential name is handed to a child process verbatim as
+        # its environment KEY, so a name that is not a usable env key is
+        # refused here, fail closed, exactly as the host port refuses it.
+        if not CREDENTIAL_NAME_RE.fullmatch(key):
+            raise CredentialError(
+                f"Invalid credential key {key!r}: a credential name must match "
+                f"{CREDENTIAL_NAME_PATTERN} -- uppercase only, starting with a "
+                "letter, then letters A-Z, digits 0-9 or '_'"
+            )

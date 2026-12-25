@@ -275,10 +275,13 @@ def _one_path_verdict(doc: Doc, rel: str, repo: Path) -> str:
 
 # --- kb-root resolution ----------------------------------------------------
 #
-# THE TWO ROOTS PROBLEM. The KB is gitignored by policy, so its files are
-# untracked, and an untracked file does not exist in a linked worktree AT ALL:
-# ``<worktree>/.thoughtmachine/knowledge`` holds only what that worktree happened
-# to create, while the runtime (``tools/knowledge_base.py``) reads and writes the
+# THE TWO ROOTS PROBLEM. The KB is only half tracked: .gitignore negates a few
+# KB paths back in and leaves the rest ignored, so a linked worktree holds the
+# TRACKED half of the KB and none of the gitignored files. An ignored KB file
+# therefore does not exist in a worktree AT ALL, and a number measured in a
+# worktree is a tracked-subset measurement - never a measurement of the KB.
+# ``<worktree>/.thoughtmachine/knowledge`` holds only the TRACKED half of the
+# KB, while the runtime (``tools/knowledge_base.py``) reads and writes the
 # MAIN checkout's vault. Auditing the worktree's copy therefore measures a KB
 # nobody reads - every "baselined but not on disk" advisory it emits is an
 # artefact of which root was picked, not a fact about the KB. So the DEFAULT root
@@ -755,7 +758,8 @@ def write_baseline(path: Path, kb_root: Path, free_bytes: Optional[int] = None,
     ``drop_absent`` is OFF by default and that default is the point: a baseline entry
     whose file is not visible under ``kb_root`` is CARRIED into the written file at its
     frozen ceiling, because "absent from this checkout" is not "deleted" (a linked
-    worktree sees only the KB files it created). Carried entries are persisted like any
+    worktree sees only the TRACKED KB files - the gitignored half exists only
+    in the primary checkout). Carried entries are persisted like any
     other - ``dump`` writes ``payload['files']`` wholesale and never asks the disk - and
     the run says how many it carried, as an ordinary note rather than a failure.
 
@@ -1156,8 +1160,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--drop-absent", action="store_true", dest="drop_absent",
                    help="with --ratchet-record: DELETE the baseline entry of every baselined file that "
                         "is not on disk under this kb-root. OFF by default, and the default is the "
-                        "protection: 'absent from this checkout' is not 'deleted' (a linked worktree "
-                        "sees only the KB files it created), so without this flag those entries are "
+                        "protection: 'absent from this checkout' is not 'deleted' (a linked "
+                        "worktree sees only the TRACKED KB files - the gitignored half "
+                        "exists only in the primary checkout), so without this flag those "
+                        "entries are "
                         "carried over at their frozen ceilings instead of being shredded")
     p.add_argument("--ratchet-down", action="append", default=None, metavar="PATH",
                    help="lower the ceiling of exactly this baselined path to its measured size; every "
@@ -1236,9 +1242,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(notice, file=sys.stderr)
     if kb_root_source == "repo-root" and this_checkout_is_linked:
         # ...and that is the END of the run. The notice above alone would have let the
-        # audit measure this worktree's copy of a gitignored KB - the copy the runtime
-        # never reads - and a --ratchet-record would then have frozen ceilings for it
-        # and carried every absent entry (see write_baseline). The anchor is the one
+        # audit measure this worktree's copy of the KB - a linked worktree sees
+        # only the TRACKED KB files (the gitignored half exists only in the
+        # primary checkout) - the copy the runtime never reads - and a
+        # --ratchet-record would then have frozen ceilings for it and carried
+        # every absent entry (see write_baseline). The anchor is the one
         # question here that cannot be answered by guessing, so its failure is NOT
         # EVALUATED and exits 2, the same code as a staleness gap: nothing was measured,
         # so nothing is claimed, and nothing is written. A primary checkout never lands

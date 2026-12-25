@@ -2,7 +2,8 @@
 // --- MessageBubble.images.test.jsx ---
 // Component under test: ../MessageBubble (default export).
 //
-// The transcript carries image METADATA only ({id, media_type, width, height}).
+// The transcript carries no image bytes: a user message carries metadata dicts
+// ({id, media_type, width, height}); a tool result carries bare image id strings.
 // The bytes are served by the backend from the durable route
 // GET /api/session/{session_id}/image/{image_id} (cookie auth is
 // SameSite=Strict, so a plain <img src> authenticates), and the browser's own
@@ -132,6 +133,45 @@ describe('MessageBubble attached images', () => {
 
   it('renders no image markup for a message without images', () => {
     const { container } = renderMsg(userMsg())
+
+    expect(container.querySelector('.message-images')).toBeNull()
+    expect(thumbs(container)).toHaveLength(0)
+    expect(placeholders(container)).toHaveLength(0)
+  })
+
+  it('renders a tool_result thumbnail from a bare image id string', () => {
+    // A tool message carries its images as bare ids, not metadata objects.
+    const { container } = renderMsg({
+      role: 'tool_result',
+      content: 'screenshot taken',
+      images: ['img-1'],
+    })
+
+    const rendered = thumbs(container)
+    expect(rendered).toHaveLength(1)
+    expect(rendered[0]).toHaveAttribute('src', DURABLE_A)
+    expect(placeholders(container)).toHaveLength(0)
+    // The result text is still rendered alongside the images.
+    expect(container.querySelector('.truncatable-content')).toHaveTextContent(
+      'screenshot taken'
+    )
+  })
+
+  it('renders a tool_result thumbnail from image metadata', () => {
+    const { container } = renderMsg({
+      role: 'tool_result',
+      content: 'screenshot taken',
+      images: [META_A],
+    })
+
+    const rendered = thumbs(container)
+    expect(rendered).toHaveLength(1)
+    expect(rendered[0]).toHaveAttribute('src', DURABLE_A)
+    expect(placeholders(container)).toHaveLength(0)
+  })
+
+  it('renders no image markup for a tool_result without images', () => {
+    const { container } = renderMsg({ role: 'tool_result', content: 'plain result' })
 
     expect(container.querySelector('.message-images')).toBeNull()
     expect(thumbs(container)).toHaveLength(0)

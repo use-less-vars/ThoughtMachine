@@ -15,6 +15,7 @@ Three things are checked here, all without touching the network:
 """
 
 import base64
+import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -445,3 +446,119 @@ def test_provider_sends_image_blocks_to_the_sdk(provider, image_id, monkeypatch)
     assert 'images' not in sent
     assert sent['content'][1]['type'] == 'image_url'
     assert sent['content'][1]['image_url']['url'].startswith('data:image/png;base64,')
+
+
+# ---------------------------------------------------------------------------
+# OPTION A: a tool result that carries an image attachment
+#
+# The chat API pairs a ``role == 'tool'`` message with ``tool_call_id`` and
+# takes its content as a STRING, so a content block list there is a 400.
+# ``build_wire_messages`` therefore emits the tool message untouched (the
+# ``images`` key popped) and carries the attachment in ONE synthetic user
+# message immediately after it.
+# ---------------------------------------------------------------------------
+
+
+def _tool_message(image_ids=None, tombstoned=None):
+    """A ViewImageTool result as the transcript stores it."""
+    content = json.dumps(
+        {
+            'ok': True,
+            'path': 'screenshots/shot.png',
+            'media_type': 'image/png',
+            'bytes': len(_PNG_BYTES),
+            'width': 8,
+            'height': 8,
+            'sha256': '0' * 64,
+        },
+        sort_keys=True,
+    )
+    message = {
+        'role': 'tool',
+        'tool_call_id': 'call_1',
+        'name': 'ViewImageTool',
+        'content': content,
+    }
+    if image_ids is not None:
+        message['images'] = image_ids
+    if tombstoned is not None:
+        message['images_tombstoned'] = tombstoned
+    return message
+
+
+def test_a_tool_attachment_rides_a_following_user_message(image_id):
+    wire = build_wire_messages([_tool_message(image_ids=[image_id])], model='gpt-4o')
+
+    assert len(wire) == 2
+    tool_message, attachment = wire
+
+    # The tool message keeps its STRING content and its pairing key, and the
+    # ``images`` key never reaches the wire.
+    assert tool_message['role'] == 'tool'
+    assert tool_message['tool_call_id'] == 'call_1'
+    assert isinstance(tool_message['content'], str)
+    assert 'images' not in tool_message
+
+    # The attachment rides one synthetic user message right after it.
+    assert attachment['role'] == 'user'
+    parts = attachment['content']
+    assert parts[0]['type'] == 'text'
+    assert openai_compatible._TOOL_ATTACHMENT_NOTE in parts[0]['text']
+    assert 'screenshots/shot.png' in parts[0]['text']
+    assert parts[1] == {
+        'type': 'image_url',
+        'image_url': {
+            'url': 'data:image/png;base64,'
+            + base64.b64encode(_PNG_BYTES).decode('ascii')
+        },
+    }
+
+
+def test_the_tool_message_itself_carries_no_base64(image_id):
+    wire = build_wire_messages([_tool_message(image_ids=[image_id])], model='gpt-4o')
+
+    tool_message = wire[0]
+    encoded = base64.b64encode(_PNG_BYTES).decode('ascii')
+    assert encoded not in tool_message['content']
+    assert 'data:image' not in tool_message['content']
+    assert 'image_url' not in str(tool_message)
+    # The tool result the model reads is the envelope it already returned.
+    assert json.loads(tool_message['content'])['path'] == 'screenshots/shot.png'
+
+
+def test_a_text_only_model_gets_an_unsupported_placeholder_for_a_tool_attachment(
+    image_id,
+):
+    wire = build_wire_messages([_tool_message(image_ids=[image_id])], model='deepseek-v4-pro')
+
+    assert len(wire) == 2
+    assert isinstance(wire[0]['content'], str)
+
+    parts = wire[1]['content']
+    assert [part['type'] for part in parts] == ['text', 'text']
+    assert parts[1]['text'] == IMAGE_UNSUPPORTED_PLACEHOLDER
+    assert 'image_url' not in str(wire)
+    # Withheld, not destroyed: the bytes are still resolvable.
+    assert image_store.get(image_id) is not None
+
+
+def test_a_tombstoned_tool_attachment_gets_the_unavailable_placeholder():
+    wire = build_wire_messages([_tool_message(tombstoned=['a' * 32])], model='gpt-4o')
+
+    assert len(wire) == 2
+    assert isinstance(wire[0]['content'], str)
+    assert 'images_tombstoned' not in wire[0]
+
+    parts = wire[1]['content']
+    assert [part['type'] for part in parts] == ['text', 'text']
+    assert parts[1]['text'] == IMAGE_UNAVAILABLE_PLACEHOLDER
+    assert 'image_url' not in str(wire)
+
+
+def test_a_tool_message_without_an_image_is_passed_through_unchanged():
+    message = _tool_message()
+
+    wire = build_wire_messages([message], model='gpt-4o')
+
+    assert wire == [dict(message)]
+

@@ -1,3 +1,9 @@
+---
+tier: 0
+title: Bugs and fixes - frozen archive (entries to 2026-12-13)
+owner: agent-1
+---
+
 > **STOP — DO NOT READ THIS FILE WHOLE.** It is ~100k+ tokens and reading it in
 > one go will consume most of an agent's context window (it has happened). Use
 > `KnowledgeBaseTool(mode="search", query="...")` or `grep -n` on disk instead.

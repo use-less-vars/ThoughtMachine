@@ -13,6 +13,36 @@ from agent.config import AgentConfig
 from session.models import Session
 
 
+@pytest.fixture(autouse=True)
+def _allow_credential_use_gate(monkeypatch):
+    """Pin the ``credential:use`` gate to an ALLOWING profile for this module.
+
+    ``Agent._resolve_credential_placeholder`` now gates the agent ``api_key``
+    placeholder behind the ``credential:use`` layer (and audits it as a
+    ``CREDENTIAL_USE`` event), failing CLOSED when the gate cannot answer.
+    These tests cover the RESOLUTION path (placeholder -> resolved secret ->
+    LLMClient) using a session/workspace that has no stored permission record,
+    so the gate is pinned here to the verdict the production gate returns for
+    a session that holds ``credential: use``.  The refusal paths -- a banned
+    grant, an unavailable gate function and an unresolved permission profile --
+    are covered by ``tests/test_credential_contract_holes.py``.
+    """
+    import security.security_gate as gate_mod
+    from thoughtmachine.workspace_capabilities import WorkspaceCapabilities
+
+    monkeypatch.setattr(
+        gate_mod, "check_required_categories", lambda *a, **k: (True, "")
+    )
+    monkeypatch.setattr(
+        gate_mod,
+        "get_effective_permissions",
+        lambda *a, **k: {"credential": {"use": "allow"}},
+    )
+    monkeypatch.setattr(
+        gate_mod, "get_workspace_capabilities", lambda ws: WorkspaceCapabilities()
+    )
+
+
 # ── Helpers ──────────────────────────────────────────────────────────────────
 
 def _make_mock_llm():

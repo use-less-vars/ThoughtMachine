@@ -33,7 +33,7 @@ def vault(tmp_path, monkeypatch):
     """A tmp vault root, plus a decoy HOME holding a different value per key.
 
     ``THOUGHTMACHINE_VAULT_ROOT`` points at the real temp vault; ``HOME`` points
-    at a decoy whose ``.thoughtmachine`` holds a ``github_token`` with a
+    at a decoy whose ``.thoughtmachine`` holds a ``GITHUB_TOKEN`` with a
     different value.  A ``Path.home()`` implementation can therefore only ever
     return the decoy — the two answers are distinguishable.
     """
@@ -43,7 +43,7 @@ def vault(tmp_path, monkeypatch):
 
     decoy = tmp_path / "decoy-home" / ".thoughtmachine" / "credentials" / "ws-alpha"
     decoy.mkdir(parents=True)
-    (decoy / "github_token").write_text("decoy-from-Path.home()")
+    (decoy / "GITHUB_TOKEN").write_text("decoy-from-Path.home()")
 
     monkeypatch.setenv("THOUGHTMACHINE_VAULT_ROOT", str(root))
     monkeypatch.setenv("HOME", str(tmp_path / "decoy-home"))
@@ -55,10 +55,10 @@ def vault(tmp_path, monkeypatch):
 
 def test_injector_resolves_through_vault_root(vault):
     """A credential in the THOUGHTMACHINE_VAULT_ROOT vault is what gets read."""
-    (vault / "credentials" / "ws-alpha" / "github_token").write_text("ghp_from_vault")
+    (vault / "credentials" / "ws-alpha" / "GITHUB_TOKEN").write_text("ghp_from_vault")
 
     assert vault_root() == Path(vault).resolve()
-    assert CredentialInjector("ws-alpha").resolve("github_token") == "ghp_from_vault"
+    assert CredentialInjector("ws-alpha").resolve("GITHUB_TOKEN") == "ghp_from_vault"
 
 
 def test_injector_credentials_dir_is_vault_root_derived(vault):
@@ -74,26 +74,26 @@ def test_injector_credentials_dir_is_vault_root_derived(vault):
 
 def test_workspace_scope_wins_over_global(vault):
     """Same key in both scopes: the workspace binding wins."""
-    (vault / "credentials" / "ws-alpha" / "github_token").write_text("workspace-value")
-    (vault / "credentials" / "global" / "github_token").write_text("global-value")
+    (vault / "credentials" / "ws-alpha" / "GITHUB_TOKEN").write_text("workspace-value")
+    (vault / "credentials" / "global" / "GITHUB_TOKEN").write_text("global-value")
 
-    assert CredentialInjector("ws-alpha").resolve("github_token") == "workspace-value"
+    assert CredentialInjector("ws-alpha").resolve("GITHUB_TOKEN") == "workspace-value"
 
 
 def test_global_scope_is_the_fallback(vault):
     """Key absent from the workspace scope falls through to the global scope."""
-    (vault / "credentials" / "global" / "github_token").write_text("global-value\n")
+    (vault / "credentials" / "global" / "GITHUB_TOKEN").write_text("global-value\n")
 
-    assert CredentialInjector("ws-alpha").resolve("github_token") == "global-value"
+    assert CredentialInjector("ws-alpha").resolve("GITHUB_TOKEN") == "global-value"
 
 
 def test_global_scope_is_shared_across_workspaces(vault):
     """One operator-added global credential serves every workspace (no copies)."""
-    (vault / "credentials" / "global" / "github_token").write_text("global-value")
+    (vault / "credentials" / "global" / "GITHUB_TOKEN").write_text("global-value")
     (vault / "credentials" / "ws-beta").mkdir()
 
-    assert CredentialInjector("ws-alpha").resolve("github_token") == "global-value"
-    assert CredentialInjector("ws-beta").resolve("github_token") == "global-value"
+    assert CredentialInjector("ws-alpha").resolve("GITHUB_TOKEN") == "global-value"
+    assert CredentialInjector("ws-beta").resolve("GITHUB_TOKEN") == "global-value"
 
 
 def test_missing_key_in_both_scopes_still_errors(vault):
@@ -101,7 +101,7 @@ def test_missing_key_in_both_scopes_still_errors(vault):
     from agent.credentials import CredentialError
 
     with pytest.raises(CredentialError, match="not found"):
-        CredentialInjector("ws-alpha").resolve("no_such_key")
+        CredentialInjector("ws-alpha").resolve("NO_SUCH_KEY")
 
 
 def test_symlink_escape_is_refused_not_fallen_back(vault, tmp_path):
@@ -110,12 +110,12 @@ def test_symlink_escape_is_refused_not_fallen_back(vault, tmp_path):
 
     outside = tmp_path / "outside-secret"
     outside.write_text("leaked")
-    (vault / "credentials" / "ws-alpha" / "linked").symlink_to(outside)
+    (vault / "credentials" / "ws-alpha" / "LINKED").symlink_to(outside)
     # Same key resolving cleanly in the global scope must NOT mask the attempt.
-    (vault / "credentials" / "global" / "linked").write_text("global-value")
+    (vault / "credentials" / "global" / "LINKED").write_text("global-value")
 
     with pytest.raises(CredentialError, match="path traversal"):
-        CredentialInjector("ws-alpha").resolve("linked")
+        CredentialInjector("ws-alpha").resolve("LINKED")
 
 
 # ── 4. `global` is a reserved workspace id ──────────────────────────────────

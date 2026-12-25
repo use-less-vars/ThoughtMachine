@@ -196,6 +196,12 @@ except ImportError as e:
     _record_import_failure("VisualTool", e)
 
 try:
+    from .view_image_tool import ViewImageTool
+    TOOL_CLASSES.append(ViewImageTool)
+except ImportError as e:
+    _record_import_failure("ViewImageTool", e)
+
+try:
     from .container_control import (
         ContainerStartTool,
         ContainerExecTool,

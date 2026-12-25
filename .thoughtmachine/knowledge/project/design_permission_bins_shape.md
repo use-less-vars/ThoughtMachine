@@ -1,3 +1,9 @@
+---
+tier: 0
+title: Permission bins (vocabulary x bin) - shape (Pass 2b) - SUPERSEDED 2026-12-20
+owner: main
+---
+
 # Design Pass 2b — Permission Bins (vocabulary × bin): shape
 
 > SUPERSEDED 2026-12-20 — the permission model was re-ruled: a resource declares a vocabulary of named entries and each entry carries its own policy of deny, ask or allow, evaluated after the binary workspace ceiling and the host-execution switch (neither prompts), with an absent entry meaning deny. This page describes the earlier model and no longer governs. Design doc of record: docs/design-named-vocab-entry-policy-2026-12-20.md.

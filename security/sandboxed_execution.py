@@ -27,6 +27,8 @@ from collections.abc import Mapping
 from typing import Any, Dict, List, Optional
 
 from security import permission_axis
+from thoughtmachine.git_auth_env import ASKPASS_SECRET_ENV
+from thoughtmachine.host_port import CREDENTIAL_SHAPED
 
 # Shell metacharacters rejected when allow_shell=False.
 # '&&'/'||' are matched before their single-character components so an
@@ -303,13 +305,45 @@ class SandboxedExecution:
         strip_env: bool,
         extra_env: Optional[Dict[str, str]],
     ) -> Dict[str, str]:
-        """Compute the child environment, then merge ``extra_env`` on top."""
+        """Compute the child environment, then merge ``extra_env`` on top.
+
+        Credential-shaped keys are governed by the host-port credential rule 7
+        (the same ``CREDENTIAL_SHAPED`` pattern ``thoughtmachine.host_port``
+        enforces):
+
+        (a) every INHERITED key matching the pattern is removed from the base
+            environment -- both the ``os.environ.copy()`` branch and the
+            stripped one -- so an exported API token / CI job secret already in
+            the parent environment cannot reach the child;
+        (b) a CALLER-supplied ``extra_env`` key matching the pattern is REFUSED
+            (``ValueError``), except the single audited askpass carrier
+            ``ASKPASS_SECRET_ENV``, which stays allowed;
+        (c) every other key -- and the askpass carrier -- behaves as before.
+        """
         if strip_env:
             env: Dict[str, str] = dict(_STRIPPED_ENV)
             if command[0] == "git":
                 env.update(_GIT_ENV)
         else:
             env = os.environ.copy()
+        # (a) the F-A closure: a credential-shaped variable already present in
+        # the parent environment must not be inherited by the child.  Only the
+        # key is dropped; the value is never inspected or logged.
+        for inherited_key in [k for k in env if CREDENTIAL_SHAPED.search(str(k))]:
+            del env[inherited_key]
         if extra_env:
+            # (b) rule 7: a caller may not hand the child a credential-shaped
+            # key.  ``ASKPASS_SECRET_ENV`` is the one audited carrier.
+            for key in extra_env:
+                if key == ASKPASS_SECRET_ENV:
+                    continue
+                if CREDENTIAL_SHAPED.search(str(key)):
+                    raise ValueError(
+                        f"Refused credential-shaped extra_env key {key!r}: the "
+                        "credential contract (host-port rule 7) forbids "
+                        "caller-supplied credential-shaped env keys; only the "
+                        f"audited askpass carrier {ASKPASS_SECRET_ENV} may be "
+                        "passed."
+                    )
             env.update(extra_env)
         return env
