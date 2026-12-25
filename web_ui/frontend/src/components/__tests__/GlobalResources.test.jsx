@@ -107,3 +107,102 @@ describe('GlobalResources', () => {
     expect(screen.queryByText('read')).toBeNull()
   })
 })
+
+// The catalog row carries its DERIVED `needs` (web_ui/backend/server.py:5086-5093):
+// {credentials: [names]} on a real row, null on a display-only row (tty, jtag),
+// and no `needs` key at all on a row the backend did not decorate.  The card
+// renders one `needs credentials: ...` line and marks any declared name that is
+// absent from GET /api/credentials -- but only when the vault list was READ.
+const RESOURCE_WITH_NEEDS = {
+  ...RESOURCE,
+  needs: { credentials: ['ALPHA', 'BETA'] },
+}
+
+describe('GlobalResources — declared credential needs', () => {
+  it('renders the needs line and marks a name missing from the vault', async () => {
+    const { calls } = stubFetchByUrl([
+      { match: '/api/resource-catalog', value: jsonOk([RESOURCE_WITH_NEEDS]) },
+      { match: '/api/credentials', value: jsonOk(['ALPHA']) },
+    ])
+    render(<GlobalResources />)
+    await screen.findByText('npm cache')
+
+    expect(screen.getByText('needs credentials: ALPHA, BETA (not in vault)')).toBeInTheDocument()
+    expect(calls.some((u) => u.includes('/api/credentials'))).toBe(true)
+    // the needs line is an ordinary .gms-resource-line, in the card's idiom
+    expect(screen.getByText('needs credentials: ALPHA, BETA (not in vault)')).toHaveClass(
+      'gms-resource-line'
+    )
+  })
+
+  it('renders the needs line with no markers when every name is in the vault', async () => {
+    stubFetchByUrl([
+      { match: '/api/resource-catalog', value: jsonOk([RESOURCE_WITH_NEEDS]) },
+      { match: '/api/credentials', value: jsonOk(['ALPHA', 'BETA']) },
+    ])
+    const { container } = render(<GlobalResources />)
+    await screen.findByText('npm cache')
+
+    expect(screen.getByText('needs credentials: ALPHA, BETA')).toBeInTheDocument()
+    expect(container.textContent).not.toContain('not in vault')
+  })
+
+  it('marks every declared name when the vault list is readable and empty', async () => {
+    stubFetchByUrl([
+      { match: '/api/resource-catalog', value: jsonOk([RESOURCE_WITH_NEEDS]) },
+      { match: '/api/credentials', value: jsonOk([]) },
+    ])
+    render(<GlobalResources />)
+    await screen.findByText('npm cache')
+
+    expect(
+      screen.getByText('needs credentials: ALPHA (not in vault), BETA (not in vault)')
+    ).toBeInTheDocument()
+  })
+
+  it('claims nothing missing when the vault list request fails', async () => {
+    stubFetchByUrl([
+      { match: '/api/resource-catalog', value: jsonOk([RESOURCE_WITH_NEEDS]) },
+      {
+        match: '/api/credentials',
+        value: { ok: false, status: 500, json: async () => ['ALPHA'], text: async () => '' },
+      },
+    ])
+    const { container } = render(<GlobalResources />)
+    await screen.findByText('npm cache')
+
+    expect(screen.getByText('needs credentials: ALPHA, BETA')).toBeInTheDocument()
+    expect(container.textContent).not.toContain('not in vault')
+  })
+
+  it('claims nothing missing when the vault payload is not a recognised list', async () => {
+    stubFetchByUrl([
+      { match: '/api/resource-catalog', value: jsonOk([RESOURCE_WITH_NEEDS]) },
+      { match: '/api/credentials', value: jsonOk({ unexpected: true }) },
+    ])
+    const { container } = render(<GlobalResources />)
+    await screen.findByText('npm cache')
+
+    expect(screen.getByText('needs credentials: ALPHA, BETA')).toBeInTheDocument()
+    expect(container.textContent).not.toContain('not in vault')
+  })
+
+  it('renders nothing extra when a resource declares no credential needs', async () => {
+    stubFetchByUrl([
+      {
+        match: '/api/resource-catalog',
+        value: jsonOk([
+          { ...RESOURCE, needs: { credentials: [] } },
+          { ...RESOURCE, id: 'tty', display_name: 'TTY', description: 'Interactive terminal sessions.', needs: null },
+          { name: 'plain-tool', description: 'A plain tool' },
+        ]),
+      },
+      { match: '/api/credentials', value: jsonOk(['ALPHA']) },
+    ])
+    const { container } = render(<GlobalResources />)
+    await screen.findByText('TTY')
+
+    expect(screen.queryByText(/needs credentials/)).toBeNull()
+    expect(container.textContent).not.toContain('not in vault')
+  })
+})
