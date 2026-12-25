@@ -5048,10 +5048,10 @@ def _solver_declared_credentials():
     """Return the credential names the declared host solvers need.
 
     Owner: ``tools.host_solver_tool.SOLVER_DEFINITIONS`` -- each
-    ``SolverDefinition.credential_ref`` is the only per-resource credential name
-    declared anywhere in the tree, and it is declared, never resolved, there.
-    A definition naming none contributes nothing; an unimportable module
-    (partial checkout) yields no names.
+    ``SolverDefinition.needs_credentials`` (the shipped definition's
+    ``needs.credentials`` names) is the only per-resource credential
+    declaration in the tree, declared and never resolved there; a definition
+    naming none contributes nothing, an unimportable module yields no names.
     """
     try:
         from tools.host_solver_tool import SOLVER_DEFINITIONS
@@ -5059,9 +5059,8 @@ def _solver_declared_credentials():
         return []
     names = []
     for definition in SOLVER_DEFINITIONS.values():
-        ref = getattr(definition, "credential_ref", None)
-        if isinstance(ref, str) and ref and ref not in names:
-            names.append(ref)
+        declared = getattr(definition, "needs_credentials", ()) or ()
+        names.extend(n for n in declared if isinstance(n, str) and n and n not in names)
     return names
 
 
