@@ -162,15 +162,16 @@ def test_every_entry_carries_needs_with_credentials(client):
 @pytest.mark.trust_harness
 def test_needs_credentials_are_the_declared_solver_credential_refs(client):
     """``needs.credentials`` is READ from the solver definitions, never
-    invented: exactly the ``credential_ref`` names the declared solvers need,
+    invented: exactly the ``needs_credentials`` NAMES the declared solvers need,
     on the resource whose tools drive those solvers, empty everywhere else."""
     from tools.host_solver_tool import SOLVER_DEFINITIONS
 
     expected = sorted(
         {
-            d.credential_ref
+            name
             for d in SOLVER_DEFINITIONS.values()
-            if isinstance(d.credential_ref, str) and d.credential_ref
+            for name in d.needs_credentials
+            if isinstance(name, str) and name
         }
     )
     body = client.get("/api/resource-catalog").json()

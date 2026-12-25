@@ -397,14 +397,15 @@ stopped at that surface; this contract does not claim otherwise.
 
 1. *No resolution without a grant, and none before the call.* The host port spends `credential` as
    a port parameter and requires `normalize_session_grant("credential", ...).get("use", "deny") ==
-   "allow"` before it resolves a `credential_ref` (`thoughtmachine/host_port.py::_preflight:1212-1232`);
+   "allow"` before it resolves a `credential_ref` (`thoughtmachine/host_port.py::_preflight:1319-1339`);
    the tool-argument placeholder path requires `credential:use` through the gate and refuses when
    the gate cannot answer (`agent/core/tool_executor.py:1068-1093`). `credential` is deliberately
    not a row of the port's `AUTHORIZED_VALUES`: it is spent through a parameter, never named by a
    caller. Resolution and injection happen at call time only, inside the host port
-   (`thoughtmachine/host_port.py::_credential_env:942-1010`), and an absent, unreadable or
-   unresolvable vault entry refuses the call rather than reaching the child
-   (`thoughtmachine/host_port.py:986-996`, `agent/credentials/injector.py:99`).
+   (`thoughtmachine/host_port.py::_credential_env:1042-1116`), which takes ONE credential NAME or
+   the SEQUENCE of NAMES a definition declares and resolves them all or nothing; an absent,
+   unreadable or unresolvable vault entry refuses the call rather than reaching the child
+   (`thoughtmachine/host_port.py:1092-1101`, `agent/credentials/injector.py:99`).
    The agent's own `{{credential:<name>}}` api_key placeholder is gated by the SAME fail-closed
    `credential:use` check: `Agent._resolve_credential_placeholder` calls the gate with
    `required=['credential:use']` before the vault is read and refuses when the gate answers no
@@ -412,10 +413,10 @@ stopped at that surface; this contract does not claim otherwise.
    permissions never resolve, is a denial rather than an allow
    (`agent/core/agent.py::_resolve_credential_placeholder:1173-1323`).
 2. *No value in argv, the audit trail, a log or an exception.* The port writes key NAMES only —
-   `credential_key_names`, `stripped_env_keys` — into its PRE row
-   (`thoughtmachine/host_port.py:1300-1319`), and promises in its own docstring that env values are
+   `credential_names` (declared order), `credential_key_names` (sorted), `stripped_env_keys` —
+   into its PRE row (`thoughtmachine/host_port.py:1425-1428`), and promises in its own docstring that env values are
    never written to the audit trail, a log or an exception message, key names only
-   (`thoughtmachine/host_port.py:1395-1396`). The tool path emits one `CREDENTIAL_USE` per name
+   (`thoughtmachine/host_port.py:1513-1514`). The tool path emits one `CREDENTIAL_USE` per name
    with payload `{credential_name, tool_name, session_id}` (`agent/core/tool_executor.py:1117-1138`).
    Resolving the agent `api_key` placeholder emits one `CREDENTIAL_USE` event per resolved name,
    with the credential NAME in the payload and the value never on the bus
@@ -425,11 +426,11 @@ stopped at that surface; this contract does not claim otherwise.
    (`thoughtmachine/git_auth_env.py:50`) whose token lives in exactly one value
    (`thoughtmachine/git_auth_env.py:75-146`, `tools/git_write_tool.py:2088-2094`).
 3. *No ambient credential-shaped env.* A caller env key matching `CREDENTIAL_SHAPED` is refused by
-   name unless `credential_inject=True` (`thoughtmachine/host_port.py:1169-1186`); otherwise every
+   name unless `credential_inject=True` (`thoughtmachine/host_port.py:1281-1292`); otherwise every
    inherited matching key is deleted from the child's environment copy and recorded by name
-   (`thoughtmachine/host_port.py:1265-1279`); under `credential_inject=True` every value must be an
+   (`thoughtmachine/host_port.py:1382-1386`); under `credential_inject=True` every value must be an
    exact `str`, so a `Secret` cannot stringify to `***`
-   (`thoughtmachine/host_port.py:1188-1202`). The sandboxed door is hermetic by default
+   (`thoughtmachine/host_port.py:1299-1308`). The sandboxed door is hermetic by default
    (`security/sandboxed_execution.py:37-46`, `security/sandboxed_execution.py::_build_env:301-349`).
    `_build_env` applies the same rule 7 to its own child environment: every inherited key matching
    `CREDENTIAL_SHAPED` is deleted from the base env, and a caller-supplied `extra_env` key matching
@@ -451,9 +452,10 @@ stopped at that surface; this contract does not claim otherwise.
    through an audited route (`web_ui/backend/global_routes.py:359-361`,
    `web_ui/backend/global_routes.py:379-405`).
 
-**Enforcement site:** `thoughtmachine/host_port.py::_credential_env:942-1010`,
-`thoughtmachine/host_port.py::_preflight:1212-1232`, `thoughtmachine/host_port.py:1169-1202`,
-`thoughtmachine/host_port.py:1265-1319`, `agent/core/tool_executor.py:1068-1093`,
+**Enforcement site:** `thoughtmachine/host_port.py::_credential_names:964-1039`,
+`thoughtmachine/host_port.py::_credential_env:1042-1116`,
+`thoughtmachine/host_port.py::_preflight:1319-1339`, `thoughtmachine/host_port.py:1281-1308`,
+`thoughtmachine/host_port.py:1382-1428`, `agent/core/tool_executor.py:1068-1093`,
 `agent/core/tool_executor.py:1117-1138`,
 `agent/core/agent.py::_resolve_credential_placeholder:1173-1323`, `agent/credentials/injector.py:73-99`,
 `agent/credentials/injector.py::_validate_key`, `thoughtmachine/validation.py:63-67`,
@@ -501,8 +503,12 @@ scan and now drops inherited matching keys and refuses a matching `extra_env` ke
 also coarse — `credential` has exactly one entry, `use`
 (`security/resource_catalog.py:209`, `security/resource_catalog.py:202-212`), so `credential:use`
 authorises any vault-resolvable name; per-name policy is [PLAN], not built. `needs.credentials` is
-likewise a declaration that gates nothing yet, because the one loader call passes no vault name
-list (`security/resource_catalog.py:135`, `thoughtmachine/resource_definitions/loader.py:395-400`).
+shape-checked at import by REGEX only — the loader takes no vault name list, reads no vault entry
+and resolves no value, so a declared name the vault does not hold is admitted there and refused at
+call time by the port (`thoughtmachine/resource_definitions/loader.py:391-396`,
+`thoughtmachine/host_port.py:1092-1101`). It spends no grant in production today: the one
+declaration in the tree is the shipped solver's empty list
+(`tools/host_solver_tool.py::_declared_needs_credentials:200-217`).
 Scope, stated honestly: this contract does not claim a credential value never reaches the model's
 context — a value the model is handed is outside what these sites can see — and it assumes the
 host-trusted process is honest, because a child may read its own environment and exfiltrate what it
@@ -536,42 +542,47 @@ credential injection path at all, and the git askpass carrier is a named, audite
    16-hex content revision (`tools/resource_registry.py::definition_revision:51-63`); a mismatch
    refuses naming the revision layer and the definition is never re-resolved silently.
 
-**Enforcement site:** `thoughtmachine/resource_definitions/loader.py::load_definitions:119-158` and
-`thoughtmachine/resource_definitions/loader.py::_validate:179-264` (schema, closed
-`PLACEMENTS`/`WORKSPACE_SWITCHES`, `needs.credentials` against the vault name list);
+**Enforcement site:** `thoughtmachine/resource_definitions/loader.py::load_definitions:125-162` and
+`thoughtmachine/resource_definitions/loader.py::_validate:183-267` (schema, closed
+`PLACEMENTS`/`WORKSPACE_SWITCHES`, `needs.credentials` shape-checked by regex only — no vault is read at import);
 `tools/resource_registry.py::resolve_resource:137-193` (the ladder and its three named refusal
 layers), `tools/resource_registry.py::definition_revision:51-63` (the pin),
 `tools/resource_registry.py::global_definition:66-75` (the global layer);
-`tools/host_solver_tool.py::SolverDefinition.build_argv:138-174` (declared argv only) and
-`tools/host_solver_tool.py::HostSolverTool.execute:567-759` (grant, switch, placement order),
+`tools/host_solver_tool.py::SolverDefinition.build_argv:140-176` (declared argv only) and
+`tools/host_solver_tool.py::HostSolverTool.execute:596-789` (grant, switch, placement order, and
+the declared `needs.credentials` passed to the port as its `credential_ref`),
 with `tools/host_resource_policy.py::workspace_allows_host_resources:61-74` and
 `security/resource_catalog.py::normalize_session_grant:523`; the spawn itself is the one host door
 (`thoughtmachine/host_port.py`).
 
 **Mutation-proof test:** `tests/test_resource_definitions_single_source.py` — the loader's
-credential-name rules are pinned: an ill-shaped `needs.credentials` name and a name absent from the
-vault both refuse (`tests/test_resource_definitions_single_source.py:204-218`, the two call sites
-that pass a vault name list being `tests/test_resource_definitions_single_source.py:208` and
-`tests/test_resource_definitions_single_source.py:215`). The refusals this invariant names for a
+credential-name rules are pinned: an ill-shaped `needs.credentials` name refuses
+(`tests/test_resource_definitions_single_source.py:204-208`), the loader's name regex is the
+port's own (`tests/test_resource_definitions_single_source.py:211-215`), a matching name is
+admitted whether or not the vault holds it, since no vault data is read at import
+(`tests/test_resource_definitions_single_source.py:218-227`), an unknown `needs` key refuses
+(`tests/test_resource_definitions_single_source.py:235-239`) and a duplicate name refuses
+(`tests/test_resource_definitions_single_source.py:242-249`). The refusals this invariant names for a
 workspace-scope definition — shadowing a builtin name, a `container` placement, a foreign
 `workspace_switch`, a revision mismatch — have no test because the code they would pin does not
 exist.
 
 **Verdict:** GAP — nothing in the tree can make a definition outside the shipped set into
 authority. There is no generic invocation tool: the host executors are `host_solver` and
-`host_bash` (`tools/host_solver_tool.py::SOLVER_DEFINITIONS:206-208`, `tools/host_bash_tool.py`),
+`host_bash` (`tools/host_solver_tool.py::SOLVER_DEFINITIONS:235-237`, `tools/host_bash_tool.py`),
 so a user resource would have to be a declared solver; the global layer the ladder resolves is the
 Python constant `SOLVER_DEFINITIONS`, never a definition file
 (`tools/resource_registry.py::global_definition:66-75`), so no vault-authored definition can
-resolve at all; and the loader's two optional rule inputs are unused, the single call passing
-neither a directory nor `tool_declarations` nor `vault_credential_names`
-(`security/resource_catalog.py:135`, `thoughtmachine/resource_definitions/loader.py:119-158`), so
+resolve at all; and the loader's one optional rule input is unused, the single call passing
+neither a directory nor `tool_declarations`
+(`security/resource_catalog.py:135`, `thoughtmachine/resource_definitions/loader.py:125-162`), so
 the definition directory is the package directory
-(`thoughtmachine/resource_definitions/loader.py::DEFINITIONS_DIR`) and `needs.credentials` gates
-nothing in production. Two hand-authored catalogues coexist — the definitions shipped under
+(`thoughtmachine/resource_definitions/loader.py::DEFINITIONS_DIR`) and `needs.credentials` spends
+no grant in production: the one declaration in the tree is the shipped solver's empty list
+(`tools/host_solver_tool.py::_declared_needs_credentials:200-217`). Two hand-authored catalogues coexist — the definitions shipped under
 `thoughtmachine/resource_definitions/` and `agent/config/resource_catalog.json` — and are not
 derived from one another; placement and needs are derived at request time
-(`web_ui/backend/server.py::_solver_declared_credentials:5047-5065`), so a user resource has no UI
+(`web_ui/backend/server.py::_solver_declared_credentials:5047-5064`), so a user resource has no UI
 row without a per-workspace read. Approved slice-1 defaults, NOT built: a workspace-scope
 definition directory in the vault, operator-only import, `runs.tool` limited to `HostSolverTool`,
 and host placement only. Scope, stated honestly: this row claims nothing today. The two refusals it

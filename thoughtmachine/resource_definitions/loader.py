@@ -18,8 +18,11 @@ The nine import rules of design §1.6 are enforced here:
    resource:entry, both directions (via *tool_declarations*; see below);
 5. ``default_policy`` values come from :data:`ENTRY_POLICIES`, the key must be
    an entry, and ``ask`` on an ``ask_meaningful: false`` entry is an error;
-6. ``needs.credentials`` names match ``^[A-Z][A-Z0-9_]*$`` and exist in the
-   vault **by name only** -- this module never resolves a credential;
+6. ``needs.credentials`` names match ``^[A-Z][A-Z0-9_]*$``, are duplicate-free
+   and name only known ``needs`` keys -- an IMPORT-TIME REGEX rule and nothing
+   more: this loader never reads the vault and never resolves a credential, so
+   whether a declared NAME exists in the vault is settled at CALL time by the
+   port (``host_port``'s ``CredentialError`` refusal), not here;
 7. a non-empty ``needs`` on a ``display_only`` or no-process ``builtin``
    definition is an error;
 8. ``workspace_switch`` is ``null``, ``allow_docker`` or ``allow_host_resources``;
@@ -35,16 +38,16 @@ inherit it, so the display order of the resource keys is data, declared once
 in the definition files, and a missing/duplicated/non-integer ``order`` is a
 refusal rather than a silent alphabetical fallback.
 
-Two of the rules need data this package does not own, so they take it as an
+One of the rules needs data this package does not own, so it takes it as an
 argument instead of importing it (importing ``tools`` from here would close an
 import cycle the moment ``security.resource_catalog`` imports this loader):
 
 * rule 4 -- *tool_declarations*: ``{tool class name: ("resource:entry", ...)}``.
   Absent (the default) the cross-check is skipped; R2 passes
   ``tools.TOOL_CLASSES``.
-* rule 6 -- *vault_credential_names*: the vault's credential NAMES. A definition
-  that declares ``needs.credentials`` without a supplied name list is refused
-  rather than passed unverified.
+
+Rule 6 deliberately takes NO vault data: a name that matches the regex but has
+no vault entry is a CALL-TIME refusal (the port's), never an import failure.
 
 The views are pure functions of the loaded definitions and are **content-neutral**
 with respect to the literals they replace: same keys, same value types (lists for
@@ -62,7 +65,7 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 #: Directory holding one ``<name>.json`` per resource (this package).
 DEFINITIONS_DIR: Path = Path(__file__).resolve().parent
@@ -89,6 +92,9 @@ WORKSPACE_SWITCHES: Tuple[Optional[str], ...] = (
 CREDENTIAL_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
 
 _NAME_RE = re.compile(r"^[a-z0-9_]+$")
+
+#: Closed set of keys a grantable definition's ``needs`` block may carry.
+_NEEDS_KEYS: Tuple[str, ...] = ("credentials",)
 
 #: Keys a ``display_only`` definition may NOT carry (rule 3 / ruling Q7).
 _DISPLAY_ONLY_FORBIDDEN: Tuple[str, ...] = (
@@ -120,7 +126,6 @@ def load_definitions(
     directory: Optional[Path] = None,
     *,
     tool_declarations: Optional[Mapping[str, Sequence[str]]] = None,
-    vault_credential_names: Optional[Iterable[str]] = None,
 ) -> Dict[str, Dict[str, Any]]:
     """Read, validate and return ``{name: definition}`` for the directory.
 
@@ -141,7 +146,6 @@ def load_definitions(
             "(refusing an empty registry)"
         )
 
-    names = None if vault_credential_names is None else set(vault_credential_names)
     defs: Dict[str, Dict[str, Any]] = {}
     orders: Dict[int, str] = {}
     for path in paths:
@@ -151,7 +155,7 @@ def load_definitions(
             raise _fail(path.name, "order",
                         f"duplicate order {order} (also used by {orders[order]})")
         orders[order] = path.name
-        _validate(defn, path.name, defs, tool_declarations, names)
+        _validate(defn, path.name, defs, tool_declarations)
         defs[defn["name"]] = defn
     # DISPLAY ORDER IS THE DECLARED ``order``, never the alphabetical glob
     # order the files were read in.
@@ -181,7 +185,6 @@ def _validate(
     source: str,
     seen: Mapping[str, Any],
     tool_declarations: Optional[Mapping[str, Sequence[str]]],
-    vault_names: Optional[set],
 ) -> None:
     # -- rule 1: schema_version ------------------------------------------
     version = defn.get("schema_version")
@@ -255,7 +258,7 @@ def _validate(
         raise _fail(source, "needs", "must be an object")
     if needs and runs["mode"] == "builtin":
         raise _fail(source, "needs", "a no-process builtin definition may not declare needs")
-    _validate_credentials(source, needs, vault_names)
+    _validate_credentials(source, needs)
 
     # -- rule 4: the tool census -------------------------------------------
     _validate_operations(source, defn.get("operations", []), _entry_meta, tool_declarations)
@@ -382,23 +385,36 @@ def _validate_default_policy(
                         "'ask' is not meaningful for this entry (ask_meaningful: false)")
 
 
-def _validate_credentials(
-    source: str, needs: Mapping[str, Any], vault_names: Optional[set],
-) -> None:
-    names = needs.get("credentials") or []
+def _validate_credentials(source: str, needs: Mapping[str, Any]) -> None:
+    """Validate ``needs``: closed key set, then the credential NAME list.
+
+    IMPORT-TIME REGEX ONLY.  This loader never imports the vault reader, never
+    lists a vault directory and never resolves a credential value, so a name
+    that matches ``^[A-Z][A-Z0-9_]*$`` but has no vault entry is admitted here
+    and REFUSED AT CALL TIME by the port (``host_port``'s ``CredentialError``
+    refusal, which writes a ``refused`` audit line and spawns no child).  The
+    names are the port's child env KEYS, never values.
+    """
+    unknown = sorted(set(needs) - set(_NEEDS_KEYS))
+    if unknown:
+        raise _fail(source, "needs",
+                    f"unknown key(s) {unknown} (only {_NEEDS_KEYS} are read)")
+    if "credentials" not in needs:
+        return
+    names = needs["credentials"]
+    # No ``or []``: a falsy non-list ({}, "", 0) is a MALFORMED declaration,
+    # not an empty one.
     if not isinstance(names, list):
         raise _fail(source, "needs.credentials", "must be a list of credential NAMES")
+    seen: List[str] = []
     for cred in names:
         if not isinstance(cred, str) or not CREDENTIAL_NAME_RE.match(cred):
             raise _fail(source, "needs.credentials",
                         f"{cred!r} does not match ^[A-Z][A-Z0-9_]*$")
-        # NAME ONLY: this module never resolves a credential value.
-        if vault_names is None:
+        if cred in seen:
             raise _fail(source, "needs.credentials",
-                        f"{cred!r} cannot be verified: no vault name list supplied")
-        if cred not in vault_names:
-            raise _fail(source, "needs.credentials",
-                        f"{cred!r} is not present in the vault")
+                        f"duplicate credential name {cred!r}")
+        seen.append(cred)
 
 
 def _validate_operations(

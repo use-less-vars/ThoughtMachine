@@ -114,7 +114,12 @@ class TestTheOneDoor:
                     assert not alias.name.startswith("thoughtmachine"), (
                         f"bare thoughtmachine import {alias.name}"
                     )
-        assert host_imports == [("thoughtmachine.host_port", ("host_run_async",))]
+        assert host_imports == [
+            ("thoughtmachine.host_port", ("host_run_async",)),
+            # R1-2: the credential declaration is DATA -- read from the shipped
+            # ee_solver definition through the ONE loader, never hard-coded here.
+            ("thoughtmachine.resource_definitions.loader", ("load_definitions",)),
+        ]
 
     def test_the_call_site_passes_shell_false_and_no_credential_inject(self):
         calls = []
@@ -147,11 +152,16 @@ class TestTheOneDoor:
         assert isinstance(keywords["shell"], ast.Constant) and keywords["shell"].value is False
         # A literal, never something the call's arguments could supply.
         assert isinstance(keywords["stdio"], ast.Constant) and keywords["stdio"].value == "discard"
-        for key in ("credential_ref", "network_allowlist"):
+        for key, attr in (
+            # R1-2: the port's credential_ref param is fed the definition's
+            # needs_credentials DECLARATION (the names from the data file).
+            ("credential_ref", "needs_credentials"),
+            ("network_allowlist", "network_allowlist"),
+        ):
             value = keywords[key]
             assert isinstance(value, ast.Attribute), f"{key} must be read off the definition"
             assert isinstance(value.value, ast.Name) and value.value.id == "definition"
-            assert value.attr == key
+            assert value.attr == attr
         # No caller-supplied env and no credential opt-in: the port's own
         # inherited-key strip (credential_inject=False) is the whole env story.
         assert "env" not in keywords

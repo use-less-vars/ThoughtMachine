@@ -120,10 +120,12 @@ class SolverDefinition:
     placement: str = SOLVER_PLACEMENT
     grain: str = SOLVER_GRAIN
     timeout: int = SOLVER_TIMEOUT
-    #: Vault credential entry this solver needs.  DECLARED here and never
-    #: resolved here: the declaration is inert, and the host port is the one
-    #: that checks the ``credential`` grant (``use``) and reads the entry.
-    credential_ref: Optional[str] = None
+    #: Vault credential NAMES this solver needs (the port's child env KEYS,
+    #: never values).  DECLARED here -- read from the shipped ``ee_solver``
+    #: resource definition -- and never resolved here: the declaration is
+    #: inert, and the host port is the one that checks the ``credential``
+    #: grant (``use``) and reads each entry.
+    needs_credentials: Tuple[str, ...] = ()
     #: Destinations this solver may reach.  DECLARED here and never enforced
     #: here: the host-trusted placement refuses any non-empty list in the port
     #: (a host child's network is the host's).
@@ -189,6 +191,32 @@ def _argument_text(arg_name: str, value: Any) -> str:
     return text
 
 
+#: The resource definition this adapter's ONE solver is declared by.  Its
+#: ``needs.credentials`` list is the solver's credential declaration (ruling
+#: R1-2): it lives in the data file, not in this module.
+SOLVER_RESOURCE = "ee_solver"
+
+
+def _declared_needs_credentials(resource: str) -> Tuple[str, ...]:
+    """The ``needs.credentials`` NAMES the shipped definition declares.
+
+    Read through the ONE definition loader (``load_definitions``), so the
+    declaration is data: a malformed ``needs`` block raises here, at IMPORT,
+    rather than silently declaring nothing.  NAMES only -- nothing here reads
+    the vault; whether a declared name exists is the port's CALL-TIME refusal.
+    """
+    from thoughtmachine.resource_definitions.loader import load_definitions
+
+    defn = load_definitions().get(resource)
+    if defn is None:
+        raise ValueError(
+            f"solver resource definition {resource!r} is missing from "
+            "thoughtmachine/resource_definitions"
+        )
+    names = (defn.get("needs") or {}).get("credentials", ())
+    return tuple(names)
+
+
 #: The default solver: the interpreter this process already runs under, pinned
 #: so a definition names an ABSOLUTE executable rather than a PATH lookup.
 SOLVER_DEFINITION = SolverDefinition(
@@ -199,6 +227,7 @@ SOLVER_DEFINITION = SolverDefinition(
         SolverArgument(name="script", flag="-c", pattern=r"[\s\S]{1,4096}", required=True),
     ),
     timeout=SOLVER_TIMEOUT,
+    needs_credentials=_declared_needs_credentials(SOLVER_RESOURCE),
 )
 
 #: The declared definitions, keyed by ``(kind, name)``.  A call names one of
@@ -705,7 +734,7 @@ class HostSolverTool(ToolBase):
                 # chatty solver would block on a full ~64 KiB pipe forever.
                 stdio="discard",
                 audit_dir=self._audit_dir(),
-                credential_ref=definition.credential_ref,
+                credential_ref=definition.needs_credentials,
                 network_allowlist=definition.network_allowlist,
                 pause_event=active_pause_event(),
                 stop_event=active_stop_event(),
