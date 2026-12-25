@@ -2,7 +2,7 @@
 tier: 2
 title: Operator dashboard - ticket counts
 owner: housekeeping
-last_verified: 2026-12-18
+last_verified: 2026-12-25
 verified_against:
   - ".thoughtmachine/working_docs/ticket-*.md"
   - ".gitignore"
@@ -24,7 +24,7 @@ and quote the command beside them.
 its current size is the `total` the command below prints, and no population count is frozen on this
 page. The directory is gitignored wholesale (`!.thoughtmachine/working_docs/` then
 `.thoughtmachine/working_docs/*`, `.gitignore:136-137`) and re-included per file; the rule that
-tracks the ticket population is `.gitignore:141` — `!.thoughtmachine/working_docs/ticket-*.md`
+tracks the ticket population is `.gitignore:142` — `!.thoughtmachine/working_docs/ticket-*.md`
 [MEASURED]. Non-ticket pages (protocols, reports, reproducers) live in the same directory and are
 **outside** this count.
 
