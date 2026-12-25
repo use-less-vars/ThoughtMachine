@@ -2,10 +2,54 @@
 tier: 2
 title: O3 - MCP tool-call-time spawn, and the host_run_async spec
 owner: infra
-last_verified: 2026-12-16
-verified_against: [thoughtmachine/host_port.py, tools/mcp_client.py, tools/mcp_manager.py, tools/mcp_server_connect.py, tests/test_mcp_client_uses_host_port.py, tests/test_tool_import_declaration_match.py]
+last_verified: 2026-12-26
+verified_against: [thoughtmachine/host_port.py, tools/mcp_client.py, tools/mcp_manager.py, tests/test_mcp_client_uses_host_port.py, tests/test_tool_import_declaration_match.py]
 expires_when: never
 ---
+
+## Status 2026-12-26 — the design shipped; the citations below are the 2026-12-16 baseline
+
+[MEASURED] This pass was written against branch `docs/s2-m2-m3-d1` on 2026-12-16, and
+every line number in it cites that baseline. The design it specifies has since
+been implemented, so read the body as the record of that pass, not as a
+description of today's code:
+
+[MEASURED] O3 (section 1) landed the same day: #710 (`611850dd`, 2026-12-16 20:04)
+added a live `host_run_async` to `thoughtmachine/host_port.py` and migrated the
+stdio MCP child onto it. `tools/mcp_client.py` no longer imports `subprocess`;
+`StdioMCPClient.start` calls `host_run_async(..., grain="mcp", client_type="mcp")`
+through `thoughtmachine.host_port`. The three pins of section 3 are therefore
+already inverted, and `tests/test_mcp_client_uses_host_port.py` asserts the
+inverted state (`test_mcp_client_no_longer_imports_subprocess`,
+`test_mcp_client_no_longer_builds_the_child_with_popen`,
+`test_mcp_client_start_spawns_through_host_run_async`,
+`test_mcp_client_imports_the_host_port_and_not_the_sync_entry_point`).
+
+[MEASURED] Section 2's stub is gone: `host_run_async` is a real function with its
+own spawn that returns a live `HostRunHandle`, and `thoughtmachine/host_port.py`
+is 1834 lines today against the 963 cited below.
+
+[MEASURED] Section 1's cited precedent no longer exists. `tools/mcp_server_connect.py`
+was deleted by #867 (`9192474e`, 2026-12-25 23:59, "delete the orphan MCPServerConnect
+tool"), and the normative INVENTORY no longer carries a `tools/mcp_client.py` row
+at all — that file is named only in the prose below the block, as a caller that is
+"not a door". The name `MCPServerConnect` survives only in two tests
+(`tests/test_session_grants_canonical_pins.py`, `tests/test_host_port_kill_switch.py`).
+Read that precedent paragraph as the shape the migration was modelled on.
+
+[MEASURED] Still as described below: grain `mcp` is in the vocabulary and the port
+still refuses `grain="mcp"` with `client_type != "mcp"`; `tools/mcp_manager.py`
+still holds the module-global singleton path (`register_mcp_tools` -> daemon thread
+-> `get_mcp_manager` -> `MCPManager.start_all`) and has additionally gained the
+session teardown `release_session(workspace_id, session_id)` in #726 (2026-12-17).
+`tests/test_host_execution_door_inventory.py` exists and reads the INVENTORY block
+through `docstring_doors()`.
+
+[MEASURED] Commits since the baseline touching the cited files:
+`thoughtmachine/host_port.py` — #719, #727, #777, #783, #787, #803, #822, #840, #858;
+`tools/mcp_client.py` — #803; `tools/mcp_manager.py` — #726, #822, #867;
+`tests/test_mcp_client_uses_host_port.py` and `tests/test_tool_import_declaration_match.py`
+— #822, #867.
 
 [MEASURED] Every line number below was read on branch docs/s2-m2-m3-d1. This design carries NO contract id: `docs/CONTRACTS.md` holds only C68 and C91, C83-C85 appear in no file (`docs/onboarding/NEW_ENGINEER_HANDBOOK.md:1065` says the dump has no C81-C85), and C86 is "Process-Mode Observability (State Seam)" (`.thoughtmachine/knowledge/project/HANDOFF.md:67`), not MCP. The only O3/MCP text is `.thoughtmachine/knowledge/personal/bugs_and_fixes.md:570-597`, whose doors are A = `host_port.host_run`, B = `security/sandboxed_execution.py:145`, C = `tools/mcp_client.py:239`.
 
