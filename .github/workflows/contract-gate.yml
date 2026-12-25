@@ -93,6 +93,7 @@ jobs:
             tests/test_worker_dispatch_job_registry.py \
             tests/test_worker_spawn_failure_registry_cleanup.py \
             tests/test_tool_executor.py \
+            tests/test_worker_panel_image_ids.py \
             tests/test_credential_contract_holes.py \
             web_ui/backend/tests/test_auth_boundary.py
           status=$?

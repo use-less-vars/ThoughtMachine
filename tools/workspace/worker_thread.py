@@ -683,13 +683,20 @@ class WorkerBusAdapter:
                 f"[TOKEN_PIPELINE] WorkerBusAdapter.forward_agent_event: tool_result "
                 f"[worker={self.worker_name}] tool={event.get('tool_name', '?')} "
                 f"success={event.get('success', True)}")
-            self._publish("tool_result", {
+            result_payload = {
                 "tool_name": event.get("tool_name", ""),
                 "success": event.get("success", True),
                 "error": event.get("error", "") or "",
                 "result": str(result)[:1000] if result else "",
                 "tool_call_id": event.get("tool_call_id", ""),
-            })
+            }
+            # Image attachment ids (ViewImageTool) ride the SAME ``images`` key
+            # the main-turn transcript tool message carries, so the worker
+            # panel keeps them.  Never invented: absent unless there are ids.
+            _images = event.get("images")
+            if _images:
+                result_payload["images"] = list(_images)
+            self._publish("tool_result", result_payload)
 
         elif event_type == "token_warning":
             log('DEBUG', 'pipeline.worker_bus',
