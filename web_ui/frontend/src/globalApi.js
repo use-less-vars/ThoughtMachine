@@ -54,11 +54,29 @@ export async function fetchPermissionVocab() {
   return data && typeof data === 'object' && !Array.isArray(data) ? data : null
 }
 
+// GET /api/credentials serves a BARE ARRAY OF NAME STRINGS
+// (web_ui/backend/global_routes.py) -- ["ALPHA","BETA"], no wrapper object.
+// The view (components/GlobalCredentials.jsx) reads `c.name` for the label,
+// the React key and the delete target, so EVERY tolerated payload is mapped
+// here to [{ name: <non-empty string> }].  Entries with no usable name are
+// dropped: a nameless row must never reach a component (it renders blank and
+// its Delete button cannot fire).
+function toCredentialRows(list) {
+  if (!Array.isArray(list)) return []
+  const rows = []
+  for (const entry of list) {
+    const raw = typeof entry === 'string' ? entry : entry && typeof entry === 'object' ? entry.name : null
+    if (typeof raw !== 'string' || raw.trim() === '') continue
+    rows.push({ name: raw })
+  }
+  return rows
+}
+
 export async function fetchCredentials() {
   const data = await safeGet('/api/credentials')
-  if (Array.isArray(data)) return data
-  if (data && Array.isArray(data.credentials)) return data.credentials
-  if (data && Array.isArray(data.items)) return data.items
+  if (Array.isArray(data)) return toCredentialRows(data)
+  if (data && Array.isArray(data.credentials)) return toCredentialRows(data.credentials)
+  if (data && Array.isArray(data.items)) return toCredentialRows(data.items)
   return []
 }
 
