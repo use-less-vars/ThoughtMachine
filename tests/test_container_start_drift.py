@@ -444,24 +444,26 @@ def test_non_drifted_reuse_emits_no_drift_event(events):
 
 
 # ---------------------------------------------------------------------------
-# (g) fail-safe: unreadable attrs -> reuse as today, never crash
+# (g) fail-closed: unreadable attrs -> DENY the reuse, never crash, never remove
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("site", _SITES)
-def test_unreadable_attrs_reuse_without_drift(site, events):
+def test_unreadable_attrs_denied_without_drift(site, events):
     ctr = _RaisingAttrsContainer("c" * 16, name="agent-x")
     cm, result = _start(ctr, want=("none", "ro"), site=site, name="agent-x")
 
-    assert result["status"] == "reused"
-    assert "drift" not in result
+    # FAIL-CLOSED: an unverifiable (unreadable-attrs) container is NEVER handed
+    # back for reuse.  The refusal names the sentinel and carries the deny drift.
+    assert "error" in result, f"expected a refusal, got {result!r}"
+    assert "attrs_unreadable" in result["error"]
+    assert result["drift"]["decision"] == "deny"
+    assert result["drift"]["hardening"]["failed"] == ["attrs_unreadable"]
+    assert "status" not in result
+    # ``start`` never mutates on drift: the container is left untouched.
     assert cm._remove_container.called is False
-    # No DRIFT event.  A ``container_reused`` event can fire ONLY on the
-    # record-driven site: the raising-attrs container carries no record label,
-    # so the label / workspace-label sites cannot resolve a record id.
-    assert [e for e in events if e["event_type"] == _EVENT] == []
-    assert all(e["event_type"] == "container_reused" for e in events)
-    assert len(events) == (1 if site == "record" else 0)
+    assert ctr.removed == []
+    assert all(e["event_type"] == _EVENT for e in events)
 
 
 # ---------------------------------------------------------------------------

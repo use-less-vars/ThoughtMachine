@@ -166,9 +166,8 @@ def test_lifecycle_class_unexpected_lookup_error_propagates(monkeypatch):
 # Hardening-conformance verdicts consumed by _start_drift_decision
 #   ``_hardening_conformance`` returns the DISTINCT sentinel
 #   ``["attrs_unreadable"]`` when a container's attrs cannot be read at all;
-#   ``_start_drift_decision`` maps that sentinel EXPLICITLY to the
-#   zero-failure/reuse outcome (fail-soft), while REAL failing hardening axes
-#   still route to ``"recreate"``.
+#   ``_start_drift_decision`` is FAIL-CLOSED on that sentinel (it DENIES the
+#   reuse), while REAL failing hardening axes still route to ``"recreate"``.
 # ---------------------------------------------------------------------------
 
 
@@ -207,14 +206,18 @@ def test_hardening_conformance_unreadable_attrs_is_distinct_sentinel():
     assert failures != []
 
 
-def test_start_drift_decision_unverifiable_hardening_maps_to_reuse():
-    """(b) The sentinel maps to the zero-failure/reuse outcome, not recreate."""
+def test_start_drift_decision_unverifiable_hardening_maps_to_deny():
+    """(b) The sentinel is FAIL-CLOSED: deny the reuse, never ok/reuse."""
     mgr = _manager()
     decision, drift = mgr._start_drift_decision(
         _RaisingAttrsContainer(), "none", "ro", "record"
     )
-    assert decision == "ok"
-    assert drift is None
+    assert decision == "deny"
+    assert "attrs_unreadable" in drift["error"]
+    assert "recreate" in drift["error"].lower()
+    inner = drift["drift"]
+    assert inner["decision"] == "deny"
+    assert inner["hardening"] == {"failed": ["attrs_unreadable"]}
 
 
 def test_start_drift_decision_real_hardening_drift_still_recreates():

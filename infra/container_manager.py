@@ -3789,12 +3789,15 @@ class ContainerManager:
         MUTATES on drift.  A caller that must replace a more-permissive drifted
         container (e.g. the ephemeral runner) acts on the refusal itself.
 
-        A container whose HARDENING attrs cannot be READ is UNVERIFIABLE, not
-        weak: ``_hardening_conformance`` reports that case as the distinct
-        sentinel ``["attrs_unreadable"]``, which this method maps EXPLICITLY to
-        the zero-failure/reuse outcome (fail-soft: never recreate a container
-        merely because we could not read it).  Only REAL failing hardening axes
-        trigger the recreate branch.
+        A container whose HARDENING attrs cannot be READ is UNVERIFIABLE, and
+        an unverifiable container is NEVER reused: ``_hardening_conformance``
+        reports that case as the distinct sentinel ``["attrs_unreadable"]``,
+        and this method is FAIL-CLOSED on it -- it DENIES the reuse (drift
+        ``decision`` ``"deny"``, ``drift["hardening"] == {"failed":
+        ["attrs_unreadable"]}``) with an error that NAMES the sentinel and tells
+        the caller to recreate the container.  "Cannot tell" is never mistaken
+        for the ok/reuse outcome.  Only REAL failing hardening axes
+        (cap_drop / security_opt / read_only / user) take the recreate branch.
         """
         config_ok = self._config_matches(container, want_net, want_ws)
         restart_axis = None
@@ -3806,12 +3809,34 @@ class ContainerManager:
         )
         # ``_hardening_conformance`` returns the DISTINCT sentinel
         # ``["attrs_unreadable"]`` when the container's attrs cannot be read at
-        # all.  That verdict means "cannot tell", NOT "too weak": the fail-soft
-        # contract is to REUSE an unverifiable container (no remove/recreate),
-        # exactly as before, so the sentinel is stripped out here before every
-        # downstream gate.  Only REAL failing axes (cap_drop / security_opt /
-        # read_only / user) may drive a recreate.  The sentinel and a real axis
-        # are mutually exclusive, so this filter can never mask genuine drift.
+        # all.  FAIL-CLOSED: "cannot tell" is NOT "conformant" and NOT "too
+        # weak" -- it is UNVERIFIABLE, and an unverifiable container is never
+        # reused.  The reuse is therefore DENIED here (drift decision "deny"
+        # carrying the sentinel in ``drift["hardening"]["failed"]``, with an
+        # error that names the token and tells the caller to recreate), so an
+        # unreadable container can never reach the ok/reuse return below.
+        if "attrs_unreadable" in hardening_failures:
+            _unreadable_drift = {
+                "drifted": True,
+                "decision": "deny",
+                "reason": "attrs_unreadable",
+                "network_mode": None,
+                "workspace_mode": None,
+                "source": source,
+                "hardening": {"failed": ["attrs_unreadable"]},
+                "container_id": getattr(container, "id", None),
+            }
+            message = (
+                "Container hardening is UNVERIFIABLE (attrs_unreadable): the "
+                "container's attrs could not be read, so its hardening cannot "
+                "be verified and the container is not reused. Recreate the "
+                "container to restore a verifiable hardening envelope."
+            )
+            return "deny", {"error": message, "drift": _unreadable_drift}
+        # Only REAL failing axes (cap_drop / security_opt / read_only / user)
+        # drive the recreate branch below.  The sentinel was handled above and
+        # is mutually exclusive with a real axis, so this filter can never mask
+        # genuine drift.
         real_hardening_failures = [
             f for f in hardening_failures if f != "attrs_unreadable"
         ]
@@ -3930,9 +3955,8 @@ class ContainerManager:
             # rootfs / user) is weaker than a fresh create would be.  A deny
             # still wins above; otherwise the caller must REMOVE this container
             # and recreate it rather than hand back the weak one.  The
-            # "attrs_unreadable" sentinel is NOT in ``real_hardening_failures``
-            # (stripped above), so an unverifiable container falls through to
-            # REUSE below instead of being recreated.
+            # "attrs_unreadable" sentinel never reaches here: an unverifiable
+            # container was DENIED (fail-closed) above.
             return "recreate", drift
         return "reuse", drift
 
