@@ -2,7 +2,7 @@
 tier: 2
 title: Design pass - container lifecycle and reclamation
 owner: housekeeping
-last_verified: 2026-12-05
+last_verified: 2026-12-26
 verified_against:
   - infra/container_manager.py
 expires_when: 2027-03-05
@@ -483,3 +483,70 @@ track: always run the canonical re-checks and funnel all callers through
   resolved (the "gating SSOT" framing marked as judgement, not line-verified;
   the `_resolve_worktree_main_repo` refusal restated symbol-precisely). **No
   ruling changed.**
+
+## Re-verification 2026-12-26 — what still holds, and what the code has since reversed
+
+[MEASURED] Re-read against dev `e617f2ba` on 2026-12-26. This pass was pinned to
+`92e12153` (2026-12-05) and `infra/container_manager.py` alone has changed eleven
+times since; the body above is the 2026-12-05 record and is left byte-identical.
+`SCHEMA_VERSION_CURRENT` is 6 today, not 5. Two of the rulings below no longer
+describe the code:
+
+[MEASURED] Decision 2's "There is no `restart()` method and no `RestartTool`" is
+FALSE today. `ContainerManager.restart(container_id)` now exists — stop-then-start
+IN PLACE (it calls `_stop_container` then `self.start(name=...)`, not a remove and
+not a docker `restart`), never raises, gated by `_agent_access_denial` and
+`ContainerLifecycle.reconcile`, emitting one `CONTAINER_LIFECYCLE` event with
+`action="restart"` — and `tools/container_control.py` exposes `ContainerRestartTool`
+over it. So the Ruling of decision 2 ("no restart verb is added") and its
+consequence ("restart does not preserve container identity") are superseded: an
+in-place restart verb exists. Ephemeral stop-only on the `finally` path is
+unchanged (`tools/docker_code_runner.py` still starts with
+`lifecycle_class=LIFECYCLE_EPHEMERAL, heal_missing=True` and only `stop`s).
+
+[MEASURED] Decision 4's "known hole" is closed for the worktree case: the `.git`
+shadow moved into `infra/container_create.py::git_shadow_for_workspace`
+(`GIT_SHADOW_TARGET = "/workspace/.git"`), which now returns a tmpfs for a `.git`
+DIRECTORY, a read-only bind mask for a `.git` FILE (a worktree), and no shadow
+when there is no `.git` at all. The gate is therefore no longer `os.path.isdir`
+only, and `tools/docker_executor.py` no longer exists (the executor lives at
+`infra/containers/executor.py` and calls the same helper). Still conditional: no
+`.git` at create time still means no shadow.
+
+[MEASURED] Decision 3's reapers still exist and `_gc_should_skip` is unchanged in
+shape (skip iff `policy.own_lifecycle`, fail-closed `True` on
+`UnknownLifecycleClass`); `cleanup_workspace` still destroys every class on
+decommission — it now routes each container through
+`ContainerLifecycle.reconcile(..., ContainerIntent(kind="reap", explicit=True,
+reason="workspace_cleanup"))`, whose first rule is that explicit removal wins.
+Two changes: `_container_lifecycle_class` now delegates to
+`lifecycle_class_from_labels` (`thoughtmachine/container_record/api.py`) and still
+fails closed to `LIFECYCLE_PERSISTENT`; and the trigger gap of point 3 is CLOSED —
+`web_ui/backend/server.py::_run_container_sweeps` now reads the registry and passes
+real `registered_workspace_ids`, so the orphan branch is enabled and `None`
+(TTL-only) is only the deliberate degrade when the registry read fails. One reaper
+was RENAMED: the body's `cleanup_stale_worker_containers` is
+`sweep_stale_worker_containers` today.
+
+[MEASURED] Decision 5: the workspace branch of `validate_path`
+(`thoughtmachine/security.py`) still gates its two realpath re-checks on
+`canonical_abs != target_abs`, with `os.path.abspath` as the pre-resolution value;
+new is that the `not workspace_path` branch now realpaths unconditionally and
+re-runs the vault check before returning.
+
+[MEASURED] `LifecyclePolicy` gained `default_retention_mode` (default
+`RETENTION_PINNED`) and `default_retention_seconds` (`None`) since this pass, so
+decision 3's age-precedence chain predates them. The six fields it does name and
+the `POLICY_BY_CLASS` values above (agent_reachable, own_lifecycle, 86400,
+drift_axes, restart_policy) still match, `drift_axes` being `_ALL_DRIFT_AXES`
+(identity, policy, runtime, image, hardening) for `persistent` and `_IMAGE_AXIS`
+for the other three.
+
+[INFERRED] Spot-checked to still exist: `reap_container_record` and
+`scripts/reap_container_record.py`, `cleanup_workspace_resources` and
+`sweep_stale_resource_containers` in `infra/resource_container_manager.py`,
+`_gc_orphan_resource_containers` in `thoughtmachine/vault_gc.py`, and all five
+sweep triggers in `web_ui/backend/server.py`. NOT re-derived in this pass: the
+age-precedence chain (which now also has the two retention fields), the `service`
+class's declared-but-unpopulated status, and the empirical identity/caps claim
+(uid=1000, caps 0).
