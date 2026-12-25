@@ -1,19 +1,21 @@
 """
-TESTS-FIRST — worker stop propagation (RED on feat/wlm-phase1-safe-foundation).
+worker stop propagation -- the SESSION's cooperative wind-down.
 
-Contracts under test (the prod implementation does NOT satisfy them yet):
+The entry point is ``WorkerThread.request_cooperative_stop()``: the third
+worker stop, distinct from ``kill()`` (the operator's abrupt terminating abort)
+and from ``stop()``/``detach()`` (the recoverable park).
 
-  A1. A stop mid-turn makes the worker pass through an observable 'stopping'
-      status and terminate with 'stopped'. (Today the worker goes
-      busy -> ready -> completed; there are no stopping/stopped states.)
-  A2. Stop is cooperative, not instant death: the in-flight tool completes,
-      the NEXT tool never starts. (The per-event stop check in
-      _run_tool_loop already abandons the generator, so the tool-boundary
-      asserts pass today; the terminal-status assert is what makes it RED.)
+Contracts under test:
+
+  A1. A cooperative stop mid-turn makes the worker pass through an observable
+      'stopping' status and terminate with 'stopped'.
+  A2. The stop is cooperative, not instant death: the in-flight tool completes,
+      the NEXT tool never starts.
   A3. Stopping a worker stops+removes its worker-owned containers (label
       thoughtmachine.worker=<session_id>:<worker_name>) via the container manager, and
       never touches resource containers (thoughtmachine.resource label /
-      tm-res-* name / tm-resource-git image).
+      tm-res-* name / tm-resource-git image) -- the wind-down exits the run loop
+      normally, so its own teardown still runs.
 
 No real LLM, no real Docker, no sleeps > 1s, no production code changes.
 The container manager is a plain mock: discovery is prod's job, the tests
@@ -223,10 +225,14 @@ class TestStopPropagation(_RunSafetyPatches):
     """A1/A2/A3 — stop mid-turn: statuses, cooperativity, container cleanup."""
 
     def _start_and_stop_mid_turn(self, tmp, name, cm=None, tool_sleep=0.25):
-        """Start a worker, enqueue a query, let tool 1 begin, then stop() it.
+        """Start a worker, enqueue a query, let tool 1 begin, then wind it down.
 
-        Returns (thread, record) with the worker winding down (stop already
-        requested while tool 1 was still sleeping).
+        The wind-down is ``request_cooperative_stop()`` -- the SESSION stop, NOT
+        ``kill()`` (which would report 'killed') and NOT ``stop()``/``detach()``
+        (which would park the worker as 'detached').
+
+        Returns (thread, record) with the worker winding down (the request was
+        made while tool 1 was still sleeping).
         """
         record = _Record()
         thread = make_thread(tmp, name=name)
@@ -245,18 +251,18 @@ class TestStopPropagation(_RunSafetyPatches):
             thread.kill()
             thread.join(5)
             raise AssertionError("worker never reached tool 1")
-        thread.kill()  # mid-turn: tool 1 is still sleeping
+        # Mid-turn, with tool 1 still sleeping: the session's cooperative stop.
+        thread.request_cooperative_stop()
         return thread, record
 
     def test_stop_mid_turn_transitions_stopping_then_stopped(self):
         with tempfile.TemporaryDirectory() as tmp:
             thread, record = self._start_and_stop_mid_turn(tmp, name="w-stop-mid")
             try:
-                # Contract: between stop() and termination an observable
-                # 'stopping' status must appear. RED today: the worker goes
-                # busy -> ready -> completed and never reports 'stopping'.
+                # Contract: between the request and termination an observable
+                # 'stopping' status must appear.
                 self.assertTrue(
-                    wait_for_status(thread, "killed", 5),
+                    wait_for_status(thread, "stopping", 5),
                     msg=(
                         "'stopping' status was never observed; "
                         f"final thread.status = {thread.status!r}"
@@ -266,9 +272,10 @@ class TestStopPropagation(_RunSafetyPatches):
                 self.assertTrue(record.contains("tool1_started"))
                 thread.join(5)
                 self.assertFalse(thread.is_alive())
-                # Contract: terminal status is 'stopped'. RED today: 'completed'.
+                # Contract: terminal status is 'stopped' (not 'killed', which is
+                # the operator's abrupt abort, and not 'detached').
                 self.assertEqual(
-                    thread.status, "killed",
+                    thread.status, "stopped",
                     msg=f"expected terminal status 'stopped', got {thread.status!r}",
                 )
             finally:
@@ -293,9 +300,9 @@ class TestStopPropagation(_RunSafetyPatches):
                     msg="next tool must not start after stop()",
                 )
                 self.assertFalse(record.contains("tool2_completed"))
-                # RED today: terminal status is 'completed', not 'stopped'.
+                # The wind-down terminates the worker cooperatively: 'stopped'.
                 self.assertEqual(
-                    thread.status, "killed",
+                    thread.status, "stopped",
                     msg=f"expected terminal status 'stopped', got {thread.status!r}",
                 )
             finally:
@@ -328,6 +335,249 @@ class TestStopPropagation(_RunSafetyPatches):
                 # Resource containers must never be touched by worker cleanup.
                 self.assertFalse(_called_with(cm.stop, RESOURCE_CONTAINER))
                 self.assertFalse(_called_with(cm.remove, RESOURCE_CONTAINER))
+            finally:
+                thread.kill()
+                thread.join(5)
+
+
+
+# ---------------------------------------------------------------------------
+# The DEFAULT substrate is a child-process body.
+#
+# ``resolve_runtime_mode()`` returns ``process`` when ``WORKER_RUNTIME_MODE`` is
+# unset, so in production the object the bridge holds is a supervisor HANDLE
+# whose turn loop runs in a CHILD interpreter.  The local
+# ``request_cooperative_stop()`` call cannot reach that body, so the fenced
+# ``cooperative_stop`` command is the LIVE path of a session STOP -- these
+# tests pin it (and the local-body case, where no command may be written).
+# ---------------------------------------------------------------------------
+
+
+class _ProcessHandle:
+    """Supervisor-side handle for a body running in a CHILD interpreter."""
+
+    worker_name = "w-proc"
+    _runtime_mode = "process"
+    is_runtime_child = False
+
+    def __init__(self, worker_dir, record, *, polls=False, local_raises=False):
+        self._worker_dir = Path(worker_dir)
+        self._record = record
+        self._polls = polls
+        self._local_raises = local_raises
+        self.local_calls = 0
+        self.local_reasons = []
+        self.kill_calls = 0
+
+    def _fence(self):
+        return "FENCE-SENTINEL"
+
+    def polls_command(self):
+        return self._polls
+
+    def request_cooperative_stop(self, reason=None):
+        self.local_calls += 1
+        self.local_reasons.append(reason)
+        self._record.record("local_call")
+        if self._local_raises:
+            raise RuntimeError("local call blew up")
+        return True
+
+    def kill(self):
+        self.kill_calls += 1
+
+
+def _write_recorder():
+    """Record ``write_command(worker_dir, action, fence, **kwargs)`` calls."""
+    calls = []
+
+    def recorder(worker_dir, action, fence, **kwargs):
+        calls.append(
+            {
+                "worker_dir": worker_dir,
+                "action": action,
+                "fence": fence,
+                "kwargs": kwargs,
+            }
+        )
+        return True
+
+    return calls, recorder
+
+
+class TestCooperativeStopAcrossProcesses(_RunSafetyPatches):
+    """Session STOP must cross the process boundary, cooperatively."""
+
+    def test_child_process_body_is_reached_by_the_fenced_command(self):
+        from tools.workspace.worker_thread import (
+            _COOPERATIVE_STOP_ACTION,
+            _COOPERATIVE_STOP_REASON,
+            request_worker_cooperative_stop,
+        )
+
+        record = _Record()
+        with tempfile.TemporaryDirectory() as tmp:
+            handle = _ProcessHandle(tmp, record, polls=False)
+            calls, recorder = _write_recorder()
+            with mock.patch(
+                "tools.workspace.worker_thread.write_command", new=recorder
+            ):
+                signalled = request_worker_cooperative_stop(handle)
+
+            self.assertTrue(signalled)
+            self.assertEqual(len(calls), 1, msg=f"write_command calls={calls}")
+            call = calls[0]
+            self.assertEqual(call["action"], _COOPERATIVE_STOP_ACTION)
+            self.assertEqual(call["action"], "cooperative_stop")
+            self.assertEqual(call["fence"], "FENCE-SENTINEL")
+            self.assertEqual(Path(str(call["worker_dir"])), Path(tmp))
+            self.assertEqual(
+                call["kwargs"].get("reason"), _COOPERATIVE_STOP_REASON
+            )
+            # An unstamped command is the CROSS-PROCESS writer's mark: stamping
+            # a sequence this process never issued would let a later local
+            # control write discard the stop.
+            self.assertNotIn("control_seq", call["kwargs"])
+            # Never a kill, whatever else happens.
+            self.assertEqual(handle.kill_calls, 0)
+            self.assertTrue(record.contains("local_call"))
+
+    def test_local_body_is_not_written_a_command(self):
+        """A body in THIS interpreter polls the channel itself: local is enough."""
+        from tools.workspace.worker_thread import request_worker_cooperative_stop
+
+        record = _Record()
+        with tempfile.TemporaryDirectory() as tmp:
+            handle = _ProcessHandle(tmp, record, polls=True)
+            calls, recorder = _write_recorder()
+            with mock.patch(
+                "tools.workspace.worker_thread.write_command", new=recorder
+            ):
+                signalled = request_worker_cooperative_stop(handle)
+
+            self.assertTrue(signalled)
+            self.assertEqual(handle.local_calls, 1)
+            self.assertEqual(calls, [], msg="a thread-mode body must not get a command")
+
+    def test_command_is_written_even_when_the_local_call_raises(self):
+        """One worker's failure must not stop the STOP reaching the others."""
+        from tools.workspace.worker_thread import request_worker_cooperative_stop
+
+        record = _Record()
+        with tempfile.TemporaryDirectory() as tmp:
+            handle = _ProcessHandle(tmp, record, polls=False, local_raises=True)
+            calls, recorder = _write_recorder()
+            with mock.patch(
+                "tools.workspace.worker_thread.write_command", new=recorder
+            ):
+                signalled = request_worker_cooperative_stop(handle)
+
+            self.assertTrue(signalled)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0]["action"], "cooperative_stop")
+
+    def test_object_without_the_command_channel_is_only_called_locally(self):
+        """A duck-typed double cannot be reached across a process boundary."""
+        from tools.workspace.worker_thread import request_worker_cooperative_stop
+
+        class _Plain:
+            worker_name = "w-plain"
+
+            def __init__(self):
+                self.local_calls = 0
+
+            def request_cooperative_stop(self, reason=None):
+                self.local_calls += 1
+                return True
+
+        handle = _Plain()
+        calls, recorder = _write_recorder()
+        with mock.patch(
+            "tools.workspace.worker_thread.write_command", new=recorder
+        ):
+            signalled = request_worker_cooperative_stop(handle)
+
+        self.assertTrue(signalled)
+        self.assertEqual(handle.local_calls, 1)
+        self.assertEqual(calls, [])
+
+
+# ---------------------------------------------------------------------------
+# The abandoned turn's JOB must be terminalized with the registry's OWN word.
+# ---------------------------------------------------------------------------
+
+
+class TestCooperativeStopTerminalizesTheAbandonedJob(_RunSafetyPatches):
+    """A turn abandoned by the session STOP is never left 'running'.
+
+    ``interrupted`` is a member of the job registry's EXISTING terminal
+    vocabulary (``agent.config.defaults.TERMINAL_STATUSES``) -- not a status
+    invented for this slice -- and the write goes through the registry's
+    ordinary ``terminalize`` entry point.
+    """
+
+    def test_interrupted_is_in_the_job_registry_terminal_vocabulary(self):
+        from agent.config.defaults import TERMINAL_STATUSES
+
+        self.assertIn("interrupted", TERMINAL_STATUSES)
+
+    def test_cooperative_stop_terminalizes_the_abandoned_job_as_interrupted(self):
+        from tools.workspace.worker_thread import _COOPERATIVE_STOP_REASON
+
+        term_calls = []
+
+        class _FakeRegistry:
+            def terminalize(self, job_id, status="paused", envelope=None, **kwargs):
+                term_calls.append(
+                    {
+                        "job_id": job_id,
+                        "status": status,
+                        "envelope": envelope,
+                        "kwargs": kwargs,
+                    }
+                )
+                return {"job_id": job_id, "status": status}
+
+        record = _Record()
+        with tempfile.TemporaryDirectory() as tmp, mock.patch(
+            "tools.workspace.worker_thread._get_worker_job_registry",
+            new=lambda: _FakeRegistry(),
+        ):
+            thread = make_thread(tmp, name="w-stop-journal")
+            thread._state_bridge = SimpleNamespace(context_length=0)
+            thread._agent = _StopAwareFakeAgent(
+                record, lambda: thread._stop_event.is_set(), 0.25
+            )
+            thread._input_queue.put("query-1")
+            thread.start()
+            try:
+                self.assertTrue(
+                    record.wait_for("tool1_started", 5),
+                    msg="worker never reached tool 1",
+                )
+                # The job this turn belongs to: set while the turn is in flight.
+                thread._current_query_id = "job-coop-1"
+                thread.request_cooperative_stop()
+                thread.join(5)
+
+                # Everything is read INSIDE the try: the finally's kill() would
+                # (correctly) stamp the terminal status 'killed'.
+                self.assertFalse(thread.is_alive())
+                self.assertEqual(
+                    thread.status, "stopped",
+                    msg=f"expected terminal status 'stopped', got {thread.status!r}",
+                )
+                self.assertEqual(
+                    len(term_calls), 1,
+                    msg=f"the abandoned job was not terminalized: {term_calls}",
+                )
+                call = term_calls[0]
+                self.assertEqual(call["job_id"], "job-coop-1")
+                # The registry's EXISTING terminal word for an abandoned turn.
+                self.assertEqual(call["status"], "interrupted")
+                envelope = call["envelope"] or {}
+                self.assertEqual(envelope.get("status"), "interrupted")
+                self.assertEqual(envelope.get("reason"), _COOPERATIVE_STOP_REASON)
             finally:
                 thread.kill()
                 thread.join(5)

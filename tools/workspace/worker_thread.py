@@ -108,6 +108,16 @@ _NO_SESSION_KEY = "<no-session>"
 # STOP and silently drop every query queued behind it.
 _PARK_SENTINEL: Any = object()
 
+# Command-channel action name for the COOPERATIVE wind-down of a worker
+# (session STOP).  It is deliberately NOT "stop"/"kill": those are the
+# abrupt supervisor-only paths.  This one asks the worker's own loop to
+# finish the event it is on, abandon the rest of the turn and exit cleanly, so
+# the worker can tear down what it owns (containers included) before dying.
+_COOPERATIVE_STOP_ACTION = "cooperative_stop"
+
+# Default reason carried into the worker's status and the command envelope.
+_COOPERATIVE_STOP_REASON = "session_stopped"
+
 # Irreversible END states of a worker's life.  They outrank the park LEVEL:
 # ``_reassert_parked_status`` re-derives the parked status from the park LEVEL
 # (pause OR park -- see ``_holding_park``) on every park-hold tick, and a helper
@@ -3008,6 +3018,15 @@ class WorkerThread(threading.Thread):
         self._input_queue: queue.Queue = queue.Queue()
         self._output_queue: queue.Queue = queue.Queue()
         self._stop_event = threading.Event()
+        # COOPERATIVE STOP (session STOP -> worker wind-down).  Deliberately
+        # separate from ``_stop_event``: that event is the hard abort that
+        # kill() and detach() also raise, so on its own it cannot tell a
+        # deliberate wind-down apart from a kill.  These two flags record that
+        # the stop was COOPERATIVE and why, which is what lets run() report
+        # ``stopped`` (and terminalize the abandoned turn's job as
+        # ``interrupted``) instead of ``killed``.
+        self._cooperative_stop_requested: bool = False
+        self._cooperative_stop_reason: Optional[str] = None
         # ── THE THREE INNER SIGNALS (ITEM 3) ──────────────────────────────
         # Each has exactly ONE owner and exactly ONE polarity.  Nothing here
         # is a synonym of anything else: a reader that needs "this worker must
@@ -3604,6 +3623,54 @@ class WorkerThread(threading.Thread):
         )
         # Unblock the input queue wait so the park flags are re-read.
         self._input_queue.put(_PARK_SENTINEL)
+
+    def request_cooperative_stop(self, reason: str = _COOPERATIVE_STOP_REASON) -> bool:
+        """Ask this worker to WIND DOWN: session STOP, cooperative not abrupt.
+
+        This is the THIRD stop, and it is a different contract from the other
+        two:
+
+        * ``kill()`` is the operator's TERMINATING abort -- status ``killed``,
+          the turn's work is dropped without ceremony;
+        * ``stop()``/``detach()`` is the recoverable PARK -- status
+          ``detached``, the thread and its containers survive so a successor
+          can replay the turn;
+        * this one is the SESSION's own stop: finish the event the worker is
+          on, abandon the rest of the turn, and EXIT -- status ``stopped``.
+
+        Cooperative is the whole point.  It raises the stop latch the loop
+        already honours at the event boundary (``_run_tool_loop`` checks
+        ``_stop_event`` per event, so the tool in flight finishes and the next
+        one never starts) and lets ``run()`` fall out of its main loop
+        normally, which means the ``finally`` teardown -- including
+        ``_cleanup_worker_containers()`` -- still runs.  Nothing is killed and
+        nothing is detached.
+
+        ``reason`` is carried into ``status.json``, the published
+        ``worker_stopping`` event and the journal entry terminalizing the
+        abandoned turn's job.
+
+        Returns ``True`` when the request was accepted, ``False`` when the
+        worker is already past caring (``killed``/``stopped``).  Idempotent: a
+        second call on a stopping worker re-stamps the same intent and returns
+        ``True`` again, so a repeated session STOP cannot fail on an already
+        winding-down worker.
+        """
+        if self.status in ("killed", "stopped"):
+            return False
+        self._cooperative_stop_requested = True
+        self._cooperative_stop_reason = reason
+        self.status = "stopping"
+        self._write_status_file()
+        self._publish_global_event(
+            EventType.WORKER_STOPPING, {"status": "stopping", "reason": reason}
+        )
+        # The turn in flight is cancelled, the loop's event boundary observes
+        # the stop latch, and the input-queue wait wakes to re-read it.
+        self._turn_cancel.set()
+        self._stop_event.set()
+        self._input_queue.put(_PARK_SENTINEL)
+        return True
 
     def request_park_after_turn(self) -> bool:
         """Ask the worker to PARK once the turn in flight concludes ("Call Back").
@@ -5015,7 +5082,10 @@ class WorkerThread(threading.Thread):
           obeyed, so it stays on disk for post-mortem.
 
         A handled action is discarded and signalled. PHASE 2.1a: ``"stop"``
-        DETACHES, ``"kill"`` is the only terminating action.
+        DETACHES, ``"kill"`` is the only terminating action, and
+        ``"cooperative_stop"`` is the SESSION stop -- it winds the worker
+        down through :meth:`request_cooperative_stop` (finish the event in
+        flight, abandon the turn, exit as ``stopped``) instead of killing it.
 
         The old ``_ignored_command_digest`` memo is GONE. It existed only
         because this loop used to unlink the live path, which made any deletion
@@ -5183,6 +5253,16 @@ class WorkerThread(threading.Thread):
                         f"leave_reading_mode failed for worker '{self.worker_name}': {exc}")
             self.status = "ready"
             self._write_status_file()
+        elif action == "cooperative_stop":
+            # THE SESSION STOP, across processes.  The supervisor cannot reach
+            # this WorkerThread object when the body lives in a child
+            # interpreter, so the request arrives as this fenced command and
+            # is applied by the SAME method the in-process path calls:
+            # cooperative, never a kill, never a detach.
+            discard(claimed)
+            self.request_cooperative_stop(
+                reason=str(data.get("reason") or _COOPERATIVE_STOP_REASON)
+            )
         else:
             # Not a command this worker understands.  Unchanged POLICY (do not
             # obey it, do not delete it) but the mechanism changed with the
@@ -5750,6 +5830,23 @@ class WorkerThread(threading.Thread):
                         "status": "stopped",
                         "message": "Worker stopped by user",
                     })
+                    if self._cooperative_stop_requested:
+                        # A COOPERATIVE stop ABANDONED this turn -- the tool
+                        # in flight finished, the rest of the turn will
+                        # never run -- so the job it belonged to must be
+                        # terminalized ``interrupted`` (never left inflight
+                        # for a join to wait on, and never completed).  Same
+                        # write as the detach park's WRITE POINT 4, one
+                        # status over: the turn is lost, but nothing is
+                        # recoverable here (the worker is exiting, not
+                        # parking), so the inflight record is still cleared
+                        # by WRITE POINT 3 below.
+                        self._journal_interrupt_job(
+                            final_content,
+                            status="interrupted",
+                            reason=self._cooperative_stop_reason
+                            or _COOPERATIVE_STOP_REASON,
+                        )
                     break
 
                 # Check pause signal.
@@ -7214,7 +7311,22 @@ class WorkerThread(threading.Thread):
         else:
             # Terminal status on the KILL path is 'killed' (not 'completed');
             # a clean drain with no kill request ends as 'completed'.
-            final_status = "killed" if self._stop_event.is_set() else "completed"
+            #
+            # The COOPERATIVE stop is the third case and is checked FIRST
+            # after the kill: it also latches ``_stop_event`` (that is what
+            # makes the loop wind down at the event boundary), so without
+            # this branch a session STOP would be reported as a kill.  A
+            # ``kill()`` landing during the wind-down still wins -- the
+            # operator's abort outranks the session's request -- and it is
+            # recognisable by the status ``kill()`` writes.
+            if self.status == "killed":
+                final_status = "killed"
+            elif self._cooperative_stop_requested:
+                final_status = "stopped"
+            elif self._stop_event.is_set():
+                final_status = "killed"
+            else:
+                final_status = "completed"
             self.status = final_status
             self._write_status_file()
             self._publish_event('worker_completed', {'status': final_status, 'worker_name': self.worker_name})
@@ -8143,6 +8255,65 @@ def shutdown_workers(timeout: float = 5.0, *, session_id) -> None:
     workers it is stopping. ``ALL_SESSIONS`` is the process-exit path only.
     """
     _WorkerRegistry.get_instance().shutdown_workers(timeout=timeout, session_id=session_id)
+
+def request_worker_cooperative_stop(
+    worker: Any, *, reason: str = _COOPERATIVE_STOP_REASON
+) -> bool:
+    """Ask *worker* to wind down cooperatively (the session STOP -> worker edge).
+
+    Works for BOTH shapes of worker, and for duck-typed test doubles:
+
+    * a live ``WorkerThread`` whose body runs in THIS interpreter -- the local
+      ``request_cooperative_stop`` call is the whole signal;
+    * a ``WorkerThread`` that is only the SUPERVISOR handle for a body running
+      in a child interpreter -- the object here is inert (``run()`` never
+      executes in this process), so the request is also written to the fenced
+      command channel the child polls, which applies the very same method.
+
+    ``polls_command()`` is what tells the two apart.  An object that does not
+    expose it cannot be reached across a process boundary, so only the local
+    call is attempted.
+
+    Never raises and never kills: an error in the local call must not stop the
+    command write (and vice versa) -- a session STOP that failed to reach one
+    worker must still reach the others.  Returns ``True`` when at least one of
+    the two signals was delivered.
+    """
+    signalled = False
+    local = getattr(worker, "request_cooperative_stop", None)
+    if callable(local):
+        try:
+            signalled = bool(local(reason=reason)) or signalled
+        except Exception as exc:  # pragma: no cover - defensive
+            log("WARNING", "tools.worker",
+                f"Cooperative stop failed locally for worker "
+                f"{getattr(worker, 'worker_name', '<unknown>')!r}: {exc}")
+    polls = getattr(worker, "polls_command", None)
+    if callable(polls):
+        try:
+            remote_body = not polls()
+        except Exception:
+            remote_body = False
+        if remote_body:
+            try:
+                # No ``control_seq``: an unstamped command is the CROSS-PROCESS
+                # writer's mark, which is never superseded locally.  Stamping a
+                # sequence this process never issued would let a later local
+                # control write discard the stop.
+                delivered = write_command(
+                    worker._worker_dir,
+                    _COOPERATIVE_STOP_ACTION,
+                    worker._fence(),
+                    reason=reason,
+                )
+                if delivered is not None and delivered is not False:
+                    signalled = True
+            except Exception as exc:  # pragma: no cover - defensive
+                log("WARNING", "tools.worker",
+                    f"Cooperative stop command write failed for worker "
+                    f"{getattr(worker, 'worker_name', '<unknown>')!r}: {exc}")
+    return signalled
+
 
 def get_worker_event_bus(session_id: str, worker_name: str, instance_id: int = 1, *, workspace_id: str) -> Any:
     """Delegate to WorkerRegistry singleton (backward compat)."""
