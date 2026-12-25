@@ -136,10 +136,6 @@ ALLOWED_EXCEPTIONS = (
     # git write surface: drives the `git` CLI for commit/stage/checkout.  Out of
     # scope for the host-execution wave.
     "tools/git_write_tool.py",
-    # Imports subprocess ONLY to catch the ``subprocess.TimeoutExpired``
-    # exception type raised by SandboxedExecution.run(); it launches nothing
-    # itself, so there is no spawn here to migrate.
-    "tools/mcp_server_connect.py",
     # Worker/container lifecycle teardown: `docker exec <id> kill <pid>`
     # fallback used by terminate_all() when no container exec callable is
     # available.  Container plumbing, not host-execution tooling.
@@ -286,7 +282,6 @@ PINNED_IMPORTERS = (
     "tools/crash_forensics.py",
     "tools/git_info_tool.py",
     "tools/git_write_tool.py",
-    "tools/mcp_server_connect.py",
     "tools/workspace/worker_execution.py",
     "web_ui/backend/server.py",
     "web_ui/backend/tests/test_auth_boundary.py",

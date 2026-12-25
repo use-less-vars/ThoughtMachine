@@ -30,6 +30,7 @@ import json
 import logging
 import sys
 from pathlib import Path
+from typing import ClassVar, List
 
 # Add project root so that imports work (same pattern as sibling tests).
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -53,6 +54,21 @@ from tools.git_write_tool import GitWriteTool
 from web_ui.backend.bridge import WebAgentBridge
 from web_ui.backend.config_manager import ConfigManager
 from web_ui.backend.session_manager import SessionManager
+from tools.base import ToolBase
+
+
+class MCPConnectStub(ToolBase):
+    """A real tool class declaring the ``mcp:connect`` grain.
+
+    Stands in for the deleted ``MCPServerConnect`` orphan: these pins only need
+    a tool whose required category the fail-closed deny-all does not grant.
+    """
+    tool: str = "MCPConnectStub"
+    required_categories: ClassVar[List[str]] = ["mcp:connect"]
+
+    def execute(self) -> str:
+        return "should never run"
+
 
 FULL_PERMS = {
     "container": False,
@@ -270,7 +286,6 @@ class TestDiskModeGateFailsClosed:
         from agent.config.models import AgentConfig
         from agent.core.state import AgentState
         from agent.core.tool_executor import ToolExecutor
-        from tools.mcp_server_connect import MCPServerConnect
 
         vault = hermetic_vault
         ws_id = "ws-b4"
@@ -288,7 +303,7 @@ class TestDiskModeGateFailsClosed:
 
         cfg = AgentConfig(session_permissions=SessionPermissions())
         executor = ToolExecutor(
-            tool_classes=[MCPServerConnect],
+            tool_classes=[MCPConnectStub],
             config=cfg,
             state=AgentState(config=cfg),
             logger=None,
@@ -296,9 +311,9 @@ class TestDiskModeGateFailsClosed:
             agent=None,
         )
         result = executor._execute_single_tool(
-            MCPServerConnect,
-            {"server_name": "x"},
-            "MCPServerConnect",
+            MCPConnectStub,
+            {},
+            "MCPConnectStub",
             0,
             lambda: False,
             lambda: None,

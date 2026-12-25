@@ -249,14 +249,6 @@ ALLOWED_OFFENDERS: tuple[tuple[str, str], ...] = (
         "site, so a real spawn added here is a new site.",
     ),
     (
-        "tools/mcp_server_connect.py",
-        "exempted for its `import subprocess` and nothing else: it catches the "
-        "`subprocess.TimeoutExpired` that SandboxedExecution.run() raises around "
-        "the MCP handshake, so the class name is mentioned and no process is "
-        "started here -- the executor owns the process. The import stays a "
-        "counted site, so a real spawn added here is a new site.",
-    ),
-    (
         "tools/workspace/worker_execution.py",
         "container teardown fallback: `docker exec <id> kill <pid>` via "
         "`subprocess.run` (line 387) in terminate_all().",
@@ -295,12 +287,14 @@ ALLOWED_OFFENDERS: tuple[tuple[str, str], ...] = (
 #: BOTH directions: one site more is red, and one site fewer is red too -- the
 #: pin may only ever be tightened deliberately, never drift.  Measured by running
 #: this module's own scanner -- with :data:`SPAWN_SUBPROCESS_ATTRS` in force --
-#: over the real tree: 46 sites in 21 files, 43 of them across these 20 pins
+#: over the real tree: 45 sites in 20 files, 42 of them across these 19 pins
 #: plus 3 in the sanctioned ``thoughtmachine/host_port.py`` (its own import plus
 #: one ``subprocess.Popen`` per port entry point).  ``tools/mcp_client.py`` is no
 #: longer pinned: the stdio child is spawned by
 #: ``host_run_async(grain='mcp', client_type='mcp')`` and the file imports no
-#: subprocess at all.  The
+#: subprocess at all.  ``tools/mcp_server_connect.py`` is gone: the orphan
+#: ``MCPServerConnect`` tool was deleted, so its exempted import site and its
+#: pin went with it.  The
 #: pre-whitelist census was 77 sites in the then-21 files; the 30 that went
 #: away were exception classes, the completed-result record and the stdio
 #: constants, none of which can spawn.  ``scripts/kb_audit.py`` and
@@ -324,7 +318,6 @@ PINNED_SITE_COUNTS: dict[str, int] = {
     "tools/crash_forensics.py": 2,
     "tools/git_info_tool.py": 1,
     "tools/git_write_tool.py": 1,
-    "tools/mcp_server_connect.py": 1,
     "tools/workspace/worker_execution.py": 2,
     "web_ui/backend/server.py": 5,
     "web_ui/backend/tests/test_auth_boundary.py": 2,

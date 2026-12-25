@@ -1,4 +1,4 @@
-"""Regression contract matrix: git hardening + MCP connect hardening.
+"""Regression contract matrix: git hardening contracts.
 
 This module pins down the end-to-end *contracts* hardened in the D3 security
 pass:
@@ -9,13 +9,9 @@ pass:
   before any subprocess can run. In container mode (resource container =
   security boundary) repo-local hooks are allowed to run -- see the
   container-mode companion tests below.
-* MCPServerConnect refuses shell-metacharacter payloads (the
-  SandboxedExecution ValueError propagates fail-closed) and never executes
-  anything for unregistered servers.
 
-It complements (and deliberately overlaps with) ``test_git_hardening.py`` and
-``test_mcp_server_connect.py`` by exercising the same guarantees through a
-single matrix of regression tests, each with explicit 7-key permission dicts
+It complements (and deliberately overlaps with) ``test_git_hardening.py`` by
+exercising the same guarantees through a single matrix of regression tests, each with explicit 7-key permission dicts
 so the permission gate is always exercised.
 
 NOTE: ``tests/security`` has no ``__init__.py``, so pytest imports these
@@ -26,12 +22,10 @@ locally (mirroring ``test_git_hardening.py``) instead of being imported.
 import json
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 
-import tools.mcp_server_connect as mcp_server_connect
 from tools.git_info_tool import GitInfoTool
 from tools.git_write_tool import GitWriteTool
 
@@ -42,7 +36,7 @@ HOST_TEST_WS = "host-test-ws"
 
 
 # ---------------------------------------------------------------------------
-# Shared helpers (mirror test_git_hardening.py / test_mcp_server_connect.py)
+# Shared helpers (mirror test_git_hardening.py)
 # ---------------------------------------------------------------------------
 
 # 7-key permission dicts. The gate only runs when session_permissions is
@@ -57,17 +51,6 @@ FULL_PERMISSIONS = {
     "execution": "banned",
     "mcp": "banned",
 }
-
-MCP_PERMISSIONS = {
-    "mcp": "connect",
-    "container": False,
-    "network": "banned",
-    "filesystem": "read",
-    "system": "read",
-    "git": "read",
-    "execution": "banned",
-}
-
 
 def _run_git_clean(cwd, *args):
     """Run git with a fully sanitized environment (mirrors test_git_hardening)."""
@@ -102,34 +85,13 @@ def _write_hook(hook_path, marker):
     hook_path.chmod(0o755)
 
 
-def _write_registry(tmp_path, servers):
-    """Write an MCP server registry file and return its path."""
-    registry = tmp_path / "mcp_servers.json"
-    registry.write_text(json.dumps({"servers": servers}))
-    return registry
-
-
-# Metacharacter-free mock MCP server: reads one stdin line, verifies it is an
-# initialize request, and answers with a valid initialize result.
-_MOCK_SERVER_SCRIPT = (
-    "import sys, json\n"
-    "line = sys.stdin.readline()\n"
-    "if '\"method\": \"initialize\"' not in line:\n"
-    "    sys.stderr.write('MOCK_ERROR: expected initialize method, got: %r\\n' % line)\n"
-    "    sys.exit(3)\n"
-    "print(json.dumps({'jsonrpc': '2.0', 'id': 1, 'result': "
-    "{'capabilities': {'tools': {}}, 'serverInfo': {'name': 'mock', 'version': '1.0'}}}))\n"
-)
-
-
 @pytest.fixture(scope="module")
 def git_available():
     """Skip git-dependent tests when git is not installed in the environment.
 
     Mirrors the module-scoped autouse fixture in test_git_hardening.py; here
     it is deliberately NOT autouse so the non-git tests in this module (clone
-    URL rejection, MCP injection rejection, valid MCP connect) still run in
-    git-less containers.
+    URL rejection) still run in git-less containers.
     """
     if shutil.which("git") is None:
         pytest.skip("git binary not available in this environment")
@@ -401,82 +363,6 @@ def test_git_add_status_diff_log_work(tmp_path):
     assert "Git command failed" not in log
     assert "base" in log
 
-
-# ---------------------------------------------------------------------------
-# 2. MCPServerConnect hardening contracts
-# ---------------------------------------------------------------------------
-
-
-def test_mcp_shell_injection_rejected(tmp_path, monkeypatch):
-    """Shell metacharacters must never reach a subprocess via MCP connect."""
-    # (i) Metacharacters in the server NAME: registry lookup only, and the
-    # unknown-server error is returned; nothing is executed.
-    registry = _write_registry(
-        tmp_path,
-        {"mock": {"command": sys.executable, "args": ["-c", "print('hi')"]}},
-    )
-    monkeypatch.setattr(mcp_server_connect, "REGISTRY_PATH", str(registry))
-    before = sorted(str(p) for p in tmp_path.rglob("*"))
-
-    tool = mcp_server_connect.MCPServerConnect(
-        server_name="$(cat /etc/passwd)",
-        session_permissions=MCP_PERMISSIONS,
-        effective_permissions=MCP_PERMISSIONS,
-        workspace_id="reg-contract",
-    )
-    out = tool.execute()
-    assert "not found in registry" in out
-    assert "Available" in out
-    after = sorted(str(p) for p in tmp_path.rglob("*"))
-    assert before == after, "something was executed/written for an unknown server"
-
-    # (ii) Metacharacters in the server ARGS: SandboxedExecution raises
-    # ValueError, which propagates out of execute() (fail-closed).
-    marker = tmp_path / "mcp_pwned.txt"
-    registry = _write_registry(
-        tmp_path,
-        {
-            "evil": {
-                "command": sys.executable,
-                "args": ["-c", f"$(touch {marker})"],
-            }
-        },
-    )
-    monkeypatch.setattr(mcp_server_connect, "REGISTRY_PATH", str(registry))
-    tool = mcp_server_connect.MCPServerConnect(
-        server_name="evil",
-        session_permissions=MCP_PERMISSIONS,
-        effective_permissions=MCP_PERMISSIONS,
-        workspace_id="reg-contract",
-    )
-    with pytest.raises(ValueError):
-        tool.execute()
-    assert not marker.exists(), "shell metacharacters reached a subprocess"
-
-
-def test_mcp_connect_valid_server_works(tmp_path, monkeypatch):
-    """A well-formed server completing the initialize handshake connects."""
-    registry = _write_registry(
-        tmp_path,
-        {
-            "mock": {
-                "command": sys.executable,
-                "args": ["-c", _MOCK_SERVER_SCRIPT],
-            }
-        },
-    )
-    monkeypatch.setattr(mcp_server_connect, "REGISTRY_PATH", str(registry))
-    tool = mcp_server_connect.MCPServerConnect(
-        server_name="mock",
-        session_permissions=MCP_PERMISSIONS,
-        effective_permissions=MCP_PERMISSIONS,
-        workspace_id="reg-contract",
-    )
-    out = tool.execute()
-    parsed = json.loads(out)
-    assert parsed["status"] == "connected"
-    assert parsed["server"] == "mock"
-    assert "tools" in parsed["capabilities"]
 
 @pytest.mark.usefixtures("git_available", "allow_host_resources_gate")
 def test_nested_repo_textconv_blocked(tmp_path):

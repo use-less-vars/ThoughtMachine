@@ -155,10 +155,10 @@ MIN_SPAWN_HITS = 8
 # ---------------------------------------------------------------------------
 
 #: ``subprocess`` constructors/helpers that start a process.  ``TimeoutExpired``
-#: and ``PIPE`` are deliberately absent: ``tools/git_info_tool.py`` and
-#: ``tools/mcp_server_connect.py`` import ``subprocess`` ONLY to catch
-#: ``subprocess.TimeoutExpired`` and never spawn, which is why "imports
-#: subprocess" is a census question and not a door question.
+#: and ``PIPE`` are deliberately absent: ``tools/git_info_tool.py`` imports
+#: ``subprocess`` ONLY to catch ``subprocess.TimeoutExpired`` and never spawns,
+#: which is why "imports subprocess" is a census question and not a door
+#: question.
 SPAWN_SUBPROCESS_ATTRS = frozenset(
     {
         "Popen",
