@@ -267,3 +267,103 @@ def test_hole2_non_credential_extra_env_key_still_passes():
     )
 
     assert env["REG_TEST_VAR"] == "hello"
+
+
+# ===================================================================
+# HOLE 3: the credential NAME itself is shape-checked, fail closed
+# ===================================================================
+#
+# ``_validate_key`` guarded the filesystem (separators, ``..``, ``~``) but
+# never the SHAPE of the name.  The name is handed to a child process verbatim
+# as its environment KEY, so the ONE audited authority
+# (``thoughtmachine.validation.CREDENTIAL_NAME_RE``) is imported -- never
+# copied -- and a non-conforming name is refused with a message that names the
+# allowed shape AND the offending name.
+
+
+def test_hole3_injector_reuses_the_audited_validation_regex():
+    """The injector must reuse the ONE audited regex object, not a copy."""
+    import agent.credentials.injector as injector_module
+    from thoughtmachine.validation import CREDENTIAL_NAME_RE
+
+    assert injector_module.CREDENTIAL_NAME_RE is CREDENTIAL_NAME_RE
+
+
+@pytest.mark.parametrize(
+    "name", ["API_PROVIDER_KEY", "GITHUB_TOKEN", "A", "KEY_1", "A1_B2_C3"]
+)
+def test_hole3_conforming_name_passes_the_shape_check(name):
+    """Positive control: a conforming UPPERCASE name is accepted."""
+    from agent.credentials.injector import CredentialInjector
+
+    CredentialInjector(WORKSPACE_ID)._validate_key(name)  # must not raise
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "github_token",  # lowercase
+        "GitHub_Token",  # mixed case
+        "aws-key",  # hyphen
+        "openai.key",  # dot
+        "1PASSWORD",  # leading digit
+        "_PRIVATE_KEY",  # leading underscore
+        "KEY WITH SPACE",  # space
+    ],
+)
+def test_hole3_non_conforming_name_is_refused_naming_the_shape(name):
+    """A non-conforming name raises CredentialError naming shape AND name."""
+    from agent.credentials.injector import CredentialError, CredentialInjector
+    from thoughtmachine.validation import CREDENTIAL_NAME_PATTERN
+
+    injector = CredentialInjector(WORKSPACE_ID)
+    with pytest.raises(CredentialError) as excinfo:
+        injector._validate_key(name)
+
+    message = str(excinfo.value)
+    assert name in message, "the offending name must be named"
+    assert "must match" in message, "the refusal must name the allowed shape"
+    assert CREDENTIAL_NAME_PATTERN in message
+    assert "uppercase" in message.lower()
+
+
+@pytest.mark.parametrize("name", ["github_token", "aws-key"])
+def test_hole3_shape_refusal_fires_through_resolve_and_inject(name):
+    """The shape rule is enforced on the real entry points, not just the helper."""
+    from agent.credentials.injector import CredentialError, CredentialInjector
+
+    injector = CredentialInjector(WORKSPACE_ID)
+    with pytest.raises(CredentialError, match="must match"):
+        injector.resolve(name)
+    with pytest.raises(CredentialError, match="must match"):
+        injector.inject({"api_key": "{{credential:%s}}" % name})
+
+
+def test_hole3_empty_name_keeps_its_existing_message():
+    """The pre-existing empty-key refusal is unchanged (no message churn)."""
+    from agent.credentials.injector import CredentialError, CredentialInjector
+
+    with pytest.raises(CredentialError) as excinfo:
+        CredentialInjector(WORKSPACE_ID)._validate_key("")
+
+    assert str(excinfo.value) == "Invalid credential key: empty key"
+
+
+@pytest.mark.parametrize(
+    "key, expected",
+    [
+        ("a/b", "Invalid credential key: contains path separator"),
+        ("a\\b", "Invalid credential key: contains path separator"),
+        ("key\0", "Invalid credential key: contains null byte"),
+        ("..escape", "Invalid credential key: contains '..'"),
+        ("~home", "Invalid credential key: contains '~'"),
+    ],
+)
+def test_hole3_existing_key_hygiene_messages_are_unchanged(key, expected):
+    """The older checks still fire first with their exact historical text."""
+    from agent.credentials.injector import CredentialError, CredentialInjector
+
+    with pytest.raises(CredentialError) as excinfo:
+        CredentialInjector(WORKSPACE_ID)._validate_key(key)
+
+    assert str(excinfo.value) == expected

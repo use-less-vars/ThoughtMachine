@@ -18,6 +18,37 @@ from agent.core.agent import Agent
 from agent.config.models import AgentConfig
 
 
+@pytest.fixture(autouse=True)
+def _allow_credential_use_gate(monkeypatch):
+    """Pin the ``credential:use`` gate to an ALLOWING profile for this module.
+
+    ``Agent._resolve_credential_placeholder`` now gates the agent ``api_key``
+    placeholder behind the ``credential:use`` layer (and audits it as a
+    ``CREDENTIAL_USE`` event), failing CLOSED when the gate cannot answer.
+    These tests cover the LEAKAGE-HARDENING path (placeholder -> resolved
+    secret -> redaction / provider hand-off) using a session/workspace that
+    has no stored permission record, so the gate is pinned here to the verdict
+    the production gate returns for a session that holds ``credential: use``.
+    The refusal paths -- a banned grant, an unavailable gate function and an
+    unresolved permission profile -- are covered by
+    ``tests/test_credential_contract_holes.py``.
+    """
+    import security.security_gate as gate_mod
+    from thoughtmachine.workspace_capabilities import WorkspaceCapabilities
+
+    monkeypatch.setattr(
+        gate_mod, "check_required_categories", lambda *a, **k: (True, "")
+    )
+    monkeypatch.setattr(
+        gate_mod,
+        "get_effective_permissions",
+        lambda *a, **k: {"credential": {"use": "allow"}},
+    )
+    monkeypatch.setattr(
+        gate_mod, "get_workspace_capabilities", lambda ws: WorkspaceCapabilities()
+    )
+
+
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
@@ -59,10 +90,10 @@ class TestNoSecretInErrorMessages:
         with patch("agent.credentials.injector.Path") as mock_path:
             mock_path.return_value.exists.return_value = False
             with pytest.raises(CredentialError) as excinfo:
-                injector.resolve("my_key")
+                injector.resolve("MY_KEY")
             msg = str(excinfo.value)
             # Should mention the key
-            assert "my_key" in msg
+            assert "MY_KEY" in msg
             # Should NOT contain the secret value
             assert SECRET_VALUE not in msg
 
@@ -71,7 +102,7 @@ class TestNoSecretInErrorMessages:
         mock_session = MagicMock()
         mock_session.workspace_id = "test-workspace"
         config = AgentConfig(
-            api_key="{{credential:nonexistent_key}}",
+            api_key="{{credential:NONEXISTENT_KEY}}",
             provider_type="openai_compatible",
             model="test-model",
         )
@@ -79,7 +110,7 @@ class TestNoSecretInErrorMessages:
             Agent(config=config, session=mock_session)
         msg = str(excinfo.value)
         # Should mention the key name
-        assert "nonexistent_key" in msg
+        assert "NONEXISTENT_KEY" in msg
         # Should NOT contain any secret value
         assert SECRET_VALUE not in msg
 
@@ -87,7 +118,7 @@ class TestNoSecretInErrorMessages:
         """Restart failure via restart() returns False; _last_config_error has no secret."""
         agent = _make_agent_with_session()
         config = AgentConfig(
-            api_key="{{credential:nonexistent_key}}",
+            api_key="{{credential:NONEXISTENT_KEY}}",
             provider_type="openai_compatible",
             model="test-model",
         )
@@ -120,7 +151,7 @@ class TestNoSecretInLogs:
             # Creating an Agent with a non-existent credential key will
             # trigger the resolution attempt and the WARNING log
             config = AgentConfig(
-                api_key="{{credential:nonexistent_key}}",
+                api_key="{{credential:NONEXISTENT_KEY}}",
                 provider_type="openai_compatible",
                 model="test-model",
             )
@@ -167,13 +198,13 @@ class TestPlaceholderNotResolvedInDescriptions:
         injector = CredentialInjector("test-workspace")
         tool_args = {
             "command": "echo hello",
-            "description": "Uses {{credential:my_key}} to authenticate",
+            "description": "Uses {{credential:MY_KEY}} to authenticate",
         }
         result = injector.inject(tool_args)
         # The description that looks like a placeholder should be untouched
         # because inject() only processes values that are exact full matches
         # of the placeholder pattern (fullmatch, not search).
-        assert result["description"] == "Uses {{credential:my_key}} to authenticate"
+        assert result["description"] == "Uses {{credential:MY_KEY}} to authenticate"
         # No resolution should have occurred
         assert not isinstance(result["description"], Secret)
 
@@ -183,9 +214,9 @@ class TestPlaceholderNotResolvedInDescriptions:
 
         with patch.object(injector, "resolve", return_value=Secret("resolved_val")):
             result = injector.inject({
-                "api_key": "{{credential:my_key}}",
-                "prompt": "Use {{credential:my_key}} here",
-                "other": "{{credential:my_key}} with suffix",
+                "api_key": "{{credential:MY_KEY}}",
+                "prompt": "Use {{credential:MY_KEY}} here",
+                "other": "{{credential:MY_KEY}} with suffix",
             })
 
         # Exact full match -> resolved to Secret
@@ -194,11 +225,11 @@ class TestPlaceholderNotResolvedInDescriptions:
 
         # Partial/embedded -> not resolved
         assert not isinstance(result["prompt"], Secret)
-        assert result["prompt"] == "Use {{credential:my_key}} here"
+        assert result["prompt"] == "Use {{credential:MY_KEY}} here"
 
         # Suffix -> not resolved (not full match)
         assert not isinstance(result["other"], Secret)
-        assert result["other"] == "{{credential:my_key}} with suffix"
+        assert result["other"] == "{{credential:MY_KEY}} with suffix"
 
 
 # ---------------------------------------------------------------------------
@@ -233,13 +264,13 @@ class TestSecretUnwrappedBeforeProvider:
         os.makedirs(cred_dir, mode=0o700, exist_ok=True)
         # Credentials dir must be owner-only (umask can only remove bits).
         assert os.stat(cred_dir).st_mode & 0o077 == 0
-        cred_file = os.path.join(cred_dir, "test_key")
+        cred_file = os.path.join(cred_dir, "TEST_KEY")
         try:
             with open(cred_file, "w") as f:
                 f.write(SECRET_VALUE)
 
             config = AgentConfig(
-                api_key="{{credential:test_key}}",
+                api_key="{{credential:TEST_KEY}}",
                 provider_type="openai_compatible",
                 model="test-model",
             )
@@ -333,10 +364,10 @@ class TestFilePathRedactedInError:
             mock_path.return_value = mock_path_instance
 
             with pytest.raises(CredentialError) as excinfo:
-                injector.resolve("my_key")
+                injector.resolve("MY_KEY")
 
             self._assert_no_path_in_message(str(excinfo.value))
-            assert "my_key" in str(excinfo.value)
+            assert "MY_KEY" in str(excinfo.value)
 
     def test_not_a_regular_file_no_path(self):
         """'Not a regular file' error should not include the file path."""
@@ -348,7 +379,7 @@ class TestFilePathRedactedInError:
             mock_path.return_value = mock_path_instance
 
             with pytest.raises(CredentialError) as excinfo:
-                injector.resolve("my_key")
+                injector.resolve("MY_KEY")
 
             self._assert_no_path_in_message(str(excinfo.value))
 

@@ -220,7 +220,7 @@ class TestCredentialInjector:
     def cred_vault(self, tmp_path: Path) -> Path:
         vault = _vault_root(tmp_path)
         _make_dirs(vault, "credentials", "test-workspace")
-        (vault / "credentials" / "test-workspace" / "api_key").write_text("sk-real-secret")
+        (vault / "credentials" / "test-workspace" / "API_KEY").write_text("sk-real-secret")
         return vault
 
     def test_end_to_end_dispatch_flow(self, cred_vault: Path) -> None:
@@ -228,7 +228,7 @@ class TestCredentialInjector:
         from agent.credentials import CredentialInjector, Secret
 
         injector = CredentialInjector("test-workspace")
-        args: Dict[str, Any] = {"api_key": "{{credential:api_key}}"}
+        args: Dict[str, Any] = {"api_key": "{{credential:API_KEY}}"}
         result = injector.inject(args)
 
         # Value is a Secret with the real content
@@ -241,7 +241,7 @@ class TestCredentialInjector:
         assert f"{result['api_key']}" == "***"
 
         # Original unchanged (immutability)
-        assert args["api_key"] == "{{credential:api_key}}"
+        assert args["api_key"] == "{{credential:API_KEY}}"
 
     def test_secret_redaction(self) -> None:
         """Secret redacts str/repr/format but preserves equality and len."""
@@ -269,7 +269,7 @@ class TestCredentialInjector:
 
         injector = CredentialInjector("test-workspace")
         with pytest.raises(CredentialError, match="not found"):
-            injector.resolve("nonexistent")
+            injector.resolve("NONEXISTENT")
 
 
 # ===================================================================
@@ -488,7 +488,7 @@ class TestSecurityBoundaryCapstone:
 
         # --- credentials ---
         _make_dirs(vault, "credentials", "test-ws")
-        (vault / "credentials" / "test-ws" / "api_key").write_text("sk-real-secret")
+        (vault / "credentials" / "test-ws" / "API_KEY").write_text("sk-real-secret")
 
         # --- workspaces ---
         _make_dirs(vault, "workspaces", "test-ws")
@@ -552,7 +552,7 @@ class TestSecurityBoundaryCapstone:
         from agent.credentials import CredentialInjector, Secret
 
         injector = CredentialInjector("test-ws")
-        injected = injector.inject({"key": "{{credential:api_key}}"})
+        injected = injector.inject({"key": "{{credential:API_KEY}}"})
         assert isinstance(injected["key"], Secret)
         assert injected["key"] == "sk-real-secret"
         assert str(injected["key"]) == "***"
