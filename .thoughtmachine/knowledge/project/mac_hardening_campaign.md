@@ -1,3 +1,9 @@
+---
+tier: 1
+title: Mac hardening campaign - open ledger (Docker Desktop, VirtioFS vs gRPC-FUSE)
+owner: agent-1
+---
+
 # Mac hardening campaign
 
 **Read this line if you read nothing else:** on Docker Desktop 4.6+ for macOS the

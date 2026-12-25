@@ -1,3 +1,9 @@
+---
+tier: 1
+title: Bugs and fixes - live defect ledger (append-ordered)
+owner: agent-1
+---
+
 Relocated: 16 older blocks (33829 B) -> `_archive/personal/bugs_and_fixes_2026-12-17.md` [kb-relocated: archive=_archive/personal/bugs_and_fixes_2026-12-17.md; blocks=16; bytes=33829; split=2026-11-28; sha256=4428cb48182e67ca8579abc116ed9f97ceba9972c9cd712a5b8712f873bdc7cd]
 ## 2026-12-05 · TOOLING DEFECT (agent↔worker): a worker's answer is DROPPED when its Respond payload fails schema validation
 
