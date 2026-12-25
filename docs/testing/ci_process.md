@@ -164,3 +164,9 @@ collection count drops (an empty selection cannot pass silently). The
   does with Node is unasserted beyond "the installer exited 0".
 - Docker-marked and `e2e`-marked tests are excluded from every suite job except
   `linux-install-smoke`, which runs one of them on Linux only.
+
+- **Python 3.15 is not on the matrix, and cannot be yet**: `fast-json-repair>=0.2.0` (pinned in
+  `requirements.txt`) declares `Requires-Python >=3.11,<3.15`, so a 3.15 leg fails at `pip install`
+  before any test runs. The allow-failure 3.15 experiment (#850) was closed for that reason on
+  2026-12-25; the supported set stays 3.11–3.14. [PLAN] add the 3.15 leg when the dependency
+  publishes 3.15 wheels for it — nothing in this repo blocks it.
