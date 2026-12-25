@@ -699,3 +699,11 @@ git_read traps re-confirmed: `show` ignores `max_count`; `format` is fed to `--p
 ## 2026-12-25 — Surface D setup-doctor panel (branch feat/setup-doctor-panel)
 
 [MEASURED] 2026-12-25 Surface D setup-doctor panel (branch feat/setup-doctor-panel, commit 3b989710, worktree .worktrees/surface-d-doctor): one default2 spawn (purpose coding, 180s, 86s wall, high confidence) wrote 4 files (component 221 lines, selector +2 lines, test 5 cases, PR body) with zero rework. Brief that worked: exact file list, exact contract (render from advisory===true, missing => required, no hard-coded ids, no new endpoint), paths prefixed .worktrees/<wt>/, a flat "no git/bash/tests" rule, and "report a snapshot rather than editing it".
+
+## 2026-12-25 — editing an unregistered red doc turns the citation gate red
+
+[MEASURED] Editing ANY docs/*.md that is not in verify_doc_citations.LEGACY_RED_DOCS and already has failures turns the CI `--gate-changed` step RED even if your own edit adds zero failures (measured 2026-12-25: agent-core-spec 21, host-port 5, DESIGN_RESOURCES 24, NEW_ENGINEER_HANDBOOK 51, operational_unknowns 29 failures vs recorded None). Before touching a doc in a PR, run the gate probe against LEGACY_RED_DOCS; if the doc is unregistered-red, revert that edit and list it under "left unchanged on purpose". MACHINE_INVARIANTS_AND_LORE.md measured 31 == recorded 31 (edit is gate-neutral); ARCHITECTURE_SPINE.md measured 0. Also: `--gate-changed BASE` inside the worker container returns a FALSE GREEN (changed=0) because the container has no git binary — use the direct gate_verdicts probe there.
+
+## 2026-12-25 — operator push commands must name the main checkout
+
+[MEASURED] From inside a worktree, `gh pr create --body-file .thoughtmachine/pr/x.md` fails (the body file lives in the main checkout .thoughtmachine/, and a stale worktree registered against another checkout path fails with "not a git repository"). Always emit `cd ~/PycharmProjects/ThoughtMachine-dev` before push / gh pr create.
