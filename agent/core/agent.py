@@ -1197,7 +1197,99 @@ class Agent:
             raise CredentialError("Invalid credential placeholder syntax in api_key config")
         
         key_name = match.group(1).strip()
-        injector = CredentialInjector(self._session.workspace_id)
+        ws_id = self._session.workspace_id
+
+        # SECURITY: a ``{{credential:<name>}}`` placeholder is a request to READ
+        # A SECRET, so resolving it is gated by the SAME ``credential:use``
+        # layer the tool-argument placeholder is gated by in
+        # ``agent/core/tool_executor.py`` -- and it FAILS CLOSED: a gate that
+        # cannot judge the request (unimportable, or an unresolved/None
+        # permission profile) is a DENIAL, never an allow.  The vault is not
+        # read until the grant is confirmed.
+        from agent.logging import log
+        try:
+            from security.security_gate import (
+                get_workspace_capabilities,
+                get_effective_permissions,
+                check_required_categories,
+                _DISK_FAIL_CLOSED_SESSION,
+            )
+            from thoughtmachine.workspace_capabilities import WorkspaceCapabilities
+        except ImportError as gate_import_error:
+            check_required_categories = None
+            get_effective_permissions = None
+            _DISK_FAIL_CLOSED_SESSION = None
+            WorkspaceCapabilities = None
+            get_workspace_capabilities = None
+            log('ERROR', 'core.credentials',
+                f"credential:use gate unavailable for the api_key placeholder: {gate_import_error}")
+
+        effective = None
+        if (
+            check_required_categories is not None
+            and get_effective_permissions is not None
+            and WorkspaceCapabilities is not None
+        ):
+            try:
+                session_perms_obj = getattr(self.config, 'session_permissions', None)
+                if session_perms_obj is None:
+                    from thoughtmachine.security import SessionPermissions
+                    session_perms_obj = SessionPermissions()
+                caps = (
+                    get_workspace_capabilities(ws_id)
+                    if ws_id and get_workspace_capabilities
+                    else WorkspaceCapabilities()
+                )
+                if self.session_id and ws_id:
+                    # Disk-authoritative: the stored session record is the
+                    # authority, exactly as for a tool call.
+                    effective = get_effective_permissions(
+                        session_perms_obj,
+                        caps,
+                        session_id=self.session_id,
+                        workspace_id=ws_id,
+                    )
+                else:
+                    # Fail-closed: no on-disk authority to read, so merge
+                    # against the deny-all profile (restrict only).
+                    effective = get_effective_permissions(
+                        _DISK_FAIL_CLOSED_SESSION, caps
+                    )
+            except Exception as gate_error:
+                log('ERROR', 'core.credentials',
+                    f"credential:use gate could not evaluate the api_key placeholder: {gate_error}")
+                effective = None
+
+        event_bus = getattr(getattr(self, 'tool_executor', None), '_event_bus', None) or global_event_bus
+        if (
+            check_required_categories is not None
+            and isinstance(effective, dict)
+        ):
+            ok_cred, err_cred = check_required_categories(
+                ['credential:use'],
+                effective,
+                tool_name='agent_api_key_placeholder',
+                tool_args={'api_key': '{{credential:%s}}' % key_name},
+                description="Resolve the {{credential:<name>}} placeholder in the agent api_key",
+                event_bus=event_bus,
+                session_id=self.session_id or '',
+                is_worker_context=bool(getattr(self.config, 'worker_mode', False)),
+                workspace_id=ws_id or '',
+            )
+        else:
+            ok_cred = False
+            err_cred = (
+                "Permission denied: Resolving the agent api_key credential "
+                "placeholder requires credential:use, but the security gate is "
+                "unavailable, so credential injection is refused."
+            )
+        if not ok_cred:
+            log('WARNING', 'core.credentials',
+                f"credential:use denied for the api_key placeholder '{key_name}': {err_cred}")
+            from agent.credentials import CredentialError
+            raise CredentialError(err_cred)
+
+        injector = CredentialInjector(ws_id)
         
         try:
             resolved = injector.resolve(key_name)
@@ -1208,6 +1300,27 @@ class Agent:
             raise CredentialError(f"Failed to resolve credential '{key_name}': {e}") from e
         
         config.api_key = resolved
+
+        # Audit trail: one CREDENTIAL_USE event per resolved credential name.
+        # Names only -- the value is never placed on the bus.
+        try:
+            from agent.events import create_event, EventType
+            if event_bus is not None:
+                event_bus.publish(
+                    create_event(
+                        EventType.CREDENTIAL_USE,
+                        {
+                            'credential_name': key_name,
+                            'tool_name': 'agent_api_key_placeholder',
+                            'session_id': self.session_id,
+                        },
+                        source='agent_core',
+                        session_id=self.session_id or None,
+                    )
+                )
+        except Exception as exc:
+            log('ERROR', 'core.credentials',
+                "Credential audit event failed for the api_key placeholder '%s': %s", key_name, exc)
 
     def restart(self, new_config: AgentConfig) -> bool:
         """

@@ -18,9 +18,9 @@ class TestCredentialInjector:
         cred_dir.mkdir(parents=True, exist_ok=True)
 
         # Write test credential files (one file per credential, plain text)
-        (cred_dir / "github_token").write_text("ghp_1234567890abcdef")
-        (cred_dir / "amazon_api_key").write_text("AKIAIOSFODNN7EXAMPLE")
-        (cred_dir / "multi_line").write_text("line1\nline2\n")  # trailing newline
+        (cred_dir / "GITHUB_TOKEN").write_text("ghp_1234567890abcdef")
+        (cred_dir / "AMAZON_API_KEY").write_text("AKIAIOSFODNN7EXAMPLE")
+        (cred_dir / "MULTI_LINE").write_text("line1\nline2\n")  # trailing newline
 
         # Monkey-patch the home directory for CredentialInjector
         old_home = os.environ.get("HOME")
@@ -33,7 +33,7 @@ class TestCredentialInjector:
 
     def test_resolve_simple(self, vault_credentials):
         injector = CredentialInjector("test-workspace")
-        secret = injector.resolve("github_token")
+        secret = injector.resolve("GITHUB_TOKEN")
         assert isinstance(secret, Secret)
         assert secret == "ghp_1234567890abcdef"  # str comparison works
         assert repr(secret) == "***"
@@ -43,7 +43,7 @@ class TestCredentialInjector:
     def test_resolve_missing(self, vault_credentials):
         injector = CredentialInjector("test-workspace")
         with pytest.raises(CredentialError, match="not found"):
-            injector.resolve("nonexistent_cred")
+            injector.resolve("NONEXISTENT_CRED")
 
     def test_resolve_traversal_key(self, vault_credentials):
         injector = CredentialInjector("test-workspace")
@@ -58,14 +58,14 @@ class TestCredentialInjector:
 
     def test_resolve_trailing_newline_stripped(self, vault_credentials):
         injector = CredentialInjector("test-workspace")
-        secret = injector.resolve("multi_line")
+        secret = injector.resolve("MULTI_LINE")
         # Should strip only the final trailing newline, not internal ones
         assert secret == "line1\nline2"
 
     def test_inject_flat_dict(self, vault_credentials):
         injector = CredentialInjector("test-workspace")
         args = {
-            "api_key": "{{credential:github_token}}",
+            "api_key": "{{credential:GITHUB_TOKEN}}",
             "region": "us-west-2",
             "count": 3,
         }
@@ -75,11 +75,11 @@ class TestCredentialInjector:
         assert result["region"] == "us-west-2"  # unchanged
         assert result["count"] == 3  # unchanged (non-string)
         # Original unchanged
-        assert args["api_key"] == "{{credential:github_token}}"
+        assert args["api_key"] == "{{credential:GITHUB_TOKEN}}"
 
     def test_inject_missing_credential(self, vault_credentials):
         injector = CredentialInjector("test-workspace")
-        args = {"key": "{{credential:does_not_exist}}"}
+        args = {"key": "{{credential:DOES_NOT_EXIST}}"}
         with pytest.raises(CredentialError):
             injector.inject(args)
 

@@ -38,7 +38,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 WORKSPACE_ID = "ws-audit"
 SESSION_ID = "sess-audit-1"
-CREDENTIAL_NAME = "demo_key"
+CREDENTIAL_NAME = "DEMO_KEY"
 RAW_VALUE = "planted-value-must-not-be-logged"
 PLACEHOLDER_ARGS = {
     "workspace_id": WORKSPACE_ID,

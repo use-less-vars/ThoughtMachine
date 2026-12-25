@@ -27,6 +27,43 @@ from thoughtmachine.security import SessionPermissions
 from agent.credentials import Secret
 
 
+@pytest.fixture(autouse=True)
+def _allow_credential_use_gate(monkeypatch):
+    """Force ONLY the ``credential:use`` grant to ALLOW for this module.
+
+    ``Agent._resolve_credential_placeholder`` now gates the agent ``api_key``
+    placeholder behind the ``credential:use`` layer (and audits it as a
+    ``CREDENTIAL_USE`` event), failing CLOSED when the gate cannot answer.
+    These tests exercise a session/workspace that has no stored permission
+    record, so the gate is pinned here to the verdict the production gate
+    returns for a session that holds ``credential: use``.
+
+    Only that ONE grant is forced: every other category is still resolved by
+    the REAL gate, because
+    ``test_security_gate_denies_write_with_readonly_permissions`` depends on a
+    genuine ``filesystem:write`` refusal.  The credential-gate refusal paths
+    (a banned grant, an unavailable gate function, an unresolved profile) are
+    covered by ``tests/test_credential_contract_holes.py``.
+    """
+    import security.security_gate as gate_mod
+
+    real_get_effective_permissions = gate_mod.get_effective_permissions
+
+    def _credential_use_allowed(*args, **kwargs):
+        effective = real_get_effective_permissions(*args, **kwargs)
+        if not isinstance(effective, dict):
+            return effective
+        merged = dict(effective)
+        credential = dict(merged.get("credential") or {})
+        credential["use"] = "allow"
+        merged["credential"] = credential
+        return merged
+
+    monkeypatch.setattr(
+        gate_mod, "get_effective_permissions", _credential_use_allowed
+    )
+
+
 class TestCredentialE2ETrust:
     """End-to-end credential trust with real vault files and security gate."""
 
@@ -42,7 +79,7 @@ class TestCredentialE2ETrust:
         # === Setup ===
         vault_path = hermetic_vault  # tmp_path / .thoughtmachine
         workspace_id = "test-ws-001"
-        credential_key = "provider_api_key"
+        credential_key = "PROVIDER_API_KEY"
         real_secret = "sk-test-secret-for-e2e-123456"
 
         # Write credential file to vault — real file, not mocked
@@ -53,7 +90,7 @@ class TestCredentialE2ETrust:
 
         # AgentConfig with credential placeholder
         config = AgentConfig(
-            api_key="{{credential:provider_api_key}}",
+            api_key="{{credential:PROVIDER_API_KEY}}",
             provider_type="openai_compatible",
             model="test-model",
             enable_logging=False,
@@ -115,7 +152,7 @@ class TestCredentialE2ETrust:
         # === Setup ===
         vault_path = hermetic_vault
         workspace_id = "test-ws-002"
-        credential_key = "api_key"
+        credential_key = "API_KEY"
         real_secret = "sk-test-secret-002"
 
         self._write_credential(vault_path, workspace_id, credential_key, real_secret)
@@ -124,7 +161,7 @@ class TestCredentialE2ETrust:
 
         # Config with session_permissions = filesystem:read only
         config = AgentConfig(
-            api_key="{{credential:api_key}}",
+            api_key="{{credential:API_KEY}}",
             provider_type="openai_compatible",
             model="test-model",
             enable_logging=False,
@@ -182,7 +219,7 @@ class TestCredentialE2ETrust:
         # === Setup ===
         vault_path = hermetic_vault
         workspace_id = "test-ws-003"
-        credential_key = "openai_key"
+        credential_key = "OPENAI_KEY"
         real_secret = "sk-test-secret-003"
 
         self._write_credential(vault_path, workspace_id, credential_key, real_secret)
@@ -190,7 +227,7 @@ class TestCredentialE2ETrust:
         session = Session(session_id="e2e-session-003", workspace_id=workspace_id)
 
         config = AgentConfig(
-            api_key="{{credential:openai_key}}",
+            api_key="{{credential:OPENAI_KEY}}",
             provider_type="openai_compatible",
             model="test-model",
             enable_logging=False,

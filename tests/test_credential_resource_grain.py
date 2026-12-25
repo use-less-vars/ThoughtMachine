@@ -261,7 +261,7 @@ def test_credential_placeholder_denied_without_grant(tmp_path, monkeypatch):
     scope = tmp_path / "credentials" / "ws-audit"
     scope.mkdir(parents=True)
     raw_value = "planted-value-must-not-be-logged"
-    (scope / "demo_key").write_text(raw_value + "\n", encoding="utf-8")
+    (scope / "DEMO_KEY").write_text(raw_value + "\n", encoding="utf-8")
     _pin_credential_grain(monkeypatch, "banned")
 
     class CredentialEchoTool(ToolBase):
@@ -299,7 +299,7 @@ def test_credential_placeholder_denied_without_grant(tmp_path, monkeypatch):
     )
     result = executor._execute_single_tool(
         CredentialEchoTool,
-        {"workspace_id": "ws-audit", "api_key": "{{credential:demo_key}}"},
+        {"workspace_id": "ws-audit", "api_key": "{{credential:DEMO_KEY}}"},
         "CredentialEchoTool",
         0,
         lambda: False,
@@ -346,7 +346,7 @@ def test_credential_use_emits_event_with_name_only(tmp_path, monkeypatch):
     scope = tmp_path / "credentials" / "ws-audit"
     scope.mkdir(parents=True)
     raw_value = "planted-value-must-not-be-logged"
-    (scope / "demo_key").write_text(raw_value + "\n", encoding="utf-8")
+    (scope / "DEMO_KEY").write_text(raw_value + "\n", encoding="utf-8")
     _pin_credential_grain(monkeypatch, "use")
 
     class CredentialEchoTool(ToolBase):
@@ -383,7 +383,7 @@ def test_credential_use_emits_event_with_name_only(tmp_path, monkeypatch):
     )
     result = executor._execute_single_tool(
         CredentialEchoTool,
-        {"workspace_id": "ws-audit", "api_key": "{{credential:demo_key}}"},
+        {"workspace_id": "ws-audit", "api_key": "{{credential:DEMO_KEY}}"},
         "CredentialEchoTool",
         0,
         lambda: False,
@@ -404,7 +404,7 @@ def test_credential_use_emits_event_with_name_only(tmp_path, monkeypatch):
     assert len(events) == 1
 
     data = events[0].data
-    assert data["credential_name"] == "demo_key"
+    assert data["credential_name"] == "DEMO_KEY"
     assert data["tool_name"] == "CredentialEchoTool"
     assert data["session_id"] == "sess-audit-1"
 
