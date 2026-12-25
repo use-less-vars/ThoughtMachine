@@ -30,6 +30,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from agent.core.agent import Agent  # noqa: E402
 from agent.events import EventType  # noqa: E402
+from security.sandboxed_execution import SandboxedExecution  # noqa: E402
+from thoughtmachine.git_auth_env import ASKPASS_SECRET_ENV  # noqa: E402
+from thoughtmachine.host_port import CREDENTIAL_SHAPED  # noqa: E402
 
 WORKSPACE_ID = "ws-audit"
 SESSION_ID = "sess-audit-1"
@@ -166,3 +169,101 @@ def test_unresolved_permission_profile_fails_closed(harness, monkeypatch):
     assert "unavailable" in message
     assert _SpyInjector.constructed == 0
     assert harness.bus.events == []
+
+
+# ── HOLE 2: ``SandboxedExecution._build_env`` credential scan ───────────────
+#
+# ``_build_env`` merged ``os.environ.copy()`` / ``extra_env`` into the child
+# environment with NO credential-shaped scan, so an exported API token, a CI
+# job token or a caller-supplied secret key reached the sandboxed child.  The
+# rule mirrored here is the audited host-port rule 7 (imported, never copied):
+#
+# (a) every INHERITED key matching ``CREDENTIAL_SHAPED`` is removed;
+# (b) a credential-shaped ``extra_env`` KEY is REFUSED, except the one audited
+#     askpass carrier ``ASKPASS_SECRET_ENV``;
+# (c) every other key -- and the carrier -- behaves exactly as before.
+
+SANDBOX_FULL_PERMISSIONS = {
+    "git": "read",
+    "container": False,
+    "network": "banned",
+    "filesystem": "read",
+    "system": "read",
+    "execution": "banned",
+}
+
+
+def _sandbox_runner():
+    return SandboxedExecution(
+        session_permissions=SANDBOX_FULL_PERMISSIONS, logger=None
+    )
+
+
+def test_hole2_pattern_and_carrier_are_the_audited_objects_not_copies():
+    """The pattern and the carrier must be the imported, audited ones."""
+    import security.sandboxed_execution as sandboxed_execution
+
+    assert sandboxed_execution.CREDENTIAL_SHAPED is CREDENTIAL_SHAPED
+    assert sandboxed_execution.ASKPASS_SECRET_ENV == ASKPASS_SECRET_ENV
+    assert ASKPASS_SECRET_ENV == "TM_GIT_ASKPASS_SECRET"
+
+
+def test_hole2_inherited_credential_shaped_keys_are_dropped(monkeypatch):
+    """An inherited credential-shaped key must not reach the child (F-A)."""
+    monkeypatch.setenv("GITHUB_TOKEN", RAW_VALUE)
+    monkeypatch.setenv(ASKPASS_SECRET_ENV, RAW_VALUE)
+    monkeypatch.setenv("TM_REG_PLAIN_VAR", "kept")
+
+    env = _sandbox_runner()._build_env(["echo"], strip_env=False, extra_env=None)
+
+    assert "GITHUB_TOKEN" not in env
+    assert ASKPASS_SECRET_ENV not in env
+    assert RAW_VALUE not in env.values()
+    # negative control: a non-credential inherited key still passes through
+    assert env["TM_REG_PLAIN_VAR"] == "kept"
+
+
+def test_hole2_stripped_branch_keeps_its_hardening():
+    """Negative control: the stripped base env is untouched by the scan."""
+    env = _sandbox_runner()._build_env(["git", "status"], strip_env=True, extra_env=None)
+
+    assert env["HOME"] == "/dev/null"
+    assert env["GIT_CONFIG_NOSYSTEM"] == "1"
+    assert env["GIT_CONFIG_GLOBAL"] == "/dev/null"
+
+
+@pytest.mark.parametrize(
+    "key", ["GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY", "DB_PASSWORD", "NPM_API_KEY"]
+)
+def test_hole2_extra_env_credential_shaped_key_is_refused(key):
+    """A credential-shaped ``extra_env`` key is REFUSED, naming the rule."""
+    with pytest.raises(ValueError) as excinfo:
+        _sandbox_runner()._build_env(
+            ["echo"], strip_env=True, extra_env={key: RAW_VALUE}
+        )
+
+    message = str(excinfo.value)
+    assert key in message
+    assert "credential" in message
+    assert "rule 7" in message
+    assert RAW_VALUE not in message, "the refused value must never be echoed"
+
+
+def test_hole2_askpass_carrier_is_still_allowed_via_extra_env():
+    """The one audited askpass carrier still passes in through extra_env."""
+    env = _sandbox_runner()._build_env(
+        ["git", "status"],
+        strip_env=True,
+        extra_env={ASKPASS_SECRET_ENV: RAW_VALUE},
+    )
+
+    assert env[ASKPASS_SECRET_ENV] == RAW_VALUE
+
+
+def test_hole2_non_credential_extra_env_key_still_passes():
+    """Negative control: a plain key is merged exactly as before."""
+    env = _sandbox_runner()._build_env(
+        ["echo"], strip_env=True, extra_env={"REG_TEST_VAR": "hello"}
+    )
+
+    assert env["REG_TEST_VAR"] == "hello"
