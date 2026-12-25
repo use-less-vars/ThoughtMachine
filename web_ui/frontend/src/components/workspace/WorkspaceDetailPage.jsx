@@ -2,13 +2,17 @@
 // Layer 2 core: the workspace detail page. Shows the overview (root path,
 // security posture, host-execution state, live counts), a host-execution
 // toggle that persists through PUT /api/workspace/{id}/permissions, and
-// tabbed sections: Permissions & Resources, Containers, Workers, Tools
-// (Session Defaults and Credentials remain placeholders this pass).
+// tabbed sections: Permissions & Resources, Containers, Records, Workers,
+// Tools, Credentials (Session Defaults remains a placeholder this pass).
 // Reads GET /api/workspace/{id}/summary via useWorkspaceSummary.
 
 import React, { useEffect, useState } from 'react'
 import useWorkspaceSummary from './useWorkspaceSummary'
-import { fetchTools, updateWorkspacePermissions } from './workspaceApi'
+import {
+  fetchCredentialReferences,
+  fetchTools,
+  updateWorkspacePermissions,
+} from './workspaceApi'
 import VaultHealthBanner from '../VaultHealthBanner'
 import NewSessionModal from './modals/NewSessionModal'
 import ContainerLogsViewer from './ContainerLogsViewer'
@@ -51,7 +55,6 @@ const TOOL_CHIP_STYLE = {
 
 function placeholderMessage(tab) {
   if (tab === 'Session Defaults') return 'Session defaults will be configurable here soon.'
-  if (tab === 'Credentials') return 'Workspace credential attachments coming soon.'
   return 'implemented in next pass'
 }
 
@@ -533,6 +536,191 @@ function ToolsTab() {
   )
 }
 
+// ---- Credentials tab --------------------------------------------------------
+
+// The workspace's credential REFERENCES, read from
+//   GET /api/workspace/{id}/credential-references
+// Response: { workspace_id, references: [{name, status, resolved_from,
+//             imported_at, reason?}], fail_closed_reason, resolved_at }
+//
+// A workspace records credential NAMES only and copies nothing: no value is
+// stored, accepted or served by this surface, so a row renders the name, its
+// served status ('resolved' / 'dangling'), where a resolved name was found
+// ('workspace' / 'global') and -- for a dangling one -- the backend's reason
+// VERBATIM. `imported_at` is deliberately NOT rendered: this tab reports
+// resolution, not history.
+//
+// Honesty rules (mirroring SessionResourceList):
+//   - While the fetch is in flight the tab shows the loading note and ZERO
+//     rows; the empty copy is never a stand-in for "not loaded".
+//   - A dangling row is LISTED, never filtered out and never reported as usable.
+//   - fail_closed_reason is echoed VERBATIM; when it is set the list is unknown
+//     (config.json unreadable), so the empty copy says the list could not be
+//     resolved rather than claiming the workspace references nothing.
+//   - A 2xx whose body carries no references array is a FAILED read, not an
+//     empty list.
+//
+// Read-only: no create / import / delete control lives here (the POST and
+// DELETE routes exist but are not wired into this pass).
+
+function CredentialReferenceRow({ row }) {
+  const name = row && row.name !== null && row.name !== undefined ? String(row.name) : ''
+  const status = row && row.status ? String(row.status) : 'unknown'
+  const resolvedFrom =
+    row && row.resolved_from !== null && row.resolved_from !== undefined
+      ? String(row.resolved_from)
+      : ''
+  const reason = row && typeof row.reason === 'string' ? row.reason : ''
+  const dangling = status !== 'resolved'
+
+  return (
+    <div className="wdp-tool-row" data-testid={`credential-reference-row-${name}`}>
+      <span className="wdp-tool-name">{name || '\u2014'}</span>
+      <span
+        className={
+          dangling ? 'wdp-badge wdp-badge-disabled' : 'wdp-badge wdp-badge-enabled'
+        }
+        data-testid={`credential-reference-status-${name}`}
+      >
+        {status}
+      </span>
+      {resolvedFrom ? (
+        <span className="wdp-tool-perm" data-testid={`credential-reference-from-${name}`}>
+          resolved from: {resolvedFrom}
+        </span>
+      ) : null}
+      {dangling ? (
+        <span className="wdp-tool-ceiling" data-testid={`credential-reference-dangling-${name}`}>
+          Dangling: the referenced credential is missing and cannot be used.
+        </span>
+      ) : null}
+      {reason ? (
+        <span className="wdp-tool-reason" data-testid={`credential-reference-reason-${name}`}>
+          {reason}
+        </span>
+      ) : null}
+    </div>
+  )
+}
+
+function CredentialsTab({ workspaceId }) {
+  // phase: 'loading' | 'error' | 'ready'. The FIRST paint is 'loading', so the
+  // tab can never flash the empty copy before the fetch settles.
+  const [phase, setPhase] = useState('loading')
+  const [rows, setRows] = useState([])
+  const [failClosed, setFailClosed] = useState('')
+  const [resolvedAt, setResolvedAt] = useState('')
+  const [errorNote, setErrorNote] = useState('')
+
+  useEffect(() => {
+    // Stale-response guard: a settle that lands after unmount, or after the
+    // workspace changed, must not reach state.
+    let cancelled = false
+
+    setPhase('loading')
+    setRows([])
+    setFailClosed('')
+    setResolvedAt('')
+    setErrorNote('')
+
+    fetchCredentialReferences(workspaceId)
+      .then((data) => {
+        if (cancelled) return
+        const list = data && Array.isArray(data.references) ? data.references : null
+        if (list === null) {
+          // A 2xx with no references array is still a failed read: painting the
+          // empty copy would claim the workspace references nothing.
+          setErrorNote(
+            'The credential reference read failed \u2014 the response carried no references array.'
+          )
+          setPhase('error')
+          return
+        }
+        setRows(list)
+        setFailClosed(
+          typeof data.fail_closed_reason === 'string' ? data.fail_closed_reason : ''
+        )
+        setResolvedAt(
+          data.resolved_at === null || data.resolved_at === undefined
+            ? ''
+            : String(data.resolved_at)
+        )
+        setPhase('ready')
+      })
+      .catch((err) => {
+        if (cancelled) return
+        setErrorNote(
+          `The credential reference read failed \u2014 ${
+            (err && err.message) || 'the request did not complete'
+          }.`
+        )
+        setPhase('error')
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [workspaceId])
+
+  return (
+    <div className="wdp-tab-content" data-testid="credentials-tab">
+      <div className="wdp-note">
+        This workspace records credential references by NAME only. No credential value is
+        stored or shown here, and a dangling reference is never usable.
+      </div>
+
+      {phase === 'loading' ? (
+        <div className="wdp-loading" data-testid="credentials-loading">
+          <div className="wdp-spinner" aria-label="Loading credential references" />
+        </div>
+      ) : null}
+
+      {phase === 'error' ? (
+        <div className="wdp-error" role="alert" data-testid="credentials-error">
+          <div className="wdp-error-text">{errorNote}</div>
+        </div>
+      ) : null}
+
+      {phase === 'ready' ? (
+        <>
+          {failClosed ? (
+            <div className="wdp-error-text" data-testid="credentials-fail-closed">
+              Credential reference list fail-closed cause: {failClosed}
+            </div>
+          ) : null}
+
+          {rows.length === 0 ? (
+            <div className="wdp-empty" data-testid="credentials-empty">
+              {failClosed
+                ? 'The credential reference list could not be resolved, so no references are listed.'
+                : 'This workspace references no credentials.'}
+            </div>
+          ) : (
+            <div className="wdp-tool-list">
+              {rows.map((row, index) => (
+                <CredentialReferenceRow
+                  key={
+                    row && row.name !== null && row.name !== undefined
+                      ? String(row.name)
+                      : index
+                  }
+                  row={row}
+                />
+              ))}
+            </div>
+          )}
+
+          {resolvedAt ? (
+            <div className="wdp-note" data-testid="credentials-resolved-at">
+              resolved {resolvedAt}
+            </div>
+          ) : null}
+        </>
+      ) : null}
+    </div>
+  )
+}
+
 // ---- Page --------------------------------------------------------------------
 
 export default function WorkspaceDetailPage({ workspaceId }) {
@@ -830,6 +1018,8 @@ export default function WorkspaceDetailPage({ workspaceId }) {
           <WorkersTab summary={summary} workspaceId={workspaceId} />
         ) : activeTab === 'Tools' ? (
           <ToolsTab />
+        ) : activeTab === 'Credentials' ? (
+          <CredentialsTab workspaceId={workspaceId} />
         ) : (
           <TabPlaceholder tab={activeTab} />
         )}
