@@ -2,7 +2,7 @@
 tier: 2
 title: Ratchet hardening - journal class exemption and baseline duplicate keys
 owner: housekeeping
-last_verified: 2026-12-15
+last_verified: 2026-12-25
 verified_against: [tests/test_kb_size_ratchet.py, tools/kb_size_ratchet.py]
 expires_when: never
 ---
@@ -14,19 +14,19 @@ expires_when: never
 <!-- kb id=2026-12-15T0120-jrnl class=measured source=tests/test_kb_size_ratchet.py -->
 
 [MEASURED] A byte ceiling on an append-only journal is a scheduled red. At
-5653c4d8 the declared debt map (`tests/test_kb_size_ratchet.py:785`) carried
+5653c4d8 the declared debt map (`tests/test_kb_size_ratchet.py`) carried
 "friction.jsonl": 44_449 while the file on disk measured 44449 bytes - zero
 slack, so the next friction append filled the stale list and failed the gate.
 That number was never a ceiling given to the ratchet: evaluate() emits a grown
 finding (tools/kb_size_ratchet.py, the current > ceiling branch) and the test
 filtered it out by path. The scanner does size the ledger -
-MEASURED_SUFFIXES = (".md", ".jsonl") at tools/kb_size_ratchet.py:47-49, suffix
-test :138 - so the exemption, not a bigger number, is what keeps it green. Now
+MEASURED_SUFFIXES = (".md", ".jsonl") at tools/kb_size_ratchet.py::MEASURED_SUFFIXES, suffix
+test - so the exemption, not a bigger number, is what keeps it green. Now
 the entry is gone, APPEND_ONLY_JOURNALS = frozenset({"friction.jsonl"}) sits at
-tests/test_kb_size_ratchet.py:805-807 [re-measured 2026-12-18: the constant now
-lives at tools/kb_size_ratchet.py:102-104 and the test file only imports it
-(:44)], and the undeclared filter excludes both maps (:862-863). Four declared
-paths remain; DECLARED_KB_OVERAGE_UNTIL (:809)
+tests/test_kb_size_ratchet.py [re-measured 2026-12-18: the constant now
+lives at tools/kb_size_ratchet.py::APPEND_ONLY_JOURNALS and the test file only imports it],
+and the undeclared filter excludes both maps. Four declared
+paths remain; DECLARED_KB_OVERAGE_UNTIL
 is unchanged.
 
 ## 2026-12-15 - load_baseline reports duplicate keys
@@ -36,8 +36,8 @@ is unchanged.
 [MEASURED] load_baseline() parsed with a plain json.loads, so a repeated key
 collapsed last-wins with nothing said, and the sorted re-materialisation made
 the loss irreversible on the next dump. It now parses with object_pairs_hook
-(tools/kb_size_ratchet.py:250-263, _note_duplicates) and appends one
-baseline-duplicate-key warning per duplicate key (:273-276), in the same
+(tools/kb_size_ratchet.py::_note_duplicates) and appends one
+baseline-duplicate-key warning per duplicate key, in the same
 warning shape as its neighbours. Measured the same day: 46 committed keys and 95
 local keys, all unique - the hook adds zero warnings to this checkout and
 last-wins semantics are unchanged.
@@ -63,7 +63,7 @@ ceiling: measured 144173 bytes against a 141690 ceiling, carried as
 tests/test_kb_size_ratchet.py, on a map that expires 2027-03-31. The split is
 deferred, so this section records what it must do when it lands. A split moves
 the older sections out to a dated sibling under project/archive/ (the pattern
-already negated at .gitignore:518), leaves the live file at or under its ceiling
+already negated at .gitignore), leaves the live file at or under its ceiling
 with a pointer line to the sibling, and re-records the ceiling in
 scripts/kb_size_baseline.json at the new measured size - at which point the
 DECLARED_KB_OVERAGE entry is deleted, because the debt will be paid.
@@ -74,8 +74,8 @@ DECLARED_KB_OVERAGE entry is deleted, because the debt will be paid.
 
 [PLAN] About 95 KB files (~3.5 MB, e.g. personal/lessons_learned_archive_2026-10-29.md
 at 569256 B and personal/task_tracker_archive_2026-10-29.md at 522853 B) are
-gitignored (.gitignore:286 .thoughtmachine/knowledge/project/**/*.md, :288
-.thoughtmachine/knowledge/archive/, :316 .thoughtmachine/knowledge/personal/*) and
+gitignored (.gitignore .thoughtmachine/knowledge/project/**/*.md,
+.thoughtmachine/knowledge/archive/, .thoughtmachine/knowledge/personal/*) and
 untracked, so their ceilings now live in the tracked baseline
 (scripts/kb_size_baseline.json) while no clone has the files: the number is shared,
 the content is not, and a fresh checkout can only report those entries absent. Per
@@ -89,12 +89,12 @@ bounds nothing. Open until every such path is decided.
 <!-- kb id=2026-12-18T0100-ceil class=plan source=project/ratchet_hardening_plan_2026-12-15.md -->
 
 [MEASURED] personal/lessons_learned.md carries a ceiling of 90050 bytes
-(scripts/kb_size_baseline.json:39, the "personal/lessons_learned.md" entry) and
+(scripts/kb_size_baseline.json, the "personal/lessons_learned.md" entry) and
 measured 90960 bytes on disk after the 2026-12-18 session append. The class
 exemption that rescued friction.jsonl (section above) does not cover it:
 APPEND_ONLY_JOURNALS is frozenset({"friction.jsonl"}) at
-tools/kb_size_ratchet.py:102-104, imported at tests/test_kb_size_ratchet.py:44
-and applied to the undeclared filter there (:975). tools/knowledge_base.py does
+tools/kb_size_ratchet.py::APPEND_ONLY_JOURNALS, imported at tests/test_kb_size_ratchet.py
+and applied to the undeclared filter there. tools/knowledge_base.py does
 not consult the ceiling on write, so the append succeeds and only the size test
 goes red afterwards.
 

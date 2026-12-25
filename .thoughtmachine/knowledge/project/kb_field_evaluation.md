@@ -2,15 +2,15 @@
 tier: 2
 title: Field evaluation ledger - KB v0.1
 owner: infra
-last_verified: 2026-12-15
+last_verified: 2026-12-25
 verified_against: [tools/kb_schema.py, tools/knowledge_base.py]
 expires_when: never
 ---
 
 [MEASURED] The KB evidence gate admits a file only if some line opens with a
 class tag plus a claim - `^\[CLASS\][ \t]+\S` over the five classes
-(tools/kb_schema.py:78-95), enforced by `_require_evidence_class`
-(tools/knowledge_base.py:1505-1565). This line is that tag.
+(tools/kb_schema.py::EVIDENCE_CLASSES), enforced by `_require_evidence_class`
+(tools/knowledge_base.py::_require_evidence_class). This line is that tag.
 
 ## Purpose
 
@@ -34,7 +34,7 @@ review.
 
 | Session | Date | Rule visibility | Read/write loop | Context bundler | Lock wall | Durability | Section discoverability | Size before write | Notes |
 |---|---|---|---|---|---|---|---|---|---|
-| session-0 (baseline, survey — not a field session) | n/a | FAIL | n/a | n/a | n/a | n/a | FAIL | FAIL | Survey at f4ab2169. Rule visibility: the KnowledgeBaseTool description (tools/knowledge_base.py:394-443) announced no evidence class; the rule lives only in tools/kb_schema.py:78-95 and in prose (KB_SCHEMA_V2.md:53-62, docs/onboarding/GEN70_MASTER_ONBOARDING.md:25-31). Section discoverability: the description lists bare domain names; the file mapping is only at tools/knowledge_base.py:319-326 and KB_MAP.md. Size before write: no ceiling existed for this file. The fix landed on this branch: the description now carries the five evidence classes and the six domain file paths. All tools/knowledge_base.py line numbers here are as of this branch's tip. |
+| session-0 (baseline, survey — not a field session) | n/a | FAIL | n/a | n/a | n/a | n/a | FAIL | FAIL | Survey at f4ab2169. Rule visibility: the KnowledgeBaseTool description (tools/knowledge_base.py::KnowledgeBaseTool) announced no evidence class; the rule lives only in tools/kb_schema.py::EVIDENCE_CLASSES and in prose (KB_SCHEMA_V2.md, docs/onboarding/GEN70_MASTER_ONBOARDING.md). Section discoverability: the description lists bare domain names; the file mapping is only at tools/knowledge_base.py::DOMAINS and KB_MAP.md. Size before write: no ceiling existed for this file. The fix landed on this branch: the description now carries the five evidence classes and the six domain file paths. Citations name a symbol, never a line number: a line range rots on the next refactor. |
 | session-1 (kb_fieldtest workspace, operator field note) | 2026-12-16 | PASS (the session's notes were written as [MEASURED] claims throughout) | PASS (14 rounds of notes were written and read back) | WorkingDocument (stage geometry was kept there) | n/a (not reported) | yes - the notes live in that workspace's KB | n/a (different workspace, tool surface not exercised here) | n/a (no ceiling in that workspace) | KB verdict positive - the session "retrieved a decision, not just text" (the bundle told it the stage geometry instead of re-deriving it); 14 rounds of [MEASURED] notes yielded a worker-turn cost model and the rule that asserts beat visual wishes; two warts observed and recorded elsewhere - a WorkingDocument `create` rejection the operator reported as opaque (measured in this repo, the message does name the remedy but never says that `append` auto-creates an unknown section - that rule is now in the tool description), and no visual output channel for a worker (item 5 of project/execution_tooling_limitations.md). Derived from the operator's field note, not from the session's own instrument; n/a marks a criterion the note does not cover. |
 
 ## Cadence
@@ -50,5 +50,5 @@ this file.
 
 Size is governed by a ceiling in scripts/kb_size_baseline.json: this file is
 deliberately NOT in APPEND_ONLY_JOURNALS (`frozenset({"friction.jsonl"})`,
-tools/kb_size_ratchet.py:102-104) - a distilled ledger, not a raw journal, so
+tools/kb_size_ratchet.py::APPEND_ONLY_JOURNALS) - a distilled ledger, not a raw journal, so
 it must be capped.
