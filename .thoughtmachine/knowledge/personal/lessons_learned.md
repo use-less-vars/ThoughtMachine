@@ -695,3 +695,7 @@ git_read traps re-confirmed: `show` ignores `max_count`; `format` is fed to `--p
 ## 2026-12-25 — DockerCodeRunner ignores working_dir (worker writes land in the main checkout)
 
 [MEASURED] DockerCodeRunner ignores its `working_dir` argument when a worker runs inside /workspace: pytest and file writes silently land in the main checkout even with working_dir=/workspace/.worktrees/<name>. Symptom: edits appear in `git status` of /workspace instead of the worktree, and tests collect stale /workspace copies. Fix: prefix the command with `cd /workspace/.worktrees/<name> && ...` (and PYTHONPATH=.) and write files by absolute path. Also: git_write restore_path takes `file_path` (not `paths`). This very entry landed that way: it sat uncommitted in the primary checkout for days.
+
+## 2026-12-25 — Surface D setup-doctor panel (branch feat/setup-doctor-panel)
+
+[MEASURED] 2026-12-25 Surface D setup-doctor panel (branch feat/setup-doctor-panel, commit 3b989710, worktree .worktrees/surface-d-doctor): one default2 spawn (purpose coding, 180s, 86s wall, high confidence) wrote 4 files (component 221 lines, selector +2 lines, test 5 cases, PR body) with zero rework. Brief that worked: exact file list, exact contract (render from advisory===true, missing => required, no hard-coded ids, no new endpoint), paths prefixed .worktrees/<wt>/, a flat "no git/bash/tests" rule, and "report a snapshot rather than editing it".
