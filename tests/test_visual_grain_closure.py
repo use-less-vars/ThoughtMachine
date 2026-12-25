@@ -188,3 +188,66 @@ def test_ask_is_not_silently_satisfied_by_the_view_rank():
     # The rest of the visual scale is unchanged.
     assert level_satisfies("visual", "view", "view") is True
     assert level_satisfies("visual", "view", "banned") is False
+
+
+# ---------------------------------------------------------------------------
+# (d) ViewImageTool is on the SAME grain: it inherits both refusals
+# ---------------------------------------------------------------------------
+
+
+def test_view_image_tool_declares_visual_view_and_filesystem_read():
+    """The grain entry the gate is asked about, spelled as ``resource:entry``."""
+    from tools.view_image_tool import ViewImageTool
+
+    assert ViewImageTool.required_categories == ["visual:view", "filesystem:read"]
+
+
+def test_banned_visual_ceiling_denies_view_image_tool():
+    """A ``banned`` workspace ceiling caps the visual grain ViewImageTool needs."""
+    capped = apply_workspace_ceiling({"visual": "banned"}, {"visual": "view"})
+    assert capped["visual"] == "banned"
+
+    from security.security_gate import check_required_categories
+    from tools.view_image_tool import ViewImageTool
+
+    allowed, _message = check_required_categories(
+        ViewImageTool.required_categories,
+        {**capped, "container": True, "filesystem": "write"},
+        "ViewImageTool",
+        {},
+        "d",
+        is_worker_context=True,
+    )
+    assert allowed is False
+
+
+def test_ask_visual_grant_denies_view_image_tool_in_a_worker():
+    """``visual: ask`` has no interactive user inside a worker: it DENIES."""
+    from security.security_gate import check_required_categories
+    from tools.view_image_tool import ViewImageTool
+
+    allowed, _message = check_required_categories(
+        ViewImageTool.required_categories,
+        {"visual": "ask", "container": True, "filesystem": "write"},
+        "ViewImageTool",
+        {},
+        "d",
+        is_worker_context=True,
+    )
+    assert allowed is False
+
+
+def test_view_grant_allows_view_image_tool():
+    """The positive control: the same call with ``view`` grants it."""
+    from security.security_gate import check_required_categories
+    from tools.view_image_tool import ViewImageTool
+
+    allowed, message = check_required_categories(
+        ViewImageTool.required_categories,
+        {"visual": "view", "container": True, "filesystem": "write"},
+        "ViewImageTool",
+        {},
+        "d",
+        is_worker_context=True,
+    )
+    assert allowed is True, message

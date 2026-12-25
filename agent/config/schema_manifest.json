@@ -256,7 +256,7 @@
         {
           "name": "visual",
           "display_name": "Visual",
-          "description": "Screenshots one file from the workspace (file:///workspace/...) in an ephemeral container and returns its path; no network access, one render per call. Requires a provisioned render image; refuses to run until one is admitted.",
+          "description": "Reads one image file from the workspace (png/jpeg/webp, <= 6 MiB and <= 40 megapixels) and attaches it to the turn so a vision-capable model can see it; also screenshots one workspace file (file:///workspace/...) in an ephemeral container and returns its path. No network access; one render per call. Requires a provisioned render image; refuses to run until one is admitted.",
           "permission_grain_set": [
             "banned",
             "ask",
@@ -266,7 +266,8 @@
           "container_image": null,
           "dockerfile_reference": null,
           "tools": [
-            "VisualTool"
+            "VisualTool",
+            "ViewImageTool"
           ],
           "risk_level": "medium",
           "ui_category": "sandbox",

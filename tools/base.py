@@ -153,6 +153,13 @@ class ToolBase(BaseModel):
     # Use this for tools whose output must always be complete (e.g., Respond, SummarizeTool).
     skip_output_truncation: ClassVar[bool] = False
 
+    # True for tools whose result carries IMAGE ATTACHMENTS: ``execute()`` sets
+    # ``_image_attachment_ids`` and the ToolExecutor lifts those ids onto the
+    # transcript tool message's ``images`` key (the same key a pasted image
+    # uses), so token accounting, retention, GC and provider conversion apply
+    # unchanged.  False means the executor never looks.
+    returns_image_attachment: ClassVar[bool] = False
+
     @classmethod
     def get_required_categories(cls, params: dict | None = None) -> list[str]:
         """
@@ -171,6 +178,10 @@ class ToolBase(BaseModel):
         """
         return cls.required_categories
 
+    # Image attachment ids minted by THIS call (only meaningful when
+    # ``returns_image_attachment`` is True).  A private attribute, so it can
+    # never appear in a generated schema, a model_dump, or LLM arguments.
+    _image_attachment_ids: List[str] = []
     @classmethod
     def get_required_category_variants(
         cls, params: dict | None = None

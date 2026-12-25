@@ -632,7 +632,7 @@ def test_catalog_and_manifest_visual_entry_agree():
     entries = [entry for entry in catalog if entry.get("name") == "visual"]
     assert len(entries) == 1, "exactly one 'visual' entry must exist in the catalog"
     entry = entries[0]
-    assert entry["tools"] == ["VisualTool"]
+    assert entry["tools"] == ["VisualTool", "ViewImageTool"]
     assert entry["permission_grain_set"] == ["banned", "ask", "view"]
     assert entry["execution_mode"] == "container"
 

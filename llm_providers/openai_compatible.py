@@ -130,6 +130,32 @@ def _warn_unsendable_images(model: str, image_ids: List[Any]) -> None:
         )
 
 
+_TOOL_ATTACHMENT_NOTE = 'Attached image from ViewImageTool'
+
+
+def _tool_attachment_note(content: Any, image_ids: List[Any]) -> str:
+    """Short text for the synthetic user message that carries a tool's image.
+
+    Best-effort: a tool result is usually the JSON envelope carrying the
+    workspace ``path``, but a non-JSON or path-less result must never make
+    this raise (the adapter's one invariant is that nothing here raises for
+    image content).
+    """
+    path = None
+    if isinstance(content, str):
+        try:
+            payload = json.loads(content)
+        except Exception:
+            payload = None
+        if isinstance(payload, dict):
+            candidate = payload.get('path')
+            if isinstance(candidate, str) and candidate.strip():
+                path = candidate.strip()
+    if path:
+        return f'{_TOOL_ATTACHMENT_NOTE}: {path}'
+    return _TOOL_ATTACHMENT_NOTE
+
+
 #: Internal-only transcript roles that still have to reach the wire.
 #:
 #: ``paused_draft`` is a partial answer the user interrupted mid-stream: it is
@@ -171,6 +197,14 @@ def build_wire_messages(
       ``content = [{'type': 'text', ...}, {'type': 'text', ...}]`` with a
       single ``IMAGE_UNAVAILABLE_PLACEHOLDER``; the bytes are gone for every
       model, so the capability branch is not consulted.
+    * A ``role == 'tool'`` message that carries ``images`` (a ViewImageTool
+      attachment) is NOT rewritten into a content block list: the chat API
+      pairs a tool message with ``tool_call_id`` and takes its content as a
+      string, so a block list there is a 400, not a degradation.  The tool
+      message is emitted untouched (``images`` / ``images_tombstoned`` popped)
+      and the attachment is carried by ONE synthetic user message immediately
+      after it -- legal after a tool message, and folded into a user turn
+      anyway by the Anthropic adapter.
     * An image the target model cannot receive is replaced by
       ``IMAGE_UNSUPPORTED_PLACEHOLDER`` text and logged once per image per
       model; its bytes are left in the store.  Refusing the conversation
@@ -225,6 +259,60 @@ def build_wire_messages(
             continue
         content = wire_message.get('content')
         text = content if isinstance(content, str) else ('' if content is None else str(content))
+        if role == 'tool':
+            # OPTION A -- a synthetic user message, emitted here at the one
+            # outbound translation point.  The tool message itself keeps its
+            # STRING content and its ``tool_call_id`` (pairing intact); the
+            # image rides the user turn that follows it.  Nothing below this
+            # point is reachable for a tool message, so its content is never a
+            # block list.
+            wire_messages.append(wire_message)
+            attachment_parts: List[Dict[str, Any]] = [
+                {'type': 'text', 'text': _tool_attachment_note(content, image_ids)}
+            ]
+            if not image_ids:
+                # Tombstoned at save time: the ids were released, so the bytes
+                # are gone for every model and the capability branch is not
+                # consulted.  Same rule as a tombstoned user message.
+                attachment_parts.append(
+                    {'type': 'text', 'text': IMAGE_UNAVAILABLE_PLACEHOLDER}
+                )
+            elif not accepts_images:
+                # The bytes are deliberately not read: withholding the image
+                # is what lets a later vision-capable turn replay it.
+                attachment_parts.extend(
+                    {'type': 'text', 'text': IMAGE_UNSUPPORTED_PLACEHOLDER}
+                    for _ in image_ids
+                )
+                _warn_unsendable_images(model, image_ids)
+            else:
+                missing = []
+                for entry in image_ids:
+                    image_id = _resolve_image_id(entry)
+                    stored = image_store.get(image_id) if image_id else None
+                    if stored is None:
+                        missing.append(image_id or str(entry))
+                        continue
+                    data, media_type = stored
+                    encoded = base64.b64encode(data).decode('ascii')
+                    attachment_parts.append({
+                        'type': 'image_url',
+                        'image_url': {'url': f'data:{media_type};base64,{encoded}'},
+                    })
+                for image_id in missing:
+                    if image_id not in _warned_missing_images:
+                        _warned_missing_images.add(image_id)
+                        log(
+                            'WARNING',
+                            'llm.openai',
+                            f'Attached image {image_id} is no longer in the image store; '
+                            f'sending placeholder text instead of image content',
+                        )
+                    attachment_parts.append(
+                        {'type': 'text', 'text': IMAGE_UNAVAILABLE_PLACEHOLDER}
+                    )
+            wire_messages.append({'role': 'user', 'content': attachment_parts})
+            continue
         parts: List[Dict[str, Any]] = []
         if text.strip():
             parts.append({'type': 'text', 'text': text})
