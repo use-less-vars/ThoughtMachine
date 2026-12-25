@@ -966,6 +966,65 @@ class ResourceContainerManager:
         ws_hash = hashlib.sha256(self.workspace_path.encode("utf-8")).hexdigest()[:12]
         return f"{RESOURCE_NAME_PREFIX}{ws_hash}-git"
 
+    def _expected_resource_env_keys(self):
+        """The env KEY NAMES the create path stamps on a resource container.
+
+        Derived from the SAME two seam calls ``_create_resource_container`` ->
+        ``create_hardened_container`` actually perform: first the identity env
+        (session/workspace ids), then the merge that adds the workspace
+        git-identity ``GIT_*`` keys.  Using the same calls means a freshly
+        created resource container can never be stale on the ENV-KEY axis.
+        KEY NAMES ONLY -- values are never read, returned or logged.
+        """
+        identity_env = merge_container_identity_env(
+            None,
+            session_id=self.session_id,
+            workspace_id=self.workspace_id,
+        )
+        merged = merge_container_identity_env(
+            identity_env,
+            session_id=self.session_id,
+            workspace_id=self.workspace_id,
+            git_identity=workspace_git_identity(self.workspace_id),
+        )
+        return set(merged)
+
+    def _image_env_keys(self):
+        """``(keys, readable)`` for the resource IMAGE's declared env keys.
+
+        A live container's ``Config.Env`` is the IMAGE's ``ENV`` keys PLUS the
+        keys the create path passes, so the expected key set for the ENV-KEY
+        drift axis must include the image's.  Read from the same image object
+        the drift check already resolves (``images.get(self.image or
+        RESOURCE_IMAGE_TAG)`` -- ``self.image`` is what the create path passes),
+        KEY NAMES ONLY (never values).
+
+        Returns ``(set(), False)`` when the image attrs cannot be read; the
+        caller treats that as UNVERIFIABLE and fails closed (stale).
+        """
+        try:
+            image = self.client.images.get(self.image or RESOURCE_IMAGE_TAG)
+            attrs = getattr(image, "attrs", None)
+            if not isinstance(attrs, dict):
+                return set(), False
+            config = attrs.get("Config")
+            if not isinstance(config, dict):
+                return set(), False
+            env = config.get("Env")
+            if not isinstance(env, (list, tuple)):
+                return set(), False
+            keys = set()
+            for entry in env:
+                if not isinstance(entry, str):
+                    continue
+                key = entry.split("=", 1)[0]
+                if key:
+                    keys.add(key)
+            return keys, True
+        except Exception as exc:
+            _LOG.warning("Failed to read resource image env keys: %s", exc)
+            return set(), False
+
     def _labels(self, name=None):
         """Labels applied to the container at create time."""
         return {
@@ -1477,6 +1536,145 @@ class ResourceContainerManager:
                 self.network_mode,
             )
             stale = True
+
+        # THREE MORE DRIFT AXES (R3 slice 2): MOUNTS, FS-MODE, ENV-KEY.  Each is
+        # ONE-WAY (a live container NARROWER than what we would create is not
+        # drift, so re-running ``ensure_resource`` never thrashes) and each SKIPS
+        # when the attr is structurally absent (mirroring the user/envelope
+        # axes).  A live container carrying an EXTRA bind mount, a writable
+        # rootfs we would not create, or an env KEY we never inject is authority
+        # we did not grant -> stale, reaped by the lifecycle funnel below.
+        try:
+            _live_attrs = getattr(container, "attrs", None)
+        except Exception:
+            _live_attrs = None
+        if not isinstance(_live_attrs, dict):
+            _live_attrs = None
+        if _live_attrs is not None:
+            # --- MOUNTS axis: every live BIND mount destination must be one we
+            # would create ourselves (/workspace, plus the worktree main repo
+            # overlay when this workspace is a worktree).  An unexpected bind
+            # mount destination is an extra host path inside the container.
+            # Non-bind entries (tmpfs) are not bind mounts and are skipped.
+            _live_mounts = _live_attrs.get("Mounts")
+            if isinstance(_live_mounts, (list, tuple)):
+                # Mirror ``_create_resource_container`` EXACTLY: the /workspace
+                # bind (read-write) from the workspace path, plus -- for a
+                # worktree -- the main repo overlaid at its own path, plus the
+                # two tmpfs mounts.  The MOUNT is compared, not just the
+                # Destination string: SAME target with a DIFFERENT host source
+                # is drift too.
+                _expected_binds = {
+                    "/workspace": (os.path.realpath(self.workspace_path), False)
+                }
+                try:
+                    _main_repo = _resolve_worktree_main_repo(
+                        self.workspace_path, self.vault_root
+                    )
+                except Exception:
+                    _main_repo = None
+                if _main_repo:
+                    _expected_binds[str(_main_repo)] = (
+                        os.path.realpath(str(_main_repo)),
+                        False,
+                    )
+                _expected_tmpfs = {"/tmp", "/home/agent"}
+                _ungranted_mounts = []
+                for _mount in _live_mounts:
+                    if not isinstance(_mount, dict):
+                        continue
+                    _dest = _mount.get("Destination")
+                    if _dest in _expected_tmpfs:
+                        # The expected tmpfs destinations tolerate ONLY a tmpfs
+                        # mount: a bind, a volume, or a MISSING Type (cannot
+                        # verify) at the same destination is drift.
+                        if _mount.get("Type") == "tmpfs":
+                            continue
+                        _ungranted_mounts.append(str(_dest))
+                        continue
+                    _expected = _expected_binds.get(_dest)
+                    if _expected is None or _mount.get("Type") not in (None, "bind"):
+                        # A Destination we never create, whatever its Type
+                        # (bind, tmpfs or volume).
+                        _ungranted_mounts.append(str(_dest))
+                        continue
+                    _exp_source, _exp_read_only = _expected
+                    _live_source = _mount.get("Source")
+                    if not isinstance(_live_source, str) or (
+                        os.path.realpath(_live_source) != _exp_source
+                    ):
+                        # Same target, DIFFERENT host directory -> drift.
+                        _ungranted_mounts.append(str(_dest))
+                        continue
+                    # RW rule, conservatively: a MISSING RW key cannot show the
+                    # mount is writable, so it is NOT drift; drift needs a
+                    # readable RW key that is truthy while the expected mount is
+                    # read-only.  Every expected bind here is read-write, so a
+                    # narrower (read-only) live mount is never drift.
+                    if _exp_read_only and _mount.get("RW") is True:
+                        _ungranted_mounts.append(str(_dest))
+                        continue
+                if _ungranted_mounts:
+                    _LOG.warning(
+                        "resource container %s carries ungranted bind mount "
+                        "destination(s) %s; marking stale",
+                        getattr(container, "id", None),
+                        sorted(set(_ungranted_mounts)),
+                    )
+                    stale = True
+            # --- FS-MODE axis: a live read-only rootfs is what we create.  Only
+            # a PRESENT-but-not-True value is drift; an ABSENT key is skipped.
+            _live_host_config = _live_attrs.get("HostConfig")
+            if isinstance(_live_host_config, dict) and (
+                "ReadonlyRootfs" in _live_host_config
+            ):
+                if _live_host_config.get("ReadonlyRootfs") is not True:
+                    _LOG.warning(
+                        "resource container %s filesystem mode drifted "
+                        "(live ReadonlyRootfs=%r); marking stale",
+                        getattr(container, "id", None),
+                        _live_host_config.get("ReadonlyRootfs"),
+                    )
+                    stale = True
+            # --- ENV-KEY axis: KEY NAMES ONLY, never values.  The expected keys
+            # are the identity env we inject; an EXTRA live key is an env var
+            # nobody granted -> stale.  Values are never read into the log.
+            _live_config = _live_attrs.get("Config")
+            if isinstance(_live_config, dict) and (
+                isinstance(_live_config.get("Env"), (list, tuple))
+            ):
+                # A live container's env is the IMAGE's declared keys PLUS the
+                # keys the create path passes, so the expected set is the union
+                # of both.  Unreadable image attrs = UNVERIFIABLE -> fail closed
+                # (stale), never a silent pass.
+                _image_env_keys, _image_env_readable = self._image_env_keys()
+                if not _image_env_readable:
+                    _LOG.warning(
+                        "resource container %s image_env_unreadable: the "
+                        "resource image's env keys could not be read; marking "
+                        "stale (fail-closed: env keys are unverifiable)",
+                        getattr(container, "id", None),
+                    )
+                    stale = True
+                else:
+                    _expected_env_keys = (
+                        self._expected_resource_env_keys() | _image_env_keys
+                    )
+                    _extra_env_keys = []
+                    for _entry in _live_config.get("Env") or ():
+                        if not isinstance(_entry, str):
+                            continue
+                        _key = _entry.split("=", 1)[0]
+                        if _key and _key not in _expected_env_keys:
+                            _extra_env_keys.append(_key)
+                    if _extra_env_keys:
+                        _LOG.warning(
+                            "resource container %s carries ungranted env KEY(s) "
+                            "%s; marking stale",
+                            getattr(container, "id", None),
+                            sorted(set(_extra_env_keys)),
+                        )
+                        stale = True
 
         if stale:
             # The lifecycle funnel is the single arbiter of whether the

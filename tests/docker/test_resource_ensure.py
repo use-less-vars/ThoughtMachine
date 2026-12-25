@@ -37,11 +37,18 @@ class _FakeImageRef:
 
 
 class _FakeImage:
-    """Image fake with ``.id`` and ``.labels``."""
+    """Image fake with ``.id``, ``.labels`` and ``.attrs``.
 
-    def __init__(self, image_id="sha256:img-current", labels=None):
+    ``attrs`` defaults to an EMPTY but READABLE ``Config.Env`` list; pass your
+    own dict (e.g. ``{}``) to model an image whose attrs cannot be read.
+    """
+
+    def __init__(self, image_id="sha256:img-current", labels=None, attrs=None):
         self.id = image_id
         self.labels = labels or {}
+        if attrs is None:
+            attrs = {"Config": {"Env": []}}
+        self.attrs = attrs
 
 
 class _FakeImages:
@@ -61,6 +68,7 @@ class _FakeImages:
         runtime_labels=None,
         build_error=None,
         get_error=None,
+        image_attrs=None,
     ):
         self.present = present
         self.image_id = image_id
@@ -68,6 +76,7 @@ class _FakeImages:
         self.runtime_labels = runtime_labels
         self.build_error = build_error
         self.get_error = get_error
+        self.image_attrs = image_attrs
         self.build_calls = []
         self.build_context_listings = []
 
@@ -77,8 +86,10 @@ class _FakeImages:
         if not self.present:
             raise ImageNotFound(tag)
         if tag == rcm.RUNTIME_IMAGE_TAG:
-            return _FakeImage(self.image_id, self.runtime_labels)
-        return _FakeImage(self.image_id, self.labels)
+            return _FakeImage(
+                self.image_id, self.runtime_labels, attrs=self.image_attrs
+            )
+        return _FakeImage(self.image_id, self.labels, attrs=self.image_attrs)
 
     def build(self, **kwargs):
         self.build_calls.append(kwargs)
@@ -269,7 +280,8 @@ def _make_manager(monkeypatch, images=None, containers=None, docker_mod=None,
     )
 
 
-def _images_present(image_id="sha256:img-current", get_error=None):
+def _images_present(image_id="sha256:img-current", get_error=None,
+                    image_attrs=None):
     # Both resource images are present and current: the runtime base carries
     # the runtime build hash, the overlay the overlay build hash (which also
     # covers the runtime image id).
@@ -279,6 +291,7 @@ def _images_present(image_id="sha256:img-current", get_error=None):
         labels={rcm.RESOURCE_BUILD_HASH_LABEL: _overlay_build_hash(image_id)},
         runtime_labels={rcm.RESOURCE_BUILD_HASH_LABEL: _repo_build_hash()},
         get_error=get_error,
+        image_attrs=image_attrs,
     )
 
 
@@ -705,3 +718,259 @@ def test_unreadable_attrs_container_is_not_reused(monkeypatch, caplog):
         rec.levelno == logging.WARNING and "attrs_unreadable" in rec.getMessage()
         for rec in caplog.records
     ), f"no attrs_unreadable WARNING logged: {[r.getMessage() for r in caplog.records]!r}"
+
+
+def _live_container(mgr, attrs, container_id="c-live"):
+    """A matching container carrying the given live attrs."""
+    return _FakeContainer(
+        container_id=container_id,
+        name=mgr.container_name,
+        image_id="sha256:img-current",
+        status="running",
+        labels=mgr._labels(),
+        attrs=attrs,
+    )
+
+
+def test_extra_live_bind_mount_is_not_reused(monkeypatch):
+    """MOUNTS axis: an extra live bind mount is drift -> reap + recreate."""
+    images = _images_present()
+    mgr = _make_manager(monkeypatch, images=images)
+    container = _live_container(
+        mgr,
+        {
+            "Mounts": [
+                {"Type": "bind", "Destination": "/workspace", "RW": True},
+                {"Type": "bind", "Destination": "/host-secrets", "RW": True},
+            ]
+        },
+    )
+    containers = _FakeContainers([container])
+    monkeypatch.setattr(mgr.client, "containers", containers)
+
+    result = mgr.ensure_resource("git")
+
+    assert container.remove_calls == 1, f"result={result!r}"
+    assert len(containers.run_calls) == 1
+    assert result["mode"] == "containerized"
+    assert result["container_id"] != "c-live"
+
+
+def test_bind_mount_at_expected_tmpfs_destination_is_not_reused(monkeypatch):
+    """MOUNTS axis: the expected tmpfs destinations tolerate ONLY tmpfs.
+
+    A bind mount at ``/tmp`` (Source = the workspace path) is drift, even
+    though ``/tmp`` is an expected destination.
+    """
+    images = _images_present()
+    mgr = _make_manager(monkeypatch, images=images)
+    container = _live_container(
+        mgr,
+        {
+            "Mounts": [
+                {
+                    "Type": "bind",
+                    "Source": mgr.workspace_path,
+                    "Destination": "/workspace",
+                    "RW": True,
+                },
+                {
+                    "Type": "bind",
+                    "Source": mgr.workspace_path,
+                    "Destination": "/tmp",
+                    "RW": True,
+                },
+            ]
+        },
+    )
+    containers = _FakeContainers([container])
+    monkeypatch.setattr(mgr.client, "containers", containers)
+
+    result = mgr.ensure_resource("git")
+
+    assert container.remove_calls == 1, f"result={result!r}"
+    assert len(containers.run_calls) == 1
+    assert result["mode"] == "containerized"
+    assert result["container_id"] != "c-live"
+
+
+def test_exact_workspace_mount_only_is_reused(monkeypatch):
+    """MOUNTS axis: the /workspace mount we create ourselves is not drift."""
+    images = _images_present()
+    mgr = _make_manager(monkeypatch, images=images)
+    container = _live_container(
+        mgr,
+        {
+            "Mounts": [
+                {
+                    "Type": "bind",
+                    "Source": mgr.workspace_path,
+                    "Destination": "/workspace",
+                    "RW": True,
+                }
+            ]
+        },
+    )
+    containers = _FakeContainers([container])
+    monkeypatch.setattr(mgr.client, "containers", containers)
+
+    result = mgr.ensure_resource("git")
+
+    assert container.remove_calls == 0
+    assert len(containers.run_calls) == 0
+    assert result["mode"] == "containerized"
+    assert result["container_id"] == "c-live"
+
+
+def test_workspace_mount_from_another_host_source_is_not_reused(monkeypatch):
+    """MOUNTS axis compares the MOUNT, not the target string.
+
+    Destination is the expected ``/workspace`` but the SOURCE is another host
+    directory -> drift (the hole when only the Destination was compared).
+    """
+    images = _images_present()
+    mgr = _make_manager(monkeypatch, images=images)
+    container = _live_container(
+        mgr,
+        {
+            "Mounts": [
+                {
+                    "Type": "bind",
+                    "Source": "/some/other/host/dir",
+                    "Destination": "/workspace",
+                    "RW": True,
+                }
+            ]
+        },
+    )
+    containers = _FakeContainers([container])
+    monkeypatch.setattr(mgr.client, "containers", containers)
+
+    result = mgr.ensure_resource("git")
+
+    assert container.remove_calls == 1, f"result={result!r}"
+    assert len(containers.run_calls) == 1
+    assert result["container_id"] != "c-live"
+
+
+def test_image_env_keys_plus_create_path_keys_is_reused(monkeypatch):
+    """ENV-KEY axis: image-declared keys + create-path keys are NOT drift.
+
+    A real container's ``Config.Env`` is the IMAGE's ``ENV`` keys PLUS the keys
+    the create path passes; comparing against the create-path keys alone would
+    mark a freshly created container stale on every ensure.
+    """
+    images = _images_present(
+        image_attrs={"Config": {"Env": ["HOME=/home/agent", "PATH=/usr/local/bin"]}}
+    )
+    mgr = _make_manager(monkeypatch, images=images)
+    expected_keys = sorted(
+        mgr._expected_resource_env_keys() | {"HOME", "PATH"}
+    )
+    container = _live_container(
+        mgr,
+        {"Config": {"Env": [f"{key}=value-for-{key}" for key in expected_keys]}},
+    )
+    containers = _FakeContainers([container])
+    monkeypatch.setattr(mgr.client, "containers", containers)
+
+    result = mgr.ensure_resource("git")
+
+    assert container.remove_calls == 0
+    assert len(containers.run_calls) == 0
+    assert result["mode"] == "containerized"
+    assert result["container_id"] == "c-live"
+
+
+def test_unreadable_image_env_keys_is_not_reused(monkeypatch, caplog):
+    """ENV-KEY axis is FAIL-CLOSED when the image's env keys are unreadable."""
+    images = _images_present(image_attrs={})
+    mgr = _make_manager(monkeypatch, images=images)
+    container = _live_container(
+        mgr, {"Config": {"Env": ["THOUGHTMACHINE_WORKSPACE_ID=ws-1"]}}
+    )
+    containers = _FakeContainers([container])
+    monkeypatch.setattr(mgr.client, "containers", containers)
+
+    with caplog.at_level(logging.WARNING):
+        result = mgr.ensure_resource("git")
+
+    assert container.remove_calls == 1, f"result={result!r}"
+    assert len(containers.run_calls) == 1
+    assert result["container_id"] != "c-live"
+    assert any(
+        rec.levelno == logging.WARNING and "image_env_unreadable" in rec.getMessage()
+        for rec in caplog.records
+    ), f"no image_env_unreadable WARNING: {[r.getMessage() for r in caplog.records]!r}"
+
+
+def test_writable_rootfs_is_not_reused(monkeypatch):
+    """FS-MODE axis: ReadonlyRootfs present but not True is drift."""
+    images = _images_present()
+    mgr = _make_manager(monkeypatch, images=images)
+    container = _live_container(
+        mgr, {"HostConfig": {"ReadonlyRootfs": False, "NetworkMode": "none"}}
+    )
+    containers = _FakeContainers([container])
+    monkeypatch.setattr(mgr.client, "containers", containers)
+
+    result = mgr.ensure_resource("git")
+
+    assert container.remove_calls == 1, f"result={result!r}"
+    assert len(containers.run_calls) == 1
+    assert result["container_id"] != "c-live"
+
+
+def test_extra_env_key_is_not_reused_and_value_never_logged(monkeypatch, caplog):
+    """ENV-KEY axis: an extra live KEY is drift; the VALUE never reaches a log."""
+    images = _images_present()
+    mgr = _make_manager(monkeypatch, images=images)
+    container = _live_container(
+        mgr,
+        {
+            "Config": {
+                "Env": [
+                    "THOUGHTMACHINE_WORKSPACE_ID=ws-1",
+                    "SOME_SECRET=do-not-leak-1234",
+                ]
+            }
+        },
+    )
+    containers = _FakeContainers([container])
+    monkeypatch.setattr(mgr.client, "containers", containers)
+
+    with caplog.at_level(logging.DEBUG):
+        result = mgr.ensure_resource("git")
+
+    assert container.remove_calls == 1, f"result={result!r}"
+    assert len(containers.run_calls) == 1
+    assert result["container_id"] != "c-live"
+    messages = "\n".join(rec.getMessage() for rec in caplog.records)
+    assert "SOME_SECRET" in messages
+    assert "do-not-leak-1234" not in messages
+
+
+def test_identity_env_only_is_reused(monkeypatch):
+    """ENV-KEY axis: exactly what the create path stamps is NOT drift.
+
+    The expected key NAMES are derived from the manager's own helper (the same
+    seam the create path uses), never a hardcoded guess, so a freshly created
+    container can never be marked stale on this axis.
+    """
+    images = _images_present()
+    mgr = _make_manager(monkeypatch, images=images)
+    expected_keys = sorted(mgr._expected_resource_env_keys())
+    assert expected_keys, "expected at least one stamped identity env key"
+    container = _live_container(
+        mgr,
+        {"Config": {"Env": [f"{key}=value-for-{key}" for key in expected_keys]}},
+    )
+    containers = _FakeContainers([container])
+    monkeypatch.setattr(mgr.client, "containers", containers)
+
+    result = mgr.ensure_resource("git")
+
+    assert container.remove_calls == 0
+    assert len(containers.run_calls) == 0
+    assert result["mode"] == "containerized"
+    assert result["container_id"] == "c-live"

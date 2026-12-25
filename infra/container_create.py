@@ -205,9 +205,9 @@ def _hardening_conformance(container: Any, recipe: HardeningRecipe) -> list:
     ``["attrs_unreadable"]`` is returned.  It never collides with a real failing
     axis name (the axis vocabulary is ``cap_drop``/``security_opt``/
     ``read_only``/``user`` only), so callers can tell "could not tell" apart from
-    "nothing wrong" and from "these axes are weak".  Callers that follow the
-    fail-soft contract treat the sentinel as "cannot verify -> do not act"
-    (reuse), NOT as drift.
+    "nothing wrong" and from "these axes are weak".  Callers are FAIL-CLOSED on
+    the sentinel: they treat it as "cannot verify -> do NOT reuse" (deny), NOT
+    as the ok/reuse outcome and NOT as drift-triggered recreate.
     DELIBERATE DIVERGENCE from ``_user_drift_axis``: that axis treats a BLANK
     live user as "no user" and NOT drift, whereas here a PRESENT empty-string
     ``Config.User`` is a MISMATCH -- a container that requested no user did not
