@@ -59,7 +59,6 @@ def test_production_home_bindings_point_at_temp_vault(real_vault_paths):
         ("agent.knowledge.global_kb", "USER_DIR"),
         ("agent.config.loader", "USER_DIR"),
         ("agent.config.provider_profile", "THOUGHTMACHINE_DIR"),
-        ("tools.mcp_server_connect", "REGISTRY_PATH"),
     )
     for module_name, attr in bindings:
         try:

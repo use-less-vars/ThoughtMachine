@@ -359,12 +359,6 @@ DECLARATIONS: Dict[str, Declaration] = {
         "Inherits GitReadTool._run_git, which builds a SandboxedExecution; the "
         "module spawns nothing itself.",
     ),
-    "tools/mcp_server_connect.py": Declaration(
-        0,
-        "gated",
-        "Server stdio is spent through SandboxedExecution.run(input=...); the "
-        "module spawns nothing itself.",
-    ),
     "tools/host_bash_tool.py": Declaration(
         0,
         "gated",

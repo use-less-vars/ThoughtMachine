@@ -126,7 +126,7 @@ def _restore_guard(originals):
 # _pending_requests_lock, _prompt_cancelled event, SessionPermissions class)
 # stayed OLD while reloaded module globals pointed at NEW objects. Redirecting
 # HOME HERE, before any test module is imported, keeps every collection-time
-# import-time binding consistent; the six-module reload loop now runs inside
+# import-time binding consistent; the reload loop now runs inside
 # the hermetic_vault_env fixture (see below).
 
 _WORKSPACE_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -283,11 +283,9 @@ def _cleanup_hermetic_base():
 # collection) -> _restore_hermetic_env -> rmtree(HERMETIC_BASE_DIR).
 atexit.register(_restore_hermetic_env)
 
-# NOTE: the six-module reload loop (thoughtmachine.bootstrap,
-# thoughtmachine.security, agent.knowledge.global_kb, agent.config.loader,
-# agent.config.provider_profile, tools.mcp_server_connect) now lives inside
-# the hermetic_vault_env fixture below, so no repo module is imported at
-# conftest import time.
+# NOTE: the reload loop (thoughtmachine.bootstrap,
+# agent.knowledge.global_kb) now lives inside the hermetic_vault_env fixture
+# below, so no repo module is imported at conftest import time.
 
 
 @pytest.fixture(scope="session")

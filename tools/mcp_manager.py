@@ -256,9 +256,8 @@ def create_tool_class(
 
     # Add required_categories — a tool CALL on an MCP server spends the mcp
     # resource's ``call`` entry, and a stdio child additionally spends
-    # ``connect``: the spawn is a host process and is gated on it (the same
-    # entry MCPServerConnect declares, see tools/mcp_server_connect.py).
-    # Both parts are mandatory (resource:entry), evaluated by
+    # ``connect``: the spawn is a host process and is gated on it.  Both
+    # parts are mandatory (resource:entry), evaluated by
     # ``security.security_gate.check_required_categories``.
     if is_stdio_client:
         ToolModel.required_categories = ["mcp:connect", "mcp:call"]

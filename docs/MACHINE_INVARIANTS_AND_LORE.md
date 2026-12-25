@@ -291,9 +291,9 @@ the census's eight scanned trees), `web_ui/backend/server.py` and the hand-run
 
 **An import is not a spawn — that is where the earlier version of this section went wrong.** Four
 scanned modules import `subprocess` and never spawn: `tools/git_write_tool.py:6`,
-`tools/git_info_tool.py:7` and `tools/mcp_server_connect.py:26` only catch
+`tools/git_info_tool.py:7` only catches
 `subprocess.TimeoutExpired` (`tools/git_write_tool.py:457`, `tools/git_info_tool.py:1036`, `:1166`,
-`:2028`, `tools/mcp_server_connect.py:106`), and `infra/workspace_lifecycle_manager.py:38` never uses
+`:2028`), and `infra/workspace_lifecycle_manager.py:38` never uses
 the name at all. Counting `import subprocess` overstates the spawn surface; counting spawns gives the
 eight above.
 
@@ -311,8 +311,9 @@ site* — for the two gated doors the checks run in a fixed order inside the doo
 bypass them — and *the door inventory is total and machine-checked* — every spawn in the scanned
 trees is either a listed door, an allowlisted offender with a stated reason, or a sanctioned caller.
 The wrong statement, which the code contradicts, is *"`host_port.py` is the only module permitted to
-import `subprocess`"*: eight modules in the scanned trees do spawn, and four more import the module
-without doing so. A related ticket makes the general point that this class of rule must be expressed
+import `subprocess`"*: nineteen modules in the scanned trees import it -- sixteen of them spawn (the
+fifteen spawning `ALLOWED_EXCEPTIONS` entries plus `thoughtmachine/host_port.py`), and three import the module
+without spawning (`tools/git_info_tool.py`, `tools/git_write_tool.py`, `infra/workspace_lifecycle_manager.py`). A related ticket makes the general point that this class of rule must be expressed
 as a property rather than an inventory
 (`.thoughtmachine/working_docs/ticket-hygiene-host-port-import-rule-is-inventory-not-property.md:83`).
 Section 11, item 5 is resolved by the inventory above.
@@ -472,7 +473,7 @@ fact in a standup.
    (`SCAN_ROOTS` `:62-70`, `SANCTIONED_MODULES` `:78`, `ALLOWED_OFFENDERS` `:91`) accounts for every other
    spawn in the scanned trees. Exactly one door is ungated at spawn, and it says so
    (`tools/mcp_client.py:226-240`). The stored "~11 unadjudicated `import subprocess` sites" mixed imports
-   with spawns: `tools/git_write_tool.py`, `tools/git_info_tool.py`, `tools/mcp_server_connect.py` and
+   with spawns: `tools/git_write_tool.py`, `tools/git_info_tool.py` and
    `infra/workspace_lifecycle_manager.py` import the module and never spawn, and
    `infra/containers/executor.py` spawns at `:1412` now, not `:1259`. **Section 7.**
 6. **Are two `knowledge/project/` files tracked by accident?** `INFRA_ONBOARDING.md` §1 claims
