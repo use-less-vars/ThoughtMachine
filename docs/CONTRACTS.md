@@ -4,7 +4,7 @@ This ledger names the invariants the machine actually guarantees, each with the 
 enforces it and a test that fails when the behaviour it pins is broken — proved by hand, where it has
 been proved, and marked GAP where it has not. Every test it names is run by
 the fast contract gate (`.github/workflows/contract-gate.yml`), which runs more than it names: the gate
-enumerates twenty-eight test files today and this ledger cites sixteen of them, because
+enumerates twenty-eight test files today and this ledger cites seventeen of them, because
 `tests/test_contracts_ledger_parity.py` enforces *cited ⊆ run* rather than equality, and the uncited
 extras are gate-only additions explained in that workflow's own header. Parity with the other ledger —
 the invariant list in `.thoughtmachine/knowledge/project/architecture_invariants.md` — is enforced by
@@ -405,12 +405,21 @@ stopped at that surface; this contract does not claim otherwise.
    (`thoughtmachine/host_port.py::_credential_env:942-1010`), and an absent, unreadable or
    unresolvable vault entry refuses the call rather than reaching the child
    (`thoughtmachine/host_port.py:986-996`, `agent/credentials/injector.py:99`).
+   The agent's own `{{credential:<name>}}` api_key placeholder is gated by the SAME fail-closed
+   `credential:use` check: `Agent._resolve_credential_placeholder` calls the gate with
+   `required=['credential:use']` before the vault is read and refuses when the gate answers no
+   (`agent/core/agent.py:1202-1290`), and a gate that cannot be imported, or whose effective
+   permissions never resolve, is a denial rather than an allow
+   (`agent/core/agent.py::_resolve_credential_placeholder:1173-1323`).
 2. *No value in argv, the audit trail, a log or an exception.* The port writes key NAMES only —
    `credential_key_names`, `stripped_env_keys` — into its PRE row
    (`thoughtmachine/host_port.py:1300-1319`), and promises in its own docstring that env values are
    never written to the audit trail, a log or an exception message, key names only
    (`thoughtmachine/host_port.py:1395-1396`). The tool path emits one `CREDENTIAL_USE` per name
    with payload `{credential_name, tool_name, session_id}` (`agent/core/tool_executor.py:1117-1138`).
+   Resolving the agent `api_key` placeholder emits one `CREDENTIAL_USE` event per resolved name,
+   with the credential NAME in the payload and the value never on the bus
+   (`agent/core/agent.py:1304-1323`).
    git's credential reaches git only through the environment, argv credential-free
    (`tools/git_write_tool.py:2047-2054`), through exactly one carrier key
    (`thoughtmachine/git_auth_env.py:50`) whose token lives in exactly one value
@@ -422,6 +431,16 @@ stopped at that surface; this contract does not claim otherwise.
    exact `str`, so a `Secret` cannot stringify to `***`
    (`thoughtmachine/host_port.py:1188-1202`). The sandboxed door is hermetic by default
    (`security/sandboxed_execution.py:37-46`, `security/sandboxed_execution.py::_build_env:301-349`).
+   `_build_env` applies the same rule 7 to its own child environment: every inherited key matching
+   `CREDENTIAL_SHAPED` is deleted from the base env, and a caller-supplied `extra_env` key matching
+   it is REFUSED (`ValueError`) except the one audited askpass carrier `ASKPASS_SECRET_ENV`, using
+   the imported pattern and carrier rather than copies
+   (`security/sandboxed_execution.py::_build_env:301-349`, `security/sandboxed_execution.py:30-31`).
+   The credential NAME is shape-checked too: `CredentialInjector._validate_key` refuses any key that
+   does not fullmatch the ONE audited `thoughtmachine.validation.CREDENTIAL_NAME_RE`, naming the
+   allowed shape and the offending name
+   (`agent/credentials/injector.py::_validate_key:165-203`, `agent/credentials/injector.py:193-203`,
+   `thoughtmachine/validation.py:63-67`).
 4. *A reference is a pointer, not a value and not a grant.* The reference body must be exactly one
    `{name: non-empty str}`, so a body carrying a `value` field is a 422
    (`web_ui/backend/workspace_routes.py::_reference_body_value:4111-4149`); the value is never
@@ -435,7 +454,8 @@ stopped at that surface; this contract does not claim otherwise.
 **Enforcement site:** `thoughtmachine/host_port.py::_credential_env:942-1010`,
 `thoughtmachine/host_port.py::_preflight:1212-1232`, `thoughtmachine/host_port.py:1169-1202`,
 `thoughtmachine/host_port.py:1265-1319`, `agent/core/tool_executor.py:1068-1093`,
-`agent/core/tool_executor.py:1117-1138`, `agent/credentials/injector.py:73-99`,
+`agent/core/tool_executor.py:1117-1138`,
+`agent/core/agent.py::_resolve_credential_placeholder:1173-1323`, `agent/credentials/injector.py:73-99`,
 `agent/credentials/injector.py::_validate_key`, `thoughtmachine/validation.py:63-67`,
 `security/sandboxed_execution.py:37-46`, `thoughtmachine/git_auth_env.py:50`,
 `tools/git_write_tool.py:2047-2054`, `web_ui/backend/workspace_routes.py:4111-4149`,
@@ -451,17 +471,34 @@ port call with one is refused under `credential_inject=False` with no PRE row an
 an inherited credential-shaped variable is stripped from the child's copy with only its NAME in the
 PRE row's `stripped_env_keys` and its value nowhere in the audit file
 (`tests/test_host_solver_credentials.py:1-13`).
+`tests/test_credential_contract_holes.py` pins all three closed holes
+(`tests/test_credential_contract_holes.py:107-171` HOLE 1, the agent `api_key` placeholder: a granted
+resolve emits exactly one `CREDENTIAL_USE` event whose payload never carries the value, and a denied,
+unimportable or unresolved gate refuses naming `credential:use` with the injector never constructed;
+`tests/test_credential_contract_holes.py:174-269` HOLE 2, the sandboxed `_build_env`: an inherited
+credential-shaped key is dropped, a credential-shaped `extra_env` key is refused naming rule 7 with
+the value never echoed, and the audited askpass carrier stays allowed;
+`tests/test_credential_contract_holes.py:272-369` HOLE 3, the credential-name shape: the injector
+holds the imported regex object itself, a conforming name passes, and a non-conforming name is
+refused naming the shape through `resolve` and `inject` as well as `_validate_key`).
 
-**Verdict:** PARTIAL — the grant check, the names-only audit and the credential-shaped strip are
-enforced on the host port and on the tool placeholder path, and the git askpass carrier is single
-and env-only. Three measured holes keep this off ENFORCED: the agent's own `api_key` placeholder
-resolves with neither a `credential:use` check nor a `CREDENTIAL_USE` event
-(`agent/core/agent.py:1173-1210`); the sandboxed door builds its child environment from a fixed
-strip list and applies no credential-shaped scan at all
-(`security/sandboxed_execution.py::_build_env:301-349`, `security/sandboxed_execution.py:37-46`);
-and the vault reader validates a key's path shape but never applies `CREDENTIAL_NAME_RE`
-(`agent/credentials/injector.py::_validate_key`, `thoughtmachine/validation.py:63-67`). The grant
-is also coarse — `credential` has exactly one entry, `use`
+**Verdict:** **ENFORCED** for the narrowed claim — no credential value reaches a child's argv, the
+audit trail, a log or an exception except through a grant-checked, name-audited resolution. The grant
+check, the names-only audit and the credential-shaped strip are enforced on the host port, on the
+tool placeholder path and on the agent's own `api_key` placeholder; the sandboxed door scans its own
+child environment; the vault reader shape-checks the name; and the git askpass carrier is single and
+env-only. The three holes measured against the earlier row are CLOSED by #852 (`b7aafd0d`), each now
+with a test that detects its return: the agent `api_key` placeholder resolved with neither a
+`credential:use` check nor a `CREDENTIAL_USE` event and is now gated and audited
+(`agent/core/agent.py::_resolve_credential_placeholder:1173-1323`,
+`tests/test_credential_contract_holes.py:107-171`); the sandboxed door applied no credential-shaped
+scan and now drops inherited matching keys and refuses a matching `extra_env` key
+(`security/sandboxed_execution.py::_build_env:301-349`,
+`tests/test_credential_contract_holes.py:174-269`); and the vault reader applied no
+`CREDENTIAL_NAME_RE` and now refuses a non-conforming name
+(`agent/credentials/injector.py::_validate_key:165-203`,
+`tests/test_credential_contract_holes.py:272-369`). The residuals are kept, not hidden: the grant is
+also coarse — `credential` has exactly one entry, `use`
 (`security/resource_catalog.py:209`, `security/resource_catalog.py:202-212`), so `credential:use`
 authorises any vault-resolvable name; per-name policy is [PLAN], not built. `needs.credentials` is
 likewise a declaration that gates nothing yet, because the one loader call passes no vault name
@@ -640,7 +677,7 @@ What the trigger blocks and job names add to that table:
   test files** — no glob, no `-m` expression. Two consequences worth knowing: a new test that proves a
   contract does not join the gate by existing (it must be added to the workflow *and* cited here), and
   the parity check described in the previous section is itself one of the twenty-eight, so it fails the
-  gate it is part of. Note the direction: the gate runs twenty-eight files and this ledger cites sixteen of
+  gate it is part of. Note the direction: the gate runs twenty-eight files and this ledger cites seventeen of
   them, because the parity check enforces *cited ⊆ run*, not equality. The job carries
   `timeout-minutes: 10` and separately reports wall time against a stated 120-second budget; that
   budget is observed, not enforced.
