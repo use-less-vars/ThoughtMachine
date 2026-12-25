@@ -91,3 +91,23 @@ export async function fetchCredentialReferences(workspaceId) {
   return res.json()
 }
 
+// The workspace's provider REFERENCES (ids only, the reused capabilities.json
+// `allowed_providers` list) with their resolution status (read-only list for
+// the Providers tab). No API key or other key material is accepted, stored or
+// returned by this surface.
+// Response: { workspace_id, references: [{provider_id, status, label,
+//   imported_at, reason?}], fail_closed_reason, resolved_at }
+// `status` is 'resolved' or 'dangling'; `reason` is present only when dangling;
+// `label` is the profile's public label and is null when dangling;
+// `imported_at` is always null on this surface.
+export async function fetchProviderReferences(workspaceId) {
+  const res = await fetch(
+    API_BASE +
+      '/api/workspace/' +
+      encodeURIComponent(workspaceId) +
+      '/provider-references'
+  )
+  if (!res.ok) throw await parseError(res)
+  return res.json()
+}
+
