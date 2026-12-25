@@ -136,7 +136,6 @@ STATUSES = ("fresh", "stale", "expired", "unknown")
 # Seeded from ONE real ``--seed`` run on 2026-12-22; shrink-only: fresh/unknown -> DELETE.
 LEGACY_ALIVE_DOCS: set[str] = {
     "project/CI_PROCESS.md",
-    "project/KB_SCHEMA_V2.md",
     "project/MANDATORY_STOP.md",
     "project/ORCHESTRATOR_GUIDE.md",
     "project/architecture_invariants.md",
@@ -146,12 +145,9 @@ LEGACY_ALIVE_DOCS: set[str] = {
     "project/envelope_truth_tickets_2026-12-16.md",
     "project/execution_tooling_limitations.md",
     "project/f1_permission_ui_part2_ticket_2026-12-16.md",
-    "project/kb_field_evaluation.md",
     "project/long_running_tool_signals_design_2026-12-16.md",
     "project/o3_mcp_chokepoint_design_2026-12-16.md",
-    "project/operator-dashboard.md",
     "project/product_decisions.md",
-    "project/ratchet_hardening_plan_2026-12-15.md",
     "project/resource_arc_contract.md",
     "project/resource_model_design_2026-12-17.md",
     "project/scope_and_import_model.md",
