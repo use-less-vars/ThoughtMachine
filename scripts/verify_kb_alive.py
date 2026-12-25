@@ -141,7 +141,6 @@ LEGACY_ALIVE_DOCS: set[str] = {
     "project/ORCHESTRATOR_GUIDE.md",
     "project/architecture_invariants.md",
     "project/brief_design_2026-12-17.md",
-    "project/contract_kb_link_design_2026-12-16.md",
     "project/design_container_lifecycle_and_reclamation.md",
     "project/envelope_truth_tickets_2026-12-16.md",
     "project/execution_tooling_limitations.md",
