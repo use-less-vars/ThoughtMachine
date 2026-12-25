@@ -813,3 +813,8 @@ web_ui/frontend/.dist-build-stamp
 docs/receipts/*
 !docs/receipts/entry-policy-n1-sweeps.md
 
+# Untiered legacy index (KB_LEGACY_INDEX.md): the navigation map for the 71 legacy
+# documents no tier owns, tracked so a clone can read the map. Its targets are
+# machine-only and absent from a clone, so its links dangle in a clone by design.
+# Must stay AFTER `.thoughtmachine/knowledge/project/**/*.md` above.
+!.thoughtmachine/knowledge/project/KB_LEGACY_INDEX.md
