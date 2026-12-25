@@ -216,6 +216,7 @@ from infra.container_create import (
     HardeningRecipe as _HardeningRecipe,
     MountSpec,
     _expected_hardening_recipe,
+    _hardening_conformance,
     create_hardened_container,
 )
 from thoughtmachine.container_record import (
@@ -1675,6 +1676,48 @@ class ResourceContainerManager:
                             sorted(set(_extra_env_keys)),
                         )
                         stale = True
+
+            # --- HARDENING axis (R3 slice 3): the docker hardening axes THIS
+            # manager owns.  The canonical predicate (infra.container_create)
+            # covers four axes, but only cap_drop/security_opt are judged here:
+            # read_only and user have their own axes above, and
+            # _create_resource_container RE-STAMPS recipe.user to host_user() or
+            # "0:0", so the recipe's user is NOT the value a legitimately
+            # created resource container carries.  A live container weaker than
+            # the expected recipe on cap_drop or security_opt is authority we
+            # did not grant -> stale, reaped by the lifecycle funnel below.
+            #
+            # ABSENT-key rule (the predicate's own): an ABSENT backing key means
+            # the daemon exposes no surface on that axis, so the axis is SKIPPED
+            # and never drift; PRESENT-but-wrong is a mismatch.
+            #
+            # SENTINEL rule: the predicate reports UNREADABLE attrs as the
+            # distinct sentinel ["attrs_unreadable"].  That is UNVERIFIABLE, not
+            # conformant, so it is FAIL-CLOSED here: mark stale and name the
+            # sentinel, never silently reuse an unverifiable container.
+            _hardening_failures = _hardening_conformance(
+                container, _expected_hardening_recipe()
+            )
+            if "attrs_unreadable" in _hardening_failures:
+                _LOG.warning(
+                    "resource container %s attrs_unreadable: hardening "
+                    "conformance is UNVERIFIABLE (container attrs could not be "
+                    "read); marking stale (fail-closed)",
+                    getattr(container, "id", None),
+                )
+                stale = True
+            else:
+                _hardening_drifted = sorted(
+                    set(_hardening_failures) & {"cap_drop", "security_opt"}
+                )
+                if _hardening_drifted:
+                    _LOG.warning(
+                        "resource container %s hardening drifted on axis %s; "
+                        "marking stale",
+                        getattr(container, "id", None),
+                        _hardening_drifted,
+                    )
+                    stale = True
 
         if stale:
             # The lifecycle funnel is the single arbiter of whether the
