@@ -350,6 +350,13 @@ export default function adaptWorkerEvent(evt) {
       if (typeof req.tool_call_id === 'string' && req.tool_call_id) {
         msg.tool_call_id = req.tool_call_id
       }
+      // Image ids a tool handed back (view_image).  The producer sends BARE id
+      // strings on `images` and omits the key entirely when there are none
+      // (tools/workspace/worker_thread.py:693-698); MessageBubble renders each
+      // one from GET /api/session/{session_id}/image/{image_id}.  Absent here
+      // means no `images` key at all, so image-free tool results are unchanged.
+      const images = Array.isArray(resp.images) ? resp.images : []
+      if (images.length > 0) msg.images = images.slice()
       return msg
     }
 
