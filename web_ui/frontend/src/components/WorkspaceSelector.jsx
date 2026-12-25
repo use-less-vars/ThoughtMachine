@@ -11,6 +11,7 @@ import useWorkspaceStore from '../store/workspaceStore'
 import FolderBrowser from './FolderBrowser'
 import VaultHealthBanner from './VaultHealthBanner'
 import VaultHealthPanel from './VaultHealthPanel'
+import SetupDoctorPanel from './SetupDoctorPanel'
 import GlobalSessions from './GlobalSessions'
 import GlobalContainers from './GlobalContainers'
 import RecordContainerPanel from './RecordContainerPanel'
@@ -229,6 +230,7 @@ export default function WorkspaceSelector() {
     <div className="ws-selector">
       <VaultHealthBanner />
       <VaultHealthPanel defaultOpen={false} />
+      <SetupDoctorPanel defaultOpen={false} />
       <main className="ws-main">
         <div className="gms-header">
           <h2 className="ws-main-title">Global Management</h2>
