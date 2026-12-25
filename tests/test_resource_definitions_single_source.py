@@ -205,16 +205,55 @@ def test_bad_needs_credentials_name_refuses(tmp_path):
     copy = _copy_defs(tmp_path)
     _mutate(copy, "git", lambda d: d.update(needs={"credentials": ["not-an-env-name"]}))
     with pytest.raises(loader.DefinitionInvalid, match=r"git\.json: needs\.credentials:"):
-        loader.load_definitions(copy, vault_credential_names=["SOME_TOKEN"])
+        loader.load_definitions(copy)
 
 
-def test_credential_name_absent_from_the_vault_refuses(tmp_path):
+def test_the_credential_name_regex_is_the_ports_regex():
+    """R1-2 ruling 3: import is a REGEX rule -- the same one the port uses."""
+    import thoughtmachine.host_port as host_port
+
+    assert loader.CREDENTIAL_NAME_RE.pattern == host_port._CREDENTIAL_ENV_KEY.pattern
+
+
+def test_credential_existence_is_never_checked_at_import(tmp_path):
+    """A name matching the regex is admitted whether or not the vault has it.
+
+    Existence is a CALL-TIME refusal (the port's ``CredentialError``): this
+    loader reads no vault, so ``load_definitions`` takes no vault data at all.
+    """
+    assert "vault_credential_names" not in loader.load_definitions.__code__.co_varnames
     copy = _copy_defs(tmp_path)
     _mutate(copy, "git", lambda d: d.update(needs={"credentials": ["SOME_TOKEN"]}))
-    with pytest.raises(loader.DefinitionInvalid, match="not present in the vault"):
-        loader.load_definitions(copy, vault_credential_names=["OTHER_TOKEN"])
-    # ... and an unverifiable name (no vault list supplied) is refused too.
-    with pytest.raises(loader.DefinitionInvalid, match="cannot be verified"):
+    assert loader.load_definitions(copy)["git"]["needs"]["credentials"] == ["SOME_TOKEN"]
+
+
+def test_shipped_ee_solver_declares_an_empty_credential_list():
+    defs = loader.load_definitions()
+    assert defs["ee_solver"]["needs"] == {"credentials": []}
+
+
+def test_unknown_needs_key_refuses(tmp_path):
+    copy = _copy_defs(tmp_path)
+    _mutate(copy, "git", lambda d: d.update(needs={"credentials": [], "tokens": []}))
+    with pytest.raises(loader.DefinitionInvalid, match=r"git\.json: needs: unknown key\(s\)"):
+        loader.load_definitions(copy)
+
+
+def test_duplicate_credential_name_refuses(tmp_path):
+    copy = _copy_defs(tmp_path)
+    _mutate(
+        copy, "git",
+        lambda d: d.update(needs={"credentials": ["SOME_TOKEN", "SOME_TOKEN"]}),
+    )
+    with pytest.raises(loader.DefinitionInvalid, match="duplicate credential name 'SOME_TOKEN'"):
+        loader.load_definitions(copy)
+
+
+@pytest.mark.parametrize("bad", [{}, "", 0])
+def test_a_non_list_needs_credentials_refuses(tmp_path, bad):
+    copy = _copy_defs(tmp_path)
+    _mutate(copy, "git", lambda d: d.update(needs={"credentials": bad}))
+    with pytest.raises(loader.DefinitionInvalid, match=r"git\.json: needs\.credentials:"):
         loader.load_definitions(copy)
 
 

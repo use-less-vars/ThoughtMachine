@@ -71,6 +71,8 @@ PRE_FIELDS = {
     # §6: the credential_ref declaration is auditable from the PRE line alone,
     # by entry NAME only -- the value never reaches the audit trail.
     "credential_ref",
+    # R1-2: the declared credential NAMES, beside credential_ref, names only.
+    "credential_names",
     "credential_key_names",
 }
 

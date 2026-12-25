@@ -56,6 +56,8 @@ PRE_FIELDS = {
     "credential_inject",
     "stripped_env_keys",
     "credential_ref",
+    # R1-2: the declared credential NAMES, beside credential_ref, names only.
+    "credential_names",
     "credential_key_names",
 }
 
