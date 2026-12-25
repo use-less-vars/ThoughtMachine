@@ -609,6 +609,12 @@ class ToolExecutor:
             # 'success': True), so an absent key keeps meaning "no verdict".
             if 'success' in tool_execution_result:
                 tool_entry['success'] = tool_execution_result['success']
+            # An image attachment (ViewImageTool) rides the SAME ``images`` key
+            # the transcript tool message above carries, so the event stream
+            # (worker panel) does not lose the ids.  Never invented: absent
+            # unless the tool actually attached an image.
+            if _attachment_ids:
+                tool_entry['images'] = list(_attachment_ids)
             executed_tools.append(tool_entry)
             # Pause wind-down: an interrupted tool result is a CONTROL signal,
             # not an observation.  When the interruption was caused by a pause,

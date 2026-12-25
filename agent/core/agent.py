@@ -2666,7 +2666,14 @@ class Agent:
                                     success = False
                         if not success:
                             error = result
-                        processed_tools.append({'name': tool_info.get('name'), 'arguments': tool_info.get('arguments'), 'result': result, 'success': success, 'error': error, 'turn': self._display_turn, 'tool_call_id': tool_info.get('tool_call_id', '')})
+                        processed_tool = {'name': tool_info.get('name'), 'arguments': tool_info.get('arguments'), 'result': result, 'success': success, 'error': error, 'turn': self._display_turn, 'tool_call_id': tool_info.get('tool_call_id', '')}
+                        # Image attachment ids (ViewImageTool) ride the SAME
+                        # ``images`` key the main-turn transcript tool message
+                        # carries, so the worker panel's tool_result event keeps
+                        # them.  Never invented: absent unless there are ids.
+                        if tool_info.get('images'):
+                            processed_tool['images'] = list(tool_info['images'])
+                        processed_tools.append(processed_tool)
                     # Commit ALL tool results to user_history BEFORE yielding any events
                     # (tool_call, tool_result) so a pause between yields doesn't lose data.
                     if turn_transaction:
@@ -2677,6 +2684,8 @@ class Agent:
                         yield event_dict
                     for tool in processed_tools:
                         event_dict = {'type': 'tool_result', 'tool_name': tool['name'], 'result': tool['result'], 'success': tool['success'], 'error': tool['error'], 'turn': tool['turn'], 'tool_call_id': tool['tool_call_id']}
+                        if tool.get('images'):
+                            event_dict['images'] = list(tool['images'])
                         self._add_conversation_data_to_event(event_dict)
                         yield event_dict
                     # Flush any buffered token warnings after the turn is committed
