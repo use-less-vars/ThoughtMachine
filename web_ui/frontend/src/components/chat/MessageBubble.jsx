@@ -644,6 +644,12 @@ function MessageContent({ msg, sessionId }) {
           {msg.result !== undefined && msg.result !== null && String(msg.result) !== ''
             ? <TruncatableContent text={String(msg.result)} />
             : null}
+          {/* A tool result that carries images is folded INTO this bubble by
+              mergeToolMessages (same tool_call_id), so its image ids arrive on
+              THIS row — they must render here too, not only on the standalone
+              'tool_result' row below.  MessageImages renders nothing when the
+              row has no images. */}
+          <MessageImages msg={msg} sessionId={sessionId} />
         </>
       )
     case 'tool_result':

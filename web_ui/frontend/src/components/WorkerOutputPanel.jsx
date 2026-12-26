@@ -109,9 +109,21 @@ export function normaliseToolEvent(eventType, data, fallbackResponse) {
     }
   }
   if (eventType === 'tool_result') {
+    const response = { result: d.result || '' }
+    /* Image ids returned by a worker's own tool (view_image and friends) are
+     * forwarded by the backend on the SAME `images` key the main-turn
+     * transcript tool message carries (tools/workspace/worker_thread.py:693-698
+     * copies event['images'] into the published tool_result payload; bridge.py
+     * forwards that payload as `data`).  They are BARE id strings — no media
+     * type, no bytes — and the key is absent when there are none, so ordinary
+     * tool results keep the exact shape they had.  MessageBubble turns each id
+     * into GET /api/session/{session_id}/image/{image_id}. */
+    if (Array.isArray(d.images) && d.images.length > 0) {
+      response.images = d.images.slice()
+    }
     return {
       request: { tool: d.tool_name || 'unknown', success: d.success !== false, ...tc },
-      response: { result: d.result || '' },
+      response,
     }
   }
   return null
