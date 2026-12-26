@@ -326,6 +326,13 @@ web_ui/frontend/.npmrc
 !.thoughtmachine/knowledge/personal/
 .thoughtmachine/knowledge/personal/*
 !.thoughtmachine/knowledge/personal/handoffs.md
+
+# 2026-12-26 — `personal/task_tracker.md` ships with the repo by operator ruling.
+# `project/roadmap.md` points readers at it as where the 1-14 status list
+# survives, and a baselined-but-absent path is a dangling instruction: an
+# untracked tracker exists in one working copy only. The negation MUST stay
+# AFTER the `.thoughtmachine/knowledge/personal/*` wildcard above it.
+!.thoughtmachine/knowledge/personal/task_tracker.md
 # 2026-12-13 — frozen pre-distillation snapshot of personal/bugs_and_fixes.md, taken
 # before anyone distils it. Negated for the same reason as the files above: an archive
 # a clone cannot see is not an archive.

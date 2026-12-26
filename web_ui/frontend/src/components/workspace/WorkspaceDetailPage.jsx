@@ -12,10 +12,12 @@ import {
   addCredentialReference,
   addProviderReference,
   fetchCredentialReferences,
+  fetchMcpServers,
   fetchProviderReferences,
   fetchTools,
   removeCredentialReference,
   removeProviderReference,
+  updateWorkspaceLabel,
   updateWorkspacePermissions,
 } from './workspaceApi'
 import VaultHealthBanner from '../VaultHealthBanner'
@@ -27,6 +29,8 @@ import WorkerBlueprintPanel from '../WorkerBlueprintPanel'
 import DockerfileEditor from '../DockerfileEditor'
 import DomainAllowlistEditor from '../DomainAllowlistEditor'
 import { usePermissionVocab } from '../../store/useStore'
+import useWorkspaceStore from '../../store/workspaceStore'
+import { fetchGlobalSummary } from '../../globalApi'
 import { isVocabAvailable, isDisplayOnly } from '../../data/permissionVocab'
 import './WorkspaceDetailPage.css'
 
@@ -38,6 +42,7 @@ const TABS = [
   'Workers',
   'Session Defaults',
   'Tools',
+  'MCP Servers',
   'Credentials',
   'Providers',
 ]
@@ -963,6 +968,100 @@ function ProviderReferenceRow({ row, onRemove, busy, locked }) {
   )
 }
 
+// ---- MCP Servers tab --------------------------------------------------------
+
+// The workspace's MCP server CONFIGURATIONS, read from
+//   GET /api/workspace/{id}/mcp_servers
+// The route serves the workspace's mcp_servers.json VERBATIM as a bare JSON
+// array (no field whitelist, no redaction), so a row MAY carry env, args,
+// headers or a secret-shaped key (api_key, token, ...). This tab is therefore
+// fail-closed and VALUE-FREE by default: a row is rendered by NAME and COUNT,
+// never by value.
+//
+// Honesty rules (mirroring CredentialsTab):
+//   - While the fetch is in flight the tab shows the loading note and ZERO rows.
+//   - A 2xx whose body is not an array is a FAILED read, not an empty list.
+//   - No row, and no value from a row, is ever JSON.stringify'd or rendered as
+//     an object; a collection only ever contributes its ENTRY COUNT.
+//
+// Read-only: no create / edit / delete control lives here.
+
+const MCP_SAFE_URL_RE = /^https?:\/\/[A-Za-z0-9._~:/%\-]+$/
+
+// The ONLY keys whose value this tab may show verbatim -- and only as a scalar.
+const MCP_VALUE_KEYS = ['name', 'transport', 'type', 'description', 'enabled', 'disabled']
+
+// Row identity: the served name when it is a non-empty string, else its 1-based
+// position. Nothing else in the row can supply the label.
+function mcpServerRowLabel(row, index) {
+  const name = row && typeof row === 'object' ? row.name : null
+  return typeof name === 'string' && name ? name : '#' + (index + 1)
+}
+
+// Project one row into the ONLY strings this tab may render. Pure, so the
+// rendering rule is unit-testable without the DOM:
+//   allow-listed key, safe scalar   -> `<key>: <value>`
+//   url matching MCP_SAFE_URL_RE    -> `url: <value>`; anything else -> `url: hidden`
+//   env / headers                   -> `<key>: <N> entries` (own keys, never names)
+//   args                            -> `args: <N> entries` (length, never values)
+//   any other array or plain object -> `<key>: <N> entries`
+//   any other scalar (api_key, ...) -> `<key>: hidden`
+function mcpServerEntries(row) {
+  if (!row || typeof row !== 'object' || Array.isArray(row)) return []
+  return Object.keys(row).map((key) => {
+    const value = row[key]
+    if (
+      MCP_VALUE_KEYS.indexOf(key) !== -1 &&
+      (typeof value === 'string' || typeof value === 'boolean')
+    ) {
+      return { key, text: `${key}: ${String(value)}` }
+    }
+    if (key === 'url') {
+      return {
+        key,
+        text:
+          typeof value === 'string' && MCP_SAFE_URL_RE.test(value)
+            ? `url: ${value}`
+            : 'url: hidden',
+      }
+    }
+    if (key === 'env' || key === 'headers') {
+      const count =
+        value && typeof value === 'object' && !Array.isArray(value)
+          ? Object.keys(value).length
+          : 0
+      return { key, text: `${key}: ${count} entries` }
+    }
+    if (key === 'args') {
+      return { key, text: `args: ${Array.isArray(value) ? value.length : 0} entries` }
+    }
+    if (Array.isArray(value) || (value && typeof value === 'object')) {
+      return { key, text: `${key}: ${Object.keys(value).length} entries` }
+    }
+    return { key, text: `${key}: hidden` }
+  })
+}
+
+function McpServerRow({ row, index }) {
+  const label = mcpServerRowLabel(row, index)
+  const entries = mcpServerEntries(row)
+
+  return (
+    <div className="wdp-tool-row" data-testid={`mcp-server-row-${label}`}>
+      <span className="wdp-tool-name">{label}</span>
+      {entries.map((entry) => (
+        <span
+          className="wdp-tool-perm"
+          key={entry.key}
+          data-testid={`mcp-server-field-${label}-${entry.key}`}
+        >
+          {entry.text}
+        </span>
+      ))}
+    </div>
+  )
+}
+
 function ProvidersTab({ workspaceId }) {
   // phase: 'loading' | 'error' | 'ready'. The FIRST paint is 'loading', so the
   // tab can never flash the empty copy before the fetch settles.
@@ -1172,6 +1271,93 @@ function ProvidersTab({ workspaceId }) {
   )
 }
 
+function McpServersTab({ workspaceId }) {
+  // phase: 'loading' | 'error' | 'ready'. The FIRST paint is 'loading', so the
+  // tab can never flash the empty copy before the fetch settles.
+  const [phase, setPhase] = useState('loading')
+  const [rows, setRows] = useState([])
+  const [errorNote, setErrorNote] = useState('')
+
+  useEffect(() => {
+    // Stale-response guard: a settle that lands after unmount, or after the
+    // workspace changed, must not reach state.
+    let cancelled = false
+
+    setPhase('loading')
+    setRows([])
+    setErrorNote('')
+
+    fetchMcpServers(workspaceId)
+      .then((data) => {
+        if (cancelled) return
+        if (!Array.isArray(data)) {
+          // A 2xx with no array is still a failed read: painting the empty copy
+          // would claim the workspace declares no MCP servers.
+          setErrorNote('The MCP server read failed \u2014 the response carried no array.')
+          setPhase('error')
+          return
+        }
+        setRows(data)
+        setPhase('ready')
+      })
+      .catch((err) => {
+        if (cancelled) return
+        setErrorNote(
+          `The MCP server read failed \u2014 ${
+            (err && err.message) || 'the request did not complete'
+          }.`
+        )
+        setPhase('error')
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [workspaceId])
+
+  return (
+    <div className="wdp-tab-content" data-testid="mcp-servers-tab">
+      <div className="wdp-note">
+        Read-only. A server's environment variables, arguments, headers and every other
+        non-listed value are never shown here (entry counts only). This workspace's
+        mcp_servers.json is displayed, never executed.
+      </div>
+
+      {phase === 'loading' ? (
+        <div className="wdp-loading" data-testid="mcp-servers-loading">
+          <div className="wdp-spinner" aria-label="Loading MCP servers" />
+        </div>
+      ) : null}
+
+      {phase === 'error' ? (
+        <div className="wdp-error" role="alert" data-testid="mcp-servers-error">
+          <div className="wdp-error-text" data-testid="mcp-servers-fail-closed">
+            {errorNote}
+          </div>
+        </div>
+      ) : null}
+
+      {phase === 'ready' ? (
+        rows.length === 0 ? (
+          <div className="wdp-empty" data-testid="mcp-servers-empty">
+            This workspace declares no MCP servers.
+          </div>
+        ) : (
+          <div className="wdp-tool-list">
+            {rows.map((row, index) => (
+              <McpServerRow
+                key={`${mcpServerRowLabel(row, index)}-${index}`}
+                row={row}
+                index={index}
+              />
+            ))}
+          </div>
+        )
+      ) : null}
+    </div>
+  )
+}
+
 // ---- Page --------------------------------------------------------------------
 
 export default function WorkspaceDetailPage({ workspaceId }) {
@@ -1184,6 +1370,11 @@ export default function WorkspaceDetailPage({ workspaceId }) {
   const [applySuccess, setApplySuccess] = useState(null)
   const [activeTab, setActiveTab] = useState('Overview')
   const [showNewSession, setShowNewSession] = useState(false)
+  // Inline rename of the workspace label (PUT /api/workspace/{id}/label).
+  const [renaming, setRenaming] = useState(false)
+  const [renameDraft, setRenameDraft] = useState('')
+  const [renameSaving, setRenameSaving] = useState(false)
+  const [renameError, setRenameError] = useState(null)
   // The served permission vocabulary — the apply path normalises the outgoing
   // permissions dict against it (see buildPermissionsPayload).
   const permissionVocab = usePermissionVocab()
@@ -1197,6 +1388,14 @@ export default function WorkspaceDetailPage({ workspaceId }) {
       setLocalPermissions({ ...(summary.permissions || {}) })
     }
   }, [summary])
+
+  // Switching workspaces must never carry the previous draft into the editor.
+  useEffect(() => {
+    setRenaming(false)
+    setRenameDraft('')
+    setRenameError(null)
+    setRenameSaving(false)
+  }, [workspaceId])
 
   const hostChanged = summary ? hostAllowed !== !!summary.allow_host_resources : false
   const permissionsDirty =
@@ -1284,6 +1483,54 @@ export default function WorkspaceDetailPage({ workspaceId }) {
     }
   }
 
+  const startRename = () => {
+    setRenameDraft(summary?.label || summary?.workspace_id || '')
+    setRenameError(null)
+    setRenaming(true)
+  }
+
+  const cancelRename = () => {
+    setRenaming(false)
+    setRenameDraft('')
+    setRenameError(null)
+  }
+
+  // The backend refuses a blank label (422); the client refuses it first and
+  // sends NOTHING. Any message the backend does return is shown VERBATIM.
+  const handleRenameSave = async () => {
+    if (renameSaving) return
+    const next = renameDraft.trim()
+    if (!next) {
+      setRenameError('label must not be empty')
+      return
+    }
+    setRenameSaving(true)
+    setRenameError(null)
+    try {
+      await updateWorkspaceLabel(workspaceId, next)
+      await refetch()
+      // Every surface that renders the label refreshes: the workspace list and
+      // the global summary. Neither can fail the rename that already succeeded.
+      try {
+        await useWorkspaceStore.getState().fetchWorkspaces()
+      } catch {
+        // list refresh is best-effort
+      }
+      try {
+        await fetchGlobalSummary()
+      } catch {
+        // fetchGlobalSummary already degrades to null
+      }
+      setRenaming(false)
+      setRenameDraft('')
+      setRenameError(null)
+    } catch (err) {
+      setRenameError((err && err.message) || 'Failed to rename workspace')
+    } finally {
+      setRenameSaving(false)
+    }
+  }
+
   if (!workspaceId) {
     return (
       <div className="wdp-empty-wrap">
@@ -1317,7 +1564,57 @@ export default function WorkspaceDetailPage({ workspaceId }) {
     <div className="wdp-panel">
       <div className="wdp-header">
         <div className="wdp-title-block">
-          <div className="wdp-title">{summary.label || summary.workspace_id}</div>
+          {renaming ? (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '0.4rem',
+                flexWrap: 'wrap',
+              }}
+            >
+              <input
+                type="text"
+                aria-label="Workspace label"
+                value={renameDraft}
+                onChange={(e) => setRenameDraft(e.target.value)}
+                disabled={renameSaving}
+                style={{
+                  fontSize: '1.05rem',
+                  fontWeight: 600,
+                  color: '#cdd6f4',
+                  background: '#181825',
+                  border: '1px solid #45475a',
+                  borderRadius: '4px',
+                  padding: '0.15rem 0.4rem',
+                }}
+              />
+              <button
+                type="button"
+                className="wdp-new-session-btn"
+                onClick={handleRenameSave}
+                disabled={renameSaving}
+              >
+                {renameSaving ? 'Saving\u2026' : 'Save'}
+              </button>
+              <button
+                type="button"
+                className="wdp-new-session-btn"
+                onClick={cancelRename}
+                disabled={renameSaving}
+              >
+                Cancel
+              </button>
+              {renameError && <div className="wdp-apply-error">{renameError}</div>}
+            </div>
+          ) : (
+            <>
+              <div className="wdp-title">{summary.label || summary.workspace_id}</div>
+              <button type="button" className="wdp-new-session-btn" onClick={startRename}>
+                Rename
+              </button>
+            </>
+          )}
           <div className="wdp-ws-id">{summary.workspace_id}</div>
         </div>
         <div className="wdp-header-controls">
@@ -1469,6 +1766,8 @@ export default function WorkspaceDetailPage({ workspaceId }) {
           <WorkersTab summary={summary} workspaceId={workspaceId} />
         ) : activeTab === 'Tools' ? (
           <ToolsTab />
+        ) : activeTab === 'MCP Servers' ? (
+          <McpServersTab workspaceId={workspaceId} />
         ) : activeTab === 'Credentials' ? (
           <CredentialsTab workspaceId={workspaceId} />
         ) : activeTab === 'Providers' ? (

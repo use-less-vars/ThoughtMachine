@@ -81,6 +81,23 @@ export async function updateWorkspacePermissions(workspaceId, payload) {
   return res.json()
 }
 
+// Renames a workspace: PUT /api/workspace/{id}/label with `{ label }` and
+// NOTHING else (the route changes the label only, never permissions). A blank
+// label is refused with 422 and an unknown id with 404; both bodies travel
+// through parseError so the page shows the backend message verbatim.
+export async function updateWorkspaceLabel(workspaceId, label) {
+  const res = await fetch(
+    API_BASE + '/api/workspace/' + encodeURIComponent(workspaceId) + '/label',
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ label }),
+    }
+  )
+  if (!res.ok) throw await parseError(res)
+  return res.json()
+}
+
 // Global tool registry (read-only list for the Tools tab). The backend
 // derives `enabled` from GLOBAL settings (e.g. allow_host_resources), not
 // from this workspace's config — the tab shows the fetched truth as-is.
@@ -195,5 +212,25 @@ export async function removeProviderReference(workspaceId, providerId) {
   )
   if (!res.ok) throw await parseError(res)
   return res.json()
+}
+
+// The workspace's MCP server CONFIGURATIONS (read-only list for the MCP Servers
+// tab). GET /api/workspace/{id}/mcp_servers serves the workspace's
+// mcp_servers.json VERBATIM as a bare JSON array -- no field whitelist -- so a
+// row MAY carry env / args / headers / a secret-shaped key. This fetcher is
+// transport only: the tab renders entries by NAME and COUNT, never by value.
+// Response: [ {name?, transport?, type?, description?, enabled?, disabled?,
+//   url?, env?, args?, headers?, ...}, ... ]
+// A 2xx whose body is NOT an array is a failed read, not an empty list.
+export async function fetchMcpServers(workspaceId) {
+  const res = await fetch(
+    API_BASE + '/api/workspace/' + encodeURIComponent(workspaceId) + '/mcp_servers'
+  )
+  if (!res.ok) throw await parseError(res)
+  const payload = await res.json()
+  if (!Array.isArray(payload)) {
+    throw new Error('no mcp_servers array in the response')
+  }
+  return payload
 }
 

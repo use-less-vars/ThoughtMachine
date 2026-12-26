@@ -939,6 +939,180 @@ describe('WorkspaceDetailPage \u2014 container logs viewer', () => {
   })
 })
 
+
+// ── Rename the workspace label (PUT /api/workspace/{id}/label) ────────────────
+//
+// The route is LABEL-ONLY: the client PUTs `{ label }` and nothing else. A
+// blank label is refused client-side (no request leaves the page), and whatever
+// message the backend returns (422 / 404) is rendered VERBATIM — never
+// re-worded by the page. A successful rename refreshes BOTH label surfaces:
+// the summary (this page's title) plus the workspace list and global summary
+// (the sidebar / header).
+describe('WorkspaceDetailPage — rename workspace', () => {
+  const labelUrl = `/api/workspace/${WORKSPACE_ID}/label`
+
+  it('PUTs {label} to the label route, then shows the new title and refreshes both label surfaces', async () => {
+    const state = { label: 'Research Sandbox' }
+    const putCalls = []
+    const fetchMock = stubFetchByUrl({
+      [`/api/workspace/${WORKSPACE_ID}/summary`]: () =>
+        jsonOk(makeSummary({ label: state.label })),
+      [labelUrl]: (url, init) => {
+        putCalls.push({ url, init })
+        state.label = JSON.parse(init.body).label
+        return jsonOk({ workspace_id: WORKSPACE_ID, label: state.label, root_path: '/tmp' })
+      },
+      '/api/tools': jsonOk({ tools: [] }),
+    })
+
+    render(<WorkspaceDetailPage workspaceId={WORKSPACE_ID} />)
+    await screen.findByText('Research Sandbox')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Rename' }))
+    const input = screen.getByLabelText('Workspace label')
+    expect(input).toHaveValue('Research Sandbox')
+
+    fireEvent.change(input, { target: { value: '  Lab Two  ' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(putCalls).toHaveLength(1))
+    const [{ url, init }] = putCalls
+    expect(String(url)).toContain(labelUrl)
+    expect(init.method).toBe('PUT')
+    expect(init.headers).toEqual({ 'Content-Type': 'application/json' })
+    // Label ONLY — no workspace id, no permissions in the body.
+    expect(JSON.parse(init.body)).toEqual({ label: 'Lab Two' })
+
+    // The editor closes and the refetched summary's label is the new title.
+    expect(await screen.findByText('Lab Two')).toBeInTheDocument()
+    expect(screen.queryByLabelText('Workspace label')).toBeNull()
+    expect(screen.queryByText('Research Sandbox')).toBeNull()
+
+    // Both other surfaces that render the label were refreshed.
+    const urls = fetchMock.mock.calls.map(([u]) => String(u))
+    expect(urls.some((u) => u.includes('/api/workspace/list'))).toBe(true)
+    expect(urls.some((u) => u.includes('/api/global/summary'))).toBe(true)
+  })
+
+  it('refuses a blank label client-side: no PUT is sent at all', async () => {
+    const fetchMock = stubFetchByUrl(routesFor(makeSummary()))
+    render(<WorkspaceDetailPage workspaceId={WORKSPACE_ID} />)
+    await screen.findByText('Research Sandbox')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Rename' }))
+    fireEvent.change(screen.getByLabelText('Workspace label'), { target: { value: '   ' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    expect(await screen.findByText('label must not be empty')).toBeInTheDocument()
+    const urls = fetchMock.mock.calls.map(([u]) => String(u))
+    expect(urls.some((u) => u.includes('/label'))).toBe(false)
+    // The editor stays open with the draft intact.
+    expect(screen.getByLabelText('Workspace label')).toBeInTheDocument()
+  })
+
+  it('shows the 422 backend message verbatim and keeps the editor open with the draft intact', async () => {
+    stubFetchByUrl({
+      [`/api/workspace/${WORKSPACE_ID}/summary`]: summaryRoute(makeSummary()),
+      [labelUrl]: {
+        ok: false,
+        status: 422,
+        json: async () => ({ detail: { errors: ['label must not be empty'] } }),
+        text: async () => JSON.stringify({ detail: { errors: ['label must not be empty'] } }),
+      },
+      '/api/tools': jsonOk({ tools: [] }),
+    })
+    render(<WorkspaceDetailPage workspaceId={WORKSPACE_ID} />)
+    await screen.findByText('Research Sandbox')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Rename' }))
+    fireEvent.change(screen.getByLabelText('Workspace label'), {
+      target: { value: 'Existing Name' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    expect(await screen.findByText('label must not be empty')).toBeInTheDocument()
+    // Not reset on failure: the typed draft is still there.
+    expect(screen.getByLabelText('Workspace label')).toHaveValue('Existing Name')
+    // The editor replaces the title while it is open; the failed rename left the
+    // label untouched, so Cancel shows the original one again.
+    expect(screen.queryByText('Research Sandbox')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(screen.getByText('Research Sandbox')).toBeInTheDocument()
+  })
+
+  it('shows the 404 message verbatim', async () => {
+    const NOT_FOUND = `Workspace '${WORKSPACE_ID}' not found`
+    stubFetchByUrl({
+      [`/api/workspace/${WORKSPACE_ID}/summary`]: summaryRoute(makeSummary()),
+      [labelUrl]: {
+        ok: false,
+        status: 404,
+        json: async () => ({ detail: NOT_FOUND }),
+        text: async () => JSON.stringify({ detail: NOT_FOUND }),
+      },
+      '/api/tools': jsonOk({ tools: [] }),
+    })
+    render(<WorkspaceDetailPage workspaceId={WORKSPACE_ID} />)
+    await screen.findByText('Research Sandbox')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Rename' }))
+    fireEvent.change(screen.getByLabelText('Workspace label'), { target: { value: 'Lab Two' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    expect(await screen.findByText(NOT_FOUND)).toBeInTheDocument()
+    expect(screen.queryByText('Lab Two')).toBeNull()
+  })
+
+  it('Cancel sends nothing and restores the title', async () => {
+    const fetchMock = stubFetchByUrl(routesFor(makeSummary()))
+    render(<WorkspaceDetailPage workspaceId={WORKSPACE_ID} />)
+    await screen.findByText('Research Sandbox')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Rename' }))
+    fireEvent.change(screen.getByLabelText('Workspace label'), { target: { value: 'Lab Two' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+
+    expect(screen.getByText('Research Sandbox')).toBeInTheDocument()
+    expect(screen.queryByLabelText('Workspace label')).toBeNull()
+    const urls = fetchMock.mock.calls.map(([u]) => String(u))
+    expect(urls.some((u) => u.includes('/label'))).toBe(false)
+    expect(urls.some((u) => u.includes('/api/workspace/list'))).toBe(false)
+  })
+
+  it('sends exactly one PUT while a save is in flight (Save disabled, re-entry guarded)', async () => {
+    let resolvePut
+    const putCalls = []
+    stubFetchByUrl({
+      [`/api/workspace/${WORKSPACE_ID}/summary`]: summaryRoute(makeSummary()),
+      [labelUrl]: (url, init) => {
+        putCalls.push({ url, init })
+        return new Promise((resolve) => {
+          resolvePut = resolve
+        })
+      },
+      '/api/tools': jsonOk({ tools: [] }),
+    })
+    render(<WorkspaceDetailPage workspaceId={WORKSPACE_ID} />)
+    await screen.findByText('Research Sandbox')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Rename' }))
+    fireEvent.change(screen.getByLabelText('Workspace label'), { target: { value: 'Lab Two' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(putCalls).toHaveLength(1))
+    const inFlight = screen.getByRole('button', { name: /Saving/ })
+    expect(inFlight).toBeDisabled()
+    fireEvent.click(inFlight)
+    expect(putCalls).toHaveLength(1)
+
+    await act(async () => {
+      resolvePut(jsonOk({ workspace_id: WORKSPACE_ID, label: 'Lab Two', root_path: '/tmp' }))
+    })
+    await waitFor(() => expect(screen.queryByLabelText('Workspace label')).toBeNull())
+    expect(putCalls).toHaveLength(1)
+  })
+})
+
 describe('WorkspaceDetailPage \u2014 Credentials tab', () => {
   async function openCredentialsTab() {
     render(<WorkspaceDetailPage workspaceId={WORKSPACE_ID} />)
@@ -1969,5 +2143,184 @@ describe('WorkspaceDetailPage \u2014 providers reference mutations', () => {
     // The resolved sibling row renders alongside it.
     expect(screen.getByTestId('provider-reference-label-openai')).toHaveTextContent('label: OpenAI')
     expect(screen.getByTestId('providers-tab').textContent).not.toContain('imported')
+  })
+})
+
+// Realistic GET /api/workspace/{id}/mcp_servers payload: the route serves the
+// workspace's mcp_servers.json VERBATIM as a bare JSON array (no field
+// whitelist, no redaction), so a row MAY carry env / args / headers /
+// secret-shaped keys. The tab must render a row by NAME and COUNT only.
+const MCP_SERVERS_URL = `/api/workspace/${WORKSPACE_ID}/mcp_servers`
+
+function mcpServersPayload(rows = []) {
+  return rows
+}
+
+describe('WorkspaceDetailPage \u2014 MCP servers tab', () => {
+  async function openMcpServersTab() {
+    render(<WorkspaceDetailPage workspaceId={WORKSPACE_ID} />)
+    await screen.findByText('Research Sandbox')
+    fireEvent.click(screen.getByRole('tab', { name: 'MCP Servers' }))
+  }
+
+  it('reads GET /api/workspace/<id>/mcp_servers when the tab opens and lists the row names', async () => {
+    stubFetchByUrl(
+      routesFor(makeSummary(), {
+        [MCP_SERVERS_URL]: jsonOk(
+          mcpServersPayload([
+            { name: 'github', transport: 'stdio' },
+            { name: 'search', transport: 'http' },
+          ])
+        ),
+      })
+    )
+    await openMcpServersTab()
+
+    expect(await screen.findByTestId('mcp-server-row-github')).toBeInTheDocument()
+    expect(screen.getByTestId('mcp-server-row-search')).toBeInTheDocument()
+    expect(screen.queryByTestId('mcp-servers-empty')).toBeNull()
+  })
+
+  it('does not read the mcp_servers route while another tab is active', async () => {
+    const fetchMock = stubFetchByUrl(
+      routesFor(makeSummary(), {
+        [MCP_SERVERS_URL]: jsonOk(mcpServersPayload([{ name: 'github' }])),
+      })
+    )
+    const readMcpServers = () =>
+      fetchMock.mock.calls.some(([url]) => String(url).includes('/mcp_servers'))
+
+    render(<WorkspaceDetailPage workspaceId={WORKSPACE_ID} />)
+    await screen.findByText('Research Sandbox')
+    expect(readMcpServers()).toBe(false)
+
+    fireEvent.click(screen.getByRole('tab', { name: 'MCP Servers' }))
+
+    expect(await screen.findByTestId('mcp-server-row-github')).toBeInTheDocument()
+    expect(readMcpServers()).toBe(true)
+  })
+
+  it('never renders env values, only the entry count', async () => {
+    stubFetchByUrl(
+      routesFor(makeSummary(), {
+        [MCP_SERVERS_URL]: jsonOk(
+          mcpServersPayload([
+            {
+              name: 'github',
+              env: { GITHUB_TOKEN: 'ghp_super_secret_env_value', DEBUG: '1' },
+            },
+          ])
+        ),
+      })
+    )
+    await openMcpServersTab()
+
+    expect(await screen.findByText('env: 2 entries')).toBeInTheDocument()
+    expect(document.body.textContent).not.toContain('ghp_super_secret_env_value')
+    // The entry KEY is not rendered either -- only the count.
+    expect(screen.queryByText('GITHUB_TOKEN')).toBeNull()
+  })
+
+  it('never renders args values, only the entry count', async () => {
+    stubFetchByUrl(
+      routesFor(makeSummary(), {
+        [MCP_SERVERS_URL]: jsonOk(
+          mcpServersPayload([
+            {
+              name: 'github',
+              args: ['--token', 'tok_super_secret_arg_value', '--verbose'],
+            },
+          ])
+        ),
+      })
+    )
+    await openMcpServersTab()
+
+    expect(await screen.findByText('args: 3 entries')).toBeInTheDocument()
+    expect(document.body.textContent).not.toContain('tok_super_secret_arg_value')
+    expect(document.body.textContent).not.toContain('--verbose')
+  })
+
+  it('renders an unknown secret-shaped key as hidden and headers as an entry count', async () => {
+    stubFetchByUrl(
+      routesFor(makeSummary(), {
+        [MCP_SERVERS_URL]: jsonOk(
+          mcpServersPayload([
+            {
+              name: 'github',
+              api_key: 'sk-live-do-not-render-me',
+              headers: { Authorization: 'Bearer nope-do-not-render', 'X-Trace': 'z' },
+            },
+          ])
+        ),
+      })
+    )
+    await openMcpServersTab()
+
+    expect(await screen.findByText('api_key: hidden')).toBeInTheDocument()
+    expect(screen.getByText('headers: 2 entries')).toBeInTheDocument()
+    expect(document.body.textContent).not.toContain('sk-live-do-not-render-me')
+    expect(document.body.textContent).not.toContain('Bearer nope-do-not-render')
+  })
+
+  it('shows a safe url by value and hides a url carrying a query or userinfo', async () => {
+    stubFetchByUrl(
+      routesFor(makeSummary(), {
+        [MCP_SERVERS_URL]: jsonOk(
+          mcpServersPayload([
+            { name: 'safe', url: 'http://localhost:8080/mcp' },
+            { name: 'query', url: 'https://api.example.com/mcp?token=tok_abc123' },
+            { name: 'userinfo', url: 'https://user:pw_abc123@api.example.com/mcp' },
+          ])
+        ),
+      })
+    )
+    await openMcpServersTab()
+
+    expect(await screen.findByText('url: http://localhost:8080/mcp')).toBeInTheDocument()
+    expect(screen.getByTestId('mcp-server-row-query')).toHaveTextContent('url: hidden')
+    expect(screen.getByTestId('mcp-server-row-userinfo')).toHaveTextContent('url: hidden')
+    expect(document.body.textContent).not.toContain('tok_abc123')
+    expect(document.body.textContent).not.toContain('pw_abc123')
+  })
+
+  it('shows the fail-closed banner and no rows when the read fails', async () => {
+    stubFetchByUrl(
+      routesFor(makeSummary(), {
+        [MCP_SERVERS_URL]: jsonErr('workspace ws-1 not found', 500),
+      })
+    )
+    await openMcpServersTab()
+
+    const banner = await screen.findByTestId('mcp-servers-fail-closed')
+    expect(banner).toHaveTextContent('workspace ws-1 not found')
+    expect(screen.queryByTestId(/^mcp-server-row-/)).toBeNull()
+    expect(screen.queryByTestId('mcp-servers-empty')).toBeNull()
+  })
+
+  it('treats a 2xx whose body is not an array as a failed read, not an empty list', async () => {
+    stubFetchByUrl(
+      routesFor(makeSummary(), {
+        [MCP_SERVERS_URL]: jsonOk({ detail: 'not an array' }),
+      })
+    )
+    await openMcpServersTab()
+
+    const banner = await screen.findByTestId('mcp-servers-fail-closed')
+    expect(banner).toHaveTextContent('array')
+    expect(screen.queryByTestId('mcp-servers-empty')).toBeNull()
+    expect(screen.queryByTestId(/^mcp-server-row-/)).toBeNull()
+  })
+
+  it('renders the empty state when the workspace declares no MCP servers', async () => {
+    stubFetchByUrl(
+      routesFor(makeSummary(), {
+        [MCP_SERVERS_URL]: jsonOk(mcpServersPayload([])),
+      })
+    )
+    await openMcpServersTab()
+
+    expect(await screen.findByTestId('mcp-servers-empty')).toBeInTheDocument()
+    expect(screen.queryByTestId(/^mcp-server-row-/)).toBeNull()
   })
 })
