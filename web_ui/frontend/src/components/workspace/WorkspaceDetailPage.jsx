@@ -8,7 +8,7 @@
 
 import React, { useEffect, useState } from 'react'
 import useWorkspaceSummary from './useWorkspaceSummary'
-import { fetchTools, updateWorkspacePermissions } from './workspaceApi'
+import { fetchTools, updateWorkspaceLabel, updateWorkspacePermissions } from './workspaceApi'
 import VaultHealthBanner from '../VaultHealthBanner'
 import NewSessionModal from './modals/NewSessionModal'
 import ContainerLogsViewer from './ContainerLogsViewer'
@@ -18,6 +18,8 @@ import WorkerBlueprintPanel from '../WorkerBlueprintPanel'
 import DockerfileEditor from '../DockerfileEditor'
 import DomainAllowlistEditor from '../DomainAllowlistEditor'
 import { usePermissionVocab } from '../../store/useStore'
+import useWorkspaceStore from '../../store/workspaceStore'
+import { fetchGlobalSummary } from '../../globalApi'
 import { isVocabAvailable, isDisplayOnly } from '../../data/permissionVocab'
 import './WorkspaceDetailPage.css'
 
@@ -545,6 +547,11 @@ export default function WorkspaceDetailPage({ workspaceId }) {
   const [applySuccess, setApplySuccess] = useState(null)
   const [activeTab, setActiveTab] = useState('Overview')
   const [showNewSession, setShowNewSession] = useState(false)
+  // Inline rename of the workspace label (PUT /api/workspace/{id}/label).
+  const [renaming, setRenaming] = useState(false)
+  const [renameDraft, setRenameDraft] = useState('')
+  const [renameSaving, setRenameSaving] = useState(false)
+  const [renameError, setRenameError] = useState(null)
   // The served permission vocabulary — the apply path normalises the outgoing
   // permissions dict against it (see buildPermissionsPayload).
   const permissionVocab = usePermissionVocab()
@@ -558,6 +565,14 @@ export default function WorkspaceDetailPage({ workspaceId }) {
       setLocalPermissions({ ...(summary.permissions || {}) })
     }
   }, [summary])
+
+  // Switching workspaces must never carry the previous draft into the editor.
+  useEffect(() => {
+    setRenaming(false)
+    setRenameDraft('')
+    setRenameError(null)
+    setRenameSaving(false)
+  }, [workspaceId])
 
   const hostChanged = summary ? hostAllowed !== !!summary.allow_host_resources : false
   const permissionsDirty =
@@ -645,6 +660,54 @@ export default function WorkspaceDetailPage({ workspaceId }) {
     }
   }
 
+  const startRename = () => {
+    setRenameDraft(summary?.label || summary?.workspace_id || '')
+    setRenameError(null)
+    setRenaming(true)
+  }
+
+  const cancelRename = () => {
+    setRenaming(false)
+    setRenameDraft('')
+    setRenameError(null)
+  }
+
+  // The backend refuses a blank label (422); the client refuses it first and
+  // sends NOTHING. Any message the backend does return is shown VERBATIM.
+  const handleRenameSave = async () => {
+    if (renameSaving) return
+    const next = renameDraft.trim()
+    if (!next) {
+      setRenameError('label must not be empty')
+      return
+    }
+    setRenameSaving(true)
+    setRenameError(null)
+    try {
+      await updateWorkspaceLabel(workspaceId, next)
+      await refetch()
+      // Every surface that renders the label refreshes: the workspace list and
+      // the global summary. Neither can fail the rename that already succeeded.
+      try {
+        await useWorkspaceStore.getState().fetchWorkspaces()
+      } catch {
+        // list refresh is best-effort
+      }
+      try {
+        await fetchGlobalSummary()
+      } catch {
+        // fetchGlobalSummary already degrades to null
+      }
+      setRenaming(false)
+      setRenameDraft('')
+      setRenameError(null)
+    } catch (err) {
+      setRenameError((err && err.message) || 'Failed to rename workspace')
+    } finally {
+      setRenameSaving(false)
+    }
+  }
+
   if (!workspaceId) {
     return (
       <div className="wdp-empty-wrap">
@@ -678,7 +741,57 @@ export default function WorkspaceDetailPage({ workspaceId }) {
     <div className="wdp-panel">
       <div className="wdp-header">
         <div className="wdp-title-block">
-          <div className="wdp-title">{summary.label || summary.workspace_id}</div>
+          {renaming ? (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '0.4rem',
+                flexWrap: 'wrap',
+              }}
+            >
+              <input
+                type="text"
+                aria-label="Workspace label"
+                value={renameDraft}
+                onChange={(e) => setRenameDraft(e.target.value)}
+                disabled={renameSaving}
+                style={{
+                  fontSize: '1.05rem',
+                  fontWeight: 600,
+                  color: '#cdd6f4',
+                  background: '#181825',
+                  border: '1px solid #45475a',
+                  borderRadius: '4px',
+                  padding: '0.15rem 0.4rem',
+                }}
+              />
+              <button
+                type="button"
+                className="wdp-new-session-btn"
+                onClick={handleRenameSave}
+                disabled={renameSaving}
+              >
+                {renameSaving ? 'Saving\u2026' : 'Save'}
+              </button>
+              <button
+                type="button"
+                className="wdp-new-session-btn"
+                onClick={cancelRename}
+                disabled={renameSaving}
+              >
+                Cancel
+              </button>
+              {renameError && <div className="wdp-apply-error">{renameError}</div>}
+            </div>
+          ) : (
+            <>
+              <div className="wdp-title">{summary.label || summary.workspace_id}</div>
+              <button type="button" className="wdp-new-session-btn" onClick={startRename}>
+                Rename
+              </button>
+            </>
+          )}
           <div className="wdp-ws-id">{summary.workspace_id}</div>
         </div>
         <div className="wdp-header-controls">
