@@ -15,7 +15,7 @@
  *   2. adaptWorkerEvent('tool_result') never copied images onto the msg row
  *      MessageBubble renders;
  *   3. MessageBubble's paired `tool_call` bubble (the role adaptWorkerEvent
- *      gives a result that carries a tool_call_id — adaptWorkerEvent.js:341)
+ *      gives a result that carries a tool_call_id — adaptWorkerEvent.js:346)
  *      rendered no images at all.
  *
  * Bytes are NOT in the event: the panel renders the durable route
@@ -200,19 +200,21 @@ describe('WorkerOutputPanel — worker tool result images', () => {
 
     await waitFor(() => expect(thumbs(container)).toHaveLength(1))
     expect(thumbs(container)[0]).toHaveAttribute('src', DURABLE_SRC)
-    // MEASURED: this panel renders ONE ROW PER STORED EVENT.  mergeToolMessages
-    // pairs on a TOP-LEVEL msg.tool_call_id (adaptWorkerEvent.js:106) but the
-    // panel stores its own { event, timestamp, request, response } objects,
-    // whose id lives at request.tool_call_id (WorkerOutputPanel.jsx:94-96), so
-    // the call and its result are TWO rows here.
+    // The call and its result now FOLD into ONE row.  The mechanism, measured:
+    // the panel adapts each stored envelope BEFORE folding it
+    // (WorkerOutputPanel.jsx:607-615), so the message handed to
+    // mergeToolMessages carries the TOP-LEVEL tool_call_id the pairing looks
+    // for (mergeToolMessages pairs on `msg.tool_call_id`,
+    // adaptWorkerEvent.js:107-110); adaptWorkerEvent gives a paired result the
+    // role 'tool_call' and the call's own _id (adaptWorkerEvent.js:344-346, the
+    // id from toolCallEventId), so the fold lands on the call bubble.
     //
     // What the images must NOT do is mint a bubble of their own: two events in,
-    // two rows out, and the single image block rides the result row.
+    // ONE row out, and the single image block rides that folded row.
     const rows = container.querySelectorAll('.worker-event-row')
-    expect(rows).toHaveLength(2)
+    expect(rows).toHaveLength(1)
     expect(container.querySelectorAll('.message-images')).toHaveLength(1)
-    expect(rows[1].querySelectorAll('[data-testid="message-image-thumb"]')).toHaveLength(1)
-    expect(rows[0].querySelector('.message-images')).toBeNull()
+    expect(rows[0].querySelectorAll('[data-testid="message-image-thumb"]')).toHaveLength(1)
   })
 
   it('renders NO image markup for a tool result without images', async () => {

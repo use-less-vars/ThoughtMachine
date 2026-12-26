@@ -134,6 +134,10 @@ export function mergeToolMessages(prev, incoming, seq) {
       merged._seq = base._seq
       merged._id = base._id
       merged.content = base.content
+      // `_ts` is likewise first-insert authoritative: the bubble keeps the
+      // CALL-START time (the row's displayed timestamp), not the time of
+      // whichever later phase (tool_call / tool_result) arrived last.
+      merged._ts = base._ts
       const next = list.slice()
       next[idx] = merged
       return next

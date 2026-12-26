@@ -588,9 +588,13 @@ function WorkerOutputPanel({
     }
 
     // ═══ PURE state update — NO side effects ═══
-    // Left-fold the new messages through mergeToolMessages so the phases of one
-    // tool call (start → call → result) collapse into ONE bubble that keeps its
-    // call-start position instead of appending three rows.
+    // Adapt each stored envelope FIRST, then left-fold the adapted message
+    // through mergeToolMessages, so the phases of one tool call (start → call →
+    // result) collapse into ONE bubble that keeps its call-start position
+    // instead of appending three rows.  Adapting first is what makes the fold
+    // possible at all: mergeToolMessages pairs on the TOP-LEVEL
+    // `msg.tool_call_id`, which only adaptWorkerEvent produces (the stored
+    // envelope keeps the id at `request.tool_call_id`).
     // `seq` is derived from the array being built, never from a ref mutated in
     // here: React StrictMode double-invokes state updaters, so a mutable
     // counter would double-increment and corrupt the ordering.
@@ -600,9 +604,14 @@ function WorkerOutputPanel({
         (max, m) => (typeof m?._seq === 'number' && m._seq > max ? m._seq : max),
         0,
       )
-      for (const msg of newOnes) {
+      for (const env of newOnes) {
+        // Adapt FIRST: mergeToolMessages pairs on TOP-LEVEL msg.tool_call_id,
+        // which only adaptWorkerEvent produces (the stored envelope keeps the id
+        // at request.tool_call_id).  Suppressed events adapt to null.
+        const adapted = adaptWorkerEvent(env)
+        if (!adapted) continue
         seq += 1
-        updated = mergeToolMessages(updated, msg, seq)
+        updated = mergeToolMessages(updated, { ...adapted, _ts: env.timestamp }, seq)
       }
       eventsRef.current = updated
       return updated
@@ -891,7 +900,12 @@ function WorkerOutputPanel({
           )}
 
           {events.map((evt, idx) => {
-            const msg = adaptWorkerEvent(evt);
+            // Stored rows are ALREADY-adapted messages (the ingest fold adapted
+            // each envelope before merging; see the state update above) — that
+            // is what the fold needs: the top-level `tool_call_id` that
+            // mergeToolMessages pairs on.  Only a row that was never adapted
+            // (no `role`) still goes through adaptWorkerEvent here.
+            const msg = evt && evt.role ? evt : adaptWorkerEvent(evt);
 
             if (!msg) {
               console.log('[WorkerOutputPanel] render: adaptWorkerEvent returned null for event', evt.event || 'unknown');
@@ -913,7 +927,7 @@ function WorkerOutputPanel({
             return (
               <div key={key} className="worker-event-row">
                 <span className="worker-event-timestamp">
-                  {relativeTime(evt.timestamp)}
+                  {relativeTime(evt._ts ?? evt.timestamp)}
                 </span>
                 <MessageBubble msg={msg} index={idx} sessionId={sessionId} />
               </div>

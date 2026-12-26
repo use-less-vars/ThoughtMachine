@@ -1235,6 +1235,30 @@ describe('mergeToolMessages (step 2)', () => {
     expect(list[0]._seq).toBe(1);
     expect(list[0].content).toBe('c');   // content is never overlaid
   });
+
+  it('keeps the first-insert _ts (the CALL-START time) across a later phase', () => {
+    const base = {
+      _id: 'x',
+      tool_call_id: 'call_9',
+      _seq: 1,
+      _ts: '2026-01-01T00:00:00.000Z',
+      role: 'tool_call',
+      content: '{"name":"read_file","arguments":{}}',
+    };
+    const list = mergeToolMessages(
+      [base],
+      { _id: 'x', tool_call_id: 'call_9', _ts: '2026-01-01T00:00:09.000Z', result: 'file contents', images: ['img-1'] },
+      2,
+    );
+    expect(list).toHaveLength(1);
+    // The bubble keeps the time the call STARTED, not the time the last phase
+    // arrived; the outcome and images still land on the folded row.
+    expect(list[0]._ts).toBe('2026-01-01T00:00:00.000Z');
+    expect(list[0]._seq).toBe(1);
+    expect(list[0].result).toBe('file contents');
+    expect(list[0].images).toEqual(['img-1']);
+    expect(list[0].content).toBe('{"name":"read_file","arguments":{}}');
+  });
 });
 
 // ── ACCEPTANCE: the whole real-world sequence ───────────────────────────────
