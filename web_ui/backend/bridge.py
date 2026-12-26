@@ -126,6 +126,10 @@ try:
         shutdown_workers, get_worker_event_bus, register_worker_event_bus,
         unregister_worker_event_bus,
     )
+    # The cooperative wind-down entry point (session STOP -> worker).
+    # Imported from worker_thread, where it lives: the facade does not
+    # re-export it and this module owns no state of its own.
+    from tools.workspace.worker_thread import request_worker_cooperative_stop
     from tools.workspace.worker_registry import WorkerRegistry as _WorkerRegistry
     from tools.workspace.worker_registry import key_matches, key_parts
     _worker_registry = _WorkerRegistry.get_instance()._worker_registry
@@ -142,6 +146,7 @@ try:
     )
 except ImportError:
     shutdown_workers = None  # type: ignore
+    request_worker_cooperative_stop = None  # type: ignore
     get_worker_event_bus = None
     register_worker_event_bus = None
     unregister_worker_event_bus = None
@@ -2481,8 +2486,10 @@ class WebAgentBridge:
     def _count_session_workers(self) -> int:
         """Count the live worker threads of THIS session (read-only).
 
-        Stop is turn-scoped: it never touches workers, but the operator log must
-        say how many were deliberately left running.
+        Accounting for the operator log only: it reads, it never stops,
+        detaches or kills anything.  :meth:`request_stop` samples it BEFORE
+        it asks the workers to wind down, so the log can say how many were
+        running at the moment Stop was pressed.
         """
         if not (WORKER_BUS_AVAILABLE and _worker_registry is not None
                 and _registry_lock is not None):
@@ -2524,6 +2531,64 @@ class WebAgentBridge:
             running += 1
         return running
 
+    def _stop_session_workers(self) -> int:
+        """Ask every worker of THIS session to wind down COOPERATIVELY.
+
+        This is the worker half of the Stop button.  It is neither a kill nor
+        a detach: each worker is asked to finish the event it is on, abandon
+        the rest of its turn, exit its loop as ``stopped`` and run its normal
+        teardown (so worker-owned containers are still stopped and removed).
+        ``kill()`` stays the operator's terminating abort and ``stop()`` /
+        ``detach()`` stays the recoverable park.
+
+        Scope is the SESSION, exactly like :meth:`_count_session_workers`:
+        another session's workers are never touched, and without a session id
+        nothing is touched at all (``key_matches(session_id=None)`` would match
+        everything, so the absent id short-circuits).
+
+        ORDERING: the registry's targets are collected under ``_registry_lock``
+        and the lock is RELEASED before any worker is called.  A worker winds
+        down by tearing down its containers and unregistering itself, both of
+        which take the same lock -- calling one while holding it would
+        deadlock.  Failures are per worker and never abort the loop: a session
+        STOP that failed to reach one worker must still reach the others.
+
+        Returns the number of workers a wind-down was successfully signalled
+        to.
+        """
+        if not (WORKER_BUS_AVAILABLE and _worker_registry is not None
+                and _registry_lock is not None):
+            return 0
+        session_id = self._session_id
+        if not session_id:
+            return 0
+        if request_worker_cooperative_stop is None:
+            return 0
+
+        targets: List[Tuple[str, Any]] = []
+        with _registry_lock:
+            for key, thread in list(_worker_registry.items()):
+                # S2: key_parts() for the arity, key_matches() for the narrow.
+                _sid, wname, _iid, _wsid = key_parts(key)
+                if key_matches(key, session_id=session_id):
+                    targets.append((wname, thread))
+
+        # OUTSIDE the lock (see ORDERING above).
+        stopped = 0
+        for wname, thread in targets:
+            if thread is None:
+                continue
+            try:
+                signalled = request_worker_cooperative_stop(thread)
+            except Exception as exc:  # pragma: no cover - defensive
+                log('WARNING', 'server.bridge',
+                    f'_stop_session_workers(): could not ask worker '
+                    f'{wname!r} to wind down: {exc}')
+                continue
+            if signalled:
+                stopped += 1
+        return stopped
+
     def _interrupt_agent_turn(self) -> bool:
         """Set the main agent's CURRENT-TURN cancellation token, if one is bound.
 
@@ -2551,26 +2616,34 @@ class WebAgentBridge:
         return True
 
     def request_stop(self) -> bool:
-        """Truncate the CURRENT TURN only; the session and its workers live on.
+        """STOP the session: halt the CURRENT TURN and wind the session's workers down.
 
-        This is the Stop-button path, and it is deliberately narrow: it asks the
-        controller for a turn-level halt (the agent breaks out of the stream,
-        commits the partial assistant text it had already produced and emits its
-        'interrupted' terminal), and touches nothing else -- no teardown, no
-        '[STOP]', no thread join, no unregistration, no queued-config drop.
+        This is the Stop-button path and it now has TWO halves, in this order:
 
-        Stop is TURN-scoped, never session-scoped: it deliberately does NOT
-        stop, detach or kill any worker of this session. Workers are stopped
-        only by the explicit worker routes -- ``POST /workers/stop_all`` or the
-        per-worker stop/kill endpoints. The one thing that reaches a worker
-        here is indirect and read-only-ish: a tool blocked in a Worker join
-        polls the MAIN agent's turn token between wait slices, so setting that
-        token unblocks it with ``status='interrupted'``; the job itself is NOT
-        cancelled and stays in the registry, retrievable after the turn.
+        1. TURN -- it sets the main agent's current-turn cancellation token and
+           asks the controller for a turn-level halt (the agent breaks out of
+           the stream, commits the partial assistant text it had already
+           produced and emits its 'interrupted' terminal).  Still no teardown,
+           no '[STOP]', no thread join, no unregistration, no queued-config
+           drop: the session and the bridge loop survive.
+        2. WORKERS -- it asks every worker of THIS session to wind down
+           COOPERATIVELY (see :meth:`_stop_session_workers`): the worker
+           finishes the event it is on, abandons the rest of its turn, exits
+           its loop as ``stopped`` and runs its own teardown, so worker-owned
+           containers are still stopped and removed.  This is NOT a kill and
+           NOT a detach: ``kill()`` remains the operator's terminating abort
+           and ``stop()``/``detach()`` remains the recoverable park.  Workers
+           of OTHER sessions are untouched, and with no session id nothing is
+           touched at all (fail-closed).
+
+        A tool blocked in a Worker join is still reached directly: it polls the
+        MAIN agent's turn token between wait slices, so setting that token
+        unblocks it with ``status='interrupted'``.
 
         Contrast with :meth:`stop`, which is TEARDOWN: it shuts the controller
         down (and, on the legacy no-controller path, ends the bridge loop). Use
-        ``close_session``/``stop()`` to end the session; use this to end a turn.
+        ``close_session``/``stop()`` to end the session; use this to end a turn
+        together with the session's workers.
 
         Returns True when a turn was in flight (``controller.is_busy`` as sampled
         BEFORE the halt, since the halt itself clears that flag), so a caller can
@@ -2579,21 +2652,28 @@ class WebAgentBridge:
         # Reach the tool that may be blocked RIGHT NOW: container/code-execution
         # waits poll the main agent's turn token between wait slices, so setting
         # it is what actually ends an in-flight exec.  This touches only the
-        # main agent's token -- each worker owns its own, and workers are not
-        # stopped here at all.
+        # main agent's token -- each worker owns its own, and the workers are
+        # wound down separately below.
         turn_token_set = self._interrupt_agent_turn()
 
-        # Read-only accounting: Stop leaves every worker of this session
-        # running, but the operator log must say how many were left alone.
-        workers_left_running = self._count_session_workers()
+        # Sampled BEFORE the wind-down: once the workers have been asked to
+        # stop they report 'stopping'/'stopped' and no longer count as live,
+        # so this is "how many were running when Stop was pressed".
+        workers_running_before = self._count_session_workers()
+
+        # The worker half of Stop: a COOPERATIVE wind-down, never a kill or a
+        # detach.  Dispatched before the controller branch so a controller
+        # that cannot halt a turn still cannot strand the session's workers.
+        workers_wound_down = self._stop_session_workers()
 
         if self._controller is not None:
             busy = bool(getattr(self._controller, 'is_busy', False))
             log('INFO', 'server.bridge',
-                f'request_stop(): turn-level halt requested (busy={busy}, '
-                f'workers_left_running={workers_left_running}, '
+                f'request_stop(): session stop requested (busy={busy}, '
+                f'workers_wound_down={workers_wound_down}, '
+                f'workers_running_before={workers_running_before}, '
                 f'turn_token_set={turn_token_set}, session retained; '
-                f'workers stop only via /workers/stop_all)')
+                f'workers asked to wind down cooperatively)')
             request_halt = getattr(self._controller, 'request_halt', None)
             if not callable(request_halt):
                 log('WARNING', 'server.bridge',
@@ -2605,7 +2685,8 @@ class WebAgentBridge:
         # Legacy no-controller path: the loop drives self._agent directly and no
         # halt_check is wired into it, so there is no turn-level lever to pull.
         # The only way to stop the running turn here is to end the loop, hence
-        # the fallback to the old teardown signal.
+        # the fallback to the old teardown signal.  The workers were already
+        # asked to wind down above, so this path does not add a worker step.
         log('WARNING', 'server.bridge',
             'request_stop(): no controller on this bridge path; turn-level stop '
             'is unavailable — falling back to full teardown (_stop_event set, '
