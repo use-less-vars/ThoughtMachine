@@ -252,11 +252,32 @@ function credentialReferencesPayload(overrides = {}) {
   }
 }
 
+// Realistic GET /api/workspace/{id}/provider-references payload (see
+// thoughtmachine/workspace_references.provider_references_report):
+//   {workspace_id, references: [{provider_id, status, label, imported_at,
+//    reason?}], fail_closed_reason, resolved_at}
+// `status` is 'resolved' | 'dangling'; `reason` is present only when dangling;
+// `label` is the profile's public label and is null when dangling;
+// `imported_at` is null on every row (the reused allowed_providers list holds
+// ids only).
+const PROVIDER_REFERENCES_URL = `/api/workspace/${WORKSPACE_ID}/provider-references`
+
+function providerReferencesPayload(overrides = {}) {
+  return {
+    workspace_id: WORKSPACE_ID,
+    references: [],
+    fail_closed_reason: null,
+    resolved_at: '2026-09-01T12:00:00Z',
+    ...overrides,
+  }
+}
+
 function routesFor(summary, extra = {}) {
   return {
     [`/api/workspace/${WORKSPACE_ID}/summary`]: summaryRoute(summary),
     '/api/tools': jsonOk({ tools: [] }),
     [CREDENTIAL_REFERENCES_URL]: jsonOk(credentialReferencesPayload()),
+    [PROVIDER_REFERENCES_URL]: jsonOk(providerReferencesPayload()),
     ...extra,
   }
 }
@@ -1069,6 +1090,161 @@ describe('WorkspaceDetailPage \u2014 Credentials tab', () => {
     const error = await screen.findByTestId('credentials-error')
     expect(error).toHaveTextContent('no references array')
     expect(screen.queryByTestId('credentials-empty')).toBeNull()
+  })
+})
+
+describe('WorkspaceDetailPage \u2014 Providers tab', () => {
+  async function openProvidersTab() {
+    render(<WorkspaceDetailPage workspaceId={WORKSPACE_ID} />)
+    await screen.findByText('Research Sandbox')
+    fireEvent.click(screen.getByRole('tab', { name: 'Providers' }))
+  }
+
+  it('reads the workspace provider-references route and lists resolved and dangling rows', async () => {
+    const fetchMock = stubFetchByUrl(
+      routesFor(makeSummary(), {
+        [PROVIDER_REFERENCES_URL]: jsonOk(
+          providerReferencesPayload({
+            references: [
+              {
+                provider_id: 'openai',
+                status: 'resolved',
+                label: 'OpenAI',
+                imported_at: null,
+              },
+              {
+                provider_id: 'anthropic',
+                status: 'resolved',
+                label: 'Anthropic',
+                imported_at: null,
+              },
+              {
+                provider_id: 'ghost-provider',
+                status: 'dangling',
+                label: null,
+                imported_at: null,
+                reason: "provider 'ghost-provider' not found in the provider store",
+              },
+            ],
+          })
+        ),
+      })
+    )
+    await openProvidersTab()
+
+    expect(await screen.findByTestId('provider-reference-row-openai')).toBeInTheDocument()
+    expect(screen.getByTestId('provider-reference-status-openai')).toHaveTextContent(
+      'resolved'
+    )
+    expect(screen.getByTestId('provider-reference-label-openai')).toHaveTextContent(
+      'label: OpenAI'
+    )
+    expect(screen.getByTestId('provider-reference-label-anthropic')).toHaveTextContent(
+      'label: Anthropic'
+    )
+    // a resolved row carries no dangling copy
+    expect(screen.queryByTestId('provider-reference-dangling-openai')).toBeNull()
+
+    // The dangling row is LISTED, never filtered out, and carries the backend's
+    // reason verbatim; it has no label to show.
+    expect(screen.getByTestId('provider-reference-row-ghost-provider')).toBeInTheDocument()
+    expect(screen.getByTestId('provider-reference-status-ghost-provider')).toHaveTextContent(
+      'dangling'
+    )
+    expect(screen.getByTestId('provider-reference-reason-ghost-provider')).toHaveTextContent(
+      "provider 'ghost-provider' not found in the provider store"
+    )
+    expect(screen.getByTestId('provider-reference-dangling-ghost-provider')).toBeInTheDocument()
+    expect(screen.queryByTestId('provider-reference-label-ghost-provider')).toBeNull()
+
+    // imported_at is never rendered by this tab.
+    expect(screen.getByTestId('providers-tab').textContent).not.toContain('imported')
+
+    // resolved_at is echoed; the request went to the workspace's own route.
+    expect(screen.getByTestId('providers-resolved-at')).toHaveTextContent(
+      'resolved 2026-09-01T12:00:00Z'
+    )
+    expect(fetchMock.mock.calls.map(([u]) => String(u))).toContain(PROVIDER_REFERENCES_URL)
+  })
+
+  it('shows the loading note with zero rows while the fetch is in flight', async () => {
+    let settle
+    stubFetchByUrl(
+      routesFor(makeSummary(), {
+        [PROVIDER_REFERENCES_URL]: () =>
+          new Promise((resolve) => {
+            settle = resolve
+          }),
+      })
+    )
+    await openProvidersTab()
+
+    expect(screen.getByTestId('providers-loading')).toBeInTheDocument()
+    expect(screen.queryByTestId(/^provider-reference-row-/)).toBeNull()
+    expect(screen.queryByTestId('providers-empty')).toBeNull()
+
+    await act(async () => {
+      settle(jsonOk(providerReferencesPayload({ references: [] })))
+    })
+    expect(await screen.findByTestId('providers-empty')).toBeInTheDocument()
+  })
+
+  it('renders the empty copy only for a successful response with an empty references array', async () => {
+    stubFetchByUrl(
+      routesFor(makeSummary(), {
+        [PROVIDER_REFERENCES_URL]: jsonOk(providerReferencesPayload({ references: [] })),
+      })
+    )
+    await openProvidersTab()
+
+    expect(
+      await screen.findByText('This workspace references no providers.')
+    ).toBeInTheDocument()
+    expect(screen.queryByTestId('providers-fail-closed')).toBeNull()
+    expect(screen.queryByTestId('providers-error')).toBeNull()
+  })
+
+  it('echoes fail_closed_reason verbatim and never claims the workspace references nothing', async () => {
+    const reason =
+      'workspace capabilities.json is unreadable, so the provider reference list cannot be resolved: Expecting value: line 1 column 1 (char 0)'
+    stubFetchByUrl(
+      routesFor(makeSummary(), {
+        [PROVIDER_REFERENCES_URL]: jsonOk(
+          providerReferencesPayload({ references: [], fail_closed_reason: reason })
+        ),
+      })
+    )
+    await openProvidersTab()
+
+    expect(await screen.findByTestId('providers-fail-closed')).toHaveTextContent(reason)
+    expect(screen.queryByText('This workspace references no providers.')).toBeNull()
+  })
+
+  it('shows an alert carrying the backend message when the request fails', async () => {
+    stubFetchByUrl(
+      routesFor(makeSummary(), {
+        [PROVIDER_REFERENCES_URL]: jsonErr('workspace ws-1 not found', 404),
+      })
+    )
+    await openProvidersTab()
+
+    const alert = await screen.findByTestId('providers-error')
+    expect(alert).toHaveAttribute('role', 'alert')
+    expect(alert).toHaveTextContent('workspace ws-1 not found')
+    expect(screen.queryByTestId('providers-empty')).toBeNull()
+  })
+
+  it('treats a 2xx without a references array as a failed read, not an empty list', async () => {
+    stubFetchByUrl(
+      routesFor(makeSummary(), {
+        [PROVIDER_REFERENCES_URL]: jsonOk({ workspace_id: WORKSPACE_ID }),
+      })
+    )
+    await openProvidersTab()
+
+    const error = await screen.findByTestId('providers-error')
+    expect(error).toHaveTextContent('no references array')
+    expect(screen.queryByTestId('providers-empty')).toBeNull()
   })
 })
 

@@ -3,13 +3,14 @@
 // security posture, host-execution state, live counts), a host-execution
 // toggle that persists through PUT /api/workspace/{id}/permissions, and
 // tabbed sections: Permissions & Resources, Containers, Records, Workers,
-// Tools, Credentials (Session Defaults remains a placeholder this pass).
+// Tools, Credentials, Providers (Session Defaults remains a placeholder this pass).
 // Reads GET /api/workspace/{id}/summary via useWorkspaceSummary.
 
 import React, { useEffect, useState } from 'react'
 import useWorkspaceSummary from './useWorkspaceSummary'
 import {
   fetchCredentialReferences,
+  fetchProviderReferences,
   fetchTools,
   updateWorkspacePermissions,
 } from './workspaceApi'
@@ -34,6 +35,7 @@ const TABS = [
   'Session Defaults',
   'Tools',
   'Credentials',
+  'Providers',
 ]
 
 const HOST_ENABLE_WARNING =
@@ -721,6 +723,192 @@ function CredentialsTab({ workspaceId }) {
   )
 }
 
+// ---- Providers tab ----------------------------------------------------------
+
+// The workspace's provider REFERENCES, read from
+//   GET /api/workspace/{id}/provider-references
+// Response: { workspace_id, references: [{provider_id, status, label,
+//             imported_at, reason?}], fail_closed_reason, resolved_at }
+//
+// A workspace records provider IDs only -- the reused capabilities.json
+// `allowed_providers` list -- and copies nothing: no API key, no profile copy.
+// A row renders the provider id, its served status ('resolved' / 'dangling'),
+// the provider profile's public `label` when the id resolves, and -- for a
+// dangling one -- the backend's reason VERBATIM. `imported_at` is null on
+// every row of this surface (the reused list holds ids only) and is never
+// rendered.
+//
+// Honesty rules (the CredentialsTab's, unchanged):
+//   - first paint is 'loading' with zero rows; the empty copy is never a
+//     stand-in for "not loaded";
+//   - a dangling row is LISTED, never filtered out and never reported as usable;
+//   - fail_closed_reason is echoed VERBATIM; when it is set the list is unknown
+//     (capabilities.json unreadable), so the empty copy says the list could not
+//     be resolved rather than claiming the workspace references nothing;
+//   - a 2xx whose body carries no references array is a FAILED read, not an
+//     empty list.
+//
+// Read-only: no import / remove control lives here (the POST and DELETE
+// provider-reference routes exist but are NOT wired into this pass).
+
+function ProviderReferenceRow({ row }) {
+  const providerId =
+    row && row.provider_id !== null && row.provider_id !== undefined
+      ? String(row.provider_id)
+      : ''
+  const status = row && row.status ? String(row.status) : 'unknown'
+  const label = row && typeof row.label === 'string' ? row.label : ''
+  const reason = row && typeof row.reason === 'string' ? row.reason : ''
+  const dangling = status !== 'resolved'
+
+  return (
+    <div className="wdp-tool-row" data-testid={`provider-reference-row-${providerId}`}>
+      <span className="wdp-tool-name">{providerId || '\u2014'}</span>
+      <span
+        className={
+          dangling ? 'wdp-badge wdp-badge-disabled' : 'wdp-badge wdp-badge-enabled'
+        }
+        data-testid={`provider-reference-status-${providerId}`}
+      >
+        {status}
+      </span>
+      {label ? (
+        <span className="wdp-tool-perm" data-testid={`provider-reference-label-${providerId}`}>
+          label: {label}
+        </span>
+      ) : null}
+      {dangling ? (
+        <span className="wdp-tool-ceiling" data-testid={`provider-reference-dangling-${providerId}`}>
+          Dangling: the referenced provider profile is missing and cannot be used.
+        </span>
+      ) : null}
+      {reason ? (
+        <span className="wdp-tool-reason" data-testid={`provider-reference-reason-${providerId}`}>
+          {reason}
+        </span>
+      ) : null}
+    </div>
+  )
+}
+
+function ProvidersTab({ workspaceId }) {
+  // phase: 'loading' | 'error' | 'ready'. The FIRST paint is 'loading', so the
+  // tab can never flash the empty copy before the fetch settles.
+  const [phase, setPhase] = useState('loading')
+  const [rows, setRows] = useState([])
+  const [failClosed, setFailClosed] = useState('')
+  const [resolvedAt, setResolvedAt] = useState('')
+  const [errorNote, setErrorNote] = useState('')
+
+  useEffect(() => {
+    // Stale-response guard: a settle that lands after unmount, or after the
+    // workspace changed, must not reach state.
+    let cancelled = false
+
+    setPhase('loading')
+    setRows([])
+    setFailClosed('')
+    setResolvedAt('')
+    setErrorNote('')
+
+    fetchProviderReferences(workspaceId)
+      .then((data) => {
+        if (cancelled) return
+        const list = data && Array.isArray(data.references) ? data.references : null
+        if (list === null) {
+          // A 2xx with no references array is still a failed read: painting the
+          // empty copy would claim the workspace references nothing.
+          setErrorNote(
+            'The provider reference read failed \u2014 the response carried no references array.'
+          )
+          setPhase('error')
+          return
+        }
+        setRows(list)
+        setFailClosed(
+          typeof data.fail_closed_reason === 'string' ? data.fail_closed_reason : ''
+        )
+        setResolvedAt(
+          data.resolved_at === null || data.resolved_at === undefined
+            ? ''
+            : String(data.resolved_at)
+        )
+        setPhase('ready')
+      })
+      .catch((err) => {
+        if (cancelled) return
+        setErrorNote(
+          `The provider reference read failed \u2014 ${
+            (err && err.message) || 'the request did not complete'
+          }.`
+        )
+        setPhase('error')
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [workspaceId])
+
+  return (
+    <div className="wdp-tab-content" data-testid="providers-tab">
+      <div className="wdp-note">
+        This workspace records provider references by ID only. No API key or other key
+        material is stored or shown here, and a dangling reference is never usable.
+      </div>
+
+      {phase === 'loading' ? (
+        <div className="wdp-loading" data-testid="providers-loading">
+          <div className="wdp-spinner" aria-label="Loading provider references" />
+        </div>
+      ) : null}
+
+      {phase === 'error' ? (
+        <div className="wdp-error" role="alert" data-testid="providers-error">
+          <div className="wdp-error-text">{errorNote}</div>
+        </div>
+      ) : null}
+
+      {phase === 'ready' ? (
+        <>
+          {failClosed ? (
+            <div className="wdp-error-text" data-testid="providers-fail-closed">
+              Provider reference list fail-closed cause: {failClosed}
+            </div>
+          ) : null}
+
+          {rows.length === 0 ? (
+            <div className="wdp-empty" data-testid="providers-empty">
+              {failClosed
+                ? 'The provider reference list could not be resolved, so no references are listed.'
+                : 'This workspace references no providers.'}
+            </div>
+          ) : (
+            <div className="wdp-tool-list">
+              {rows.map((row, index) => (
+                <ProviderReferenceRow
+                  key={
+                    row && row.provider_id !== null && row.provider_id !== undefined
+                      ? String(row.provider_id)
+                      : index
+                  }
+                  row={row}
+                />
+              ))}
+            </div>
+          )}
+
+          {resolvedAt ? (
+            <div className="wdp-note" data-testid="providers-resolved-at">
+              resolved {resolvedAt}
+            </div>
+          ) : null}
+        </>
+      ) : null}
+    </div>
+  )
+}
+
 // ---- Page --------------------------------------------------------------------
 
 export default function WorkspaceDetailPage({ workspaceId }) {
@@ -1020,6 +1208,8 @@ export default function WorkspaceDetailPage({ workspaceId }) {
           <ToolsTab />
         ) : activeTab === 'Credentials' ? (
           <CredentialsTab workspaceId={workspaceId} />
+        ) : activeTab === 'Providers' ? (
+          <ProvidersTab workspaceId={workspaceId} />
         ) : (
           <TabPlaceholder tab={activeTab} />
         )}
