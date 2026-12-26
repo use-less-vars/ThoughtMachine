@@ -14,8 +14,9 @@
  *      `{ result }` only — the `images` key is carried through now;
  *   2. adaptWorkerEvent('tool_result') never copied images onto the msg row
  *      MessageBubble renders;
- *   3. MessageBubble's paired `tool_call` bubble (where mergeToolMessages folds
- *      the result) rendered no images at all.
+ *   3. MessageBubble's paired `tool_call` bubble (the role adaptWorkerEvent
+ *      gives a result that carries a tool_call_id — adaptWorkerEvent.js:341)
+ *      rendered no images at all.
  *
  * Bytes are NOT in the event: the panel renders the durable route
  * GET /api/session/{session_id}/image/{image_id} (cookie auth is
@@ -178,7 +179,7 @@ describe('WorkerOutputPanel — worker tool result images', () => {
     expect(container.textContent).toContain('Image loaded')
   })
 
-  it('renders ONE bubble with the thumbnail when the result folds into its call', async () => {
+  it('renders the thumbnail on the paired result row, adding no bubble of its own', async () => {
     const { container, rerender } = render(<WorkerOutputPanel {...panelProps()} />)
     await act(async () => {
       rerender(
@@ -199,8 +200,19 @@ describe('WorkerOutputPanel — worker tool result images', () => {
 
     await waitFor(() => expect(thumbs(container)).toHaveLength(1))
     expect(thumbs(container)[0]).toHaveAttribute('src', DURABLE_SRC)
-    // One row, not two: the ids rode the call's single bubble.
-    expect(container.querySelectorAll('.worker-event-row')).toHaveLength(1)
+    // MEASURED: this panel renders ONE ROW PER STORED EVENT.  mergeToolMessages
+    // pairs on a TOP-LEVEL msg.tool_call_id (adaptWorkerEvent.js:106) but the
+    // panel stores its own { event, timestamp, request, response } objects,
+    // whose id lives at request.tool_call_id (WorkerOutputPanel.jsx:94-96), so
+    // the call and its result are TWO rows here.
+    //
+    // What the images must NOT do is mint a bubble of their own: two events in,
+    // two rows out, and the single image block rides the result row.
+    const rows = container.querySelectorAll('.worker-event-row')
+    expect(rows).toHaveLength(2)
+    expect(container.querySelectorAll('.message-images')).toHaveLength(1)
+    expect(rows[1].querySelectorAll('[data-testid="message-image-thumb"]')).toHaveLength(1)
+    expect(rows[0].querySelector('.message-images')).toBeNull()
   })
 
   it('renders NO image markup for a tool result without images', async () => {
