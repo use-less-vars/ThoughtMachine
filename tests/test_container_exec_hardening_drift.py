@@ -10,10 +10,11 @@ option.  A weaker hardening recipe is strictly MORE PERMISSIVE, so exec must
 FAIL CLOSED: refuse (exit 126, the command is NEVER run) and surface the failing
 axes.
 
-The unreadable-attrs sentinel (``["attrs_unreadable"]``) is deliberately NOT
-handled here -- that condition is already refused by the pre-existing
-``attrs_unresolved`` branch, so this new gate only acts on REAL failing axes and
-never masks a genuine drift.
+The unreadable-attrs sentinel (``["attrs_unreadable"]``) is handled HERE too
+(R3 slice 3): the gate no longer strips it and leans on a later branch.  It is
+an EXPLICIT fail-closed DENY whose verdict NAMES the sentinel, mirroring
+``_start_drift_decision``'s sentinel verdict -- "cannot tell" is never admitted
+as a run.
 
 Daemon-free: the manager is built via ``ContainerManager.__new__`` and the
 policy/isolation collaborators are monkeypatched, mirroring
@@ -61,6 +62,25 @@ class _FakeContainer:
     def exec_run(self, **kwargs):
         self.exec_calls.append(kwargs)
         return (0, (b"out", b"err"))
+
+
+class _UnreadableAttrsContainer(_FakeContainer):
+    """A container whose ``attrs`` cannot be READ at all.
+
+    Mirrors the docker SDK's ``attrs`` property, which re-inspects the
+    container and raises when that inspect fails.
+    """
+
+    def __init__(self, container_id, attrs=None, labels=None, name=None):
+        super().__init__(container_id, None, labels=labels, name=name)
+
+    @property
+    def attrs(self):
+        raise RuntimeError("daemon refused container inspect")
+
+    @attrs.setter
+    def attrs(self, _value):
+        pass
 
 
 class _FakeContainers:
@@ -263,3 +283,73 @@ def test_fully_hardened_container_still_runs(events):
     assert decision == "run"
     assert payload is None
     assert events == []
+
+
+# ---------------------------------------------------------------------------
+# (c) UNREADABLE attrs: fail-closed, and the verdict NAMES the sentinel
+# ---------------------------------------------------------------------------
+
+
+def test_unreadable_attrs_denied_with_attrs_unreadable_sentinel(events, warnings):
+    """R3 slice 3: an attrs-unreadable container is UNVERIFIABLE -> DENY.
+
+    ``_hardening_conformance`` reports unreadable attrs as the DISTINCT
+    sentinel ``["attrs_unreadable"]``.  The verdict must NAME that sentinel
+    (not fall through to ``attrs_unresolved`` / ``classifier_unresolved``), tell
+    the caller to recreate the container, and never admit the command.
+    """
+    ctr = _UnreadableAttrsContainer("c1", labels={RECORD_LABEL_KEY: "rec-1"})
+    cm = _make_cm(_FakeDockerClient([ctr]))
+
+    decision, payload = cm._check_exec_drift(ctr, "c1")
+
+    assert decision == "deny", (
+        "an attrs-unreadable container is UNVERIFIABLE and must be refused"
+    )
+    assert payload["exit_code"] == 126
+    assert payload["stdout"] == ""
+    # UNVERIFIABLE is not "drifted": the refusal carries NO ``drift`` key, the
+    # same shape the sibling unverifiable refusals use.  The sentinel is NAMED
+    # in the stderr instead.
+    assert "drift" not in payload
+    assert "attrs_unreadable" in payload["stderr"]
+    assert "UNVERIFIABLE" in payload["stderr"]
+    assert "Recreate the container" in payload["stderr"]
+    assert payload["stderr"].endswith("\nreason=attrs_unreadable")
+    # The refusal carries the same audit trail as the sibling denies.
+    assert any(lvl == "WARNING" for lvl, *_ in warnings)
+    assert any("attrs_unreadable" in msg for _lvl, _comp, msg in warnings)
+    assert [e["payload"]["reason"] for e in events] == ["attrs_unreadable"]
+    assert events[0]["payload"]["decision"] == "deny"
+
+
+def test_unreadable_attrs_exec_never_runs_the_command(events):
+    """End-to-end via ``exec``: NO exec is attempted on unreadable attrs."""
+    ctr = _UnreadableAttrsContainer(
+        "c1", labels={RECORD_LABEL_KEY: "rec-1"},
+    )
+    cm = _make_cm(_FakeDockerClient([ctr]))
+
+    result = cm.exec("c1", "rm -rf /")
+
+    assert result["exit_code"] == 126
+    assert result["stdout"] == ""
+    assert "attrs_unreadable" in result["stderr"]
+    assert "drift" not in result
+    assert ctr.exec_calls == []
+    assert ctr.removed == []
+
+
+def test_readable_conformant_twin_still_runs_negative_control(events):
+    """NEGATIVE CONTROL for the sentinel gate: the same manager, recipe and
+    policy, with a READABLE conformant container, is still a clean run."""
+    readable = _FakeContainer("c2", attrs=_attrs())
+    cm = _make_cm(_FakeDockerClient([readable]))
+
+    assert cm._check_exec_drift(readable, "c2") == ("run", None)
+
+    unreadable = _UnreadableAttrsContainer("c1")
+    decision, payload = cm._check_exec_drift(unreadable, "c1")
+
+    assert decision == "deny"
+    assert "attrs_unreadable" in payload["stderr"]

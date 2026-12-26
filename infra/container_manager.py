@@ -3137,16 +3137,86 @@ class ContainerManager:
             hardening_failures = _hardening_conformance(
                 container, _expected_hardening_recipe()
             )
-            # ``_hardening_conformance`` reports UNREADABLE attrs as the distinct
-            # sentinel ``["attrs_unreadable"]``.  That condition is already refused
-            # by the pre-existing ``attrs_unresolved`` branch below, so strip the
-            # sentinel here to REUSE that branch -- never duplicate it.  Only REAL
-            # failing axes are acted on by this gate.
-            real_hardening_failures = [
-                f for f in hardening_failures if f != "attrs_unreadable"
-            ]
-            if real_hardening_failures:
-                failed_axes = ", ".join(real_hardening_failures)
+            # ``_hardening_conformance`` reports UNREADABLE attrs as the DISTINCT
+            # sentinel ``["attrs_unreadable"]`` (it returns that sentinel ALONE,
+            # never alongside a real axis).  FAIL-CLOSED, and handled HERE
+            # EXPLICITLY: "cannot tell" is not "conformant" and not "too weak"
+            # -- it is UNVERIFIABLE, so the command is REFUSED with a verdict
+            # that NAMES the sentinel.  This mirrors ``_start_drift_decision``,
+            # which is fail-closed on the same sentinel for the reuse decision.
+            #
+            # ORDERING (measured, not assumed): this branch IS reached for an
+            # attrs-unreadable container even though the user axis runs FIRST.
+            # ``_user_drift_axis`` reads the live user through ``_live_user``,
+            # which catches the attrs read failure and returns ``None``, and a
+            # ``None`` live user is "no observable drift" -- so the user axis
+            # neither raises (which would divert to the ``classifier_unresolved``
+            # refusal, and the sentinel would never be named) nor short-circuits.
+            # ``_hardening_conformance`` itself catches the same read failure and
+            # returns the sentinel, so the sentinel naming always happens.
+            # NOTHING below this branch can be reached by such a container: the
+            # explicit ``return "deny"`` inside it sits BEFORE ``_compute_config``
+            # and BEFORE the ``if self._config_matches(...): return "run", None``
+            # early return, so no unreadable-attrs container can reach any
+            # "run"/"warn" result.
+            if "attrs_unreadable" in hardening_failures:
+                try:
+                    log("WARNING", "docker.container_manager",
+                        "container hardening is unverifiable "
+                        "(attrs_unreadable); refusing to run (fail-closed)")
+                except Exception:
+                    pass
+
+                try:
+                    _audit(_EXEC_DRIFT_AUDIT,
+                           "container hardening unverifiable (attrs_unreadable); "
+                           "refusing exec")
+                except Exception:
+                    pass
+
+                try:
+                    labels = getattr(container, "labels", None) or {}
+                    record_id = labels.get(RECORD_LABEL_KEY)
+                    if record_id is not None and getattr(self, "workspace_id", None):
+                        from thoughtmachine.container_record import append_event
+                        append_event(
+                            self.workspace_id,
+                            str(record_id),
+                            _EXEC_DRIFT_EVENT,
+                            _EXEC_DRIFT_ACTOR,
+                            decision="deny",
+                            reason="attrs_unreadable",
+                            detail=("container hardening is unverifiable "
+                                    "(attrs_unreadable): the container's attrs "
+                                    "could not be read"),
+                            detected_at=datetime.now(timezone.utc).isoformat(),
+                        )
+                except Exception:
+                    pass
+
+                umessage = (
+                    "Container hardening is UNVERIFIABLE (attrs_unreadable): the "
+                    "container's attrs could not be read, so its hardening "
+                    "cannot be verified and the command is refused. Recreate the "
+                    "container to restore a verifiable hardening envelope."
+                )
+                # Refusal payload shape: NO ``drift`` key.  Nothing was found
+                # to have DRIFTED -- hardening was UNVERIFIABLE -- so this is
+                # the same deny-style refusal shape the sibling unverifiable
+                # refusals use (``attrs_unresolved`` / ``classifier_unresolved``
+                # above, both payloads without ``drift``).  The sentinel is
+                # NAMED in the stderr instead.
+                return "deny", {
+                    "stdout": "",
+                    "stderr": f"{umessage}\nreason=attrs_unreadable",
+                    "exit_code": _EXEC_DRIFT_EXIT_CODE,
+                }
+            # Past the sentinel branch, EVERY remaining entry is a REAL failing
+            # axis (the predicate returns the sentinel alone, so it is mutually
+            # exclusive with a real axis and this list can never mask genuine
+            # drift).
+            if hardening_failures:
+                failed_axes = ", ".join(hardening_failures)
                 hmessage = (
                     "Container hardening is MORE PERMISSIVE than the host "
                     f"recipe (failing axes: {failed_axes}); refusing to run the "
@@ -3192,7 +3262,7 @@ class ContainerManager:
                         "drifted": True,
                         "decision": "deny",
                         "reason": "hardening_drift",
-                        "hardening": {"failed": list(real_hardening_failures)},
+                        "hardening": {"failed": list(hardening_failures)},
                     },
                 }
 

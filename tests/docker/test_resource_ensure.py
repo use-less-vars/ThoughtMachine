@@ -974,3 +974,174 @@ def test_identity_env_only_is_reused(monkeypatch):
     assert len(containers.run_calls) == 0
     assert result["mode"] == "containerized"
     assert result["container_id"] == "c-live"
+
+
+# ------------------------------------------------------------ HARDENING axis
+
+
+def test_cap_drop_without_all_is_not_reused(monkeypatch, caplog):
+    """HARDENING axis: ``HostConfig.CapDrop`` present but lacking ``"ALL"``.
+
+    A container that did not drop ALL capabilities is strictly weaker than a
+    fresh create would be, so it is stale: reaped through the lifecycle funnel
+    and recreated -- never reused.
+    """
+    images = _images_present()
+    mgr = _make_manager(monkeypatch, images=images)
+    container = _live_container(
+        mgr, {"HostConfig": {"CapDrop": ["NET_RAW"], "NetworkMode": "none"}}
+    )
+    containers = _FakeContainers([container])
+    monkeypatch.setattr(mgr.client, "containers", containers)
+
+    with caplog.at_level(logging.WARNING):
+        result = mgr.ensure_resource("git")
+
+    assert container.remove_calls == 1, (
+        "cap_drop-drifted resource container was reused instead of removed: "
+        f"result={result!r}"
+    )
+    assert len(containers.run_calls) == 1
+    assert result["mode"] == "containerized"
+    assert result["container_id"] != "c-live"
+    # The WARNING names the failed AXIS and the container id.
+    assert any(
+        rec.levelno == logging.WARNING
+        and "cap_drop" in rec.getMessage()
+        and "c-live" in rec.getMessage()
+        for rec in caplog.records
+    ), f"no cap_drop WARNING: {[r.getMessage() for r in caplog.records]!r}"
+
+
+def test_security_opt_without_no_new_privileges_is_not_reused(monkeypatch, caplog):
+    """HARDENING axis: ``HostConfig.SecurityOpt`` present but empty is drift."""
+    images = _images_present()
+    mgr = _make_manager(monkeypatch, images=images)
+    container = _live_container(
+        mgr, {"HostConfig": {"SecurityOpt": [], "NetworkMode": "none"}}
+    )
+    containers = _FakeContainers([container])
+    monkeypatch.setattr(mgr.client, "containers", containers)
+
+    with caplog.at_level(logging.WARNING):
+        result = mgr.ensure_resource("git")
+
+    assert container.remove_calls == 1, f"result={result!r}"
+    assert len(containers.run_calls) == 1
+    assert result["container_id"] != "c-live"
+    assert any(
+        rec.levelno == logging.WARNING
+        and "security_opt" in rec.getMessage()
+        and "c-live" in rec.getMessage()
+        for rec in caplog.records
+    ), f"no security_opt WARNING: {[r.getMessage() for r in caplog.records]!r}"
+
+
+def test_conformant_hardening_is_reused(monkeypatch):
+    """HARDENING axis: the recipe's own values are NOT drift (no over-reap)."""
+    images = _images_present()
+    mgr = _make_manager(monkeypatch, images=images)
+    container = _live_container(
+        mgr,
+        {
+            "HostConfig": {
+                "CapDrop": ["ALL"],
+                "SecurityOpt": ["no-new-privileges:true"],
+                "NetworkMode": "none",
+            }
+        },
+    )
+    containers = _FakeContainers([container])
+    monkeypatch.setattr(mgr.client, "containers", containers)
+
+    result = mgr.ensure_resource("git")
+
+    assert container.remove_calls == 0
+    assert len(containers.run_calls) == 0
+    assert result["mode"] == "containerized"
+    assert result["container_id"] == "c-live"
+
+
+def test_cap_drop_superset_is_reused(monkeypatch):
+    """HARDENING axis: a SUPERSET of the dropped caps is not drift."""
+    images = _images_present()
+    mgr = _make_manager(monkeypatch, images=images)
+    container = _live_container(
+        mgr,
+        {
+            "HostConfig": {
+                "CapDrop": ["ALL", "NET_RAW"],
+                "SecurityOpt": ["no-new-privileges:true"],
+                "NetworkMode": "none",
+            }
+        },
+    )
+    containers = _FakeContainers([container])
+    monkeypatch.setattr(mgr.client, "containers", containers)
+
+    result = mgr.ensure_resource("git")
+
+    assert container.remove_calls == 0
+    assert len(containers.run_calls) == 0
+    assert result["mode"] == "containerized"
+    assert result["container_id"] == "c-live"
+
+
+def test_absent_hardening_keys_are_skipped_and_reused(monkeypatch):
+    """HARDENING axis: ABSENT ``CapDrop`` / ``SecurityOpt`` => axis SKIPPED.
+
+    This is ``_hardening_conformance``'s own absent-vs-present rule, asserted
+    directly so the skip is MEASURED (not assumed) before the reuse assertion.
+    """
+    images = _images_present()
+    mgr = _make_manager(monkeypatch, images=images)
+    attrs = {"HostConfig": {"NetworkMode": "none"}}
+    container = _live_container(mgr, attrs)
+    # The canonical predicate skips BOTH absent axes -> nothing failed.
+    assert rcm._hardening_conformance(
+        container, rcm._expected_hardening_recipe()
+    ) == []
+    containers = _FakeContainers([container])
+    monkeypatch.setattr(mgr.client, "containers", containers)
+
+    result = mgr.ensure_resource("git")
+
+    assert container.remove_calls == 0
+    assert len(containers.run_calls) == 0
+    assert result["mode"] == "containerized"
+    assert result["container_id"] == "c-live"
+
+
+def test_hardening_sentinel_attrs_unreadable_is_not_reused(monkeypatch, caplog):
+    """HARDENING axis is FAIL-CLOSED on the ``attrs_unreadable`` sentinel.
+
+    The predicate reports UNREADABLE attrs as the DISTINCT sentinel
+    ``["attrs_unreadable"]``.  An unverifiable container is UNKNOWN authority
+    and is not reused: the axis marks it stale and the WARNING NAMES the
+    sentinel.
+    """
+    images = _images_present()
+    mgr = _make_manager(monkeypatch, images=images)
+    monkeypatch.setattr(
+        rcm, "_hardening_conformance", lambda ctr, recipe: ["attrs_unreadable"]
+    )
+    container = _live_container(mgr, {"HostConfig": {"NetworkMode": "none"}})
+    containers = _FakeContainers([container])
+    monkeypatch.setattr(mgr.client, "containers", containers)
+
+    with caplog.at_level(logging.WARNING):
+        result = mgr.ensure_resource("git")
+
+    assert container.remove_calls == 1, (
+        "unverifiable-hardening resource container was reused: "
+        f"result={result!r}"
+    )
+    assert len(containers.run_calls) == 1
+    assert result["mode"] == "containerized"
+    assert result["container_id"] != "c-live"
+    assert any(
+        rec.levelno == logging.WARNING
+        and "attrs_unreadable" in rec.getMessage()
+        and "c-live" in rec.getMessage()
+        for rec in caplog.records
+    ), f"no attrs_unreadable WARNING: {[r.getMessage() for r in caplog.records]!r}"
