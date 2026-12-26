@@ -2,7 +2,7 @@
 tier: 2
 title: Contract ledger to artefact edges (staleness for contract claims)
 owner: infra
-last_verified: 2026-12-25
+last_verified: 2026-12-26
 verified_against: [.thoughtmachine/knowledge/project/CONTRACTS.md, docs/CONTRACTS.md, scripts/kb_audit.py, tools/kb_schema.py, .thoughtmachine/knowledge/project/KB_SCHEMA_V2.md]
 expires_when: never
 ---
@@ -148,3 +148,57 @@ root.
 section title, never a line number (convention 2026-12-25). They are
 branch-local, not an interface. This page carries no contract id: once the
 CONTRACTS.md Register gains its Artefacts column, one row can point here.
+
+## Re-measurement 2026-12-26 — the ledger gained Contract 9 and Contract 10
+
+[MEASURED] The sentences in section 1 that carry numbers are the 2026-12-16
+measurement of docs/CONTRACTS.md and are superseded by the numbers in this
+section; section 1 is left as written, not rewritten and not deleted.
+
+[MEASURED] docs/CONTRACTS.md is now 764 lines, 59540 bytes (section 1 measured
+565 lines, 43327 bytes). Its heading outline is nine "## Contract N" sections,
+in this order: "## Contract 1", "## Contract 2", "## Contract 3",
+"## Contract 5", "## Contract 6", "## Contract 7", "## Contract 8",
+"## Contract 9: A credential value reaches a child process only through a
+grant-checked, name-audited resolution", "## Contract 10: A user-declared
+resource can only name authority the vocabulary already has". Contract 4 is
+still skipped; Contracts 9 and 10 are the two sections the 2026-12-16 outline
+did not hold. After them come "## Known gaps", "## How this document stays
+honest" and "## What CI actually runs — and what this document does not claim".
+
+[MEASURED] docs/CONTRACTS.md carries nine **Verdict:** lines today, so the
+tally is 8 ENFORCED / 0 PARTIAL / 1 GAP against section 1's 7 ENFORCED /
+0 PARTIAL / 0 GAP. The seven sections Contract 1, 2, 3, 5, 6, 7 and 8 keep the
+verdict tag they carried on 2026-12-16 — all ENFORCED, with the narrow scopes
+section 1 records for Contract 5 and Contract 2. Contract 9's **Verdict:**
+opens with `**ENFORCED**` in bold, "for the narrowed claim"; Contract 10's
+**Verdict:** opens with GAP ("nothing in the tree can make a definition outside
+the shipped set into ..."), and it is the whole of the change in the tally.
+Whole-word counts over the file are ENFORCED 10, PARTIAL 1, GAP 6 (section 1
+recorded 11, 1 and 5). The verdict vocabulary is introduced by the prose
+lead-in "Verdict vocabulary:" rather than by a heading, and still lists
+ENFORCED, PARTIAL and GAP.
+
+[MEASURED] The per-contract verdict tags that differ from the 2026-12-16
+picture in section 1 are exactly two, and both are on sections that did not
+exist then: Contract 9 ENFORCED, Contract 10 GAP. No verdict tag on Contract 1,
+2, 3, 5, 6, 7 or 8 moved.
+
+[MEASURED] The other section-start field labels moved with the two new
+sections: **Invariant:** x9 (section 1 measured x7), **Enforcement site:** x5
+plus **Enforcement sites:** x4 (x3 plus x4), **Mutation-proof test:** x8 plus
+**Mutation-proof tests:** x1 (x6 plus x1), **Verdict:** x9 (x7).
+**Mutation gate:** is still x1.
+
+[MEASURED] "## Known gaps" still holds seven items and their tags are unchanged
+from section 1: items 2, 3 and 7 GAP, items 1, 4 and 6 CLOSED, item 5 untagged.
+Contracts 9 and 10 added no known-gap item; Contract 10's GAP is stated on its
+own **Verdict:** line, not in that list.
+
+[MEASURED] The first entry of this page's verified_against,
+.thoughtmachine/knowledge/project/CONTRACTS.md, exists on disk and is unchanged:
+45 lines, 1707 bytes, tier 1, owner housekeeping, last_verified 2026-12-03,
+`verified_against: []`, expires_when never; its Register table is still headed
+`| Claim | Body | Status |` and still holds one data row, the empty seed row
+`| - | - | - |`. It still carries no Artefacts column and no artefact edge, so
+section 3 above stays a proposal.

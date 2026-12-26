@@ -2,9 +2,8 @@
 tier: 2
 title: Operator dashboard - ticket counts
 owner: housekeeping
-last_verified: 2026-12-25
+last_verified: 2026-12-26
 verified_against:
-  - ".thoughtmachine/working_docs/ticket-*.md"
   - ".gitignore"
   - ".thoughtmachine/working_docs/ticket-chore-ticket-front-matter-backfill.md"
 expires_when: 2027-03-31
