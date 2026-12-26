@@ -91,3 +91,23 @@ export async function fetchCredentialReferences(workspaceId) {
   return res.json()
 }
 
+// The workspace's MCP server CONFIGURATIONS (read-only list for the MCP Servers
+// tab). GET /api/workspace/{id}/mcp_servers serves the workspace's
+// mcp_servers.json VERBATIM as a bare JSON array -- no field whitelist -- so a
+// row MAY carry env / args / headers / a secret-shaped key. This fetcher is
+// transport only: the tab renders entries by NAME and COUNT, never by value.
+// Response: [ {name?, transport?, type?, description?, enabled?, disabled?,
+//   url?, env?, args?, headers?, ...}, ... ]
+// A 2xx whose body is NOT an array is a failed read, not an empty list.
+export async function fetchMcpServers(workspaceId) {
+  const res = await fetch(
+    API_BASE + '/api/workspace/' + encodeURIComponent(workspaceId) + '/mcp_servers'
+  )
+  if (!res.ok) throw await parseError(res)
+  const payload = await res.json()
+  if (!Array.isArray(payload)) {
+    throw new Error('no mcp_servers array in the response')
+  }
+  return payload
+}
+

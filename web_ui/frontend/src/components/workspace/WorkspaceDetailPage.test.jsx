@@ -1072,3 +1072,182 @@ describe('WorkspaceDetailPage \u2014 Credentials tab', () => {
   })
 })
 
+// Realistic GET /api/workspace/{id}/mcp_servers payload: the route serves the
+// workspace's mcp_servers.json VERBATIM as a bare JSON array (no field
+// whitelist, no redaction), so a row MAY carry env / args / headers /
+// secret-shaped keys. The tab must render a row by NAME and COUNT only.
+const MCP_SERVERS_URL = `/api/workspace/${WORKSPACE_ID}/mcp_servers`
+
+function mcpServersPayload(rows = []) {
+  return rows
+}
+
+describe('WorkspaceDetailPage \u2014 MCP servers tab', () => {
+  async function openMcpServersTab() {
+    render(<WorkspaceDetailPage workspaceId={WORKSPACE_ID} />)
+    await screen.findByText('Research Sandbox')
+    fireEvent.click(screen.getByRole('tab', { name: 'MCP Servers' }))
+  }
+
+  it('reads GET /api/workspace/<id>/mcp_servers when the tab opens and lists the row names', async () => {
+    stubFetchByUrl(
+      routesFor(makeSummary(), {
+        [MCP_SERVERS_URL]: jsonOk(
+          mcpServersPayload([
+            { name: 'github', transport: 'stdio' },
+            { name: 'search', transport: 'http' },
+          ])
+        ),
+      })
+    )
+    await openMcpServersTab()
+
+    expect(await screen.findByTestId('mcp-server-row-github')).toBeInTheDocument()
+    expect(screen.getByTestId('mcp-server-row-search')).toBeInTheDocument()
+    expect(screen.queryByTestId('mcp-servers-empty')).toBeNull()
+  })
+
+  it('does not read the mcp_servers route while another tab is active', async () => {
+    const fetchMock = stubFetchByUrl(
+      routesFor(makeSummary(), {
+        [MCP_SERVERS_URL]: jsonOk(mcpServersPayload([{ name: 'github' }])),
+      })
+    )
+    const readMcpServers = () =>
+      fetchMock.mock.calls.some(([url]) => String(url).includes('/mcp_servers'))
+
+    render(<WorkspaceDetailPage workspaceId={WORKSPACE_ID} />)
+    await screen.findByText('Research Sandbox')
+    expect(readMcpServers()).toBe(false)
+
+    fireEvent.click(screen.getByRole('tab', { name: 'MCP Servers' }))
+
+    expect(await screen.findByTestId('mcp-server-row-github')).toBeInTheDocument()
+    expect(readMcpServers()).toBe(true)
+  })
+
+  it('never renders env values, only the entry count', async () => {
+    stubFetchByUrl(
+      routesFor(makeSummary(), {
+        [MCP_SERVERS_URL]: jsonOk(
+          mcpServersPayload([
+            {
+              name: 'github',
+              env: { GITHUB_TOKEN: 'ghp_super_secret_env_value', DEBUG: '1' },
+            },
+          ])
+        ),
+      })
+    )
+    await openMcpServersTab()
+
+    expect(await screen.findByText('env: 2 entries')).toBeInTheDocument()
+    expect(document.body.textContent).not.toContain('ghp_super_secret_env_value')
+    // The entry KEY is not rendered either -- only the count.
+    expect(screen.queryByText('GITHUB_TOKEN')).toBeNull()
+  })
+
+  it('never renders args values, only the entry count', async () => {
+    stubFetchByUrl(
+      routesFor(makeSummary(), {
+        [MCP_SERVERS_URL]: jsonOk(
+          mcpServersPayload([
+            {
+              name: 'github',
+              args: ['--token', 'tok_super_secret_arg_value', '--verbose'],
+            },
+          ])
+        ),
+      })
+    )
+    await openMcpServersTab()
+
+    expect(await screen.findByText('args: 3 entries')).toBeInTheDocument()
+    expect(document.body.textContent).not.toContain('tok_super_secret_arg_value')
+    expect(document.body.textContent).not.toContain('--verbose')
+  })
+
+  it('renders an unknown secret-shaped key as hidden and headers as an entry count', async () => {
+    stubFetchByUrl(
+      routesFor(makeSummary(), {
+        [MCP_SERVERS_URL]: jsonOk(
+          mcpServersPayload([
+            {
+              name: 'github',
+              api_key: 'sk-live-do-not-render-me',
+              headers: { Authorization: 'Bearer nope-do-not-render', 'X-Trace': 'z' },
+            },
+          ])
+        ),
+      })
+    )
+    await openMcpServersTab()
+
+    expect(await screen.findByText('api_key: hidden')).toBeInTheDocument()
+    expect(screen.getByText('headers: 2 entries')).toBeInTheDocument()
+    expect(document.body.textContent).not.toContain('sk-live-do-not-render-me')
+    expect(document.body.textContent).not.toContain('Bearer nope-do-not-render')
+  })
+
+  it('shows a safe url by value and hides a url carrying a query or userinfo', async () => {
+    stubFetchByUrl(
+      routesFor(makeSummary(), {
+        [MCP_SERVERS_URL]: jsonOk(
+          mcpServersPayload([
+            { name: 'safe', url: 'http://localhost:8080/mcp' },
+            { name: 'query', url: 'https://api.example.com/mcp?token=tok_abc123' },
+            { name: 'userinfo', url: 'https://user:pw_abc123@api.example.com/mcp' },
+          ])
+        ),
+      })
+    )
+    await openMcpServersTab()
+
+    expect(await screen.findByText('url: http://localhost:8080/mcp')).toBeInTheDocument()
+    expect(screen.getByTestId('mcp-server-row-query')).toHaveTextContent('url: hidden')
+    expect(screen.getByTestId('mcp-server-row-userinfo')).toHaveTextContent('url: hidden')
+    expect(document.body.textContent).not.toContain('tok_abc123')
+    expect(document.body.textContent).not.toContain('pw_abc123')
+  })
+
+  it('shows the fail-closed banner and no rows when the read fails', async () => {
+    stubFetchByUrl(
+      routesFor(makeSummary(), {
+        [MCP_SERVERS_URL]: jsonErr('workspace ws-1 not found', 500),
+      })
+    )
+    await openMcpServersTab()
+
+    const banner = await screen.findByTestId('mcp-servers-fail-closed')
+    expect(banner).toHaveTextContent('workspace ws-1 not found')
+    expect(screen.queryByTestId(/^mcp-server-row-/)).toBeNull()
+    expect(screen.queryByTestId('mcp-servers-empty')).toBeNull()
+  })
+
+  it('treats a 2xx whose body is not an array as a failed read, not an empty list', async () => {
+    stubFetchByUrl(
+      routesFor(makeSummary(), {
+        [MCP_SERVERS_URL]: jsonOk({ detail: 'not an array' }),
+      })
+    )
+    await openMcpServersTab()
+
+    const banner = await screen.findByTestId('mcp-servers-fail-closed')
+    expect(banner).toHaveTextContent('array')
+    expect(screen.queryByTestId('mcp-servers-empty')).toBeNull()
+    expect(screen.queryByTestId(/^mcp-server-row-/)).toBeNull()
+  })
+
+  it('renders the empty state when the workspace declares no MCP servers', async () => {
+    stubFetchByUrl(
+      routesFor(makeSummary(), {
+        [MCP_SERVERS_URL]: jsonOk(mcpServersPayload([])),
+      })
+    )
+    await openMcpServersTab()
+
+    expect(await screen.findByTestId('mcp-servers-empty')).toBeInTheDocument()
+    expect(screen.queryByTestId(/^mcp-server-row-/)).toBeNull()
+  })
+})
+
