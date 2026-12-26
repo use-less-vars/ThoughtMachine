@@ -6,25 +6,42 @@
 const API_BASE = ''
 
 // Extract a human-readable message from an error response body. Handles:
-//   {errors: [string, ...]}            — PUT /permissions validation errors
-//   {detail: {errors: [string, ...]}}  — same, wrapped by FastAPI HTTPException
-//   {detail: "message"}                — plain FastAPI detail
-//   {detail: [{loc, msg, type}, ...]}  — FastAPI request-validation errors
+//   {errors: [string, ...]}                  — PUT /permissions validation errors
+//   {detail: {errors: [string, ...]}}        — same, wrapped by FastAPI HTTPException
+//   {detail: {errors: [{code, message}]}}    — the reference routes
+//   {detail: "message"}                      — plain FastAPI detail
+//   {detail: [{loc, msg, type}, ...]}        — FastAPI request-validation errors
+//
+// Errors arrive as plain strings on the permission route and as {code, message}
+// OBJECTS on the reference routes; joining an object into a string would render
+// "[object Object]" to the user, so each entry is reduced to its message text
+// first.
+function errorEntryText(entry) {
+  if (typeof entry === 'string') return entry || null
+  if (entry && typeof entry === 'object') {
+    if (typeof entry.message === 'string' && entry.message) return entry.message
+    if (typeof entry.msg === 'string' && entry.msg) return entry.msg
+  }
+  return null
+}
+
+function errorListText(list) {
+  if (!Array.isArray(list)) return null
+  const messages = list.map(errorEntryText).filter(Boolean)
+  return messages.length > 0 ? messages.join('; ') : null
+}
+
 function extractErrorMessage(body) {
   if (!body || typeof body !== 'object') return 'Request failed'
-  if (Array.isArray(body.errors) && body.errors.length > 0) {
-    return body.errors.join('; ')
-  }
+  const topLevel = errorListText(body.errors)
+  if (topLevel) return topLevel
   const detail = body.detail
   if (typeof detail === 'string' && detail) return detail
   if (detail && typeof detail === 'object') {
-    if (Array.isArray(detail.errors) && detail.errors.length > 0) {
-      return detail.errors.join('; ')
-    }
+    const nested = errorListText(detail.errors)
+    if (nested) return nested
     if (Array.isArray(detail)) {
-      const messages = detail
-        .map((entry) => (entry && typeof entry.msg === 'string' ? entry.msg : null))
-        .filter(Boolean)
+      const messages = detail.map(errorEntryText).filter(Boolean)
       if (messages.length > 0) return messages.join('; ')
     }
   }
@@ -106,6 +123,75 @@ export async function fetchProviderReferences(workspaceId) {
       '/api/workspace/' +
       encodeURIComponent(workspaceId) +
       '/provider-references'
+  )
+  if (!res.ok) throw await parseError(res)
+  return res.json()
+}
+
+// ── Reference mutations ──────────────────────────────────────────────────────
+// The four writes on the workspace reference surfaces. The request bodies are
+// EXACT: the backend rejects any unexpected key, so each POST sends exactly one
+// key (`name` / `provider_id`) and each DELETE sends no body at all.
+//
+// Responses:
+//   POST   returns the FULL report {workspace_id, references, fail_closed_reason,
+//          resolved_at}
+//   DELETE returns {workspace_id, removed, references} — no fail_closed_reason
+//          and no resolved_at, so the caller must not carry those two notes over.
+
+export async function addCredentialReference(workspaceId, name) {
+  const res = await fetch(
+    API_BASE +
+      '/api/workspace/' +
+      encodeURIComponent(workspaceId) +
+      '/credential-references',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name }),
+    }
+  )
+  if (!res.ok) throw await parseError(res)
+  return res.json()
+}
+
+export async function removeCredentialReference(workspaceId, name) {
+  const res = await fetch(
+    API_BASE +
+      '/api/workspace/' +
+      encodeURIComponent(workspaceId) +
+      '/credential-references/' +
+      encodeURIComponent(name),
+    { method: 'DELETE' }
+  )
+  if (!res.ok) throw await parseError(res)
+  return res.json()
+}
+
+export async function addProviderReference(workspaceId, providerId) {
+  const res = await fetch(
+    API_BASE +
+      '/api/workspace/' +
+      encodeURIComponent(workspaceId) +
+      '/provider-references',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ provider_id: providerId }),
+    }
+  )
+  if (!res.ok) throw await parseError(res)
+  return res.json()
+}
+
+export async function removeProviderReference(workspaceId, providerId) {
+  const res = await fetch(
+    API_BASE +
+      '/api/workspace/' +
+      encodeURIComponent(workspaceId) +
+      '/provider-references/' +
+      encodeURIComponent(providerId),
+    { method: 'DELETE' }
   )
   if (!res.ok) throw await parseError(res)
   return res.json()

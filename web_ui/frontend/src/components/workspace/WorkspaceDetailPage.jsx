@@ -9,9 +9,13 @@
 import React, { useEffect, useState } from 'react'
 import useWorkspaceSummary from './useWorkspaceSummary'
 import {
+  addCredentialReference,
+  addProviderReference,
   fetchCredentialReferences,
   fetchProviderReferences,
   fetchTools,
+  removeCredentialReference,
+  removeProviderReference,
   updateWorkspacePermissions,
 } from './workspaceApi'
 import VaultHealthBanner from '../VaultHealthBanner'
@@ -562,10 +566,63 @@ function ToolsTab() {
 //   - A 2xx whose body carries no references array is a FAILED read, not an
 //     empty list.
 //
-// Read-only: no create / import / delete control lives here (the POST and
-// DELETE routes exist but are not wired into this pass).
+// Write controls: the add form (POST /api/workspace/{id}/credential-references
+// with exactly {name}) and a per-row Remove button (DELETE
+// .../credential-references/{name}). Both repaint the list ONLY from the
+// mutation's own response; see the ReferenceAddForm note below.
 
-function CredentialReferenceRow({ row }) {
+// ---- Reference write controls ------------------------------------------------
+//
+// The ONLY write controls on the reference surfaces (credentials and providers
+// share them). Honesty rules:
+//   - the list is repainted ONLY from the mutation's own response `references`
+//     array -- never optimistically, and never by inventing a row;
+//   - a failed mutation leaves the list exactly as it was and echoes the
+//     backend's message VERBATIM in an alert;
+//   - a 2xx mutation whose body carries no references array is a FAILED
+//     mutation, not an empty list;
+//   - DELETE answers no `resolved_at`, so that note is dropped rather than left
+//     stale;
+//   - every control is disabled while a mutation is in flight (no double
+//     submit), and a blank name is not submittable at all (no request is sent).
+
+function ReferenceAddForm({
+  label,
+  placeholder,
+  inputTestId,
+  buttonTestId,
+  value,
+  onChange,
+  onAdd,
+  locked,
+  busy,
+}) {
+  return (
+    <div className="wdp-ref-add">
+      <input
+        type="text"
+        className="wdp-ref-add-input"
+        aria-label={label}
+        placeholder={placeholder}
+        data-testid={inputTestId}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        disabled={locked}
+      />
+      <button
+        type="button"
+        className="wdp-ref-add-button"
+        data-testid={buttonTestId}
+        onClick={() => onAdd(value)}
+        disabled={locked || value.trim() === ''}
+      >
+        {busy ? 'Adding...' : 'Add'}
+      </button>
+    </div>
+  )
+}
+
+function CredentialReferenceRow({ row, onRemove, busy, locked }) {
   const name = row && row.name !== null && row.name !== undefined ? String(row.name) : ''
   const status = row && row.status ? String(row.status) : 'unknown'
   const resolvedFrom =
@@ -601,6 +658,17 @@ function CredentialReferenceRow({ row }) {
           {reason}
         </span>
       ) : null}
+      {onRemove ? (
+        <button
+          type="button"
+          className="wdp-ref-remove"
+          data-testid={`credential-reference-remove-${name}`}
+          onClick={() => onRemove(name)}
+          disabled={locked}
+        >
+          {busy ? 'Removing...' : 'Remove'}
+        </button>
+      ) : null}
     </div>
   )
 }
@@ -613,6 +681,9 @@ function CredentialsTab({ workspaceId }) {
   const [failClosed, setFailClosed] = useState('')
   const [resolvedAt, setResolvedAt] = useState('')
   const [errorNote, setErrorNote] = useState('')
+  const [newName, setNewName] = useState('')
+  const [pending, setPending] = useState(null)
+  const [mutErr, setMutErr] = useState('')
 
   useEffect(() => {
     // Stale-response guard: a settle that lands after unmount, or after the
@@ -624,6 +695,9 @@ function CredentialsTab({ workspaceId }) {
     setFailClosed('')
     setResolvedAt('')
     setErrorNote('')
+    setNewName('')
+    setPending(null)
+    setMutErr('')
 
     fetchCredentialReferences(workspaceId)
       .then((data) => {
@@ -664,6 +738,64 @@ function CredentialsTab({ workspaceId }) {
     }
   }, [workspaceId])
 
+  // Repaint from a mutation's own response. A 2xx without a references array is
+  // still a failed mutation: the old list stays on screen and the alert says so.
+  function repaintFromMutation(data, what) {
+    const list = data && Array.isArray(data.references) ? data.references : null
+    if (list === null) {
+      setMutErr(`${what} failed \\u2014 the response carried no references array.`)
+      return false
+    }
+    setRows(list)
+    setFailClosed(
+      typeof data.fail_closed_reason === 'string' ? data.fail_closed_reason : ''
+    )
+    setResolvedAt(
+      data.resolved_at === null || data.resolved_at === undefined
+        ? ''
+        : String(data.resolved_at)
+    )
+    return true
+  }
+
+  function handleAdd(rawName) {
+    const name = rawName.trim()
+    if (!name || pending !== null) return
+    setPending({ op: 'add', id: name })
+    setMutErr('')
+    addCredentialReference(workspaceId, name)
+      .then((data) => {
+        if (repaintFromMutation(data, `Adding credential reference '${name}'`)) {
+          setNewName('')
+        }
+      })
+      .catch((err) => {
+        setMutErr(
+          `Adding credential reference '${name}' failed \\u2014 ${
+            (err && err.message) || 'the request did not complete'
+          }.`
+        )
+      })
+      .then(() => setPending(null))
+  }
+
+  function handleRemove(rawName) {
+    const name = rawName === null || rawName === undefined ? '' : String(rawName)
+    if (!name || pending !== null) return
+    setPending({ op: 'remove', id: name })
+    setMutErr('')
+    removeCredentialReference(workspaceId, name)
+      .then((data) => repaintFromMutation(data, `Removing credential reference '${name}'`))
+      .catch((err) => {
+        setMutErr(
+          `Removing credential reference '${name}' failed \\u2014 ${
+            (err && err.message) || 'the request did not complete'
+          }.`
+        )
+      })
+      .then(() => setPending(null))
+  }
+
   return (
     <div className="wdp-tab-content" data-testid="credentials-tab">
       <div className="wdp-note">
@@ -691,6 +823,28 @@ function CredentialsTab({ workspaceId }) {
             </div>
           ) : null}
 
+          {mutErr ? (
+            <div
+              className="wdp-error"
+              role="alert"
+              data-testid="credentials-mutation-error"
+            >
+              <div className="wdp-error-text">{mutErr}</div>
+            </div>
+          ) : null}
+
+          <ReferenceAddForm
+            label="Credential reference name"
+            placeholder="credential name"
+            inputTestId="credentials-add-input"
+            buttonTestId="credentials-add-button"
+            value={newName}
+            onChange={setNewName}
+            onAdd={handleAdd}
+            locked={pending !== null}
+            busy={pending !== null && pending.op === 'add'}
+          />
+
           {rows.length === 0 ? (
             <div className="wdp-empty" data-testid="credentials-empty">
               {failClosed
@@ -707,6 +861,11 @@ function CredentialsTab({ workspaceId }) {
                       : index
                   }
                   row={row}
+                  onRemove={handleRemove}
+                  busy={
+                    pending !== null && pending.op === 'remove' && pending.id === String(row && row.name)
+                  }
+                  locked={pending !== null}
                 />
               ))}
             </div>
@@ -748,10 +907,12 @@ function CredentialsTab({ workspaceId }) {
 //   - a 2xx whose body carries no references array is a FAILED read, not an
 //     empty list.
 //
-// Read-only: no import / remove control lives here (the POST and DELETE
-// provider-reference routes exist but are NOT wired into this pass).
+// Write controls: the add form (POST /api/workspace/{id}/provider-references
+// with exactly {provider_id}) and a per-row Remove button (DELETE
+// .../provider-references/{provider_id}). Both repaint the list ONLY from the
+// mutation's own response (a POST answers the full report), never optimistically.
 
-function ProviderReferenceRow({ row }) {
+function ProviderReferenceRow({ row, onRemove, busy, locked }) {
   const providerId =
     row && row.provider_id !== null && row.provider_id !== undefined
       ? String(row.provider_id)
@@ -787,6 +948,17 @@ function ProviderReferenceRow({ row }) {
           {reason}
         </span>
       ) : null}
+      {onRemove ? (
+        <button
+          type="button"
+          className="wdp-ref-remove"
+          data-testid={`provider-reference-remove-${providerId}`}
+          onClick={() => onRemove(providerId)}
+          disabled={locked}
+        >
+          {busy ? 'Removing...' : 'Remove'}
+        </button>
+      ) : null}
     </div>
   )
 }
@@ -799,6 +971,9 @@ function ProvidersTab({ workspaceId }) {
   const [failClosed, setFailClosed] = useState('')
   const [resolvedAt, setResolvedAt] = useState('')
   const [errorNote, setErrorNote] = useState('')
+  const [newId, setNewId] = useState('')
+  const [pending, setPending] = useState(null)
+  const [mutErr, setMutErr] = useState('')
 
   useEffect(() => {
     // Stale-response guard: a settle that lands after unmount, or after the
@@ -810,6 +985,9 @@ function ProvidersTab({ workspaceId }) {
     setFailClosed('')
     setResolvedAt('')
     setErrorNote('')
+    setNewId('')
+    setPending(null)
+    setMutErr('')
 
     fetchProviderReferences(workspaceId)
       .then((data) => {
@@ -850,6 +1028,64 @@ function ProvidersTab({ workspaceId }) {
     }
   }, [workspaceId])
 
+  // Repaint from a mutation's own response. A 2xx without a references array is
+  // still a failed mutation: the old list stays on screen and the alert says so.
+  function repaintFromMutation(data, what) {
+    const list = data && Array.isArray(data.references) ? data.references : null
+    if (list === null) {
+      setMutErr(`${what} failed \\u2014 the response carried no references array.`)
+      return false
+    }
+    setRows(list)
+    setFailClosed(
+      typeof data.fail_closed_reason === 'string' ? data.fail_closed_reason : ''
+    )
+    setResolvedAt(
+      data.resolved_at === null || data.resolved_at === undefined
+        ? ''
+        : String(data.resolved_at)
+    )
+    return true
+  }
+
+  function handleAdd(rawId) {
+    const id = rawId.trim()
+    if (!id || pending !== null) return
+    setPending({ op: 'add', id: id })
+    setMutErr('')
+    addProviderReference(workspaceId, id)
+      .then((data) => {
+        if (repaintFromMutation(data, `Adding provider reference '${id}'`)) {
+          setNewId('')
+        }
+      })
+      .catch((err) => {
+        setMutErr(
+          `Adding provider reference '${id}' failed \\u2014 ${
+            (err && err.message) || 'the request did not complete'
+          }.`
+        )
+      })
+      .then(() => setPending(null))
+  }
+
+  function handleRemove(rawId) {
+    const id = rawId === null || rawId === undefined ? '' : String(rawId)
+    if (!id || pending !== null) return
+    setPending({ op: 'remove', id: id })
+    setMutErr('')
+    removeProviderReference(workspaceId, id)
+      .then((data) => repaintFromMutation(data, `Removing provider reference '${id}'`))
+      .catch((err) => {
+        setMutErr(
+          `Removing provider reference '${id}' failed \\u2014 ${
+            (err && err.message) || 'the request did not complete'
+          }.`
+        )
+      })
+      .then(() => setPending(null))
+  }
+
   return (
     <div className="wdp-tab-content" data-testid="providers-tab">
       <div className="wdp-note">
@@ -877,6 +1113,28 @@ function ProvidersTab({ workspaceId }) {
             </div>
           ) : null}
 
+          {mutErr ? (
+            <div
+              className="wdp-error"
+              role="alert"
+              data-testid="providers-mutation-error"
+            >
+              <div className="wdp-error-text">{mutErr}</div>
+            </div>
+          ) : null}
+
+          <ReferenceAddForm
+            label="Provider id"
+            placeholder="provider id"
+            inputTestId="providers-add-input"
+            buttonTestId="providers-add-button"
+            value={newId}
+            onChange={setNewId}
+            onAdd={handleAdd}
+            locked={pending !== null}
+            busy={pending !== null && pending.op === 'add'}
+          />
+
           {rows.length === 0 ? (
             <div className="wdp-empty" data-testid="providers-empty">
               {failClosed
@@ -893,6 +1151,11 @@ function ProvidersTab({ workspaceId }) {
                       : index
                   }
                   row={row}
+                  onRemove={handleRemove}
+                  busy={
+                    pending !== null && pending.op === 'remove' && pending.id === String(row && row.provider_id)
+                  }
+                  locked={pending !== null}
                 />
               ))}
             </div>
