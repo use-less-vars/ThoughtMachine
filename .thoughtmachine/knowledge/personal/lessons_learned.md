@@ -24,43 +24,7 @@ Re-check any pointer with `sed -n "NNNN,NNNN+6p"`.
 
 > Older entries (63 of 120) archived verbatim to personal/lessons_learned_archive_2026-11-05.md. Do not rewrite those entries here.
 
-## 2026-12-01 - Gen 72 (cont.) - four frictions that cost the operator time
-
-**1. `lsof -ti:PORT` is not a listener query, and I killed his browser with it.** Given
-`lsof -ti:8000 | xargs -r kill` to clear a stuck port, the output of
-`lsof -ti:8000 | xargs -r ps -o pid,etime,cmd -p` showed TWO pids: the backend
-(`python -m web_ui.backend.server --serve-frontend`) and `/snap/firefox/.../firefox`.
-`lsof -ti:PORT` lists every process holding that port, listener AND client. Use
-`lsof -ti:PORT -sTCP:LISTEN` or `ss -ltnp 'sport = :PORT'`, which name the listener and
-its command line. A restart instruction that cannot distinguish a leaked listener from
-the instance the operator is using is a footgun, not a convenience.
-
-**2. The KB file is a merge hazard, and it cost three separate frictions in one session.**
-`.thoughtmachine/knowledge/personal/lessons_learned.md` is append-heavy and written by
-multiple sessions on multiple branches, so: (a) it blocked `git checkout dev` with
-"local changes would be overwritten"; (b) it blocked a rebase on the first of three
-commits; (c) two of those three kb commits turned out to be duplicates of content already
-upstream (git said "patch contents already upstream" in its own words). Every branch
-appends at the same tail, so conflicts are structural, not bad luck. Rule: never let a
-routine KB write ride in a feature PR; when rebasing over it, expect the tail conflict
-and check whether the incoming patch is a duplicate BEFORE resolving. Structural fix:
-dated per-session files under a directory, so no two sessions ever write the same file.
-
-**3. A linked worktree makes `.git/<state>` look like a missing directory.** In
-`~/PycharmProjects/ThoughtMachine-dev`, `.git` is an 84-byte gitfile, so
-`ls .git/CHERRY_PICK_HEAD` answers "Not a directory" - which reads like a path problem
-and not like "no cherry-pick in progress". Use `git rev-parse --git-dir` before probing
-state files, or `git status` (it prints the in-progress banner itself).
-
-**4. The merge gate's named bypass has now produced a receipt: a force-push deleted
-history.** In one minute, `dev` accepted a direct push bypassing "13 of 13 required
-status checks are expected" and "Changes must be made through a pull request", then a
-force-push bypassing "Cannot force-push to this branch" - and that force-push removed a
-pushed commit (`81bb6706`) from `origin/dev`. The ruleset's `bypass_actors` with
-`current_user_can_bypass: always` is not a theoretical footnote; the cost was 50 lines of
-history that survived only on a safety branch and in the reflog. Do not run
-`git gc --prune=now` while orphaned commits hold unrecovered content.
-
+Relocated: 1 older blocks (2653 B) -> `_archive/personal/lessons_learned_2026-12-26.md` [kb-relocated: archive=_archive/personal/lessons_learned_2026-12-26.md; blocks=1; bytes=2653; split=2026-12-01; sha256=a28aa52fcdafc8b249f779685a9d8ba9b11eb9cf91a1761a333fa039c998cd89]
 ## Gen 72 machinery, second batch (worker runtime, gh transport, delivery)
 
 **M1. `gh pr edit` is unusable on gh 2.45.0.** It is GraphQL-only and its query selects `repository.pullRequest.projectCards`; GitHub retired Projects (classic), so the call exits 1 with a deprecation error *before any mutation*. This affects EVERY PR, not one. Use REST: `gh api -X PATCH repos/OWNER/REPO/pulls/N -F body=@<file>` (uppercase `-F` is the flag that reads an `@file` value from disk; lowercase `-f` would send the literal string `@<file>`). Matches the rule in `working_agreements.md:611`. Probe `gh pr edit` before putting it in a handoff — same class of error as `gh pr update-branch` not existing.
@@ -707,3 +671,9 @@ git_read traps re-confirmed: `show` ignores `max_count`; `format` is fed to `--p
 ## 2026-12-25 — operator push commands must name the main checkout
 
 [MEASURED] From inside a worktree, `gh pr create --body-file .thoughtmachine/pr/x.md` fails (the body file lives in the main checkout .thoughtmachine/, and a stale worktree registered against another checkout path fails with "not a git repository"). Always emit `cd ~/PycharmProjects/ThoughtMachine-dev` before push / gh pr create.
+
+## 2026-12-26 — [MEASURED] 2026-12-26 — Worker protocol that worked cleanly ...
+
+[MEASURED] 2026-12-26 — Worker protocol that worked cleanly for one-file-per-turn edits on branch feat/workspace-reference-mutations: spawn with context {query, briefing, purpose:"coding", style:"precise", timeout_seconds:240-300} and force=True; say explicitly "bash is NOT available: do NOT run git/npm/npx/vitest"; name the single file to edit and forbid edits above EOF when appending tests. Turns took 20-97s, confidence high, no soft timeouts while each turn was one file.
+[MEASURED] 2026-12-26 — Escaped-backslash bugs in JS strings (`'\\u2014'` rendering a literal \u2014) are invisible to a casual read but a plain-text (non-regex) search for the 7-char sequence backslash backslash u2014 finds them unambiguously; regex searches also match the correct single-backslash form. Worth grepping any newly added user-facing message templates for double-escaped em dashes.
+[MEASURED] 2026-12-26 — PR body files under .thoughtmachine/pr-bodies/ are NOT gitignored, so they always show as untracked in git status on every commit; do not commit them, and expect them in any residual-dirty report. Write the body file WITHOUT a leading "Title:" line (the operator passes --title separately).

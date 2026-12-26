@@ -1,0 +1,544 @@
+{
+  "tool": "kb_split_md",
+  "version": "1.0.0",
+  "created_at": "2026-12-26T21:24:51+00:00",
+  "splitter": "tools.knowledge_base._kb_split_blocks",
+  "target_bytes": 104110,
+  "kb_root": "/home/jojo/PycharmProjects/ThoughtMachine-dev/.thoughtmachine/knowledge",
+  "target": "personal/lessons_learned.md",
+  "archive": "_archive/personal/lessons_learned_2026-12-26.md",
+  "backup": ".thoughtmachine/working_docs/lessons_learned.md.bak-2026-12-26",
+  "original_bytes": 105393,
+  "original_sha256": "01e5f9121152efff3a8408a5f9b97e8f11c6504617e4565fcec3bc3d978d94fe",
+  "preamble_length": 1084,
+  "preamble_sha256": "7c30e9bfef82e2f1497e9eb2fa06e75f9f880d9379ef81e9c2672945fccb1d3b",
+  "block_count": 64,
+  "split_index": 1,
+  "kept_bytes": 101656,
+  "kept_blocks": 63,
+  "moved_bytes": 2653,
+  "moved_blocks": 1,
+  "boundary_heading": "Gen 72 machinery, second batch (worker runtime, gh transport, delivery)",
+  "blocks": [
+    {
+      "index": 0,
+      "offset": 1084,
+      "length": 2653,
+      "sha256": "a28aa52fcdafc8b249f779685a9d8ba9b11eb9cf91a1761a333fa039c998cd89",
+      "heading": "2026-12-01 - Gen 72 (cont.) - four frictions that cost the operator time",
+      "destination": "archive"
+    },
+    {
+      "index": 1,
+      "offset": 3737,
+      "length": 3193,
+      "sha256": "f3249346cb7b34812a67ad4808a061f45c486029701dea34d629d4dfc0032f43",
+      "heading": "Gen 72 machinery, second batch (worker runtime, gh transport, delivery)",
+      "destination": "live"
+    },
+    {
+      "index": 2,
+      "offset": 6930,
+      "length": 4470,
+      "sha256": "5f52b4843d60cfa12ee4e934dae798f8a26aefc4dced588ce672b8263228b169",
+      "heading": "Gen 72 — machinery batch 3 (delivery path, invisible docs, measurement traps)",
+      "destination": "live"
+    },
+    {
+      "index": 3,
+      "offset": 11400,
+      "length": 2287,
+      "sha256": "eb28ff368e95b3213e4c757146adfad4c1678b2db1a0d6c70ad24a4638f52106",
+      "heading": "2026-12-01 — ### Gen 72 — the one mistake I made three times in a single ...",
+      "destination": "live"
+    },
+    {
+      "index": 4,
+      "offset": 13687,
+      "length": 4082,
+      "sha256": "d3a2b4c7e6c0eec0e2c96ef9c7793bffc0915595c8b709f03b8d9e3a8d3989fb",
+      "heading": "M16–M20 — worker-runtime faults measured in gen 72 (dispatch 022/023)",
+      "destination": "live"
+    },
+    {
+      "index": 5,
+      "offset": 17769,
+      "length": 748,
+      "sha256": "5734b2596b80f813a3720821e42573991d8586cbf2abb0e4584018e339997828",
+      "heading": "M22 — `FileSearchTool` output is not file bytes",
+      "destination": "live"
+    },
+    {
+      "index": 6,
+      "offset": 18517,
+      "length": 1246,
+      "sha256": "5dff929186ac4218fe808e6795525f8e72153baa27673b0efe1a9fc533b053a1",
+      "heading": "M23 — a regression band scoped by filename prefix is a band scoped by luck",
+      "destination": "live"
+    },
+    {
+      "index": 7,
+      "offset": 19763,
+      "length": 1073,
+      "sha256": "f2243ae806a6173036988f3d39bc5614cd55962fbf1764e30b4ec5b34b64315d",
+      "heading": "2026-12-01 — Dispatch tables from a peer agent must be re-derived before ...",
+      "destination": "live"
+    },
+    {
+      "index": 8,
+      "offset": 20836,
+      "length": 1051,
+      "sha256": "38be8f4ff7e6c8605bcb378e272861f81e4053f8188fec1879fe299cc9b56106",
+      "heading": "A computed disposition with no reader is a promise the machine does not keep",
+      "destination": "live"
+    },
+    {
+      "index": 9,
+      "offset": 21887,
+      "length": 332,
+      "sha256": "c3ab4cd04766598ed2fc8a5ee81f9aa82d13196ad054bdd0e8722d11786d6a67",
+      "heading": "Trap: compose_demand precedence inverts the test seam",
+      "destination": "live"
+    },
+    {
+      "index": 10,
+      "offset": 22219,
+      "length": 413,
+      "sha256": "78934cede3a5dcb86e6d545fdf78392d67e8af3f4953251d8c110fae8ea4f16c",
+      "heading": "Trap: token_budget in compose_demand contradicts the operator ruling",
+      "destination": "live"
+    },
+    {
+      "index": 11,
+      "offset": 22632,
+      "length": 996,
+      "sha256": "990d76c98ffc09e19bd08019f06fcdd0650dd2e137dbbde32b50815132f68b38",
+      "heading": "Test-authoring facts that cost a round trip each",
+      "destination": "live"
+    },
+    {
+      "index": 12,
+      "offset": 23628,
+      "length": 579,
+      "sha256": "7f14c444dd6f3ef56d5756e9049bbf9e3b89709e10bb0231b3804e95a2f00e4d",
+      "heading": "Worker wall discipline (repeated, still the main cost)",
+      "destination": "live"
+    },
+    {
+      "index": 13,
+      "offset": 24207,
+      "length": 2694,
+      "sha256": "ddc73ef895fc99da6b18a5cfd4eeb505c0d5346bcb4f926aacaba5abc35748c8",
+      "heading": "2026-12-02 — Measure the tree before you measure the report; and a doubtful premise must not become a shipped control",
+      "destination": "live"
+    },
+    {
+      "index": 14,
+      "offset": 26901,
+      "length": 2841,
+      "sha256": "79595439230db4d12a43ca7f196bbdbd81c745a840f864f7a93bb46bb2da4281",
+      "heading": "Worker substrate: measured, 2026-12-03 (Gen 74)",
+      "destination": "live"
+    },
+    {
+      "index": 15,
+      "offset": 29742,
+      "length": 3054,
+      "sha256": "0e8018c400ddf85e2d262fe852447af48dbd8f8d9f44b179f501752b07aeb1e0",
+      "heading": "2026-12-02 — GEN 74 — instruments that lie by name (and two worker-substr...",
+      "destination": "live"
+    },
+    {
+      "index": 16,
+      "offset": 32796,
+      "length": 3511,
+      "sha256": "d76bb90cfca7d00625f6f0f3cf95ea0dc12d0751649b4c21e210ee05c7b2daaa",
+      "heading": "2026-12-03 — the squash-merge tax: measure the COMMIT GRAPH, never the PR page (re-appended: the first copy was wiped by a `reset --hard` in the main checkout)",
+      "destination": "live"
+    },
+    {
+      "index": 17,
+      "offset": 36307,
+      "length": 1330,
+      "sha256": "a58135927b42b8d472e0068eaea12008689d8cb70fd3223ccfede39ef155a1f6",
+      "heading": "2026-12-03 — the \"verify the readers of a renamed signal\" probe (cheap, caught nothing twice — keep doing it)",
+      "destination": "live"
+    },
+    {
+      "index": 18,
+      "offset": 37637,
+      "length": 3222,
+      "sha256": "1a31eb3f913f9e295d04f2b28373c032a30ab3e1b3c6543bb838beb256b013b4",
+      "heading": "Worker/tooling measurements (Gen 75, feat/pause-policy-seam)",
+      "destination": "live"
+    },
+    {
+      "index": 19,
+      "offset": 40859,
+      "length": 36,
+      "sha256": "dba72f7889ae39d0c242d0208576fa75a7ef8ff057bf439dd993896da6e9cc48",
+      "heading": "Worker and tooling measurements",
+      "destination": "live"
+    },
+    {
+      "index": 20,
+      "offset": 40895,
+      "length": 1820,
+      "sha256": "37a2add304883d96c4aa65f3131c87a8d991d96d681cb8c5bdf765a92c550440",
+      "heading": "2026-12-05 — 2026-11-25 (Gen 76) · WORKER SLOT TOKEN EXHAUSTION IS UNRECO...",
+      "destination": "live"
+    },
+    {
+      "index": 21,
+      "offset": 42715,
+      "length": 1598,
+      "sha256": "7efe7efbd34b44a1469cef16c6cebe68d093c8069074f396492b3277f3e80752",
+      "heading": "2026-12-05 — 2026-11-25 (Gen 76) · CI-visibility channel is closed to the...",
+      "destination": "live"
+    },
+    {
+      "index": 22,
+      "offset": 44313,
+      "length": 2065,
+      "sha256": "252cc71492df2592037e5fff3b13485c5b245bee2027a6f521a8d0f83b15b357",
+      "heading": "UI legibility: transient system banners are GREY, core context injections are RED (dispatch 069)",
+      "destination": "live"
+    },
+    {
+      "index": 23,
+      "offset": 46378,
+      "length": 2619,
+      "sha256": "533f5a766b04ca22bd2d71ffbcc73e8000a87400aa0c5f2df3e918f9c0d4c249",
+      "heading": "2026-12-07 — Pause/stop control plane (\"nervous system\") — gen80 session,...",
+      "destination": "live"
+    },
+    {
+      "index": 24,
+      "offset": 48997,
+      "length": 2405,
+      "sha256": "2222747f5f244a9042cbdae1fa72eb776792f774a43b4bcf8df361444c34efa4",
+      "heading": "Provider-layer audit (docs/DESIGN_PROVIDER_LAYER.md, branch docs/provider-layer)",
+      "destination": "live"
+    },
+    {
+      "index": 25,
+      "offset": 51402,
+      "length": 3073,
+      "sha256": "080d183fdd5b65b257c347e87cc24c5519e1e3570f749122d3932d89068fae23",
+      "heading": "2026-12-05 — live defect: `Worker` refused twice by a token restriction, and the envelope has two shapes",
+      "destination": "live"
+    },
+    {
+      "index": 26,
+      "offset": 54475,
+      "length": 2962,
+      "sha256": "04ce66575ff6f2cc84a73a3ae83082ffc9a0c7093779d222c9aac4da07a69fbe",
+      "heading": "P0/S0 provider-layer implementation (branch fix/provider-p0, 2026-12)",
+      "destination": "live"
+    },
+    {
+      "index": 27,
+      "offset": 57437,
+      "length": 1170,
+      "sha256": "11c3b557b11fa8bd57df4beb86f5e199447171de6117651311aa9dc684480609",
+      "heading": "Delivery shape, corrected by the operator (Gen 80, 2026-12-07)",
+      "destination": "live"
+    },
+    {
+      "index": 28,
+      "offset": 58607,
+      "length": 1870,
+      "sha256": "132dab3f395e86726d5230e425ada35974cd2ce029c672a40eca0b0b6c8346e6",
+      "heading": "Authoring a command for the operator is a TOOL SURFACE claim (Gen 82, 2026-12-08)",
+      "destination": "live"
+    },
+    {
+      "index": 29,
+      "offset": 60477,
+      "length": 1686,
+      "sha256": "c7c53d383f960cc0d987a13402291eb127751df226b86fa7ce423b778b882d94",
+      "heading": "Provider P0/S0 completion — worker-harness lessons (Agent 2)",
+      "destination": "live"
+    },
+    {
+      "index": 30,
+      "offset": 62163,
+      "length": 1572,
+      "sha256": "7d61b0fb23458d3dccf401aee46a35da2a424218d07946d742cfdd680f66c8db",
+      "heading": "2026-12-11 — 2026-12-11 · D3 correction: the ceiling CLAMP already exists...",
+      "destination": "live"
+    },
+    {
+      "index": 31,
+      "offset": 63735,
+      "length": 1376,
+      "sha256": "e9e54149843bfbce9f3615fb936142c00b7bb164e1d1af798f9494a8510f3ecd",
+      "heading": "2026-12-11 — 2026-12-11 · BRANCH COLLISION, second instance, now with a r...",
+      "destination": "live"
+    },
+    {
+      "index": 32,
+      "offset": 65111,
+      "length": 790,
+      "sha256": "b66b666c25c85ffccefc444849abe70507f787f2987157d97cdd48b9f1d0c42f",
+      "heading": "2026-12-11 — **The two-copy path trap (Agent 2, Gen 70).** `/workspace/we...",
+      "destination": "live"
+    },
+    {
+      "index": 33,
+      "offset": 65901,
+      "length": 990,
+      "sha256": "af8c8db520475c3f21b11c33f62e22b8a2367a93959f8935d3f18445e8463af0",
+      "heading": "2026-12-11 — 2026-12-11 · Receipts must name their instrument, not just t...",
+      "destination": "live"
+    },
+    {
+      "index": 34,
+      "offset": 66891,
+      "length": 1715,
+      "sha256": "fbebbba95e07f720401d7e682ae712b4f98058bdee96321dc364042fbb2d3a95",
+      "heading": "2026-12-11 — 2026-12-11 · A long-lived worker instance loses its EXECUTIO...",
+      "destination": "live"
+    },
+    {
+      "index": 35,
+      "offset": 68606,
+      "length": 2885,
+      "sha256": "63d47d94e22f7c29ee0e1711fcfd5a744643bf6f67aec9da44147c95f8ffd3c0",
+      "heading": "Worktree path hazard + honest test headers (Agent 2, Gen 70)",
+      "destination": "live"
+    },
+    {
+      "index": 36,
+      "offset": 71491,
+      "length": 1124,
+      "sha256": "f3141c9aaa49f19589f4f5806db2461e58ec2a70de251edab797d1930e169464",
+      "heading": "2026-12-12 — 2026-12-12 — A deprecation warning keyed on raw-input PRESEN...",
+      "destination": "live"
+    },
+    {
+      "index": 37,
+      "offset": 72615,
+      "length": 981,
+      "sha256": "d52c7923276abb1ab5361bfd35604b65a4516fdd67ae8490f31028d649368e9d",
+      "heading": "2026-12-12 — **Demand a call-chain trace before believing a worker's data...",
+      "destination": "live"
+    },
+    {
+      "index": 38,
+      "offset": 73596,
+      "length": 1522,
+      "sha256": "c6ec90bcd921d41d578a4d756d7736ef0243b31a8add6e4907564666e6b5b2a0",
+      "heading": "2026-12-12 — 2026-12-12 — Deleting a permission layer safely is FIVE jobs...",
+      "destination": "live"
+    },
+    {
+      "index": 39,
+      "offset": 75118,
+      "length": 2045,
+      "sha256": "877cba325803cbe1c58b9afc23c251545f515763d71edf1a31d2e560510717a6",
+      "heading": "2026-12-12 — Gen 70 (Agent 2) — three repeatable traps found while shippi...",
+      "destination": "live"
+    },
+    {
+      "index": 40,
+      "offset": 77163,
+      "length": 3622,
+      "sha256": "327cdf8af8e6262271e683e6675d77c8b0ec2e33a56da6e7d444d45e8339c2b3",
+      "heading": "2026-12-12 — Receipt for the footprint-removal re-cut: 637→636 security-test delta accounted for, schema equality semantics, deprecation mechanism via logging, cheap vite-build whole-program check.",
+      "destination": "live"
+    },
+    {
+      "index": 41,
+      "offset": 80785,
+      "length": 1439,
+      "sha256": "082efb28febdf18ca65f393b847fdc6cdc4c7fc6c39fad36ba9f3ed10246812a",
+      "heading": "2026-12-12 — **Ask the worker to verify citations; it caught me.** On the...",
+      "destination": "live"
+    },
+    {
+      "index": 42,
+      "offset": 82224,
+      "length": 1230,
+      "sha256": "d9ddaf8a0ecf4d9d837e7f4d00188414d7a4fa678d41337b556752fef1dfce10",
+      "heading": "A guard that pins the data but not the sentence describing it leaves the sentence free to lie (2026-12-13)",
+      "destination": "live"
+    },
+    {
+      "index": 43,
+      "offset": 83454,
+      "length": 928,
+      "sha256": "da36fb7cc689c1d92d0be7b1e2a6dc9d270446121b4e90bb5f1038ec4a085f11",
+      "heading": "Measure the behaviour, not the keyword — negative universals rot fastest (same session)",
+      "destination": "live"
+    },
+    {
+      "index": 44,
+      "offset": 84382,
+      "length": 401,
+      "sha256": "9cfcdab06ad74338df40eaf944a16b9c8ba693f8306d73f48cc39686046a51b7",
+      "heading": "Corollary for docs about invariants",
+      "destination": "live"
+    },
+    {
+      "index": 45,
+      "offset": 84783,
+      "length": 12,
+      "sha256": "00ae5e0c95566979c344eeed912837b68bc8aca0ff2c8bf3c53362366ba0582a",
+      "heading": "Lessons",
+      "destination": "live"
+    },
+    {
+      "index": 46,
+      "offset": 84795,
+      "length": 889,
+      "sha256": "c34867f65e448131786e2a1db1ceecaf91981c9372c41e0ced3d439e8819c159",
+      "heading": "2026-12-13 — **A worktree can move HEAD between my read and my commit — v...",
+      "destination": "live"
+    },
+    {
+      "index": 47,
+      "offset": 85684,
+      "length": 48,
+      "sha256": "e7ee1e56f3596ac9eb03057baf5993a272ca50d1f577383f60ebf19cca249977",
+      "heading": "Worker control vocabulary / UI truthfulness",
+      "destination": "live"
+    },
+    {
+      "index": 48,
+      "offset": 85732,
+      "length": 2537,
+      "sha256": "9e954640bdc1dca217143d0b790a20cbdc44350ff003a80e0a25c243c6d049ff",
+      "heading": "2026-12-16 — [MEASURED] **UI label must match the backend effect, not the...",
+      "destination": "live"
+    },
+    {
+      "index": 49,
+      "offset": 88269,
+      "length": 664,
+      "sha256": "330f6bf6eeafe035cdb25b8fd290a5d7289624013b0790f589b6b483a45cc915",
+      "heading": "2026-12-17 — [MEASURED] Asserting \"component never fetches X\" fails when ...",
+      "destination": "live"
+    },
+    {
+      "index": 50,
+      "offset": 88933,
+      "length": 1219,
+      "sha256": "7446ad4a82885276cb2389528995ebaccb91e9be75eee4e1d91c1b4dffdd56b5",
+      "heading": "2026-12-17 — [MEASURED] jsdom never loads styles.css, so inline-style→CSS moves break toHaveStyle tests (UI slice 2 @39ef31a6)",
+      "destination": "live"
+    },
+    {
+      "index": 51,
+      "offset": 90152,
+      "length": 910,
+      "sha256": "79b8d5961690af4e9692dd1aa1a635aafde2ce1518772c5028515a6d218d4e17",
+      "heading": "2026-12-18 — [MEASURED] Closing a wide vitest sweep in the frontend workt...",
+      "destination": "live"
+    },
+    {
+      "index": 52,
+      "offset": 91062,
+      "length": 1747,
+      "sha256": "6608b76dd72e80aae1f885b9531226509fc0f8052f9ccbd53becbca1c0657450",
+      "heading": "2026-12-19 — UI slice 4 (session resource rows) + container vitest gotchas",
+      "destination": "live"
+    },
+    {
+      "index": 53,
+      "offset": 92809,
+      "length": 1057,
+      "sha256": "4692de5965fe3a7d9a45caa46a0ac9579ef2171378aec7c5de0e1624bb820a82",
+      "heading": "2026-12-19 — [MEASURED] PR-opening protocol for Agent 2 (operator instruc...",
+      "destination": "live"
+    },
+    {
+      "index": 54,
+      "offset": 93866,
+      "length": 1443,
+      "sha256": "bbba34838fd180ee373644376b325393f1c17e9e687905f30171657e9b02f67b",
+      "heading": "2026-12-19 — [MEASURED] Badge slice (branch feat/host-bash-badge-state, c...",
+      "destination": "live"
+    },
+    {
+      "index": 55,
+      "offset": 95309,
+      "length": 1834,
+      "sha256": "d856acc2d9c49d4963de99b73bddd6c2027fd032f5fdbc73e2717531d3a66e09",
+      "heading": "2026-12-21 — [MEASURED] Session permission writes: the ENTRY MAP is the c...",
+      "destination": "live"
+    },
+    {
+      "index": 56,
+      "offset": 97143,
+      "length": 931,
+      "sha256": "a6b76b748c16e203e2d457869deef6336dac28aa946ead1a4c872f2e0a290d44",
+      "heading": "2026-12-22 — [MEASURED] 2026-12-22 (Agent 2, feat/perm-vocab-entry-ui-s7)...",
+      "destination": "live"
+    },
+    {
+      "index": 57,
+      "offset": 98074,
+      "length": 2541,
+      "sha256": "6e9ba5967789320523aa8c288bf8caaef73e631e07366b48b231792e1260f10a",
+      "heading": "2026-12-23 — Windows first-run failures measured",
+      "destination": "live"
+    },
+    {
+      "index": 58,
+      "offset": 100615,
+      "length": 865,
+      "sha256": "232a1c590cfc02b801713ea0fdda8e87aa7ed01925bc58fde37825282b818d99",
+      "heading": "2026-12-24 — Worker edit-protocol gotchas",
+      "destination": "live"
+    },
+    {
+      "index": 59,
+      "offset": 101480,
+      "length": 701,
+      "sha256": "0dc0918dc0647caf3e631afcae6946cebc1e56846d05e66dbe24025b4f0e62bf",
+      "heading": "2026-12-25 — DockerCodeRunner ignores working_dir (worker writes land in the main checkout)",
+      "destination": "live"
+    },
+    {
+      "index": 60,
+      "offset": 102181,
+      "length": 640,
+      "sha256": "a2671298dbd8f45a2f40397f10cc25cd1ebb12baadcbb01bd33e11f2319ba89b",
+      "heading": "2026-12-25 — Surface D setup-doctor panel (branch feat/setup-doctor-panel)",
+      "destination": "live"
+    },
+    {
+      "index": 61,
+      "offset": 102821,
+      "length": 887,
+      "sha256": "07b82e5946c2285e769b6fdfdf3dfe68e8270571338dcc83d24df9680823c880",
+      "heading": "2026-12-25 — editing an unregistered red doc turns the citation gate red",
+      "destination": "live"
+    },
+    {
+      "index": 62,
+      "offset": 103708,
+      "length": 403,
+      "sha256": "4d34da7979c39d3ff0ddc94971ad6435e6c8c6ff3d893c62ccc7b1c6d1f40d9c",
+      "heading": "2026-12-25 — operator push commands must name the main checkout",
+      "destination": "live"
+    },
+    {
+      "index": 63,
+      "offset": 104111,
+      "length": 1282,
+      "sha256": "e0067a6f16cd3793ad43fcabec93482161a1edae4716b072bcb6c051695e454a",
+      "heading": "2026-12-26 — [MEASURED] 2026-12-26 — Worker protocol that worked cleanly ...",
+      "destination": "live"
+    }
+  ],
+  "pointer": {
+    "line": "Relocated: 1 older blocks (2653 B) -> `_archive/personal/lessons_learned_2026-12-26.md` [kb-relocated: archive=_archive/personal/lessons_learned_2026-12-26.md; blocks=1; bytes=2653; split=2026-12-01; sha256=a28aa52fcdafc8b249f779685a9d8ba9b11eb9cf91a1761a333fa039c998cd89]",
+    "offset": 1084,
+    "sha256": "76de2a31fd700deb1b65d0072a297270a80ce5182051fe8f9adf5d18b4782d2e",
+    "archive": "_archive/personal/lessons_learned_2026-12-26.md",
+    "blocks": 1,
+    "bytes": 2653
+  }
+}
