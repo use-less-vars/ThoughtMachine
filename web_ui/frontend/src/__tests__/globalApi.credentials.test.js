@@ -14,7 +14,11 @@
  * assert what fetchCredentials() RESOLVES TO, never its internals.
  */
 import { describe, it, expect, afterEach, vi } from 'vitest'
-import { fetchCredentials } from '../globalApi'
+import {
+  fetchCredentialUsedBy,
+  fetchCredentials,
+  upsertCredential,
+} from '../globalApi'
 
 const jsonOk = (data, status = 200) => ({
   ok: true,
@@ -92,5 +96,119 @@ describe('fetchCredentials row normalizer (GET /api/credentials)', () => {
       vi.fn(async () => ({ ok: false, status: 500, json: async () => ['ALPHA'], text: async () => '' }))
     )
     await expect(fetchCredentials()).resolves.toEqual([])
+  })
+})
+
+/*
+ * upsertCredential() resolves the POST /api/credentials BODY to one outcome
+ * token -- {"created": true} (new), {"updated": true} (rotation) or 'saved' for
+ * any other 2xx -- and null when nothing was written.
+ */
+describe('upsertCredential outcome (POST /api/credentials)', () => {
+  function stubPost(body, ok = true) {
+    const fetchMock = vi.fn(async () => ({
+      ok,
+      status: ok ? 200 : 500,
+      json: async () => body,
+      text: async () => JSON.stringify(body),
+    }))
+    vi.stubGlobal('fetch', fetchMock)
+    return fetchMock
+  }
+
+  it("answers 'created' for the newly-created body", async () => {
+    stubPost({ created: true })
+    await expect(upsertCredential({ name: 'ALPHA', secret: 's3cret' })).resolves.toBe('created')
+  })
+
+  it("answers 'rotated' for the updated body (the rotation path)", async () => {
+    stubPost({ updated: true })
+    await expect(upsertCredential({ name: 'ALPHA', secret: 's3cret' })).resolves.toBe('rotated')
+  })
+
+  it("answers 'saved' for a 2xx body naming neither", async () => {
+    stubPost({ ok: true })
+    await expect(upsertCredential({ name: 'ALPHA', secret: 's3cret' })).resolves.toBe('saved')
+  })
+
+  it('answers null on a non-2xx and never throws', async () => {
+    stubPost({ detail: 'bad' }, false)
+    await expect(upsertCredential({ name: 'ALPHA', secret: 's3cret' })).resolves.toBeNull()
+  })
+
+  it('answers null when the request throws', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new Error('offline')
+      })
+    )
+    await expect(upsertCredential({ name: 'ALPHA', secret: 's3cret' })).resolves.toBeNull()
+  })
+
+  it('posts the backend body {name, value} to /api/credentials', async () => {
+    const fetchMock = stubPost({ created: true })
+    await upsertCredential({ name: 'ALPHA', secret: 's3cret' })
+    expect(fetchMock).toHaveBeenCalledWith('/api/credentials', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'ALPHA', value: 's3cret' }),
+    })
+  })
+})
+
+/*
+ * fetchCredentialUsedBy() joins each credential name to the definitions that
+ * DECLARE it, read from the catalog rows' `needs.credentials`.
+ */
+describe('fetchCredentialUsedBy (GET /api/resource-catalog)', () => {
+  function stubCatalog(body) {
+    const fetchMock = vi.fn(async () => jsonOk(body))
+    vi.stubGlobal('fetch', fetchMock)
+    return fetchMock
+  }
+
+  it('joins each credential to the definitions that declare it', async () => {
+    const fetchMock = stubCatalog([
+      { name: 'ee_solver', display_name: 'EE Solver', needs: { credentials: ['EE_KEY'] } },
+      { name: 'solver_two', display_name: 'Solver Two', needs: { credentials: ['EE_KEY', 'OTHER'] } },
+      { name: 'git', display_name: 'Git', needs: { credentials: [] } },
+    ])
+    await expect(fetchCredentialUsedBy()).resolves.toEqual({
+      EE_KEY: ['EE Solver', 'Solver Two'],
+      OTHER: ['Solver Two'],
+    })
+    expect(fetchMock).toHaveBeenCalledWith('/api/resource-catalog')
+  })
+
+  it('labels a definition by its name when the row carries no display_name', async () => {
+    stubCatalog([{ name: 'ee_solver', needs: { credentials: ['EE_KEY'] } }])
+    await expect(fetchCredentialUsedBy()).resolves.toEqual({ EE_KEY: ['ee_solver'] })
+  })
+
+  it('ignores rows without a needs block or with a non-list credentials field', async () => {
+    stubCatalog([
+      { name: 'git', display_name: 'Git', needs: null },
+      { name: 'other', display_name: 'Other' },
+      { name: 'bad', display_name: 'Bad', needs: { credentials: 'EE_KEY' } },
+    ])
+    await expect(fetchCredentialUsedBy()).resolves.toEqual({})
+  })
+
+  // UNKNOWN is never rendered as "declared nowhere", so anything that is not a
+  // bare ARRAY (including the {items:[...]} wrapper) resolves to null.
+  it('answers null for a payload that is not an array', async () => {
+    const bodies = [
+      null,
+      7,
+      'ALPHA',
+      {},
+      { items: [] },
+      { items: [{ name: 'ee_solver', needs: { credentials: ['EE_KEY'] } }] },
+    ]
+    for (const body of bodies) {
+      stubCatalog(body)
+      await expect(fetchCredentialUsedBy()).resolves.toBeNull()
+    }
   })
 })
