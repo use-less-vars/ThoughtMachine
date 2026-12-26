@@ -743,7 +743,7 @@ function CredentialsTab({ workspaceId }) {
   function repaintFromMutation(data, what) {
     const list = data && Array.isArray(data.references) ? data.references : null
     if (list === null) {
-      setMutErr(`${what} failed \\u2014 the response carried no references array.`)
+      setMutErr(`${what} failed \u2014 the response carried no references array.`)
       return false
     }
     setRows(list)
@@ -771,7 +771,7 @@ function CredentialsTab({ workspaceId }) {
       })
       .catch((err) => {
         setMutErr(
-          `Adding credential reference '${name}' failed \\u2014 ${
+          `Adding credential reference '${name}' failed \u2014 ${
             (err && err.message) || 'the request did not complete'
           }.`
         )
@@ -788,7 +788,7 @@ function CredentialsTab({ workspaceId }) {
       .then((data) => repaintFromMutation(data, `Removing credential reference '${name}'`))
       .catch((err) => {
         setMutErr(
-          `Removing credential reference '${name}' failed \\u2014 ${
+          `Removing credential reference '${name}' failed \u2014 ${
             (err && err.message) || 'the request did not complete'
           }.`
         )
@@ -1033,7 +1033,7 @@ function ProvidersTab({ workspaceId }) {
   function repaintFromMutation(data, what) {
     const list = data && Array.isArray(data.references) ? data.references : null
     if (list === null) {
-      setMutErr(`${what} failed \\u2014 the response carried no references array.`)
+      setMutErr(`${what} failed \u2014 the response carried no references array.`)
       return false
     }
     setRows(list)
@@ -1061,7 +1061,7 @@ function ProvidersTab({ workspaceId }) {
       })
       .catch((err) => {
         setMutErr(
-          `Adding provider reference '${id}' failed \\u2014 ${
+          `Adding provider reference '${id}' failed \u2014 ${
             (err && err.message) || 'the request did not complete'
           }.`
         )
@@ -1078,7 +1078,7 @@ function ProvidersTab({ workspaceId }) {
       .then((data) => repaintFromMutation(data, `Removing provider reference '${id}'`))
       .catch((err) => {
         setMutErr(
-          `Removing provider reference '${id}' failed \\u2014 ${
+          `Removing provider reference '${id}' failed \u2014 ${
             (err && err.message) || 'the request did not complete'
           }.`
         )
