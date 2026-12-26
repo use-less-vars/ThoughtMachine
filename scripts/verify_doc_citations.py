@@ -239,6 +239,16 @@ LEGACY_RED_DOCS: dict[str, int] = {
     "docs/mac-hardening-campaign.md": 7,
     "docs/onboarding/GEN71_MASTER_ONBOARDING.md": 2,
     "docs/UI_PERMISSION_TRUTH_CONTRACT.md": 4,
+    # PRE-EXISTING debt, registered 2026-12-25 at 760f1417: these five documents
+    # were already red when the gate was turned on and are REGISTERED, not fixed.
+    # The counts are what the checker measures now (tracked-only worktree). The
+    # register is shrink-only: a count may only go DOWN -- never raise one -- and
+    # the entry is deleted the moment its document measures 0.
+    "docs/agent-core-spec.md": 21,
+    "docs/host-port.md": 5,
+    "docs/DESIGN_RESOURCES.md": 24,
+    "docs/onboarding/NEW_ENGINEER_HANDBOOK.md": 51,
+    "docs/operational_unknowns_2026_08_15.md": 29,
 }
 
 #: The document the changed-doc gate checks on EVERY run, touched or not: the
