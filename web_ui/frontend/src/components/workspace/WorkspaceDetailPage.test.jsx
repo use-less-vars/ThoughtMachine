@@ -2,8 +2,8 @@
 // --- WorkspaceDetailPage.test.jsx ---
 // Tests for the workspace detail page (Layer 2 core): summary rendering,
 // exact security-posture strings, the host-execution toggle + confirm modal,
-// permission-ceiling editing, containers / workers / tools tabs, the
-// placeholder tabs and the no-dummy-data guarantee.
+// permission-ceiling editing, containers / workers / tools / credentials tabs,
+// the placeholder tab and the no-dummy-data guarantee.
 //
 // Fetch is stubbed by substring route (longest key wins) — the same pattern
 // used by the other component suites. The summary route returns a fresh copy
@@ -235,10 +235,28 @@ function summaryRoute(summary) {
   return () => jsonOk({ ...summary, permissions: { ...summary.permissions } })
 }
 
+// Realistic GET /api/workspace/{id}/credential-references payload (see
+// thoughtmachine/workspace_references.credential_references_report):
+//   {workspace_id, references: [{name, status, resolved_from, imported_at,
+//    reason?}], fail_closed_reason, resolved_at}
+// `status` is 'resolved' | 'dangling'; `reason` is present only when dangling.
+const CREDENTIAL_REFERENCES_URL = `/api/workspace/${WORKSPACE_ID}/credential-references`
+
+function credentialReferencesPayload(overrides = {}) {
+  return {
+    workspace_id: WORKSPACE_ID,
+    references: [],
+    fail_closed_reason: null,
+    resolved_at: '2026-09-01T12:00:00Z',
+    ...overrides,
+  }
+}
+
 function routesFor(summary, extra = {}) {
   return {
     [`/api/workspace/${WORKSPACE_ID}/summary`]: summaryRoute(summary),
     '/api/tools': jsonOk({ tools: [] }),
+    [CREDENTIAL_REFERENCES_URL]: jsonOk(credentialReferencesPayload()),
     ...extra,
   }
 }
@@ -649,16 +667,15 @@ describe('WorkspaceDetailPage', () => {
     expect(screen.queryByRole('link', { name: /back to workspaces/i })).toBeNull()
   })
 
-  it('shows the exact placeholder strings in the Session Defaults and Credentials tabs', async () => {
+  it('shows the exact placeholder string in the Session Defaults tab', async () => {
     stubFetchByUrl(routesFor(makeSummary()))
     render(<WorkspaceDetailPage workspaceId={WORKSPACE_ID} />)
     await screen.findByText('Research Sandbox')
 
     fireEvent.click(screen.getByRole('tab', { name: 'Session Defaults' }))
     expect(screen.getByText('Session defaults will be configurable here soon.')).toBeInTheDocument()
-
-    fireEvent.click(screen.getByRole('tab', { name: 'Credentials' }))
-    expect(screen.getByText('Workspace credential attachments coming soon.')).toBeInTheDocument()
+    // Credentials is no longer a placeholder tab.
+    expect(screen.queryByText('Workspace credential attachments coming soon.')).toBeNull()
   })
 
   it('renders the new detail page, not the old WorkspacePanel', async () => {
@@ -1072,6 +1089,160 @@ describe('WorkspaceDetailPage — rename workspace', () => {
     })
     await waitFor(() => expect(screen.queryByLabelText('Workspace label')).toBeNull())
     expect(putCalls).toHaveLength(1)
+  })
+})
+
+describe('WorkspaceDetailPage \u2014 Credentials tab', () => {
+  async function openCredentialsTab() {
+    render(<WorkspaceDetailPage workspaceId={WORKSPACE_ID} />)
+    await screen.findByText('Research Sandbox')
+    fireEvent.click(screen.getByRole('tab', { name: 'Credentials' }))
+  }
+
+  it('reads the workspace credential-references route and lists resolved and dangling rows', async () => {
+    const fetchMock = stubFetchByUrl(
+      routesFor(makeSummary(), {
+        [CREDENTIAL_REFERENCES_URL]: jsonOk(
+          credentialReferencesPayload({
+            references: [
+              {
+                name: 'github-token',
+                status: 'resolved',
+                resolved_from: 'workspace',
+                imported_at: '2026-08-01T00:00:00Z',
+              },
+              {
+                name: 'openai-key',
+                status: 'resolved',
+                resolved_from: 'global',
+                imported_at: null,
+              },
+              {
+                name: 'missing-key',
+                status: 'dangling',
+                resolved_from: null,
+                imported_at: '2026-08-02T00:00:00Z',
+                reason:
+                  "credential 'missing-key' not found in the workspace or global credential store",
+              },
+            ],
+          })
+        ),
+      })
+    )
+    await openCredentialsTab()
+
+    expect(await screen.findByTestId('credential-reference-row-github-token')).toBeInTheDocument()
+    expect(screen.getByTestId('credential-reference-status-github-token')).toHaveTextContent(
+      'resolved'
+    )
+    expect(screen.getByTestId('credential-reference-from-github-token')).toHaveTextContent(
+      'resolved from: workspace'
+    )
+    expect(screen.getByTestId('credential-reference-from-openai-key')).toHaveTextContent(
+      'resolved from: global'
+    )
+
+    // The dangling row is LISTED, never filtered out, and carries the
+    // backend's reason verbatim.
+    expect(screen.getByTestId('credential-reference-row-missing-key')).toBeInTheDocument()
+    expect(screen.getByTestId('credential-reference-status-missing-key')).toHaveTextContent(
+      'dangling'
+    )
+    expect(screen.getByTestId('credential-reference-reason-missing-key')).toHaveTextContent(
+      "credential 'missing-key' not found in the workspace or global credential store"
+    )
+    expect(screen.getByTestId('credential-reference-dangling-missing-key')).toBeInTheDocument()
+
+    // imported_at is never rendered by this tab.
+    expect(screen.queryByText(/2026-08-01T00:00:00Z/)).toBeNull()
+    expect(screen.queryByText(/2026-08-02T00:00:00Z/)).toBeNull()
+
+    // resolved_at is echoed; the request went to the workspace's own route.
+    expect(screen.getByTestId('credentials-resolved-at')).toHaveTextContent(
+      'resolved 2026-09-01T12:00:00Z'
+    )
+    expect(fetchMock.mock.calls.map(([u]) => String(u))).toContain(CREDENTIAL_REFERENCES_URL)
+  })
+
+  it('shows the loading note with zero rows while the fetch is in flight', async () => {
+    let settle
+    stubFetchByUrl(
+      routesFor(makeSummary(), {
+        [CREDENTIAL_REFERENCES_URL]: () =>
+          new Promise((resolve) => {
+            settle = resolve
+          }),
+      })
+    )
+    await openCredentialsTab()
+
+    expect(screen.getByTestId('credentials-loading')).toBeInTheDocument()
+    expect(screen.queryByTestId(/^credential-reference-row-/)).toBeNull()
+    expect(screen.queryByTestId('credentials-empty')).toBeNull()
+
+    await act(async () => {
+      settle(jsonOk(credentialReferencesPayload({ references: [] })))
+    })
+    expect(await screen.findByTestId('credentials-empty')).toBeInTheDocument()
+  })
+
+  it('renders the empty copy only for a successful response with an empty references array', async () => {
+    stubFetchByUrl(
+      routesFor(makeSummary(), {
+        [CREDENTIAL_REFERENCES_URL]: jsonOk(credentialReferencesPayload({ references: [] })),
+      })
+    )
+    await openCredentialsTab()
+
+    expect(
+      await screen.findByText('This workspace references no credentials.')
+    ).toBeInTheDocument()
+    expect(screen.queryByTestId('credentials-fail-closed')).toBeNull()
+    expect(screen.queryByTestId('credentials-error')).toBeNull()
+  })
+
+  it('echoes fail_closed_reason verbatim and never claims the workspace references nothing', async () => {
+    const reason =
+      'workspace config.json is unreadable, so the credential reference list cannot be resolved: Expecting value: line 1 column 1 (char 0)'
+    stubFetchByUrl(
+      routesFor(makeSummary(), {
+        [CREDENTIAL_REFERENCES_URL]: jsonOk(
+          credentialReferencesPayload({ references: [], fail_closed_reason: reason })
+        ),
+      })
+    )
+    await openCredentialsTab()
+
+    expect(await screen.findByTestId('credentials-fail-closed')).toHaveTextContent(reason)
+    expect(screen.queryByText('This workspace references no credentials.')).toBeNull()
+  })
+
+  it('shows an alert carrying the backend message when the request fails', async () => {
+    stubFetchByUrl(
+      routesFor(makeSummary(), {
+        [CREDENTIAL_REFERENCES_URL]: jsonErr('workspace ws-1 not found', 404),
+      })
+    )
+    await openCredentialsTab()
+
+    const alert = await screen.findByTestId('credentials-error')
+    expect(alert).toHaveAttribute('role', 'alert')
+    expect(alert).toHaveTextContent('workspace ws-1 not found')
+    expect(screen.queryByTestId('credentials-empty')).toBeNull()
+  })
+
+  it('treats a 2xx without a references array as a failed read, not an empty list', async () => {
+    stubFetchByUrl(
+      routesFor(makeSummary(), {
+        [CREDENTIAL_REFERENCES_URL]: jsonOk({ workspace_id: WORKSPACE_ID }),
+      })
+    )
+    await openCredentialsTab()
+
+    const error = await screen.findByTestId('credentials-error')
+    expect(error).toHaveTextContent('no references array')
+    expect(screen.queryByTestId('credentials-empty')).toBeNull()
   })
 })
 

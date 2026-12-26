@@ -80,6 +80,20 @@ export async function fetchCredentials() {
   return []
 }
 
+// GET /api/credentials as a list of NAMES, or null when the vault list could
+// NOT be read (transport error, HTTP error, or a payload in none of the
+// tolerated shapes).  fetchCredentials() above folds "vault unreadable" and
+// "vault empty" to the same [], which is right for the vault list view and
+// wrong for a reader that must never claim a secret is MISSING on the strength
+// of a failed read -- that reader calls this instead.
+export async function fetchCredentialNames() {
+  const data = await safeGet('/api/credentials')
+  if (Array.isArray(data)) return toCredentialRows(data).map((c) => c.name)
+  if (data && Array.isArray(data.credentials)) return toCredentialRows(data.credentials).map((c) => c.name)
+  if (data && Array.isArray(data.items)) return toCredentialRows(data.items).map((c) => c.name)
+  return null
+}
+
 export async function createCredential({ name, secret }) {
   try {
     const res = await fetch(API_BASE + '/api/credentials', {

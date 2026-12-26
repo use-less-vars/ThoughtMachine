@@ -91,3 +91,20 @@ export async function fetchTools() {
   return res.json()
 }
 
+// The workspace's credential REFERENCES (names only) with their resolution
+// status (read-only list for the Credentials tab). No credential value is
+// accepted, stored or returned by this surface.
+// Response: { workspace_id, references: [{name, status, resolved_from,
+//   imported_at, reason?}], fail_closed_reason, resolved_at }
+// `status` is 'resolved' or 'dangling'; `reason` is present only when dangling.
+export async function fetchCredentialReferences(workspaceId) {
+  const res = await fetch(
+    API_BASE +
+      '/api/workspace/' +
+      encodeURIComponent(workspaceId) +
+      '/credential-references'
+  )
+  if (!res.ok) throw await parseError(res)
+  return res.json()
+}
+

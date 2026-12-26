@@ -3,18 +3,39 @@
 // yet, so the Edit button is disabled.
 
 import React, { useEffect, useState } from 'react'
-import { fetchResourceCatalog } from '../globalApi'
+import { fetchCredentialNames, fetchResourceCatalog } from '../globalApi'
+
+// The credential NAMES a served catalog row declares.  GET /api/resource-catalog
+// serves `needs` as {credentials: [names]} on a real row and as null on a
+// display-only row (web_ui/backend/server.py:5086-5093); a row the backend did
+// not decorate carries no `needs` key at all.  Anything else renders nothing.
+function declaredCredentials(r) {
+  const needs = r && r.needs
+  const list = needs && Array.isArray(needs.credentials) ? needs.credentials : []
+  return list.filter((n) => typeof n === 'string' && n.trim() !== '')
+}
+
+// `vaultNames` is null when the vault list could not be read: then NO name is
+// marked missing, because a failed read is not evidence of an absent secret.
+function needsLabel(names, vaultNames) {
+  const shown = names.map((n) =>
+    vaultNames && !vaultNames.includes(n) ? `${n} (not in vault)` : n
+  )
+  return `needs credentials: ${shown.join(', ')}`
+}
 
 export default function GlobalResources() {
   const [resources, setResources] = useState([])
+  const [vaultNames, setVaultNames] = useState(null)
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
     let cancelled = false
     const load = async () => {
-      const data = await fetchResourceCatalog()
+      const [data, names] = await Promise.all([fetchResourceCatalog(), fetchCredentialNames()])
       if (cancelled) return
       setResources(data)
+      setVaultNames(Array.isArray(names) ? names : null)
       setLoading(false)
     }
     load()
@@ -51,6 +72,11 @@ export default function GlobalResources() {
           ) : null}
           {Array.isArray(r.tools) && r.tools.length > 0 ? (
             <div className="gms-resource-line">Tools: {r.tools.join(', ')}</div>
+          ) : null}
+          {declaredCredentials(r).length > 0 ? (
+            <div className="gms-resource-line">
+              {needsLabel(declaredCredentials(r), vaultNames)}
+            </div>
           ) : null}
           <button type="button" className="gms-btn-disabled" disabled title="Coming soon">
             Edit

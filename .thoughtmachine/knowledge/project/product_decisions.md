@@ -2,7 +2,7 @@
 tier: 2
 title: Product decisions (running list)
 owner: housekeeping
-last_verified: 2026-12-17
+last_verified: 2026-12-26
 verified_against: [agent/config/models.py, agent/config/presets.py, session/tool_presets.py, resources/engineer_system_prompt.txt, tools/kb_schema.py]
 expires_when: never
 ---
@@ -53,3 +53,30 @@ ticket exists, and the current behaviour above is what the code still does.
 Whether the UI badge and the tool lock are removed together, and by whom, is
 undecided. Read this entry as the operator's stated doubt plus a direction, not
 as a specification.
+
+## Decision: the mode lock is removed — a mode supplies defaults, not a lock (2026-12-26)
+
+[MEASURED] The reversal shipped in #774 (`115f21f1`, 2026-12-18, "feat(permissions):
+two-axis policy (deny) + remove the mode lock"). `agent/config/models.py::_apply_mode_system_prompt`
+now fills a field only when the caller left it unset: the mode's system-prompt
+resource is applied only when `(self.system_prompt or '').strip()` is empty, so a
+custom system prompt survives; `enabled_tools` is replaced with `AGENT_TOOLS` /
+`ENGINEER_TOOLS` only when `'enabled_tools' not in self.model_fields_set`, so a
+caller-supplied list (including `[]`) survives. Mode "custom" gets no mode
+default and the worker mode is untouched. The `session/tool_presets.py` docstring
+now calls the sets "applied as the DEFAULT tool list ... defaults, not a lock".
+
+[MEASURED] `agent/config/presets.py` (the re-export) changed in the same commit,
+and `session/tool_presets.py` gained `ViewImageTool` in #849 (2026-12-25);
+`resources/engineer_system_prompt.txt` has not changed since the 2026-12-17 entry.
+
+[MEASURED] Superseded, not edited: the 2026-12-17 entry's [MEASURED] line that the
+after-validator "Enforce mode-specific tool presets" OVERWRITES `enabled_tools`
+(at `agent/config/models.py:553-558`) and its closing [UNVERIFIED] line that
+"nothing in this direction is implemented ... the current behaviour above is what
+the code still does" are both false after #774. The 2026-12-17 text stays above as
+the record of what was believed that day.
+
+[INFERRED] What #774 delivered is the tool-choice half of the 2026-12-17 [PLAN]:
+tool choice now belongs to the caller in every mode. Whether the Engineer-mode UI
+badge was removed in the same wave was not checked in this pass.
