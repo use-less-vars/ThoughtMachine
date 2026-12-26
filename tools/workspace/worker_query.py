@@ -164,6 +164,32 @@ def validate_query_reply(
     return reply
 
 
+def _reply_interruption_reason(reply: Any) -> Optional[str]:
+    """The interruption reason a reply ENVELOPE claims, or ``None``.
+
+    ``WorkerThread.send_query`` returns a JSON STRING, so the interruption
+    vocabulary rides inside the text (``_interrupted_reply``: ``status:
+    "interrupted"``, ``interrupted: true``, ``reason``) rather than on a dict.
+    Anything that is not a string, does not parse as a JSON object, or names
+    no interruption is NOT evidence of one.
+    """
+    if not isinstance(reply, str):
+        return None
+    try:
+        payload = json.loads(reply)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    if not (
+        payload.get("status") == "interrupted"
+        or payload.get("interrupted") is True
+    ):
+        return None
+    reason = payload.get("reason")
+    return reason if isinstance(reason, str) and reason else "interrupted"
+
+
 def strict_wait_for_reply(
     thread: Any,
     query: str,
@@ -214,13 +240,26 @@ def strict_wait_for_reply(
             elapsed_seconds=round(elapsed, 3),
         )
     elapsed = time.monotonic() - t0
-    return {
+    envelope: Dict[str, Any] = {
         "status": "ok",
         "response": response,
         "worker_name": name,
         "instance_label": label,
         "elapsed_seconds": round(elapsed, 3),
     }
+    # The WAIT can also be interrupted by the operator's STOP (or a pause / turn
+    # cancel): ``send_query`` then returns ``_interrupted_reply`` -- a JSON
+    # STRING whose payload says so.  That verdict rides inside ``response``, so
+    # without this it is invisible at THIS layer and every caller reads "ok".
+    # The payload itself is left untouched (the response stays the raw string),
+    # so ``deliver_query_and_block`` -> ``_normalize_reply`` builds exactly the
+    # envelope callers get today (status "interrupted").
+    interrupted_reason = _reply_interruption_reason(response)
+    if interrupted_reason is not None:
+        envelope["status"] = "interrupted"
+        envelope["interrupted"] = True
+        envelope["reason"] = interrupted_reason
+    return envelope
 
 
 class WorkerBusyError(Exception):
