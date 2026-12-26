@@ -64,6 +64,23 @@ export async function updateWorkspacePermissions(workspaceId, payload) {
   return res.json()
 }
 
+// Renames a workspace: PUT /api/workspace/{id}/label with `{ label }` and
+// NOTHING else (the route changes the label only, never permissions). A blank
+// label is refused with 422 and an unknown id with 404; both bodies travel
+// through parseError so the page shows the backend message verbatim.
+export async function updateWorkspaceLabel(workspaceId, label) {
+  const res = await fetch(
+    API_BASE + '/api/workspace/' + encodeURIComponent(workspaceId) + '/label',
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ label }),
+    }
+  )
+  if (!res.ok) throw await parseError(res)
+  return res.json()
+}
+
 // Global tool registry (read-only list for the Tools tab). The backend
 // derives `enabled` from GLOBAL settings (e.g. allow_host_resources), not
 // from this workspace's config — the tab shows the fetched truth as-is.
