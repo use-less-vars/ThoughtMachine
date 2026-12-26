@@ -503,3 +503,8 @@ Acceptance criteria:
 3. Do `[PLAN]` entries belong in `roadmap.md` at all, or in a separate ledger keyed by the same ids (so `health` can age intent separately from fact)?
 4. Does v1 migration freeze the audit's current debt count as an accepted baseline, or must debt reach zero before v2 lands?
 
+## 2026-12-26 — the staleness boundary is a calendar DATE (recorded, not fixed)
+
+[MEASURED] `tools/kb_schema.py::staleness()` is the one comparison site: it reads the doc's `last_verified` date, asks git for tracked files changed since that day (`git log --since=<YYYY-MM-DD> --name-only --pretty=format:`), and intersects that set with `verified_against`. Callers: `scripts/verify_kb_alive.py::classify` (the staleness gate), `scripts/kb_audit.py::_one_path_verdict`, `tools/knowledge_base.py` (badge, health, tree).
+[MEASURED] 2026-12-26, measured against the real function: a doc stamped `last_verified: 2026-12-26` measures FRESH even when a watched path changed earlier the same day, because git's `--since=<date>` is inclusive of that named day. So a re-verified doc passes on the day it is written and the verdict can only flip to stale after the calendar day rolls over — the finding is a clock artefact, not a content judgement.
+[PLAN] Replace the date-granular comparison with a content-granular one: at verify time, record the identity of what was verified — a sha256 per `verified_against` entry (the pattern `scripts/check_kb_staleness.sh` already uses for the handoff manifest), or the commit sha in the front matter — so staleness stops depending on a calendar day, on git's `--since` inclusivity, and on the clock of whichever machine runs the gate. Not scheduled, no code changed: the current date comparison measures fresh today.
