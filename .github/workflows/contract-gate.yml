@@ -98,6 +98,7 @@ jobs:
             tests/test_credential_grain_seam.py \
             tests/test_host_solver_credentials.py \
             tests/test_resource_definitions_single_source.py \
+            tests/test_solver_needs_credentials.py \
             web_ui/backend/tests/test_auth_boundary.py
           status=$?
           end=$(date +%s)

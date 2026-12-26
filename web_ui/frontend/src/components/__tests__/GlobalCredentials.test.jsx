@@ -278,4 +278,155 @@ describe('GlobalCredentials', () => {
     expect(await screen.findByText('github_token')).toBeInTheDocument()
     expect(screen.getByText('openai_api_key')).toBeInTheDocument()
   })
+
+  // ── "used by" join: the DECLARED DEFINITIONS that name a credential ────────
+  // The served catalog rows carry `needs.credentials` (server.py
+  // _with_resource_declaration, read from the solver definitions).
+  const CATALOG = [
+    { name: 'ee_solver', display_name: 'EE Solver', needs: { credentials: ['EE_KEY'] } },
+    { name: 'solver_two', display_name: 'Solver Two', needs: { credentials: ['EE_KEY', 'OTHER'] } },
+    { name: 'git', display_name: 'Git', needs: { credentials: [] } },
+  ]
+  const isCatalog = (url) => url === '/api/resource-catalog'
+
+  it('names the definition(s) that declare a credential and says so when none does', async () => {
+    stubFetchByUrl([
+      { match: (url, init) => isGet(url, init), value: jsonOk(['EE_KEY', 'github_token']) },
+      { match: (url) => isCatalog(url), value: jsonOk(CATALOG) },
+    ])
+    render(<GlobalCredentials />)
+    expect(
+      await screen.findByText('used by (declared in definitions): EE Solver, Solver Two')
+    ).toBeInTheDocument()
+    expect(screen.getByText('not declared in any definition')).toBeInTheDocument()
+  })
+
+  it('renders no join line at all when the catalog is unreadable', async () => {
+    // The default stub answers {} for the catalog: not an array, so UNKNOWN.
+    stubFetchByUrl([{ match: (url, init) => isGet(url, init), value: jsonOk(CRED_NAMES) }])
+    render(<GlobalCredentials />)
+    await screen.findByText('github_token')
+    expect(screen.queryByText(/declared in/)).toBeNull()
+    expect(screen.queryByText('not declared in any definition')).toBeNull()
+  })
+
+  it('treats the {items:[...]} wrapper as unreadable (never "declared nowhere")', async () => {
+    stubFetchByUrl([
+      { match: (url, init) => isGet(url, init), value: jsonOk(CRED_NAMES) },
+      { match: (url) => isCatalog(url), value: jsonOk({ items: CATALOG }) },
+    ])
+    render(<GlobalCredentials />)
+    await screen.findByText('github_token')
+    expect(screen.queryByText(/declared in/)).toBeNull()
+  })
+
+  // ── rotation: the SAME modal, name locked, current value never required ───
+  it('rotates a credential through the modal and reports the rotation', async () => {
+    const posts = []
+    stubFetchByUrl([
+      { match: (url, init) => isGet(url, init), value: jsonOk(CRED_NAMES) },
+      {
+        match: (url, init) => url === '/api/credentials' && init && init.method === 'POST',
+        value: (url, init) => {
+          posts.push(JSON.parse(init.body))
+          return jsonOk({ updated: true })
+        },
+      },
+    ])
+    render(<GlobalCredentials />)
+    await screen.findByText('github_token')
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Rotate' })[0])
+    expect(screen.getByRole('dialog', { name: 'Rotate credential' })).toBeInTheDocument()
+    expect(
+      screen.getByText('Replaces the stored value. The current value is never shown and is not required.')
+    ).toBeInTheDocument()
+    // The name is LOCKED: shown, but not editable.
+    expect(screen.getByLabelText('Name')).toHaveAttribute('readonly')
+    expect(screen.getByLabelText('Name')).toHaveValue('github_token')
+
+    fireEvent.change(screen.getByLabelText('Secret'), { target: { value: 'ghp-rotated' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    // Locks the backend contract: POST /api/credentials {name, value}.
+    expect(posts).toEqual([{ name: 'github_token', value: 'ghp-rotated' }])
+    expect(await screen.findByText('Credential rotated.')).toBeInTheDocument()
+    expect(screen.queryByText(/ghp-rotated/)).toBeNull()
+  })
+
+  it('reports "Credential created." when the write created the credential', async () => {
+    stubFetchByUrl([
+      { match: (url, init) => isGet(url, init), value: jsonOk(CRED_NAMES) },
+      {
+        match: (url, init) => url === '/api/credentials' && init && init.method === 'POST',
+        value: jsonOk({ created: true }),
+      },
+    ])
+    render(<GlobalCredentials />)
+    await screen.findByText('github_token')
+
+    fireEvent.click(screen.getByRole('button', { name: '+ Add Credential' }))
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'stripe_key' } })
+    fireEvent.change(screen.getByLabelText('Secret'), { target: { value: 'sk-live-xyz' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByText('Credential created.')).toBeInTheDocument()
+  })
+
+  it('reports "Credential saved." when the 2xx body names neither created nor updated', async () => {
+    stubFetchByUrl([
+      { match: (url, init) => isGet(url, init), value: jsonOk(CRED_NAMES) },
+      {
+        match: (url, init) => url === '/api/credentials' && init && init.method === 'POST',
+        value: jsonOk({ ok: true }),
+      },
+    ])
+    render(<GlobalCredentials />)
+    await screen.findByText('github_token')
+
+    fireEvent.click(screen.getByRole('button', { name: '+ Add Credential' }))
+    fireEvent.change(screen.getByLabelText('Name'), { target: { value: 'stripe_key' } })
+    fireEvent.change(screen.getByLabelText('Secret'), { target: { value: 'sk-live-xyz' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByText('Credential saved.')).toBeInTheDocument()
+  })
+
+  it('requires a new secret before rotating', async () => {
+    stubFetchByUrl([{ match: (url, init) => isGet(url, init), value: jsonOk(CRED_NAMES) }])
+    render(<GlobalCredentials />)
+    await screen.findByText('github_token')
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Rotate' })[0])
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByText('Name and secret are required.')).toBeInTheDocument()
+    expect(screen.getByRole('dialog', { name: 'Rotate credential' })).toBeInTheDocument()
+  })
+
+  it('keeps the rotate modal open when the rotation fails', async () => {
+    stubFetchByUrl([
+      { match: (url, init) => isGet(url, init), value: jsonOk(CRED_NAMES) },
+      {
+        match: (url, init) => url === '/api/credentials' && init && init.method === 'POST',
+        value: jsonNotOk({ ok: false }),
+      },
+    ])
+    render(<GlobalCredentials />)
+    await screen.findByText('github_token')
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Rotate' })[0])
+    fireEvent.change(screen.getByLabelText('Secret'), { target: { value: 'ghp-rotated' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByText('Failed to save credential.')).toBeInTheDocument()
+    expect(screen.getByRole('dialog', { name: 'Rotate credential' })).toBeInTheDocument()
+  })
+
+  it('closes the rotate modal with Cancel', async () => {
+    stubFetchByUrl([{ match: (url, init) => isGet(url, init), value: jsonOk(CRED_NAMES) }])
+    render(<GlobalCredentials />)
+    await screen.findByText('github_token')
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Rotate' })[0])
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
 })

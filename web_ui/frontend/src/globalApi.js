@@ -80,6 +80,20 @@ export async function fetchCredentials() {
   return []
 }
 
+// GET /api/credentials as a list of NAMES, or null when the vault list could
+// NOT be read (transport error, HTTP error, or a payload in none of the
+// tolerated shapes).  fetchCredentials() above folds "vault unreadable" and
+// "vault empty" to the same [], which is right for the vault list view and
+// wrong for a reader that must never claim a secret is MISSING on the strength
+// of a failed read -- that reader calls this instead.
+export async function fetchCredentialNames() {
+  const data = await safeGet('/api/credentials')
+  if (Array.isArray(data)) return toCredentialRows(data).map((c) => c.name)
+  if (data && Array.isArray(data.credentials)) return toCredentialRows(data.credentials).map((c) => c.name)
+  if (data && Array.isArray(data.items)) return toCredentialRows(data.items).map((c) => c.name)
+  return null
+}
+
 export async function createCredential({ name, secret }) {
   try {
     const res = await fetch(API_BASE + '/api/credentials', {
@@ -91,6 +105,76 @@ export async function createCredential({ name, secret }) {
   } catch {
     return false
   }
+}
+
+// POST /api/credentials is an UPSERT (web_ui/backend/global_routes.py): the same
+// route creates a credential the vault does not hold yet ({"created": true})
+// or REPLACES the stored value of one it already holds ({"updated": true}, the
+// rotation path, which also emits the CREDENTIAL_ROTATED audit event).  The
+// response body is the only place that distinction exists, so it is resolved
+// HERE into one outcome token the view turns into its own message:
+//   'created' | 'rotated' | 'saved' (a 2xx whose body names neither), and null
+// when nothing was written (non-2xx or transport failure).
+export async function upsertCredential({ name, secret }) {
+  try {
+    const res = await fetch(API_BASE + '/api/credentials', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, value: secret }),
+    })
+    if (!res.ok) return null
+    let data = null
+    try {
+      data = await res.json()
+    } catch {
+      data = null
+    }
+    if (data && data.created) return 'created'
+    if (data && data.updated) return 'rotated'
+    return 'saved'
+  } catch {
+    return null
+  }
+}
+
+// The definition label a "used by" join shows: the catalog row's own
+// display_name (the backend's label), else its name.
+function definitionLabel(row) {
+  const display = typeof row.display_name === 'string' ? row.display_name.trim() : ''
+  if (display) return display
+  return typeof row.name === 'string' ? row.name.trim() : ''
+}
+
+// The "used by" join: which DECLARED DEFINITIONS name each credential.
+// Source of truth: GET /api/resource-catalog, whose rows carry the DERIVED
+// `needs.credentials` (server.py `_with_resource_declaration` reads it from the
+// solver definitions' `needs.credentials` -- the only per-resource credential
+// declaration in the tree).
+//
+// Resolves to { <credential name>: [<definition label>, ...] }, or NULL when the
+// payload could not be read as an ARRAY: an unreadable catalog means UNKNOWN,
+// never "declared nowhere", and the view renders no line at all for it.  The
+// {items:[...]} wrapper is deliberately NOT unwrapped here -- the served body is
+// the bare array, and accepting a wrapper would turn a stub/absent catalog into
+// a confident (and false) "not declared in any definition" on every row.
+export async function fetchCredentialUsedBy() {
+  const data = await safeGet('/api/resource-catalog')
+  if (!Array.isArray(data)) return null
+  const references = {}
+  for (const row of data) {
+    if (!row || typeof row !== 'object') continue
+    const needs = row.needs
+    const declared = needs && Array.isArray(needs.credentials) ? needs.credentials : []
+    const label = definitionLabel(row)
+    if (!label) continue
+    for (const credential of declared) {
+      if (typeof credential !== 'string' || credential.trim() === '') continue
+      const key = credential.trim()
+      if (!references[key]) references[key] = []
+      if (!references[key].includes(label)) references[key].push(label)
+    }
+  }
+  return references
 }
 
 export async function deleteCredential(name) {
