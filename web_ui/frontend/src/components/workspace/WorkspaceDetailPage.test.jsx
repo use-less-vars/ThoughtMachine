@@ -993,9 +993,12 @@ describe('WorkspaceDetailPage — rename workspace', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
 
     expect(await screen.findByText('label must not be empty')).toBeInTheDocument()
-    // Not reset on failure: the typed draft is still there, and the old title
-    // is still the title.
+    // Not reset on failure: the typed draft is still there.
     expect(screen.getByLabelText('Workspace label')).toHaveValue('Existing Name')
+    // The editor replaces the title while it is open; the failed rename left the
+    // label untouched, so Cancel shows the original one again.
+    expect(screen.queryByText('Research Sandbox')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
     expect(screen.getByText('Research Sandbox')).toBeInTheDocument()
   })
 
