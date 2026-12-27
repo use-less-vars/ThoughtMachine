@@ -95,6 +95,13 @@ class EventType(enum.Enum):
     WORKER_TIMEOUT = 'worker_timeout'
     WORKER_PAUSED = 'worker_paused'
     WORKER_RESUMED = 'worker_resumed'
+    # Inflight-journal health, published by
+    # WorkerThread._journal_note_refusal when a journal write is refused or
+    # fails.  Declared here because _publish_event resolves the name through
+    # EventType(...) and logs "Unknown event type" for anything missing -- so
+    # the one channel that made a refused journal write AUDIBLE (C111 F3a) was
+    # itself being dropped at that line.
+    JOURNAL_DEGRADED = 'journal_degraded'
     # Container lifecycle events (routed to the tenant event log)
     CONTAINER_REMOVED = 'container_removed'
     CONTAINER_LIFECYCLE = 'container_lifecycle'
@@ -197,6 +204,7 @@ PERSISTED_EVENT_TYPES = frozenset({
     EventType.WORKER_TIMEOUT,
     EventType.WORKER_PAUSED,
     EventType.WORKER_RESUMED,
+    EventType.JOURNAL_DEGRADED,
     EventType.CONTAINER_REMOVED,
     EventType.CONTAINER_LIFECYCLE,
     EventType.CREDENTIAL_USE,

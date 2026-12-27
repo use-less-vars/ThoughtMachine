@@ -47,6 +47,7 @@ from tools.workspace.command_channel import (
 from tools.workspace.inflight_journal import (
     INFLIGHT_FILENAME,
     MAX_ATTEMPTS,
+    REFUSAL_OTHER_INCARNATION_MARKER,
     STATUS_CANCELLED,
     STATUS_INFLIGHT,
     STATUS_RECOVERABLE,
@@ -55,6 +56,7 @@ from tools.workspace.inflight_journal import (
     clear_inflight,
     read_inflight,
     read_inflight_unfenced,
+    reclaim_inflight,
     record_incarnation,
     utcnow_iso,
     write_inflight,
@@ -4735,6 +4737,12 @@ class WorkerThread(threading.Thread):
         id), while one ``run()`` drained off the input queue in WLM mode does
         not -- in that case the journal's ``query_id`` is synthetic and no job
         exists to terminalize.
+
+        A write REFUSED because the record on disk belongs to an OTHER
+        INCARNATION gets one F2b retry: :meth:`_journal_archive_foreign`
+        archives that unownable ``recoverable`` record (only when no other
+        incarnation of this slot is live), and the write is then attempted a
+        second and final time.
         """
         # The record carries THIS incarnation's journal generation (C63-4). It
         # is the only thing that lets a successor tell this record from its own
@@ -4758,28 +4766,155 @@ class WorkerThread(threading.Thread):
             last_tool=last_tool,
             reason=reason,
         )
+        # TWO attempts at most: the first is the ordinary write; the second is
+        # F2b's retry, and it happens only when the first was refused by an
+        # OTHER INCARNATION's ``recoverable`` record that was just ARCHIVED.  A
+        # refusal of any other class, and a reclaim that declined, break out of
+        # the loop on the spot -- the turn never gets a third try.
+        for attempt in (1, 2):
+            try:
+                refusal = write_inflight(self._worker_dir, record, self._fence())
+            except Exception as exc:
+                # Construction validates too (an invalid status/last_tool is a
+                # caller bug), so the whole call is inside the guard: the turn
+                # is what matters, not the bookkeeping.
+                log("WARNING", "tools.worker",
+                    f"[journal] write failed for worker '{self.worker_name}' "
+                    f"(query_id={query_id}, status={status}): {exc}")
+                self._journal_note_refusal(write_point, exc)
+                return False
+            if refusal is None:
+                return True
+            if attempt == 1 and self._journal_archive_foreign(
+                refusal, write_point=write_point
+            ):
+                continue
+            break
+        # A refusal is NOT an error to act on here: the only recorded
+        # reason to refuse is another incarnation's non-cancelled record,
+        # and displacing that is a deliberate adoption (S7b-4), not
+        # something a turn may do implicitly.  So: log, and run on.
+        log("WARNING", "tools.worker",
+            f"[journal] write refused for worker '{self.worker_name}' "
+            f"(query_id={query_id}, status={status}): {refusal}")
+        self._journal_note_refusal(write_point, refusal)
+        return False
+
+    def _journal_archive_foreign(self, refusal: Any, *, write_point: str) -> bool:
+        """Archive the foreign record an OTHER-INCARNATION refusal named (F2b).
+
+        True only when this call left the slot free for the caller's retry: an
+        archive landed, or there was nothing on disk to archive.  Nothing else
+        here is a success, and a False leaves the caller's own refusal log.
+
+        WHOSE RECORD IT IS is not re-decided here: ``reclaim_inflight`` does
+        that on the GENERATION axis (only a STRICTLY OLDER ``recoverable``
+        record is archivable; a live or newer one, and every status with a
+        consumer, is refused by name).  What this method adds is the one thing
+        that function deliberately does NOT ask -- LIVENESS -- checked in
+        :meth:`_journal_foreign_incarnation_is_live` BEFORE the archive, so a
+        live foreign incarnation's record is never taken from under it.
+
+        OBSERVATIONAL ONLY (contract 4): never raises, never touches the turn.
+        """
         try:
-            refusal = write_inflight(self._worker_dir, record, self._fence())
-        except Exception as exc:
-            # Construction validates too (an invalid status/last_tool is a
-            # caller bug), so the whole call is inside the guard: the turn is
-            # what matters, not the bookkeeping.
+            if not isinstance(refusal, str):
+                return False
+            if REFUSAL_OTHER_INCARNATION_MARKER not in refusal:
+                return False
+            generation = getattr(self, "_generation", None)
+            if type(generation) is not int:
+                # Same tolerance as the record stamp: a duck-typed/mocked
+                # generation cannot name an incarnation, so it cannot prove
+                # one dead.  No reclaim.
+                return False
+            if self._journal_foreign_incarnation_is_live():
+                log("WARNING", "tools.worker",
+                    f"[journal] not reclaiming the inflight record for worker "
+                    f"'{self.worker_name}': another incarnation of it is live")
+                return False
+            archive_path, reclaim_refusal = reclaim_inflight(
+                self._worker_dir,
+                self._fence(),
+                generation=generation,
+                expected_author=self._journal_refusal_author(refusal),
+                reason=(
+                    "journal write refused by an older incarnation's record "
+                    f"({write_point})"
+                ),
+            )
+            if archive_path is not None:
+                log("WARNING", "tools.worker",
+                    f"[journal] archived an unownable inflight record for worker "
+                    f"'{self.worker_name}' as '{os.path.basename(archive_path)}'")
+                return True
+            if reclaim_refusal is None:
+                # Nothing on disk to archive (the row went away): the slot is
+                # free, so the caller's single retry is owed.
+                return True
             log("WARNING", "tools.worker",
-                f"[journal] write failed for worker '{self.worker_name}' "
-                f"(query_id={query_id}, status={status}): {exc}")
-            self._journal_note_refusal(write_point, exc)
+                f"[journal] could not reclaim the inflight record for worker "
+                f"'{self.worker_name}': {reclaim_refusal}")
             return False
-        if refusal is not None:
-            # A refusal is NOT an error to act on here: the only recorded
-            # reason to refuse is another incarnation's non-cancelled record,
-            # and displacing that is a deliberate adoption (S7b-4), not
-            # something a turn may do implicitly.  So: log, and run on.
-            log("WARNING", "tools.worker",
-                f"[journal] write refused for worker '{self.worker_name}' "
-                f"(query_id={query_id}, status={status}): {refusal}")
-            self._journal_note_refusal(write_point, refusal)
+        except Exception:
             return False
-        return True
+
+    @staticmethod
+    def _journal_refusal_author(refusal: str) -> Optional[int]:
+        """The AUTHOR generation named by an other-incarnation refusal, or ``None``.
+
+        The refusal carries it as ``(generation <author> != <writer>)``
+        (``_REFUSAL_OTHER_INCARNATION_REASON``).  Unparseable -> ``None``:
+        ``reclaim_inflight`` then re-establishes the author itself, and its own
+        TOCTOU double read still applies.
+        """
+        try:
+            _head, tail = refusal.rsplit("(generation ", 1)
+            return int(tail.split(" ", 1)[0])
+        except (AttributeError, IndexError, ValueError):
+            return None
+
+    def _journal_foreign_incarnation_is_live(self) -> bool:
+        """Whether ANOTHER incarnation of this worker slot is live right now.
+
+        A REGISTRY scan asking :func:`worker_is_live` -- the module's one
+        liveness predicate, the same question every other registry reader asks
+        -- narrowed to this worker's own slot (session + name + instance),
+        because an unrelated live worker says nothing about whose record this
+        is.  A retained-but-finished registry entry is NOT liveness (the
+        registry keeps entries after terminal exit).
+
+        FAILS CLOSED (True = "do not reclaim"), unlike the predicate it asks:
+        ``worker_is_live`` fails OPEN, so only its False is read as death, and
+        an import or scan that cannot run at all answers "live".  A skipped
+        archive only leaves the record where it was; an archive that fired on a
+        guess is the hazard this gate exists to stop.
+        """
+        try:
+            from tools.workspace.worker_runtime import worker_is_live
+        except Exception:
+            return True
+        try:
+            with _registry_lock:
+                entries = list(_worker_registry.items())
+        except Exception:
+            return True
+        for key, thread in entries:
+            if thread is self:
+                continue
+            if not key_matches(
+                key,
+                session_id=self.session_id or "",
+                worker_name=self.worker_name,
+                instance_id=self.instance_id,
+            ):
+                continue
+            try:
+                if worker_is_live(thread):
+                    return True
+            except Exception:
+                return True
+        return False
 
     def _journal_note_refusal(self, write_point: str, detail: Any) -> None:
         """Make a REFUSED/FAILED journal write AUDIBLE, and never raise (C111 F3a).

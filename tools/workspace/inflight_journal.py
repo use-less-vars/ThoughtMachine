@@ -172,8 +172,16 @@ _REFUSAL_PREFIX = "refused: record for another incarnation is work in progress"
 #: :data:`_REFUSAL_PREFIX` on purpose: the log then says which case fired -- a
 #: work-in-progress record named by the fence, or a generation mismatch that the
 #: (now conversation-wide, hence non-discriminating) fence can no longer see.
+#:
+#: The PUBLIC token of that refusal: the substring the reason below is built
+#: from, exported so a caller that must TELL THIS CLASS APART from the
+#: work-in-progress one (``_REFUSAL_PREFIX``) matches one constant instead of
+#: re-typing prose it does not own (``WorkerThread._journal_write`` gates its
+#: F2b reclaim attempt on it). The reason is built FROM it, so the two cannot
+#: drift.
+REFUSAL_OTHER_INCARNATION_MARKER = "record belongs to another incarnation"
 _REFUSAL_OTHER_INCARNATION_REASON = (
-    "refused: record belongs to another incarnation (generation %r != %r)"
+    "refused: " + REFUSAL_OTHER_INCARNATION_MARKER + " (generation %r != %r)"
 )
 
 #: Reason :func:`clear_inflight` reports when the record on disk belongs to a
