@@ -32,6 +32,7 @@ __all__ = [
     "render_front_matter",
     "validate",
     "parse_date",
+    "parse_datetime",
     "discover",
     "resolve",
     "link_graph",
@@ -246,6 +247,31 @@ def parse_date(value) -> datetime.date | None:
     day = int(match.group(3)) if match.group(3) else 1
     try:
         return datetime.date(year, month, day)
+    except ValueError:
+        return None
+
+
+def parse_datetime(value) -> datetime.datetime | None:
+    """Tolerant instant parse: an ISO-8601 datetime, naive or with an offset.
+
+    A trailing ``Z`` means UTC (``+00:00``).  A value that is not an ISO-8601
+    datetime returns ``None`` so the caller can name it instead of guessing:
+    the optional ``last_verified_at`` key must never fall back to a date.
+    """
+    if value is None:
+        return None
+    if isinstance(value, datetime.datetime):
+        return value
+    if not isinstance(value, str):
+        return None
+
+    text = value.strip()
+    if not text:
+        return None
+    if text[-1] in ("Z", "z"):
+        text = text[:-1] + "+00:00"
+    try:
+        return datetime.datetime.fromisoformat(text)
     except ValueError:
         return None
 
@@ -696,6 +722,20 @@ def staleness(
     if verified_date is None:
         return ("unknown", f"unparseable last_verified: {last_verified}")
 
+    # (b2) ``last_verified_at`` is an OPTIONAL instant that sharpens the git
+    # bound below the day resolution the date key can express.  git reads a
+    # bare date as midnight, so a document re-verified at 23:00 measured STALE
+    # because of a commit at 09:00 that same day.  A value that is PRESENT but
+    # is not a datetime is an ``unknown``: a typo must be visible to the gate,
+    # never silently replaced by the date.
+    since = verified_date.isoformat()
+    instant = meta.get("last_verified_at")
+    if instant is not None:
+        verified_at = parse_datetime(instant)
+        if verified_at is None:
+            return ("unknown", f"unparseable last_verified_at: {instant}")
+        since = verified_at.isoformat()
+
     if isinstance(verified_against, str):
         watched = [verified_against]
     elif isinstance(verified_against, list):
@@ -703,11 +743,11 @@ def staleness(
     else:
         watched = []
 
-    # (c) ask git what changed since the verification date.
+    # (c) ask git what changed since the verification date (or instant).
     args = [
         "git",
         "log",
-        f"--since={verified_date.isoformat()}",
+        f"--since={since}",
         "--name-only",
         "--pretty=format:",
     ]
@@ -729,8 +769,7 @@ def staleness(
         listed = ", ".join(tracked[:3])
         return (
             "stale",
-            f"{len(tracked)} tracked file(s) changed since "
-            f"{verified_date.isoformat()}: {listed}",
+            f"{len(tracked)} tracked file(s) changed since {since}: {listed}",
         )
     return ("fresh", "")
 

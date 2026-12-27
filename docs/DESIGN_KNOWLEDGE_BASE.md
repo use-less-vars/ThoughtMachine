@@ -65,6 +65,7 @@ module, so this section cannot drift from the code. The keys, one line each:
 * `last_verified` -- the date the claims were last checked.
 * `verified_against` -- code or document paths; a T2 doc goes STALE when any changes.
 * `expires_when` -- a hard date, or the literal `never` (a T0 log never expires).
+* `last_verified_at` (optional) -- a full ISO-8601 instant (e.g. `2026-12-27T17:25:49+01:00`); it sharpens the git bound below the day, so a re-verification no longer measures STALE because of a commit earlier the same day.
 
 `created` is also read, as the fallback date for the tier-3 age report.
 
