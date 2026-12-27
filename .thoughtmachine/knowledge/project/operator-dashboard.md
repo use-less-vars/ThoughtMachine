@@ -2,7 +2,7 @@
 tier: 2
 title: Operator dashboard - ticket counts
 owner: housekeeping
-last_verified: 2026-12-26
+last_verified: 2026-12-27
 verified_against:
   - ".gitignore"
   - ".thoughtmachine/working_docs/ticket-chore-ticket-front-matter-backfill.md"
@@ -22,7 +22,7 @@ and quote the command beside them.
 `.thoughtmachine/working_docs/ticket-*.md` — the ticket files. This glob **names** the population;
 its current size is the `total` the command below prints, and no population count is frozen on this
 page. The directory is gitignored wholesale (`!.thoughtmachine/working_docs/` then
-`.thoughtmachine/working_docs/*`, `.gitignore:136-137`) and re-included per file; the rule that
+`.thoughtmachine/working_docs/*`, `.gitignore:137-138`) and re-included per file; the rule that
 tracks the ticket population is `.gitignore:142` — `!.thoughtmachine/working_docs/ticket-*.md`
 [MEASURED]. Non-ticket pages (protocols, reports, reproducers) live in the same directory and are
 **outside** this count.

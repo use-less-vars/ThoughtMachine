@@ -22,6 +22,7 @@ own names, and the argv used to invoke the gate is spelled out per case.
 
 from __future__ import annotations
 
+import datetime as dt
 import importlib.util
 import sys
 from pathlib import Path
@@ -43,6 +44,12 @@ def _load_gate():
 GATE = _load_gate()
 
 KB = ".thoughtmachine/knowledge"
+
+#: The clock every case runs at, so no test depends on the day it is run.
+TODAY = dt.date(2026, 12, 25)
+
+#: A register due date AFTER TODAY, so an ordinary entry is NOT expired.
+DUE = "2027-01-10"
 
 #: A document whose declared claim changed after the date it was verified.
 STALE_META = {
@@ -78,8 +85,8 @@ def _write_kb(tmp_path: Path, docs: dict) -> None:
                         encoding="utf-8")
 
 
-def _gate(monkeypatch, tmp_path, *, docs, tracked, changed=CHANGED, register=(),
-          ls_files=None, argv=()):
+def _gate(monkeypatch, tmp_path, *, docs, tracked, changed=CHANGED, register=None,
+          ls_files=None, argv=(), today=TODAY):
     """Run ``main`` over a tmp_path KB with git and the clock stubbed out."""
     _write_kb(tmp_path, docs)
 
@@ -92,7 +99,8 @@ def _gate(monkeypatch, tmp_path, *, docs, tracked, changed=CHANGED, register=(),
     monkeypatch.setattr(GATE, "_repo_root", lambda: tmp_path)
     monkeypatch.setattr(GATE, "_ls_files", ls_files or default_ls_files)
     monkeypatch.setattr(GATE, "_staleness_runner", lambda: fake_runner)
-    monkeypatch.setattr(GATE, "LEGACY_ALIVE_DOCS", set(register))
+    monkeypatch.setattr(GATE, "LEGACY_ALIVE_DOCS", dict(register or {}))
+    monkeypatch.setattr(GATE, "_today", lambda: today)
     return GATE.main(list(argv))
 
 
@@ -128,7 +136,7 @@ def test_an_unknown_document_passes_but_is_never_read_as_fresh(monkeypatch, tmp_
 def test_a_registered_stale_document_passes_with_one_advisory(monkeypatch, tmp_path,
                                                               capsys):
     rc = _gate(monkeypatch, tmp_path, docs={"project/a.md": STALE_META},
-               tracked=("project/a.md",), register=("project/a.md",))
+               tracked=("project/a.md",), register={"project/a.md": DUE})
     out = _out(capsys)
     assert rc == 0, out
     assert "ADVISORY project/a.md" in out, out
@@ -169,7 +177,7 @@ def test_a_register_entry_that_names_no_tracked_document_is_an_advisory(monkeypa
                                                                         tmp_path,
                                                                         capsys):
     rc = _gate(monkeypatch, tmp_path, docs={"project/a.md": FRESH_META},
-               tracked=("project/a.md",), register=("project/gone.md",))
+               tracked=("project/a.md",), register={"project/gone.md": DUE})
     out = _out(capsys)
     assert rc == 0, out
     assert "ADVISORY project/gone.md" in out, out
@@ -181,7 +189,7 @@ def test_seed_prints_a_ready_to_paste_literal(monkeypatch, tmp_path, capsys):
     out = _out(capsys)
     assert rc == 0, out
     assert "LEGACY_ALIVE_DOCS" in out, out
-    assert '"project/a.md",' in out, out
+    assert '"project/a.md": "' in out, out
     assert "{" in out and "}" in out, out
 
 
@@ -210,7 +218,7 @@ def test_an_unregistered_expired_document_fails_the_build(monkeypatch, tmp_path,
 def test_a_registered_document_that_is_now_fresh_must_lose_its_entry(monkeypatch,
                                                                      tmp_path, capsys):
     rc = _gate(monkeypatch, tmp_path, docs={"project/a.md": FRESH_META},
-               tracked=("project/a.md",), register=("project/a.md",))
+               tracked=("project/a.md",), register={"project/a.md": DUE})
     out = _out(capsys)
     assert rc == 1, out
     assert "DELETE the entry" in out, out
@@ -220,11 +228,68 @@ def test_a_registered_document_that_is_now_unknown_must_lose_its_entry(monkeypat
                                                                        tmp_path,
                                                                        capsys):
     rc = _gate(monkeypatch, tmp_path, docs={"project/a.md": UNKNOWN_META},
-               tracked=("project/a.md",), register=("project/a.md",))
+               tracked=("project/a.md",), register={"project/a.md": DUE})
     out = _out(capsys)
     assert rc == 1, out
     assert "DELETE the entry" in out, out
 
+
+# --- the register's due date -------------------------------------------------
+
+
+def test_a_register_entry_past_its_due_date_fails_the_build(monkeypatch, tmp_path,
+                                                           capsys):
+    # The due date is the point of the register: an entry whose date has passed
+    # is a FAILING finding, whatever the document's own staleness says.
+    rc = _gate(monkeypatch, tmp_path, docs={"project/a.md": STALE_META},
+               tracked=("project/a.md",), register={"project/a.md": "2026-12-01"},
+               today=dt.date(2026, 12, 25))
+    out = _out(capsys)
+    assert rc == 1, out
+    assert "FAIL project/a.md" in out, out
+    assert "registered debt EXPIRED on 2026-12-01" in out, out
+
+
+def test_a_register_entry_expiring_today_is_not_expired(monkeypatch, tmp_path, capsys):
+    # The due date is the LAST day the debt is tolerated: expiring today is not
+    # expired, so the entry is judged by its staleness as usual -- advisory, rc 0.
+    rc = _gate(monkeypatch, tmp_path, docs={"project/a.md": STALE_META},
+               tracked=("project/a.md",),
+               register={"project/a.md": TODAY.isoformat()}, today=TODAY)
+    out = _out(capsys)
+    assert rc == 0, out
+    assert "EXPIRED" not in out, out
+    assert "ADVISORY project/a.md" in out, out
+
+
+def test_a_seed_entry_is_dated_the_register_grace_days_out(monkeypatch, tmp_path,
+                                                          capsys):
+    # --seed must DATE every entry, or the register becomes advice with no
+    # deadline: REGISTER_GRACE_DAYS after the day the seed ran, in the dict form.
+    rc = _gate(monkeypatch, tmp_path, docs={"project/a.md": STALE_META},
+               tracked=("project/a.md",), argv=("--seed",), today=TODAY)
+    out = _out(capsys)
+    due = TODAY + dt.timedelta(days=GATE.REGISTER_GRACE_DAYS)
+    assert rc == 0, out
+    assert GATE.REGISTER_GRACE_DAYS == 14
+    assert dt.date.fromisoformat(due.isoformat()) == due
+    assert "LEGACY_ALIVE_DOCS: dict[str, str] = {" in out, out
+    assert '"project/a.md": "%s",' % due.isoformat() in out, out
+
+
+def test_an_expired_entry_for_an_untracked_key_still_fails(monkeypatch, tmp_path,
+                                                           capsys):
+    # A dangling key usually earns only an advisory -- it names no document that
+    # got better. An EXPIRED one is a finding all the same: the deadline applies
+    # to the declaration, not to a document this run happened to measure.
+    rc = _gate(monkeypatch, tmp_path, docs={"project/a.md": FRESH_META},
+               tracked=("project/a.md",), register={"project/gone.md": "2026-12-01"},
+               today=dt.date(2026, 12, 25))
+    out = _out(capsys)
+    assert rc == 1, out
+    assert "FAIL project/gone.md" in out, out
+    assert "registered debt EXPIRED on 2026-12-01" in out, out
+    assert "no tracked" in out, out
 
 # --- could-not-measure: exit 2, and no SUMMARY -------------------------------
 
@@ -262,17 +327,18 @@ def test_a_missing_kb_root_is_could_not_measure(monkeypatch, tmp_path, capsys):
 def test_the_register_is_seeded_and_keyed_by_kb_relative_paths():
     """The register holds the debt ONE real ``--seed`` run measured on 2026-12-22."""
     register = GATE.LEGACY_ALIVE_DOCS
-    assert isinstance(register, set), type(register)
+    assert isinstance(register, dict), type(register)
     assert register, "the register is seeded from a real --seed run, not empty"
     assert all(isinstance(key, str) for key in register), register
     assert all(key.endswith(".md") for key in register), register
     assert not any(key.startswith("/") for key in register), register
     assert not any(KB in key for key in register), register
     assert not any("//" in key or ".." in key for key in register), register
-    assert "set" in str(GATE.__annotations__.get("LEGACY_ALIVE_DOCS")), \
+    assert all(isinstance(due, str) for due in register.values()), register
+    assert "dict" in str(GATE.__annotations__.get("LEGACY_ALIVE_DOCS")), \
         GATE.__annotations__.get("LEGACY_ALIVE_DOCS")
-    literal = GATE.render_register_literal(["project/a.md"])
-    assert '"project/a.md",' in literal, literal
+    literal = GATE.render_register_literal(["project/a.md"], DUE)
+    assert '"project/a.md": "%s",' % DUE in literal, literal
     assert KB not in literal, literal
 
 

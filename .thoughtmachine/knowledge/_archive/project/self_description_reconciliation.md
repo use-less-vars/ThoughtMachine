@@ -9,6 +9,8 @@ verified_against:
 expires_when: 2027-03-05
 ---
 
+> SUPERSEDED 2026-12-26 — the tree it reconciled has moved on: it cites infra/docker_executor.py and infra/registry_wiring.py (both gone), the quoted worker-prompt phrases no longer exist in the repo, and claim (i) describes the retired flat git:write model (now per-entry maps). Kept as history, not authority.
+
 # Self-Description Reconciliation
 
 This document reconciles six self-descriptions emitted by the working session's own
