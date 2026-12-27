@@ -5,6 +5,7 @@ owner: housekeeping
 last_verified: 2026-12-27
 last_verified_at: 2026-12-27T19:55:16Z
 verified_against: [agent/config/models.py, agent/config/presets.py, session/tool_presets.py, resources/engineer_system_prompt.txt, tools/kb_schema.py]
+verified_blobs: [agent/config/models.py=1645a2728c635988bd54887b03e43f575ef4b9d5, agent/config/presets.py=574447302f5a9f258db1a02f64e286e3fe5b1db2, session/tool_presets.py=66ba4e34430393ce45b79d51faa1058733975a0a, resources/engineer_system_prompt.txt=ff0434c0fa777280578b97dd654070e2ef8940ef, tools/kb_schema.py=f284be22593dea08236f0f7c2532e6e140792e73]
 expires_when: never
 ---
 

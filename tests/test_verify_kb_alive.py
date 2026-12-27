@@ -86,7 +86,7 @@ def _write_kb(tmp_path: Path, docs: dict) -> None:
 
 
 def _gate(monkeypatch, tmp_path, *, docs, tracked, changed=CHANGED, register=None,
-          ls_files=None, argv=(), today=TODAY):
+          ls_files=None, argv=(), today=TODAY, runner=None):
     """Run ``main`` over a tmp_path KB with git and the clock stubbed out."""
     _write_kb(tmp_path, docs)
 
@@ -98,7 +98,8 @@ def _gate(monkeypatch, tmp_path, *, docs, tracked, changed=CHANGED, register=Non
 
     monkeypatch.setattr(GATE, "_repo_root", lambda: tmp_path)
     monkeypatch.setattr(GATE, "_ls_files", ls_files or default_ls_files)
-    monkeypatch.setattr(GATE, "_staleness_runner", lambda: fake_runner)
+    monkeypatch.setattr(GATE, "_staleness_runner",
+                      lambda: runner or fake_runner)
     monkeypatch.setattr(GATE, "LEGACY_ALIVE_DOCS", dict(register or {}))
     monkeypatch.setattr(GATE, "_today", lambda: today)
     return GATE.main(list(argv))
@@ -347,3 +348,196 @@ def test_the_three_exit_codes_are_the_documented_ones():
     assert GATE.FINDING_STATUSES == ("stale", "expired")
     assert GATE.DEFAULT_KB_ROOT == KB
     assert GATE.ARCHIVE_DIR == "_archive"
+
+
+# --- the PR gate measures GROWTH (--base) ------------------------------------
+
+
+STALE_REASON = "tools/x.py changed since 2020-01-01"
+FRESH_REASON = "no change since 2020-01-01"
+
+
+def _verdict(key, status, reason=STALE_REASON):
+    return GATE.DocVerdict(key=key, status=status, reason=reason)
+
+
+def _base_of(*verdicts):
+    return {verdict.key: verdict for verdict in verdicts}
+
+
+def test_without_a_base_an_unregistered_stale_doc_keeps_the_old_message(capsys):
+    # ``base=None`` is the absolute check: no prefix, no delta line, the message
+    # byte-identical to what the gate printed before --base existed.
+    rc = GATE.report([_verdict("project/a.md", "stale")], {}, today=TODAY)
+    out = _out(capsys)
+    assert rc == 1, out
+    assert "NEW since base" not in out, out
+    assert "delta" not in out, out
+    assert (
+        "FAIL project/a.md: stale -- tools/x.py changed since 2020-01-01. "
+        "Re-verify the document and update its front matter, or add it to "
+        "LEGACY_ALIVE_DOCS and explain the debt in the PR"
+    ) in out, out
+
+
+def test_a_doc_already_stale_at_base_is_an_advisory_not_growth(capsys):
+    base = _base_of(_verdict("project/a.md", "stale"))
+    rc = GATE.report([_verdict("project/a.md", "stale")], {}, today=TODAY, base=base)
+    out = _out(capsys)
+    assert rc == 0, out
+    assert "FAIL" not in out, out
+    assert "ADVISORY project/a.md: already stale at base, not growth" in out, out
+    assert ("  delta     : 0 new stale doc(s) versus base, 1 already stale at base"
+            in out), out
+
+
+def test_a_doc_fresh_at_base_but_stale_at_head_is_new_debt(capsys):
+    base = _base_of(_verdict("project/a.md", "fresh", FRESH_REASON))
+    rc = GATE.report([_verdict("project/a.md", "stale")], {}, today=TODAY, base=base)
+    out = _out(capsys)
+    assert rc == 1, out
+    assert (
+        "FAIL project/a.md: stale -- NEW since base: tools/x.py changed since "
+        "2020-01-01."
+    ) in out, out
+
+
+def test_a_key_missing_from_the_base_mapping_is_new_debt(capsys):
+    # Not measured at base at all is not "was stale at base": absent is new debt.
+    base = _base_of(_verdict("project/other.md", "stale"))
+    rc = GATE.report([_verdict("project/a.md", "stale")], {}, today=TODAY, base=base)
+    out = _out(capsys)
+    assert rc == 1, out
+    assert "FAIL project/a.md: stale -- NEW since base:" in out, out
+    assert ("  delta     : 1 new stale doc(s) versus base, 0 already stale at base"
+            in out), out
+
+
+def test_a_doc_unknown_or_absent_at_base_is_new_debt(capsys):
+    absent = "absent at base: .thoughtmachine/knowledge/project/b.md @ deadbeef"
+    base = _base_of(
+        _verdict("project/a.md", "unknown", "no last_verified/verified_against"),
+        _verdict("project/b.md", "unknown", absent),
+    )
+    verdicts = [_verdict("project/a.md", "stale"), _verdict("project/b.md", "stale")]
+    rc = GATE.report(verdicts, {}, today=TODAY, base=base)
+    out = _out(capsys)
+    assert rc == 1, out
+    fails = [line for line in out.splitlines() if line.startswith("FAIL")]
+    assert len(fails) == 2, out
+    assert all("NEW since base" in line for line in fails), out
+
+
+def test_a_doc_stale_at_base_and_fresh_now_reports_debt_paid(capsys):
+    base = _base_of(_verdict("project/a.md", "stale"))
+    rc = GATE.report([_verdict("project/a.md", "fresh", FRESH_REASON)], {},
+                     today=TODAY, base=base)
+    out = _out(capsys)
+    assert rc == 0, out
+    assert "FAIL" not in out, out
+    assert "debt paid: project/a.md is fresh now (was stale at base)" in out, out
+
+
+def test_an_expired_register_entry_still_fails_with_a_base_mapping(capsys):
+    # The register's due date outranks the base tolerance: an expired entry is a
+    # finding whatever the base says.
+    base = _base_of(_verdict("project/a.md", "stale"))
+    rc = GATE.report([_verdict("project/a.md", "stale")],
+                     {"project/a.md": "2026-12-01"}, today=TODAY, base=base)
+    out = _out(capsys)
+    assert rc == 1, out
+    assert "FAIL project/a.md: registered debt EXPIRED on 2026-12-01" in out, out
+
+
+def test_classify_at_measures_each_document_at_the_base_revision(tmp_path):
+    # ONE fake runner dispatching on args[1]: ``show`` serves the base blob and
+    # ``log`` reports what changed since the document's own last_verified date.
+    repo_root = tmp_path
+    kb_root = repo_root / ".thoughtmachine" / "knowledge"
+    kb_root.mkdir(parents=True)
+    rev = "deadbeef1234"
+    calls = []
+
+    def runner(args, cwd):
+        calls.append(list(args))
+        if args[1] == "show":
+            if args[2].endswith("/project/a.md"):
+                return 0, GATE.kb_schema.render_front_matter(STALE_META) + "body\n"
+            return 128, ""
+        if args[1] == "log":
+            return 0, "tools/x.py\n"
+        raise AssertionError(f"unexpected argv: {args}")
+
+    verdicts = GATE.classify_at(["project/a.md", "project/gone.md"], kb_root,
+                                repo_root, rev, runner=runner, today=TODAY)
+
+    shows = [args for args in calls if args[1] == "show"]
+    logs = [args for args in calls if args[1] == "log"]
+    assert shows == [
+        ["git", "show", f"{rev}:.thoughtmachine/knowledge/project/a.md"],
+        ["git", "show", f"{rev}:.thoughtmachine/knowledge/project/gone.md"],
+    ], shows
+    assert logs == [["git", "log", "--since=2020-01-01", rev, "--name-only",
+                     "--pretty=format:"]], logs
+    assert logs[0].index(rev) == logs[0].index("--since=2020-01-01") + 1, logs
+
+    by_key = {verdict.key: verdict for verdict in verdicts}
+    assert by_key["project/a.md"].status == "stale", by_key
+    gone = by_key["project/gone.md"]
+    assert gone.status == "unknown", gone
+    assert gone.reason.startswith("absent at base"), gone.reason
+
+
+def test_resolve_commit_returns_the_sha_or_none(tmp_path):
+    calls = []
+
+    def ok(args, cwd):
+        calls.append(list(args))
+        return 0, "deadbeef1234\n"
+
+    assert GATE._resolve_commit(tmp_path, "origin/dev", runner=ok) == "deadbeef1234"
+    assert calls == [["git", "rev-parse", "--verify", "origin/dev^{commit}"]], calls
+    assert GATE._resolve_commit(
+        tmp_path, "nope", runner=lambda args, cwd: (128, "")) is None
+
+    def boom(args, cwd):
+        raise OSError("git missing")
+
+    assert GATE._resolve_commit(tmp_path, "nope", runner=boom) is None
+
+    calls.clear()
+    assert GATE._resolve_commit(tmp_path, "", runner=ok) is None
+    assert calls == [], calls
+
+
+def test_read_blob_returns_the_text_at_that_revision_or_none(tmp_path):
+    calls = []
+    blob = "---\ntier: 2\n---\nbody\n"
+
+    def ok(args, cwd):
+        calls.append(list(args))
+        return 0, blob
+
+    assert GATE._read_blob(tmp_path, "abc1234", "docs/x.md", runner=ok) == blob
+    assert calls == [["git", "show", "abc1234:docs/x.md"]], calls
+    assert GATE._read_blob(
+        tmp_path, "abc1234", "docs/x.md",
+        runner=lambda args, cwd: (128, "")) is None
+
+
+def test_an_unresolvable_base_falls_back_to_the_absolute_check(monkeypatch,
+                                                               tmp_path, capsys):
+    def runner(args, cwd):
+        if args[1] == "rev-parse":
+            return 128, ""
+        return 0, "tools/x.py\n"
+
+    rc = _gate(monkeypatch, tmp_path, docs={"project/a.md": STALE_META},
+               tracked=("project/a.md",), argv=("--base", "deadbeef"),
+               runner=runner)
+    out = _out(capsys)
+    assert rc == 1, out
+    assert "BASE UNRESOLVED: deadbeef" in out, out
+    assert "  base      :" not in out, out
+    assert "FAIL project/a.md" in out, out
+    assert "NEW since base" not in out, out
