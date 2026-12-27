@@ -65,6 +65,29 @@ filled by guessing is a register that lies.  ``--seed`` remains the way to
 RE-MEASURE the debt: it prints a literal and exits 0, and it never adds an entry
 to the register by itself.  The register may only shrink.
 
+THE PR GATE MEASURES GROWTH (``--base REF``)
+------------------------------------------
+Absolute counts are printed exactly as they always were, but the PR gate fails
+on GROWTH, not on history.  ``--base REF`` names the ref the pull request is
+cut from: the same measurement is taken AT that ref (``kb_schema.staleness``
+with ``rev=rev``, over the base blob, see ``classify_at``), and
+
+* an unregistered stale/expired document that was ALREADY stale/expired at base
+  is one ``ADVISORY ...: already stale at base, not growth`` line and NOT a
+  finding - so a branch cut from a commit that already carries stale documents
+  can still be green;
+* a document that was fresh, ``unknown``, absent at base, or has no base entry
+  at all is a finding, marked ``NEW since base:``;
+* an unregistered document that is fresh at head and was stale at base prints
+  one ``debt paid:`` advisory line.
+
+Registered documents, register due dates and the ABSOLUTE ``SUMMARY`` line are
+untouched by ``--base``: an expired register entry FAILS whatever the base
+says.  If ``--base`` cannot be resolved (bad ref, git unusable) the gate prints
+a ``BASE UNRESOLVED`` banner and falls back to the ABSOLUTE check, in which
+every unregistered stale document is a finding - a base that cannot be measured
+must never quietly weaken the gate.
+
 EXIT CODES
 ----------
 0  measured, and every tracked document is fresh / unknown / registered.
@@ -169,6 +192,9 @@ LEGACY_ALIVE_DOCS: dict[str, str] = {
 #: Days a freshly registered document's debt is tolerated: ``--seed`` stamps
 #: every entry it prints with ``today + REGISTER_GRACE_DAYS`` as its due date.
 REGISTER_GRACE_DAYS = 14
+
+#: Characters of the ``--base`` commit sha the header line prints.
+SHORT_SHA = 12
 
 
 # --- documents ---------------------------------------------------------------
@@ -309,6 +335,77 @@ def classify(tracked: Iterable[str], kb_root: Path, repo_root: Path, *,
     return verdicts
 
 
+def _resolve_commit(repo_root: Path, ref: str, *, runner=None) -> str | None:
+    """The full sha ``ref`` resolves to at ``repo_root``, or ``None``.
+
+    ``git rev-parse --verify <ref>^{commit}`` through the same git runner the
+    measurement uses.  NEVER raises: an unresolvable ref, a missing git or a
+    refused argv is the caller's ``BASE UNRESOLVED`` fallback, not a crash.
+    """
+    if not ref:
+        return None
+    run = _staleness_runner() if runner is None else runner
+    try:
+        code, output = run(["git", "rev-parse", "--verify", f"{ref}^{{commit}}"],
+                           str(repo_root))
+    except Exception:  # noqa: BLE001 - an unresolvable base is never a crash
+        return None
+    if code != 0:
+        return None
+    for line in (output or "").splitlines():
+        sha = line.strip()
+        if sha:
+            return sha
+    return None
+
+
+def _read_blob(repo_root: Path, rev: str, path: str, *, runner=None) -> str | None:
+    """The text of ``path`` AT ``rev`` (``git show <rev>:<path>``), or ``None``.
+
+    ``None`` means the blob could not be read - most often because the document
+    does not exist at that revision.  An absence is never silently dropped:
+    ``classify_at`` reports it as its own verdict.
+    """
+    run = _staleness_runner() if runner is None else runner
+    try:
+        code, output = run(["git", "show", f"{rev}:{path}"], str(repo_root))
+    except Exception:  # noqa: BLE001 - an unreadable blob is a reported absence
+        return None
+    if code != 0:
+        return None
+    return output or ""
+
+
+def classify_at(tracked: Iterable[str], kb_root: Path, repo_root: Path, rev: str,
+                *, runner, today: dt.date) -> list[DocVerdict]:
+    """``classify`` measured AT revision ``rev``: the base of a delta run.
+
+    Same document set, same ``kb_schema.staleness``, but the text comes from the
+    base blob and the change bound is taken FROM ``rev``
+    (``staleness(..., rev=rev)``) - the head and the base are one measurement on
+    two revisions, so they cannot drift apart.
+
+    A document that does not exist at ``rev`` is reported, never dropped: its
+    status is ``unknown`` and its reason starts with ``absent at base``.
+    """
+    verdicts: list[DocVerdict] = []
+    for key in tracked:
+        try:
+            path = (kb_root / key).relative_to(repo_root).as_posix()
+        except ValueError:
+            path = f"{DEFAULT_KB_ROOT}/{key}"
+        text = _read_blob(repo_root, rev, path, runner=runner)
+        if text is None:
+            verdicts.append(DocVerdict(key=key, status="unknown",
+                                       reason=f"absent at base: {path} @ {rev}"))
+            continue
+        meta, _body = kb_schema.parse_front_matter(text)
+        status, reason = kb_schema.staleness(meta, repo_root, runner=runner,
+                                             today=today, rev=rev)
+        verdicts.append(DocVerdict(key=key, status=status, reason=reason))
+    return verdicts
+
+
 def render_register_literal(keys: Iterable[str], expires_when: str) -> str:
     """A ready-to-paste ``LEGACY_ALIVE_DOCS`` literal for ``keys``.
 
@@ -348,7 +445,8 @@ def _expired_reason(expires_when: str) -> str:
 
 
 def report(verdicts: Sequence[DocVerdict], register: Mapping[str, str],
-           today: dt.date | None = None) -> int:
+           today: dt.date | None = None,
+           base: Mapping[str, DocVerdict] | None = None) -> int:
     """Print the report and return the exit code: 0 clean, 1 findings.
 
     The register rules are applied in the order the module docstring states them,
@@ -358,6 +456,15 @@ def report(verdicts: Sequence[DocVerdict], register: Mapping[str, str],
     better).  An entry whose DUE DATE has passed is a finding instead, whether or
     not its document is tracked here, and it is reported ONCE.  ``today`` is
     injectable so a test never depends on the clock.
+
+    ``base`` is the delta mode: a mapping of key to the ``DocVerdict`` the SAME
+    measurement returned AT the base revision (``classify_at``), or ``None`` for
+    the absolute check.  It ONLY relaxes the unregistered-stale rule: an
+    unregistered document that was already stale/expired at base is an advisory
+    instead of a finding, one that is fresh at head and was stale at base is a
+    ``debt paid`` advisory, and everything else that stale still FAILS as
+    ``NEW since base``.  Register entries, their due dates and the absolute
+    ``SUMMARY`` line are untouched by it.
     """
     day = _today() if today is None else today
     counts = {name: 0 for name in STATUSES}
@@ -365,11 +472,15 @@ def report(verdicts: Sequence[DocVerdict], register: Mapping[str, str],
     advisories: list[str] = []
     unknowns: list[str] = []
     measured: set[str] = set()
+    new_stale = 0        # unregistered findings that are NEW versus the base
+    already_stale = 0    # unregistered stale documents the base already carried
 
     for verdict in verdicts:
         counts[verdict.status] = counts.get(verdict.status, 0) + 1
         measured.add(verdict.key)
         registered = verdict.key in register
+        at_base = None if base is None else base.get(verdict.key)
+        was_stale = at_base is not None and at_base.status in FINDING_STATUSES
         if registered and _register_entry_expired(register[verdict.key], day):
             findings.append(
                 f"FAIL {verdict.key}: {_expired_reason(register[verdict.key])}")
@@ -378,16 +489,31 @@ def report(verdicts: Sequence[DocVerdict], register: Mapping[str, str],
                 advisories.append(
                     f"ADVISORY {verdict.key}: {verdict.status} and registered in "
                     f"LEGACY_ALIVE_DOCS -- tolerated, not a finding ({verdict.reason})")
+            elif was_stale:
+                # Debt the base already carried: reported, never charged twice.
+                advisories.append(
+                    f"ADVISORY {verdict.key}: already stale at base, not growth "
+                    f"({verdict.reason})")
+                already_stale += 1
             else:
+                # No base at all: the absolute message, unchanged.  With a base,
+                # fresh/unknown/absent-at-base (or no entry) makes this NEW debt.
+                prefix = "" if base is None else "NEW since base: "
                 findings.append(
-                    f"FAIL {verdict.key}: {verdict.status} -- {verdict.reason}. "
+                    f"FAIL {verdict.key}: {verdict.status} -- "
+                    f"{prefix}{verdict.reason}. "
                     f"Re-verify the document and update its front matter, or add it "
                     f"to LEGACY_ALIVE_DOCS and explain the debt in the PR")
+                if base is not None:
+                    new_stale += 1
         elif registered:
             findings.append(
                 f"FAIL {verdict.key}: registered in LEGACY_ALIVE_DOCS but measures "
                 f"{verdict.status} now -- DELETE the entry: a paid debt that stays "
                 f"declared is how a ratchet turns into advice")
+        elif base is not None and verdict.status == "fresh" and was_stale:
+            advisories.append(
+                f"debt paid: {verdict.key} is fresh now (was stale at base)")
         if verdict.status == "unknown":
             unknowns.append(f"  unknown  {verdict.key}: {verdict.reason}")
 
@@ -404,6 +530,9 @@ def report(verdicts: Sequence[DocVerdict], register: Mapping[str, str],
                 f"this run (not a tracked *.md KB document here) -- DELETE the entry "
                 f"if the document is gone")
 
+    if base is not None:
+        print(f"  delta     : {new_stale} new stale doc(s) versus base, "
+              f"{already_stale} already stale at base")
     for line in findings:
         print(line)
     for line in advisories:
@@ -430,6 +559,11 @@ def main(argv: list[str] | None = None) -> int:
         help="print a ready-to-paste LEGACY_ALIVE_DOCS literal for the documents "
              "that are stale or expired right now, each entry dated "
              f"{REGISTER_GRACE_DAYS} days out, and exit 0")
+    parser.add_argument(
+        "--base", default="", metavar="REF",
+        help="measure GROWTH against this ref (the pull request's base): an "
+             "unregistered stale document that was already stale there is an "
+             "advisory, not a finding; anything newly stale still FAILS")
     args = parser.parse_args(argv)
 
     repo_root = _repo_root()
@@ -449,8 +583,9 @@ def main(argv: list[str] | None = None) -> int:
               f"{repo_root.as_posix()}: git is unusable here, or it failed)")
         return EXIT_UNMEASURED
 
-    verdicts = classify(tracked, kb_root, repo_root,
-                        runner=_staleness_runner(), today=_today())
+    runner = _staleness_runner()
+    today = _today()
+    verdicts = classify(tracked, kb_root, repo_root, runner=runner, today=today)
 
     if args.seed:
         print(render_register_literal(
@@ -460,6 +595,17 @@ def main(argv: list[str] | None = None) -> int:
                           + dt.timedelta(days=REGISTER_GRACE_DAYS)).isoformat()))
         return EXIT_CLEAN
 
+    base_sha = None
+    if args.base:
+        base_sha = _resolve_commit(repo_root, args.base, runner=runner)
+    base_verdicts: dict[str, DocVerdict] | None = None
+    if args.base and base_sha is None:
+        print(f"BASE UNRESOLVED: {args.base} -- falling back to the absolute check "
+              f"(every unregistered stale document is a finding)")
+    elif base_sha is not None:
+        base_verdicts = {verdict.key: verdict for verdict in classify_at(
+            tracked, kb_root, repo_root, base_sha, runner=runner, today=today)}
+
     print("verify_kb_alive: KB staleness gate over the TRACKED knowledge base")
     print(f"  repo root : {repo_root.as_posix()}")
     print(f"  kb root   : {kb_root.as_posix()}")
@@ -468,7 +614,9 @@ def main(argv: list[str] | None = None) -> int:
           f"siblings excluded)")
     print(f"  register  : LEGACY_ALIVE_DOCS holds {len(LEGACY_ALIVE_DOCS)} "
           f"entry/entries, each with a due date (YYYY-MM-DD)")
-    return report(verdicts, LEGACY_ALIVE_DOCS, today=_today())
+    if base_sha is not None:
+        print(f"  base      : {base_sha[:SHORT_SHA]}")
+    return report(verdicts, LEGACY_ALIVE_DOCS, today=_today(), base=base_verdicts)
 
 
 if __name__ == "__main__":
