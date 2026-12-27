@@ -622,6 +622,40 @@ def test_staleness_defaults_to_today_and_accepts_never_expiry(tmp_path: Path):
     assert staleness(meta, tmp_path, runner=runner) == ("fresh", "")
 
 
+def test_staleness_rev_measures_the_same_claims_at_that_revision(tmp_path: Path):
+    """``rev`` only adds the revision to the git argv; ``rev=None`` is unchanged."""
+    at_head = make_runner(0, "")
+    assert staleness(
+        BASE_META, tmp_path, runner=at_head, today=datetime.date(2026, 6, 1),
+        rev=None,
+    ) == ("fresh", "")
+    assert at_head.calls == [
+        (
+            ["git", "log", "--since=2026-01-01", "--name-only", "--pretty=format:"],
+            str(tmp_path),
+        )
+    ]
+
+    at_base = make_runner(0, "")
+    assert staleness(
+        BASE_META, tmp_path, runner=at_base, today=datetime.date(2026, 6, 1),
+        rev="abc1234",
+    ) == ("fresh", "")
+    assert at_base.calls == [
+        (
+            [
+                "git",
+                "log",
+                "--since=2026-01-01",
+                "abc1234",
+                "--name-only",
+                "--pretty=format:",
+            ],
+            str(tmp_path),
+        )
+    ]
+
+
 def test_default_runner_propagates_missing_binary(tmp_path: Path):
     with pytest.raises(OSError):
         default_runner(["__kb_schema_no_such_binary__"], str(tmp_path))
