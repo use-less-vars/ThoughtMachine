@@ -5,6 +5,7 @@ owner: infra
 last_verified: 2026-12-27
 last_verified_at: 2026-12-27T19:55:16Z
 verified_against: [tools/knowledge_base.py, tools/kb_schema.py, tools/kb_size_ratchet.py, scripts/kb_audit.py, docs/architecture/kb-resource-manifest.md]
+verified_blobs: [tools/knowledge_base.py=bbec9f352916570ce84e9112710fc211c737dbb6, tools/kb_schema.py=f284be22593dea08236f0f7c2532e6e140792e73, tools/kb_size_ratchet.py=bfa734d9c7f9b60b6efb8bc47cbfadd74fa3e487, scripts/kb_audit.py=2b7e935a231c525aff03bc06dbdb3be6770e25ef, docs/architecture/kb-resource-manifest.md=c74356c63a9dcb62c5fedb2d79a6f3d9140127fe]
 expires_when: 2027-03-12
 ---
 
@@ -216,7 +217,7 @@ Everything below is a PROPOSAL. [MEASURED] No claim id, no supersession link and
 
 - [INFERRED] Order of landing: K1 and K4 first, because an id that survives a move and a freshness clock derived from artefacts are the two facts every other rule here reads; K5's query and K6's views are then pure functions of them.
 
-- [MEASURED] This section adds 6,888 B to a file blessed at 17,708 B, and the 2026-12-26 re-verification adds the rest; §G above admits a rise only with a fresh ruling, so the whole is provisional until the 37,098 recorded in `scripts/kb_size_baseline.json` is blessed. §I below is the second such rise: its bytes moved that entry from 28,623 to 37,098, and §G admits a rise only by a fresh ruling.
+- [MEASURED] This section adds 6,888 B to a file blessed at 17,708 B, and the 2026-12-26 re-verification adds the rest; §G above admits a rise only with a fresh ruling, so the whole is provisional until the ceiling recorded in `scripts/kb_size_baseline.json` is blessed. §I below is the second such rise, recorded in that same entry; this file's own byte count is deliberately not quoted here, because a number written into this prose goes stale the next time the file is edited.
 
 ## I. Verified blobs: content-addressed freshness
 

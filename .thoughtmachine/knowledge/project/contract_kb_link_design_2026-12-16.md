@@ -5,6 +5,7 @@ owner: infra
 last_verified: 2026-12-27
 last_verified_at: 2026-12-27T19:58:10Z
 verified_against: [.thoughtmachine/knowledge/project/CONTRACTS.md, docs/CONTRACTS.md, scripts/kb_audit.py, tools/kb_schema.py, .thoughtmachine/knowledge/project/KB_SCHEMA_V2.md]
+verified_blobs: [.thoughtmachine/knowledge/project/CONTRACTS.md=834f22d6e8453d63da75e6c0dace1b473773d3db, docs/CONTRACTS.md=86a93510143e743d838a7f6c402709d02e048275, scripts/kb_audit.py=2b7e935a231c525aff03bc06dbdb3be6770e25ef, tools/kb_schema.py=f284be22593dea08236f0f7c2532e6e140792e73, .thoughtmachine/knowledge/project/KB_SCHEMA_V2.md=1f9ee9ea4170f4799121660d8cbd94a0330b8510]
 expires_when: never
 ---
 
