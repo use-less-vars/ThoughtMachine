@@ -115,7 +115,7 @@ in this worktree are linked here, so that every link above resolves.
 - [roadmap.md](roadmap.md) - Roadmap
 - [scope_and_import_model.md](scope_and_import_model.md) - The scope and import model - referenced vs copied, presets, and the list-only slice
 - [security_architecture.md](security_architecture.md) - Security architecture, lay of the land
-- [self_description_reconciliation.md](self_description_reconciliation.md) - Self-description reconciliation
+- [self_description_reconciliation.md](../_archive/project/self_description_reconciliation.md) - Self-description reconciliation
 - [v3_roadmap.md](v3_roadmap.md) - V3 roadmap
 - [vision_ledger.md](vision_ledger.md) - The Vision Ledger, V1-V5
 - [working_agreements.md](working_agreements.md) - How the project is run now
