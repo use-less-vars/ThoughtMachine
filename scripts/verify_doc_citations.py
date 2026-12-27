@@ -143,13 +143,19 @@ Usage:  python3 scripts/verify_doc_citations.py [-v] [--doc PATH]...
         that ``git diff --name-only BASE...HEAD -- docs/`` touched, and judges
         each of them against ``LEGACY_RED_DOCS`` -- the register of documents
         that were already red when the gate was turned on and whose recorded
-        numbers may only go DOWN. An unregistered document that is red at all, a
-        registered document that got redder than its recorded number, and a
-        registered document that has reached 0 failures (its entry must be
-        DELETED) each FAIL. A registered document the diff did not touch is
-        measured for an ADVISORY only and never fails the gate. When the diff
-        cannot be computed (no git, BASE not in the clone, blank BASE) the gate
-        FAILS OPEN: it gates ``docs/CONTRACTS.md`` alone and says so LOUDLY.
+        numbers may only go DOWN. Each entry also carries the date its debt is
+        DUE, and an EXPIRED entry FAILS the gate touched or not. A registered
+        document that got redder than its recorded number, and a registered
+        document that has reached 0 failures (its entry must be DELETED), each
+        FAIL. An UNREGISTERED red document obeys a NO-GROWTH rule instead of a
+        zero rule: it FAILS when this change added failures to it (or when the
+        base count could not be measured), and passes with an advisory when the
+        document was already at least as red at BASE -- a pull request is
+        charged for the red it created, not for the red it inherited. A
+        registered document the diff did not touch is measured for an ADVISORY
+        only and never fails the gate for its COUNT. When the diff cannot be
+        computed (no git, BASE not in the clone, blank BASE) the gate FAILS
+        OPEN: it gates ``docs/CONTRACTS.md`` alone and says so LOUDLY.
         ``--gate-changed`` cannot be combined with ``--doc``.
 Exit code 0 when every citation resolves, 1 otherwise, 2 on a usage error.
 """
@@ -157,6 +163,7 @@ Exit code 0 when every citation resolves, 1 otherwise, 2 on a usage error.
 from __future__ import annotations
 
 import ast
+import datetime as dt
 import re
 import sys
 from collections.abc import Callable, Iterable, Mapping
@@ -222,7 +229,12 @@ def is_local_receipt(path: str) -> bool:
 #   debt that stays declared is how a ratchet turns into advice;
 # * adding an entry is a debt you are asked to EXPLAIN in the pull request that
 #   adds it -- the gate cannot judge whether a new red document is acceptable,
-#   so the register is where a human answer gets written down.
+#   so the register is where a human answer gets written down;
+# * EVERY ENTRY EXPIRES: beside the count sits the date the debt is DUE. Past
+#   that date the entry FAILS the gate, touched or not, because a debt with no
+#   deadline is a decision nobody ever revisits. An entry expiring TODAY is not
+#   expired -- the date is the last day it is tolerated. Renewing an entry means
+#   editing the date and saying why in the pull request.
 #
 # Only the changed-doc gate (``--gate-changed``) reads this map; a whole-tree run
 # reports what it finds and consults nothing. docs/BRANCH_PROTECTION.md is
@@ -230,25 +242,25 @@ def is_local_receipt(path: str) -> bool:
 # unregistered document needs no entry to be gated -- touching it gates it.
 # MEASURED ON A TRACKED-ONLY checkout (a worktree of tracked files = what CI
 # sees), NOT the local working checkout: a doc's number can move between them.
-LEGACY_RED_DOCS: dict[str, int] = {
-    "docs/design-worker-lifecycle.md": 9,
-    "docs/MACHINE_INVARIANTS_AND_LORE.md": 31,
-    "docs/engineer-plan-2026-12-18-resource-arc.md": 2,
-    "docs/design_permission_bins_shape.md": 12,
-    "docs/DIRECTION_2026-11-22_GEN67.md": 1,
-    "docs/mac-hardening-campaign.md": 7,
-    "docs/onboarding/GEN71_MASTER_ONBOARDING.md": 2,
-    "docs/UI_PERMISSION_TRUTH_CONTRACT.md": 4,
+LEGACY_RED_DOCS: dict[str, tuple[int, str]] = {
+    "docs/design-worker-lifecycle.md": (9, "2027-01-10"),
+    "docs/MACHINE_INVARIANTS_AND_LORE.md": (31, "2027-01-10"),
+    "docs/engineer-plan-2026-12-18-resource-arc.md": (2, "2027-01-10"),
+    "docs/design_permission_bins_shape.md": (12, "2027-01-10"),
+    "docs/DIRECTION_2026-11-22_GEN67.md": (1, "2027-01-10"),
+    "docs/mac-hardening-campaign.md": (7, "2027-01-10"),
+    "docs/onboarding/GEN71_MASTER_ONBOARDING.md": (2, "2027-01-10"),
+    "docs/UI_PERMISSION_TRUTH_CONTRACT.md": (4, "2027-01-10"),
     # PRE-EXISTING debt, registered 2026-12-25 at 760f1417: these five documents
     # were already red when the gate was turned on and are REGISTERED, not fixed.
     # The counts are what the checker measures now (tracked-only worktree). The
     # register is shrink-only: a count may only go DOWN -- never raise one -- and
     # the entry is deleted the moment its document measures 0.
-    "docs/agent-core-spec.md": 21,
-    "docs/host-port.md": 5,
-    "docs/DESIGN_RESOURCES.md": 24,
-    "docs/onboarding/NEW_ENGINEER_HANDBOOK.md": 51,
-    "docs/operational_unknowns_2026_08_15.md": 29,
+    "docs/agent-core-spec.md": (21, "2027-01-10"),
+    "docs/host-port.md": (5, "2027-01-10"),
+    "docs/DESIGN_RESOURCES.md": (24, "2027-01-10"),
+    "docs/onboarding/NEW_ENGINEER_HANDBOOK.md": (51, "2027-01-10"),
+    "docs/operational_unknowns_2026_08_15.md": (29, "2027-01-10"),
 }
 
 #: The document the changed-doc gate checks on EVERY run, touched or not: the
@@ -640,16 +652,22 @@ def _display(path: Path, root: Path = ROOT) -> str:
         return str(path)
 
 
-def check_doc(doc: Path, root: Path = ROOT) -> DocResult:
-    """Extract and verify every citation in one document.
+def check_doc_text(text: str, doc: Path, root: Path = ROOT) -> DocResult:
+    """Extract and verify every citation in one document's TEXT.
 
     Returns a ``DocResult`` carrying the citation list plus the ``missing``,
     ``out_of_bounds``, ``unresolved``, ``excluded`` and ``local_receipts`` buckets,
     and the bare references that were rejected for sitting outside an inline code
     span. A local receipt is a checkout-local gitignored path this gate cannot
     verify: it lands in ``local_receipts``, never in ``missing``.
+
+    *doc* is the path the citations are read AS (the display label, and the base
+    of a shorthand citation) and *root* the tree they are resolved AGAINST.  The
+    two are separate so a count can be taken over text that is NOT on disk -- the
+    BASE version of a document, which is what the no-growth rule of the
+    changed-doc gate needs.
     """
-    doc_lines = doc.read_text(encoding="utf-8").splitlines()
+    doc_lines = text.splitlines()
     cites, bare_outside = extract(doc_lines, _code_spans(doc_lines))
     verify(cites, _basename_index(root), root)
 
@@ -681,6 +699,16 @@ def check_doc(doc: Path, root: Path = ROOT) -> DocResult:
         local_receipts=local_receipts,
         bare_outside_code=bare_outside,
     )
+
+
+def check_doc(doc: Path, root: Path = ROOT) -> DocResult:
+    """Extract and verify every citation in one document on disk."""
+    return check_doc_text(doc.read_text(encoding="utf-8"), doc, root)
+
+
+def _count_failures_in(text: str, rel: str, root: Path = ROOT) -> int:
+    """Failure count for one document's TEXT, read as the repo-relative *rel*."""
+    return len(check_doc_text(text, root / rel, root).failures)
 
 
 def _show(c: Citation) -> str:
@@ -761,45 +789,132 @@ class GateVerdict:
     reason: str = ""       # why it failed (empty when it passed)
     advisory: str = ""     # a note that never fails the gate
     gated: bool = True     # False: a register entry the diff did not touch
+    expires_when: str = ""  # the register entry's YYYY-MM-DD due date ("" = none)
+
+
+def _register_entry_expired(expires_when: str, today: dt.date) -> bool:
+    """True when a register entry's ``YYYY-MM-DD`` due date has PASSED.
+
+    An entry that expires TODAY is NOT expired: the date is the last day the
+    debt is tolerated.  A due date this gate cannot parse counts as expired --
+    an entry whose deadline cannot be read is not a deadline.
+    """
+    try:
+        return dt.date.fromisoformat(expires_when) < today
+    except (TypeError, ValueError):
+        return True
+
+
+def _expired_reason(expires_when: str) -> str:
+    """The FAIL message for a register entry the calendar has caught up with."""
+    return (f"registered debt EXPIRED on {expires_when} -- re-verify the document and "
+            f"delete the entry, or renew the date with a stated reason in the PR")
+
+
+def _judge_unregistered_red(
+    verdict: GateVerdict,
+    measured: int,
+    base_measure: Callable[[str], int | None] | None,
+) -> None:
+    """Decide what an UNREGISTERED red document costs this gate.
+
+    The rule is NO GROWTH, not zero: a document nobody has registered yet is
+    somebody's unpaid debt, and a pull request is charged only for the failures
+    IT added.  So:
+
+    * the base count could not be measured (no ``base_measure``, or it answered
+      ``None``) -> FAIL, and the reason SAYS the base was unmeasurable: an
+      unknown base is never silently read as 0, nor as equal to *measured*;
+    * the base count was already > 0 and *measured* <= it -> PASS plus an
+      advisory naming both numbers: the debt is not this change's, and this
+      change did not grow it;
+    * the base count was already > 0 and *measured* > it -> FAIL naming how
+      many failures this change ADDED and both counts;
+    * the base count was 0 (or the document is new) -> FAIL: the document was
+      clean at base and this change broke it.
+    """
+    base = None if base_measure is None else base_measure(verdict.doc)
+    verdict.failed = True
+    if base is None:
+        verdict.reason = (
+            f"UNREGISTERED red document: {measured} failing citation(s) -- fix them, "
+            f"or add an entry to LEGACY_RED_DOCS and explain the debt in the PR "
+            f"(the base count could NOT be measured, so this change is charged all "
+            f"{measured})"
+        )
+    elif base > 0 and measured <= base:
+        verdict.failed = False
+        verdict.advisory = (
+            f"still red: measured {measured}, was {base} at base -- this change added "
+            f"no failures (unregistered red debt, unchanged or improved)"
+        )
+    elif base > 0:
+        verdict.reason = (
+            f"added {measured - base} failing citation(s) (was {base} at base, now "
+            f"{measured}) -- fix them or register the debt"
+        )
+    else:
+        verdict.reason = (
+            f"UNREGISTERED red document: {measured} failing citation(s) -- fix them, "
+            f"or add an entry to LEGACY_RED_DOCS and explain the debt in the PR"
+        )
 
 
 def gate_verdicts(
     changed: Iterable[str],
     measure: Callable[[str], int],
-    register: Mapping[str, int],
+    register: Mapping[str, tuple[int, str]],
     always: Iterable[str] = (GATE_ALWAYS,),
+    today: dt.date | None = None,
+    base_measure: Callable[[str], int | None] | None = None,
 ) -> list[GateVerdict]:
     """Apply the shrinking-register rules to the documents a PR touched.
 
     Pure: ``changed`` is the list of repo-relative paths the diff touched,
     ``measure`` maps one such path to its failure count, ``register`` is the map
-    of tolerated (already red) documents. No git and no filesystem -- the caller
-    supplies both, and ``gate_changed`` is that caller.
+    of tolerated (already red) documents -- each entry is
+    ``(recorded_count, expires_when)``.  ``today`` is injectable so a test never
+    depends on the wall clock, and ``base_measure`` maps a path to its failure
+    count at BASE (``None`` when that cannot be measured).  No git and no
+    filesystem -- the caller supplies all three, and ``gate_changed`` is that
+    caller.
 
     The rules, in the order they are tested:
 
+    * the entry has EXPIRED -> FAIL, touched or not: a debt with no deadline is
+      a decision nobody ever revisits;
     * measured == 0 and NOT registered -> pass (the ordinary case);
     * measured == 0 and registered -> FAIL: the debt is paid, DELETE the entry;
-    * NOT registered and measured > 0 -> FAIL (an unregistered red document);
+    * NOT registered and measured > 0 -> the no-growth rule of
+      ``_judge_unregistered_red``: FAIL when this change added the failures (or
+      when the base cannot be measured), pass with an advisory when the document
+      was already at least as red at BASE;
     * registered and measured > recorded -> FAIL: the debt GREW, and the message
       names BOTH numbers;
     * registered and 0 < measured < recorded -> pass plus an advisory naming the
       number to record: the ratchet only turns one way, and re-recording is a
       deliberate act, not something a green run may do silently.
 
-    A register entry the diff did NOT touch is measured too, but only to say
-    something useful -- it is never a failure, and when the document is now
+    A register entry the diff did NOT touch is measured too, but cannot fail the
+    gate for its COUNT -- only for having EXPIRED.  When the document is now
     clean the advisory says to delete the entry.
     """
+    today = dt.date.today() if today is None else today
     gated = sorted(
         set(always) | {d for d in changed if d.startswith("docs/") and d.endswith(".md")}
     )
     verdicts: list[GateVerdict] = []
     for doc in gated:
         measured = measure(doc)
-        recorded = register.get(doc)
-        verdict = GateVerdict(doc=doc, measured=measured, recorded=recorded)
-        if measured == 0:
+        entry = register.get(doc)
+        recorded = None if entry is None else entry[0]
+        expires_when = "" if entry is None else entry[1]
+        verdict = GateVerdict(doc=doc, measured=measured, recorded=recorded,
+                              expires_when=expires_when)
+        if entry is not None and _register_entry_expired(expires_when, today):
+            verdict.failed = True
+            verdict.reason = _expired_reason(expires_when)
+        elif measured == 0:
             if recorded is not None:
                 verdict.failed = True
                 verdict.reason = (
@@ -808,11 +923,7 @@ def gate_verdicts(
                     f"ratchet turns into advice"
                 )
         elif recorded is None:
-            verdict.failed = True
-            verdict.reason = (
-                f"UNREGISTERED red document: {measured} failing citation(s) -- fix them, "
-                f"or add an entry to LEGACY_RED_DOCS and explain the debt in the PR"
-            )
+            _judge_unregistered_red(verdict, measured, base_measure)
         elif measured > recorded:
             verdict.failed = True
             verdict.reason = (
@@ -830,9 +941,13 @@ def gate_verdicts(
         if doc in gated:
             continue
         measured = measure(doc)
-        recorded = register[doc]
-        verdict = GateVerdict(doc=doc, measured=measured, recorded=recorded, gated=False)
-        if measured == 0:
+        recorded, expires_when = register[doc]
+        verdict = GateVerdict(doc=doc, measured=measured, recorded=recorded,
+                              expires_when=expires_when, gated=False)
+        if _register_entry_expired(expires_when, today):
+            verdict.failed = True
+            verdict.reason = _expired_reason(expires_when)
+        elif measured == 0:
             verdict.advisory = ("entry is now clean (0 failures) -- delete it from "
                                 "LEGACY_RED_DOCS")
         elif measured < recorded:
@@ -843,6 +958,42 @@ def gate_verdicts(
                                 f"not touch this document, so this is advisory only")
         verdicts.append(verdict)
     return verdicts
+
+
+def _git_runner(root: Path = ROOT) -> Callable[[tuple], object | None]:
+    """A callable running ONE read-only ``git`` argv at *root*.
+
+    The spawn itself belongs to ``scripts.git_read`` -- the one place repository
+    tooling is permitted to run ``git``, read-only -- so this module imports no
+    ``subprocess`` at all.  ``None`` is the fail-open signal: git is missing,
+    *root* is not a repository, or the command failed.  An argv git_read REFUSES
+    re-raises: a refused argv is our bug, never a degraded environment.
+    """
+    def run(argv: tuple):
+        try:
+            # ``run()`` owns the ``git`` token; only the argv is ours.
+            proc = git_read.run(argv, cwd=str(root))
+        except git_read.GitArgRefused:
+            # A refused argv is OUR bug, never a degraded environment: *base* is
+            # the only caller-supplied token here, and a value like
+            # ``--output=/x`` must be loud rather than quietly reported as "git
+            # is unavailable".
+            raise
+        except (OSError, RuntimeError):
+            # GitUnavailableError (no git binary) and GitCwdError (*root* is
+            # gone) are RuntimeErrors; any other spawn failure is an OSError.
+            return None
+        if proc.returncode != 0:
+            return None
+        return proc
+    return run
+
+
+def _git_show(base: str, path: str, runner=None) -> str | None:
+    """The text of *path* as it was at *base*; ``None`` when it cannot be read."""
+    runner = _git_runner() if runner is None else runner
+    proc = runner(("show", f"{base}:{path}"))
+    return None if proc is None else proc.stdout
 
 
 def _git_diff_names(base: str, root: Path = ROOT) -> list | None:
@@ -856,29 +1007,44 @@ def _git_diff_names(base: str, root: Path = ROOT) -> list | None:
     The caller decides what to say about it -- this function never guesses that the
     diff was empty, because an uncomputable diff and an empty diff look nothing
     alike to a reader and must not look alike here.
-
-    The spawn itself belongs to ``scripts.git_read`` -- the one place repository
-    tooling is permitted to run ``git``, read-only -- so this module imports no
-    ``subprocess`` at all.
     """
-    try:
-        # ``run()`` owns the ``git`` token; only the argv is ours.
-        proc = git_read.run(
-            ("diff", "--name-only", f"{base}...HEAD", "--", "docs/"),
-            cwd=str(root),
-        )
-    except git_read.GitArgRefused:
-        # A refused argv is OUR bug, never a degraded environment: *base* is the
-        # only caller-supplied token here, and a value like ``--output=/x`` must be
-        # loud rather than quietly reported as "git is unavailable".
-        raise
-    except (OSError, RuntimeError):
-        # GitUnavailableError (no git binary) and GitCwdError (*root* is gone) are
-        # RuntimeErrors; any other spawn failure is an OSError.
-        return None
-    if proc.returncode != 0:
+    proc = _git_runner(root)(("diff", "--name-only", f"{base}...HEAD", "--", "docs/"))
+    if proc is None:
         return None
     return [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+
+
+def _base_resolvable(base: str, root: Path = ROOT) -> bool:
+    """True when *base* names a commit this clone actually has."""
+    return _git_runner(root)(("rev-parse", "--verify", f"{base}^{{commit}}")) is not None
+
+
+def _base_measure_factory(
+    base: str, root: Path = ROOT,
+) -> Callable[[str], int | None] | None:
+    """A ``base_measure`` callable reading failure counts at *base*, or ``None``.
+
+    ``None`` means the BASE TREE cannot be read at all (blank BASE, BASE not in
+    this clone, no git binary), so there is no per-document base count and the
+    caller must SAY so rather than guess one.
+
+    A document that did not EXIST at *base* measures 0 there: a brand-new
+    document has no base failures, and charging it the debt of some other
+    document would be a fabrication.
+    """
+    if not base or not base.strip():
+        return None
+    if not _base_resolvable(base, root):
+        return None
+    runner = _git_runner(root)
+
+    def base_measure(rel: str) -> int | None:
+        text = _git_show(base, rel, runner)
+        if text is None:
+            return 0
+        return _count_failures_in(text, rel, root)
+
+    return base_measure
 
 
 def _measure_failures(root: Path = ROOT) -> Callable[[str], int]:
@@ -891,7 +1057,7 @@ def _measure_failures(root: Path = ROOT) -> Callable[[str], int]:
 def gate_changed(
     base: str,
     root: Path = ROOT,
-    register: Mapping[str, int] | None = None,
+    register: Mapping[str, tuple[int, str]] | None = None,
     measure: Callable[[str], int] | None = None,
 ) -> int:
     """The ``--gate-changed`` mode: 0 when the gate passes, 1 when it fails.
@@ -900,6 +1066,10 @@ def gate_changed(
     gate FAILS OPEN and says so in a banner nobody can mistake for normal output.
     ``docs/CONTRACTS.md`` is gated either way, so failing open never turns the
     step into a no-op.
+
+    The base failure counts come from the BASE TREE (``git show BASE:path``); a
+    base that cannot be read leaves them unmeasured, which the gate then STATES
+    in the reason it prints for an unregistered red document.
     """
     register = LEGACY_RED_DOCS if register is None else register
     measure = _measure_failures(root) if measure is None else measure
@@ -935,10 +1105,13 @@ def gate_changed(
         changed = []
 
     print(f"gate: base={base!r} mode={mode}")
-    verdicts = gate_verdicts(changed, measure, register)
+    verdicts = gate_verdicts(changed, measure, register,
+                             base_measure=_base_measure_factory(base, root))
     for v in verdicts:
         state = "FAIL" if v.failed else ("PASS" if v.gated else "note")
         recorded = "-" if v.recorded is None else str(v.recorded)
+        if v.expires_when:
+            recorded = f"{recorded} (expires {v.expires_when})"
         print(f"{state:4}  {v.doc:<48} measured={v.measured:<4} recorded={recorded:<4}"
               + (f"  {v.reason}" if v.reason else ""))
         if v.advisory:

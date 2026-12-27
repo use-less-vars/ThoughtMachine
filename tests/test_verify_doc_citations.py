@@ -37,6 +37,7 @@ Dependency-free beyond pytest itself: no docker, no network, no vault.
 
 from __future__ import annotations
 
+import datetime as dt
 import importlib.util
 import sys
 import types
@@ -548,7 +549,7 @@ def test_gate_fails_an_unregistered_red_changed_doc():
 def test_gate_fails_a_registered_doc_that_reached_zero():
     # Rule 3: the debt is paid, so the entry is a lie -- it must be DELETED, and
     # the gate says exactly that instead of quietly passing.
-    vs = _by_doc(_verdicts(["docs/red.md"], {"docs/red.md": 0}, {"docs/red.md": 4}))
+    vs = _by_doc(_verdicts(["docs/red.md"], {"docs/red.md": 0}, {"docs/red.md": (4, "2027-01-10")}))
     assert vs["docs/red.md"].failed
     assert "DELETE the entry" in vs["docs/red.md"].reason
 
@@ -556,7 +557,7 @@ def test_gate_fails_a_registered_doc_that_reached_zero():
 def test_gate_fails_a_registered_doc_whose_debt_grew():
     # Rule 4: the register may only go DOWN, and both numbers are named so the
     # reader does not have to open the register to see what happened.
-    vs = _by_doc(_verdicts(["docs/red.md"], {"docs/red.md": 6}, {"docs/red.md": 4}))
+    vs = _by_doc(_verdicts(["docs/red.md"], {"docs/red.md": 6}, {"docs/red.md": (4, "2027-01-10")}))
     assert vs["docs/red.md"].failed
     assert "6" in vs["docs/red.md"].reason and "4" in vs["docs/red.md"].reason
     assert "GREW" in vs["docs/red.md"].reason
@@ -565,7 +566,7 @@ def test_gate_fails_a_registered_doc_whose_debt_grew():
 def test_gate_passes_a_registered_doc_at_its_recorded_number():
     # Exactly on the recorded number is the tolerated state: no failure, and no
     # advisory either -- there is nothing to record that is not already recorded.
-    vs = _by_doc(_verdicts(["docs/red.md"], {"docs/red.md": 4}, {"docs/red.md": 4}))
+    vs = _by_doc(_verdicts(["docs/red.md"], {"docs/red.md": 4}, {"docs/red.md": (4, "2027-01-10")}))
     assert not vs["docs/red.md"].failed
     assert vs["docs/red.md"].advisory == ""
 
@@ -574,7 +575,7 @@ def test_gate_passes_and_advises_a_registered_doc_that_shrank():
     # Rule 5: the doc got better but is not clean. The gate passes (nobody should
     # be blocked for paying debt down) and the advisory names the number to
     # record -- re-recording stays a deliberate act, never a silent one.
-    vs = _by_doc(_verdicts(["docs/red.md"], {"docs/red.md": 2}, {"docs/red.md": 5}))
+    vs = _by_doc(_verdicts(["docs/red.md"], {"docs/red.md": 2}, {"docs/red.md": (5, "2027-01-10")}))
     assert not vs["docs/red.md"].failed
     assert "2" in vs["docs/red.md"].advisory
     assert "LEGACY_RED_DOCS" in vs["docs/red.md"].advisory
@@ -584,12 +585,12 @@ def test_gate_advises_on_a_registered_doc_the_diff_did_not_touch():
     # A register entry the PR did not touch is measured anyway, but it may NEVER
     # fail the gate: an untouched debt is not this PR's debt. At 0 the advisory
     # says the entry is paid and should be deleted.
-    clean = _by_doc(_verdicts([], {"docs/red.md": 0}, {"docs/red.md": 4}))
+    clean = _by_doc(_verdicts([], {"docs/red.md": 0}, {"docs/red.md": (4, "2027-01-10")}))
     assert not clean["docs/red.md"].failed
     assert not clean["docs/red.md"].gated
     assert "delete it" in clean["docs/red.md"].advisory
 
-    worse = _by_doc(_verdicts([], {"docs/red.md": 9}, {"docs/red.md": 4}))
+    worse = _by_doc(_verdicts([], {"docs/red.md": 9}, {"docs/red.md": (4, "2027-01-10")}))
     assert not worse["docs/red.md"].failed
     assert "advisory only" in worse["docs/red.md"].advisory
 
@@ -611,6 +612,166 @@ def test_gate_always_gates_contracts_and_ignores_non_docs_paths():
     assert sorted(seen) == [CONTRACTS, "docs/a.md"]
     assert {v.doc for v in verdicts} == {CONTRACTS, "docs/a.md"}
     assert not any(v.failed for v in verdicts)
+
+
+# --- the no-growth rule for an UNREGISTERED red document ---------------------
+
+
+def test_gate_passes_an_unregistered_red_doc_that_was_worse_at_base():
+    # A document nobody registered is somebody's unpaid debt: the pull request is
+    # charged only for the failures IT added, so a document that was MORE red at
+    # BASE passes, with an advisory naming both numbers.
+    def measure(doc):
+        return {"docs/new.md": 3}.get(doc, 0)
+
+    vs = _by_doc(CHECKER.gate_verdicts(
+        ["docs/new.md"], measure, {}, base_measure=lambda doc: 5))
+    assert not vs["docs/new.md"].failed
+    assert vs["docs/new.md"].reason == ""
+    assert "still red" in vs["docs/new.md"].advisory
+    assert "was 5 at base" in vs["docs/new.md"].advisory
+    assert "added no failures" in vs["docs/new.md"].advisory
+
+
+def test_gate_passes_an_unregistered_red_doc_unchanged_since_base():
+    # head == base: this change added no failures, so it is charged none.
+    def measure(doc):
+        return {"docs/new.md": 3}.get(doc, 0)
+
+    vs = _by_doc(CHECKER.gate_verdicts(
+        ["docs/new.md"], measure, {}, base_measure=lambda doc: 3))
+    assert not vs["docs/new.md"].failed
+    assert vs["docs/new.md"].reason == ""
+    assert "measured 3, was 3 at base" in vs["docs/new.md"].advisory
+
+
+def test_gate_fails_an_unregistered_red_doc_whose_base_was_clean():
+    # base == 0: the document was clean at BASE and this change broke it.
+    def measure(doc):
+        return {"docs/new.md": 2}.get(doc, 0)
+
+    vs = _by_doc(CHECKER.gate_verdicts(
+        ["docs/new.md"], measure, {}, base_measure=lambda doc: 0))
+    assert vs["docs/new.md"].failed
+    assert "UNREGISTERED red document: 2 failing citation(s)" in vs["docs/new.md"].reason
+    assert "base" not in vs["docs/new.md"].reason
+
+
+def test_gate_fails_an_unregistered_red_doc_when_the_base_cannot_be_measured():
+    # An unmeasurable base is never silently read as 0 and never as equal to
+    # head: the change is charged ALL of the document's failures, and the reason
+    # says that the base could not be measured.
+    def measure(doc):
+        return {"docs/new.md": 2}.get(doc, 0)
+
+    for base_measure in (None, lambda doc: None):
+        vs = _by_doc(CHECKER.gate_verdicts(
+            ["docs/new.md"], measure, {}, base_measure=base_measure))
+        assert vs["docs/new.md"].failed
+        assert "UNREGISTERED" in vs["docs/new.md"].reason
+        assert "could NOT be measured" in vs["docs/new.md"].reason
+        assert "2" in vs["docs/new.md"].reason
+
+
+def test_gate_fails_a_brand_new_red_document_absent_at_base(monkeypatch):
+    # A document that did not exist at BASE measures 0 there (``git show`` has no
+    # such path), so a brand-new red document is charged every one of its
+    # failures rather than inheriting some other document's debt.
+    monkeypatch.setattr(CHECKER, "_base_resolvable", lambda base, root=None: True)
+    monkeypatch.setattr(CHECKER, "_git_show", lambda base, path, runner=None: None)
+    base_measure = CHECKER._base_measure_factory("deadbeef", Path("."))
+    assert base_measure is not None, "a resolvable base must yield a base_measure"
+    assert base_measure("docs/brand-new.md") == 0
+
+    def measure(doc):
+        return {"docs/brand-new.md": 2}.get(doc, 0)
+
+    vs = _by_doc(CHECKER.gate_verdicts(
+        ["docs/brand-new.md"], measure, {}, base_measure=base_measure))
+    assert vs["docs/brand-new.md"].failed
+    assert ("UNREGISTERED red document: 2 failing citation(s)"
+            in vs["docs/brand-new.md"].reason)
+
+
+# --- the register's DUE DATE -------------------------------------------------
+
+
+def test_gate_fails_an_expired_entry_the_diff_did_not_touch():
+    # The deadline is the point of the register: an entry whose date has passed
+    # is a FAILING finding even though the diff never touched the document and
+    # its count is exactly the recorded one.
+    register = {"docs/red.md": (4, "2027-01-10")}
+
+    def measure(doc):
+        return {"docs/red.md": 4}.get(doc, 0)
+
+    vs = _by_doc(CHECKER.gate_verdicts(
+        [], measure, register, today=dt.date(2027, 1, 11)))
+    assert vs["docs/red.md"].failed
+    assert "registered debt EXPIRED on 2027-01-10" in vs["docs/red.md"].reason
+    assert not vs["docs/red.md"].gated
+    assert not vs[CONTRACTS].failed
+
+
+def test_gate_does_not_fail_an_entry_that_expires_today():
+    # The due date is the LAST day the debt is tolerated: an entry expiring today
+    # is NOT expired, so it is judged by its count as usual -- untouched it
+    # passes, and touched at its recorded number it passes with no advisory.
+    register = {"docs/red.md": (4, "2027-01-10")}
+    today = dt.date(2027, 1, 10)
+
+    def measure(doc):
+        return {"docs/red.md": 4}.get(doc, 0)
+
+    untouched = _by_doc(CHECKER.gate_verdicts([], measure, register, today=today))
+    assert not untouched["docs/red.md"].failed
+    assert untouched["docs/red.md"].reason == ""
+
+    touched = _by_doc(CHECKER.gate_verdicts(["docs/red.md"], measure, register,
+                                            today=today))
+    assert not touched["docs/red.md"].failed
+    assert touched["docs/red.md"].reason == ""
+    assert touched["docs/red.md"].advisory == ""
+
+
+def test_git_show_returns_none_when_the_runner_reports_a_failure():
+    # No git binary, or a failed command: ``_git_show`` answers None instead of
+    # raising, and a caller handed None FAILS the document rather than reading
+    # its base count as clean.
+    seen = []
+
+    def failing_runner(argv):
+        seen.append(argv)
+        return None
+
+    assert CHECKER._git_show("deadbeef", "docs/new.md", runner=failing_runner) is None
+    assert seen == [("show", "deadbeef:docs/new.md")]
+
+    ok = types.SimpleNamespace(stdout="see `ghost.py:1`\n")
+    assert CHECKER._git_show("deadbeef", "docs/new.md",
+                             runner=lambda argv: ok) == ok.stdout
+
+    def measure(doc):
+        return {"docs/new.md": 1}.get(doc, 0)
+
+    vs = _by_doc(CHECKER.gate_verdicts(
+        ["docs/new.md"], measure, {}, base_measure=lambda doc: None))
+    assert vs["docs/new.md"].failed
+
+
+def test_every_register_entry_is_a_count_and_a_due_date():
+    # The register's SHAPE is load-bearing: a bare int (the old shape) is a count
+    # with no deadline, and a due date this gate cannot parse counts as expired.
+    register = CHECKER.LEGACY_RED_DOCS
+    assert register, "the register is seeded from a real measurement, not empty"
+    for doc, entry in register.items():
+        assert isinstance(entry, tuple) and len(entry) == 2, (doc, entry)
+        count, expires_when = entry
+        assert isinstance(count, int) and not isinstance(count, bool), (doc, count)
+        assert count > 0, (doc, count)
+        assert isinstance(expires_when, str), (doc, expires_when)
+        expiry = dt.date.fromisoformat(expires_when)   # raises if it is not a date
+        assert expires_when == expiry.isoformat(), (doc, expires_when)
 
 
 def test_the_cli_gate_fails_open_when_the_diff_cannot_be_computed(monkeypatch, capsys):
@@ -648,7 +809,11 @@ def test_the_cli_gate_fails_a_touched_doc_that_outgrew_its_entry(monkeypatch, ca
     # failure MORE than its entry records. Both numbers appear in the output and
     # the exit code is 1.
     touched = "docs/design-worker-lifecycle.md"
-    recorded = CHECKER.LEGACY_RED_DOCS[touched]
+    # The entry's DUE DATE is pinned out of reach: this case is about the
+    # COUNT, and the calendar must not decide it.
+    recorded = CHECKER.LEGACY_RED_DOCS[touched][0]
+    monkeypatch.setattr(CHECKER, "LEGACY_RED_DOCS",
+                        {touched: (recorded, "2999-01-01")})
     grown = recorded + 1
 
     def measure_this_doc(d, root=None):
