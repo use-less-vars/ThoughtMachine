@@ -38,15 +38,25 @@ THE REGISTER (``LEGACY_ALIVE_DOCS``)
 A shrink-only register of KB documents that are ALREADY stale or expired today,
 keyed by KB-ROOT-RELATIVE path (``personal/lessons_learned.md``, the spelling
 ``scripts/kb_size_baseline.json`` uses) - the same ratchet shape
-``scripts/verify_doc_citations.py`` applies to ``LEGACY_RED_DOCS``:
+``scripts/verify_doc_citations.py`` applies to ``LEGACY_RED_DOCS``.  Each entry
+carries the day it is DUE (``YYYY-MM-DD``, its ``expires_when``):
 
 * stale/expired and NOT registered -> FAIL;
-* registered and STILL stale/expired -> pass plus one advisory line;
+* registered, STILL stale/expired, due date not yet passed -> pass plus one
+  advisory line;
 * registered but now fresh or ``unknown`` -> FAIL: the debt is paid, so the
-  entry must be DELETED.
+  entry must be DELETED;
+* registered but its due date has PASSED -> FAIL, whether or not the document is
+  tracked by this run: debt with a deadline is debt somebody must re-verify.
 
-The register is a set of strings: the reason a document is tolerated belongs in
-the pull request, not in a second column nobody reads.
+An entry that expires TODAY is NOT expired - the date is the last day the debt
+is tolerated.  A due date this gate cannot parse counts as expired: an entry
+whose deadline cannot be read is not a deadline.  ``--seed`` stamps every entry
+it prints with ``today + REGISTER_GRACE_DAYS`` days, so a newly registered debt
+names the day it must be re-verified by.
+
+The register is a mapping of key to due date: the reason a document is tolerated
+belongs in the pull request, not in a second column nobody reads.
 
 **``LEGACY_ALIVE_DOCS`` IS SEEDED**, from ONE real run of
 ``python scripts/verify_kb_alive.py --seed`` on 2026-12-22 (which printed a
@@ -59,7 +69,7 @@ EXIT CODES
 ----------
 0  measured, and every tracked document is fresh / unknown / registered.
 1  FOUND: an unregistered stale or expired document, or a register entry whose
-   document is no longer stale or expired.
+   document is no longer stale or expired, or whose due date has PASSED.
 2  COULD NOT MEASURE: no KB root on disk, git unusable, ``git ls-files``
    non-zero, or ``tools/kb_schema.py`` unimportable.  Here 2 means
    could-not-measure - NOT the argument error 2 means in
@@ -74,7 +84,7 @@ import argparse
 import datetime as dt
 import re
 import sys
-from collections.abc import Iterable, Sequence, Set as AbstractSet
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -132,24 +142,33 @@ STATUSES = ("fresh", "stale", "expired", "unknown")
 #   the register is where a human answer gets written down;
 # * it is never filled by guessing: ``--seed`` re-measures the debt and prints a
 #   literal that is pasted by hand -- it never adds an entry by itself.
+# * every entry carries the day it is DUE (``YYYY-MM-DD``): once that date has
+#   PASSED the entry is a FINDING, whether or not the document is tracked, until
+#   somebody re-verifies the document, pays the debt or renews the date with a
+#   stated reason in the PR.
 #
-# Seeded from ONE real ``--seed`` run on 2026-12-22; shrink-only: fresh/unknown -> DELETE.
-LEGACY_ALIVE_DOCS: set[str] = {
-    "project/CI_PROCESS.md",
-    "project/MANDATORY_STOP.md",
-    "project/ORCHESTRATOR_GUIDE.md",
-    "project/architecture_invariants.md",
-    "project/envelope_truth_tickets_2026-12-16.md",
-    "project/execution_tooling_limitations.md",
-    "project/f1_permission_ui_part2_ticket_2026-12-16.md",
-    "project/long_running_tool_signals_design_2026-12-16.md",
-    "project/resource_arc_contract.md",
-    "project/resource_model_design_2026-12-17.md",
-    "project/scope_and_import_model.md",
-    "project/security_architecture.md",
-    "project/self_description_reconciliation.md",
-    "tool_categories.md",
+# Seeded from ONE real ``--seed`` run on 2026-12-22; shrink-only: fresh/unknown
+# -> DELETE.  EVERY entry ALSO carries the day it is DUE: the date it was seeded
+# with, which is the day somebody must re-verify the document and either pay the
+# debt or renew the date with a stated reason in the PR.
+LEGACY_ALIVE_DOCS: dict[str, str] = {
+    "project/CI_PROCESS.md": "2027-01-10",
+    "project/MANDATORY_STOP.md": "2027-01-10",
+    "project/ORCHESTRATOR_GUIDE.md": "2027-01-10",
+    "project/architecture_invariants.md": "2027-01-10",
+    "project/envelope_truth_tickets_2026-12-16.md": "2027-01-10",
+    "project/execution_tooling_limitations.md": "2027-01-10",
+    "project/f1_permission_ui_part2_ticket_2026-12-16.md": "2027-01-10",
+    "project/long_running_tool_signals_design_2026-12-16.md": "2027-01-10",
+    "project/resource_arc_contract.md": "2027-01-10",
+    "project/resource_model_design_2026-12-17.md": "2027-01-10",
+    "project/security_architecture.md": "2027-01-10",
+    "tool_categories.md": "2027-01-10",
 }
+
+#: Days a freshly registered document's debt is tolerated: ``--seed`` stamps
+#: every entry it prints with ``today + REGISTER_GRACE_DAYS`` as its due date.
+REGISTER_GRACE_DAYS = 14
 
 
 # --- documents ---------------------------------------------------------------
@@ -290,27 +309,57 @@ def classify(tracked: Iterable[str], kb_root: Path, repo_root: Path, *,
     return verdicts
 
 
-def render_register_literal(keys: Iterable[str]) -> str:
-    """A ready-to-paste ``LEGACY_ALIVE_DOCS`` literal for ``keys``."""
+def render_register_literal(keys: Iterable[str], expires_when: str) -> str:
+    """A ready-to-paste ``LEGACY_ALIVE_DOCS`` literal for ``keys``.
+
+    Every entry is dated ``expires_when`` (``YYYY-MM-DD``): the register is a
+    debt WITH a due date, so the literal a seed prints names the day by which
+    each entry must be re-verified.
+    """
     ordered = sorted(set(keys))
     if not ordered:
-        return "LEGACY_ALIVE_DOCS: set[str] = set()"
-    body = "\n".join(f'    "{key}",' for key in ordered)
-    return f"LEGACY_ALIVE_DOCS: set[str] = {{\n{body}\n}}"
+        return "LEGACY_ALIVE_DOCS: dict[str, str] = {}"
+    body = "\n".join(f'    "{key}": "{expires_when}",' for key in ordered)
+    return f"LEGACY_ALIVE_DOCS: dict[str, str] = {{\n{body}\n}}"
+
+
+def _register_entry_expired(expires_when: str, today: dt.date) -> bool:
+    """True when a register entry's ``YYYY-MM-DD`` due date has PASSED.
+
+    An entry that expires TODAY is NOT expired: the date is the last day the
+    debt is tolerated.  A due date this gate cannot parse counts as expired -
+    an entry whose deadline cannot be read is not a deadline.
+    """
+    try:
+        return dt.date.fromisoformat(expires_when) < today
+    except (TypeError, ValueError):
+        return True
+
+
+def _expired_reason(expires_when: str) -> str:
+    """The FAIL message for a register entry the calendar has caught up with."""
+    return (f"registered debt EXPIRED on {expires_when} -- re-verify the document "
+            f"and delete the entry, or renew the date with a stated reason in the PR")
+
+
 
 
 # --- the report --------------------------------------------------------------
 
 
-def report(verdicts: Sequence[DocVerdict], register: AbstractSet[str]) -> int:
+def report(verdicts: Sequence[DocVerdict], register: Mapping[str, str],
+           today: dt.date | None = None) -> int:
     """Print the report and return the exit code: 0 clean, 1 findings.
 
-    The three register rules are applied in the order the module docstring
-    states them, so a registered document that is no longer stale FAILS rather
-    than passing quietly, and a register entry this run could not measure is an
-    advisory (it names no document in the tracked set, so it is not a document
-    that got better).
+    The register rules are applied in the order the module docstring states them,
+    so a registered document that is no longer stale FAILS rather than passing
+    quietly, and a register entry this run could not measure is an advisory (it
+    names no document in the tracked set, so it is not a document that got
+    better).  An entry whose DUE DATE has passed is a finding instead, whether or
+    not its document is tracked here, and it is reported ONCE.  ``today`` is
+    injectable so a test never depends on the clock.
     """
+    day = _today() if today is None else today
     counts = {name: 0 for name in STATUSES}
     findings: list[str] = []
     advisories: list[str] = []
@@ -321,7 +370,10 @@ def report(verdicts: Sequence[DocVerdict], register: AbstractSet[str]) -> int:
         counts[verdict.status] = counts.get(verdict.status, 0) + 1
         measured.add(verdict.key)
         registered = verdict.key in register
-        if verdict.status in FINDING_STATUSES:
+        if registered and _register_entry_expired(register[verdict.key], day):
+            findings.append(
+                f"FAIL {verdict.key}: {_expired_reason(register[verdict.key])}")
+        elif verdict.status in FINDING_STATUSES:
             if registered:
                 advisories.append(
                     f"ADVISORY {verdict.key}: {verdict.status} and registered in "
@@ -340,7 +392,13 @@ def report(verdicts: Sequence[DocVerdict], register: AbstractSet[str]) -> int:
             unknowns.append(f"  unknown  {verdict.key}: {verdict.reason}")
 
     for key in sorted(register):
-        if key not in measured:
+        if key in measured:
+            continue
+        if _register_entry_expired(register[key], day):
+            findings.append(
+                f"FAIL {key}: {_expired_reason(register[key])} -- and no tracked "
+                f"*.md KB document here answers to this key")
+        else:
             advisories.append(
                 f"ADVISORY {key}: registered in LEGACY_ALIVE_DOCS but not measured by "
                 f"this run (not a tracked *.md KB document here) -- DELETE the entry "
@@ -358,6 +416,7 @@ def report(verdicts: Sequence[DocVerdict], register: AbstractSet[str]) -> int:
     return EXIT_FINDINGS if findings else EXIT_CLEAN
 
 
+
 # --- the gate ----------------------------------------------------------------
 
 
@@ -369,7 +428,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--seed", action="store_true",
         help="print a ready-to-paste LEGACY_ALIVE_DOCS literal for the documents "
-             "that are stale or expired right now, and exit 0")
+             "that are stale or expired right now, each entry dated "
+             f"{REGISTER_GRACE_DAYS} days out, and exit 0")
     args = parser.parse_args(argv)
 
     repo_root = _repo_root()
@@ -394,7 +454,10 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.seed:
         print(render_register_literal(
-            verdict.key for verdict in verdicts if verdict.status in FINDING_STATUSES))
+            (verdict.key for verdict in verdicts
+             if verdict.status in FINDING_STATUSES),
+            expires_when=(_today()
+                          + dt.timedelta(days=REGISTER_GRACE_DAYS)).isoformat()))
         return EXIT_CLEAN
 
     print("verify_kb_alive: KB staleness gate over the TRACKED knowledge base")
@@ -403,8 +466,9 @@ def main(argv: list[str] | None = None) -> int:
     print(f"  tracked   : {len(verdicts)} *.md document(s) (git ls-files; untracked "
           f"files are invisible here, {ARCHIVE_DIR}/ and *{ARCHIVE_DIR}_<date>.md "
           f"siblings excluded)")
-    print(f"  register  : LEGACY_ALIVE_DOCS holds {len(LEGACY_ALIVE_DOCS)} entry/entries")
-    return report(verdicts, LEGACY_ALIVE_DOCS)
+    print(f"  register  : LEGACY_ALIVE_DOCS holds {len(LEGACY_ALIVE_DOCS)} "
+          f"entry/entries, each with a due date (YYYY-MM-DD)")
+    return report(verdicts, LEGACY_ALIVE_DOCS, today=_today())
 
 
 if __name__ == "__main__":

@@ -2,7 +2,7 @@
 tier: 2
 title: Design pass - container lifecycle and reclamation
 owner: housekeeping
-last_verified: 2026-12-26
+last_verified: 2026-12-27
 verified_against:
   - infra/container_manager.py
 expires_when: 2027-03-05
@@ -524,9 +524,9 @@ Two changes: `_container_lifecycle_class` now delegates to
 fails closed to `LIFECYCLE_PERSISTENT`; and the trigger gap of point 3 is CLOSED —
 `web_ui/backend/server.py::_run_container_sweeps` now reads the registry and passes
 real `registered_workspace_ids`, so the orphan branch is enabled and `None`
-(TTL-only) is only the deliberate degrade when the registry read fails. One reaper
-was RENAMED: the body's `cleanup_stale_worker_containers` is
-`sweep_stale_worker_containers` today.
+(TTL-only) is only the deliberate degrade when the registry read fails. Not renamed:
+`cleanup_stale_worker_containers` stays; the new `sweep_stale_worker_containers`
+delegates to it.
 
 [MEASURED] Decision 5: the workspace branch of `validate_path`
 (`thoughtmachine/security.py`) still gates its two realpath re-checks on
