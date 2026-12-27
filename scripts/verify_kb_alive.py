@@ -145,9 +145,7 @@ LEGACY_ALIVE_DOCS: set[str] = {
     "project/long_running_tool_signals_design_2026-12-16.md",
     "project/resource_arc_contract.md",
     "project/resource_model_design_2026-12-17.md",
-    "project/scope_and_import_model.md",
     "project/security_architecture.md",
-    "project/self_description_reconciliation.md",
     "tool_categories.md",
 }
 
