@@ -3,7 +3,7 @@ tier: 2
 title: The scope and import model — referenced vs copied, presets, and the list-only slice
 owner: infra
 created: 2026-12-19
-last_verified: 2026-12-19
+last_verified: 2026-12-26
 verified_against:
   - docs/w11-resource-scope-and-two-axis-plan-2026-12-18.md
   - security/permission_axis.py
@@ -17,7 +17,7 @@ expires_when: never
 
 [MEASURED] This is a **decision record** of rulings given by the operator on 2026-12-19 — not a description of shipped code. Every claim about the feature itself is [PLAN] until it is built; a [PLAN] line that has become true must be re-measured and moved to [MEASURED], not left reading as it does now.
 
-[MEASURED] Where it sits: the scope ladder at `docs/w11-resource-scope-and-two-axis-plan-2026-12-18.md:35` and the two-axis gate in `security/permission_axis.py`; the Resource arc contract is `project/resource_arc_contract.md` (its shape at :25-33).
+[MEASURED] Where it sits: the scope ladder at `docs/w11-resource-scope-and-two-axis-plan-2026-12-18.md:36` and the two-axis gate in `security/permission_axis.py`; the Resource arc contract is `project/resource_arc_contract.md` (its shape at :25-33).
 
 [MEASURED] Rule obeyed: `docs/onboarding/NEW_ENGINEER_HANDBOOK.md:1492` — Contract-Driven Development: no claim without a test that can fail. A [PLAN] line has no test yet, which is exactly why it is tagged [PLAN].
 
@@ -45,7 +45,7 @@ expires_when: never
 
 ## 4. Workspace: rename the label now, relocate the path later
 
-[PLAN] **Renaming the workspace label is a separate, small action and can happen now.** It changes the label only.
+[MEASURED] **Renaming the workspace label is a separate, small action, and it is built.** `PUT /api/workspace/{ws_id}/label` (`web_ui/backend/workspace_routes.py:3608`) changes the label only — the root path is never rewritten.
 
 [PLAN] **Relocating the workspace path is a different action, built later**, and it is not a rename: it refuses or warns while live containers or sessions exist, and a restart is needed before the new path takes effect.
 
@@ -57,11 +57,11 @@ expires_when: never
 
 ## 6. The slice being built, and the four answers that bound it
 
-[PLAN] **The first slice is list-only.** One read model, `get_session_resources(session_id)`, behind one route, `GET /api/session/{sid}/resources`. There is no write route and no import route in this slice.
+[MEASURED] **The first slice is list-only, and it is built.** One read model, `get_session_resources(session_id)` (`web_ui/backend/session_routes.py:660`), behind one route, `@router.get("/{session_id}/resources")` (`web_ui/backend/session_routes.py:659`; the router prefix is `/api/session`, so the path is `GET /api/session/{sid}/resources`). The response keys are `resources`, `resolved_at` and `fail_closed_reason` (`web_ui/backend/session_routes.py:695-699`). There is no write route and no import route in this slice.
 
-[PLAN] **Unusable rows are included, not hidden.** A thing that exists but cannot be used is shown with `effective_level: "banned"` and a reason plus its source — the ceiling, the missing grant, or a missing import. Hiding it would make "why can't I use this?" unanswerable from the screen.
+[MEASURED] **Unusable rows are included, not hidden.** A thing that exists but cannot be used is listed, not filtered out: `effective_level` carries the gate's resolved per-entry policy map VERBATIM — e.g. `{"read": "allow", "commit_on_feature_branches": "allow", "commit_all_branches": "allow", "push": "deny"}` — or a boolean. The row has no separate `reason` field: `session_level` / `session_policy` / `workspace_ceiling` carry the two axes and the ceiling. The row keys are exactly `name`, `session_level`, `session_policy`, `workspace_ceiling`, `effective_level`, `source` (`web_ui/backend/session_routes.py:648-653`). `source` is one of three literals — `session grant`, `workspace host-resource policy`, `workspace ceiling (<level>)` (`web_ui/backend/session_routes.py:543-549`). Hiding a row would make "why can't I use this?" unanswerable from the screen.
 
-[PLAN] **No new grain and no new catalog row.** This slice adds no permission grain, does not touch `thoughtmachine/host_port.py`, `tools/host_solver_tool.py` or `security/security_gate.py`, and leaves the door-inventory tests unchanged.
+[MEASURED] **No new grain and no new hand-written catalog row.** This slice adds no permission grain, does not touch `thoughtmachine/host_port.py`, `tools/host_solver_tool.py` or `security/security_gate.py`, and leaves the door-inventory tests unchanged. `RESOURCE_CATALOG` is not hand-written: `RESOURCE_CATALOG = _definitions_loader.resource_catalog_view(_DEFINITIONS)` (`security/resource_catalog.py:138`) is GENERATED from `thoughtmachine/resource_definitions/*.json`, and it already contains an `ee_solver` resource.
 
 [PLAN] **The next write surface, after the list, is credential+provider import**, then resource import and binding. It is deliberately not this slice: the read model is what makes the write model reviewable.
 

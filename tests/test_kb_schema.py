@@ -522,6 +522,99 @@ def test_staleness_fresh_when_nothing_tracked_changed(tmp_path: Path):
     ) == ("fresh", "")
 
 
+def test_staleness_last_verified_at_is_the_git_bound(tmp_path: Path):
+    """The optional ``last_verified_at`` instant replaces the date as ``--since``."""
+    runner = make_runner(0, "someone/else.py\n")
+    meta = dict(
+        BASE_META,
+        last_verified="2026-12-27",
+        last_verified_at="2026-12-27T17:25:49+01:00",
+    )
+
+    status, reason = staleness(
+        meta, tmp_path, runner=runner, today=datetime.date(2026, 12, 28)
+    )
+
+    assert (status, reason) == ("fresh", "")
+    assert runner.calls == [
+        (
+            [
+                "git",
+                "log",
+                "--since=2026-12-27T17:25:49+01:00",
+                "--name-only",
+                "--pretty=format:",
+            ],
+            str(tmp_path),
+        )
+    ]
+
+
+def test_staleness_same_day_instant_is_fresh_until_a_later_commit(tmp_path: Path):
+    """The recurrence: an 09:00 re-verify against an 08:00 commit is FRESH."""
+    meta = dict(
+        BASE_META,
+        last_verified="2026-12-27",
+        last_verified_at="2026-12-27T09:00:00+01:00",
+    )
+
+    quiet = make_runner(0, "")
+    assert (
+        staleness(meta, tmp_path, runner=quiet, today=datetime.date(2026, 12, 27))
+    ) == ("fresh", "")
+    assert quiet.calls[0][0] == [
+        "git",
+        "log",
+        "--since=2026-12-27T09:00:00+01:00",
+        "--name-only",
+        "--pretty=format:",
+    ]
+
+    noisy = make_runner(0, "tools/x.py\n")
+    status, reason = staleness(
+        meta, tmp_path, runner=noisy, today=datetime.date(2026, 12, 27)
+    )
+    assert status == "stale"
+    assert reason == (
+        "1 tracked file(s) changed since 2026-12-27T09:00:00+01:00: tools/x.py"
+    )
+
+
+def test_staleness_last_verified_at_tolerates_zulu_and_naive(tmp_path: Path):
+    zulu = make_runner(0, "")
+    meta = dict(
+        BASE_META,
+        last_verified="2026-12-27",
+        last_verified_at="2026-12-27T09:00:00Z",
+    )
+    assert (
+        staleness(meta, tmp_path, runner=zulu, today=datetime.date(2026, 12, 27))
+    ) == ("fresh", "")
+    assert zulu.calls[0][0][2] == "--since=2026-12-27T09:00:00+00:00"
+
+    naive = make_runner(0, "")
+    meta = dict(
+        BASE_META,
+        last_verified="2026-12-27",
+        last_verified_at="2026-12-27T09:00:00",
+    )
+    assert (
+        staleness(meta, tmp_path, runner=naive, today=datetime.date(2026, 12, 27))
+    ) == ("fresh", "")
+    assert naive.calls[0][0][2] == "--since=2026-12-27T09:00:00"
+
+
+def test_staleness_unknown_when_last_verified_at_is_unparseable(tmp_path: Path):
+    runner = make_runner(0, "")
+    meta = dict(BASE_META, last_verified_at="late yesterday afternoon")
+
+    assert staleness(meta, tmp_path, runner=runner) == (
+        "unknown",
+        "unparseable last_verified_at: late yesterday afternoon",
+    )
+    assert runner.calls == []
+
+
 def test_staleness_defaults_to_today_and_accepts_never_expiry(tmp_path: Path):
     runner = make_runner(0, "")
     meta = dict(BASE_META, expires_when="never")
