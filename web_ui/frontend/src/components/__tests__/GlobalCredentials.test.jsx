@@ -429,4 +429,55 @@ describe('GlobalCredentials', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
     expect(screen.queryByRole('dialog')).toBeNull()
   })
+
+  // The name shape the modal states is the BACKEND's rule (thoughtmachine/
+  // validation.py CREDENTIAL_NAME_PATTERN): the add modal says it inline and
+  // complains while typing.  ADVISORY ONLY -- submit() never blocks on it, so
+  // nothing here asserts that a lower-case name is refused.
+  it('the add modal states the UPPER_SNAKE_CASE name shape and complains about a name that is not one', async () => {
+    stubFetchByUrl([{ match: (url, init) => isGet(url, init), value: jsonOk(CRED_NAMES) }])
+    render(<GlobalCredentials />)
+    await screen.findByText('github_token')
+
+    fireEvent.click(screen.getByRole('button', { name: '+ Add Credential' }))
+    // Empty name -> the default guidance.
+    expect(screen.getByTestId('credential-name-hint')).toHaveTextContent(
+      'UPPER_SNAKE_CASE, e.g. OPENAI_API_KEY'
+    )
+
+    fireEvent.change(screen.getByTestId('credential-name-input'), {
+      target: { value: 'stripe_key' },
+    })
+    // A name that is not UPPER_SNAKE_CASE gets the complaint instead.
+    expect(screen.getByTestId('credential-name-hint')).toHaveTextContent(
+      /Name must be UPPER_SNAKE_CASE/
+    )
+  })
+
+  // A refused save reports the backend's own 400 detail instead of collapsing
+  // it to the flat fallback copy.
+  it('a refused save shows the backend detail instead of the flat message', async () => {
+    const DETAIL =
+      'credential name must match ^[A-Z][A-Z0-9_]*$ (a usable environment variable name: it becomes the child env key verbatim)'
+    stubFetchByUrl([
+      { match: (url, init) => isGet(url, init), value: jsonOk(CRED_NAMES) },
+      {
+        match: (url, init) => url === '/api/credentials' && init && init.method === 'POST',
+        value: jsonNotOk({ detail: DETAIL }, 400),
+      },
+    ])
+    render(<GlobalCredentials />)
+    await screen.findByText('github_token')
+
+    fireEvent.click(screen.getByRole('button', { name: '+ Add Credential' }))
+    fireEvent.change(screen.getByTestId('credential-name-input'), {
+      target: { value: 'stripe_key' },
+    })
+    fireEvent.change(screen.getByLabelText('Secret'), { target: { value: 'sk-live-xyz' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    expect(await screen.findByTestId('credential-modal-error')).toHaveTextContent(DETAIL)
+    expect(screen.queryByText('Failed to save credential.')).toBeNull()
+    expect(screen.getByRole('dialog', { name: 'Add credential' })).toBeInTheDocument()
+  })
 })

@@ -18,6 +18,7 @@ import {
   fetchCredentialUsedBy,
   fetchCredentials,
   upsertCredential,
+  upsertCredentialDetailed,
 } from '../globalApi'
 
 const jsonOk = (data, status = 200) => ({
@@ -210,5 +211,73 @@ describe('fetchCredentialUsedBy (GET /api/resource-catalog)', () => {
       stubCatalog(body)
       await expect(fetchCredentialUsedBy()).resolves.toBeNull()
     }
+  })
+})
+
+/*
+ * upsertCredentialDetailed() is the SAME POST, but it REPORTS the failure the
+ * outcome token above collapses to null: a non-2xx resolves { error: true,
+ * detail } -- the body's non-empty string `detail`, else null -- a transport
+ * failure still resolves null, and the success tokens are unchanged.
+ */
+describe('upsertCredentialDetailed outcome (POST /api/credentials)', () => {
+  function stubPost(body, ok = true) {
+    const fetchMock = vi.fn(async () => ({
+      ok,
+      status: ok ? 200 : 500,
+      json: async () => body,
+      text: async () => JSON.stringify(body),
+    }))
+    vi.stubGlobal('fetch', fetchMock)
+    return fetchMock
+  }
+
+  it('answers the backend detail on a non-2xx body carrying one', async () => {
+    const detail =
+      'credential name must match ^[A-Z][A-Z0-9_]*$ (a usable environment variable name: it becomes the child env key verbatim)'
+    stubPost({ detail }, false)
+    await expect(upsertCredentialDetailed({ name: 'ALPHA', secret: 's3cret' })).resolves.toEqual({
+      error: true,
+      detail,
+    })
+  })
+
+  it('answers a null detail on a non-2xx body carrying none', async () => {
+    stubPost({ ok: false }, false)
+    await expect(upsertCredentialDetailed({ name: 'ALPHA', secret: 's3cret' })).resolves.toEqual({
+      error: true,
+      detail: null,
+    })
+  })
+
+  it('answers null when the request throws', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        throw new Error('offline')
+      })
+    )
+    await expect(upsertCredentialDetailed({ name: 'ALPHA', secret: 's3cret' })).resolves.toBeNull()
+  })
+
+  it("answers 'created' for the newly-created body", async () => {
+    stubPost({ created: true })
+    await expect(upsertCredentialDetailed({ name: 'ALPHA', secret: 's3cret' })).resolves.toBe(
+      'created'
+    )
+  })
+
+  it("answers 'rotated' for the updated body (the rotation path)", async () => {
+    stubPost({ updated: true })
+    await expect(upsertCredentialDetailed({ name: 'ALPHA', secret: 's3cret' })).resolves.toBe(
+      'rotated'
+    )
+  })
+
+  it("answers 'saved' for a 2xx body naming neither", async () => {
+    stubPost({ ok: true })
+    await expect(upsertCredentialDetailed({ name: 'ALPHA', secret: 's3cret' })).resolves.toBe(
+      'saved'
+    )
   })
 })
