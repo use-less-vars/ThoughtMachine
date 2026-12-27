@@ -9,6 +9,9 @@ from __future__ import annotations
 
 import datetime
 import importlib.util
+import os
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -39,6 +42,8 @@ classify_dangling = kb.classify_dangling
 staleness = kb.staleness
 badge = kb.badge
 default_runner = kb.default_runner
+blob_sha = kb.blob_sha
+parse_verified_blobs = kb.parse_verified_blobs
 
 
 # ---------------------------------------------------------------------------
@@ -654,6 +659,503 @@ def test_staleness_rev_measures_the_same_claims_at_that_revision(tmp_path: Path)
             str(tmp_path),
         )
     ]
+
+
+# ---------------------------------------------------------------------------
+# 5b. verified_blobs: content-addressed verification
+# ---------------------------------------------------------------------------
+
+SHA_OLD = "a" * 40
+SHA_NEW = "b" * 40
+SHA_ABBREV = "c3d4e5f6"
+
+
+def rev_parse_runner(shas: dict[str, str], log_output: str = ""):
+    """Fake git: ``rev-parse <spec>:<path>`` is answered from ``shas``."""
+    calls: list[tuple[list[str], str]] = []
+
+    def runner(args, cwd):
+        calls.append((list(args), cwd))
+        if list(args)[:2] == ["git", "rev-parse"]:
+            sha = shas.get(args[2])
+            if sha is None:
+                return 1, ""
+            return 0, sha + "\n"
+        return 0, log_output
+
+    runner.calls = calls  # type: ignore[attr-defined]
+    return runner
+
+
+def _git(repo: Path, *args: str, env: dict | None = None) -> str:
+    """Run real git in ``repo``; assert success and return stdout."""
+    result = subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.email=kb-schema-test@example.com",
+            "-c",
+            "user.name=kb schema test",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "core.autocrlf=false",
+            *args,
+        ],
+        cwd=str(repo),
+        env=dict(os.environ, **(env or {})),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    return result.stdout
+
+
+def _git_runner(args: list[str], cwd: str) -> tuple[int, str]:
+    """A ``Runner`` backed by real git (the property test only)."""
+    result = subprocess.run(
+        args, cwd=cwd, capture_output=True, text=True, check=False
+    )
+    return result.returncode, result.stdout
+
+
+def test_verified_blobs_round_trip_and_priority_order():
+    meta = {
+        "title": "Status",
+        "verified_against": ["tools/x.py"],
+        "verified_blobs": [f"tools/x.py={SHA_OLD}"],
+        "owner": "housekeeping",
+        "tier": "2",
+    }
+
+    rendered = render_front_matter(meta)
+    keys = [
+        line.split(":", 1)[0]
+        for line in rendered.splitlines()
+        if line.strip() and line.strip() != "---"
+    ]
+    assert keys[:4] == ["tier", "title", "owner", "verified_against"]
+    assert keys[4] == "verified_blobs"
+
+    back, _body = parse_front_matter(rendered + "body\n")
+    assert back == meta
+
+    block = (
+        "---\nverified_blobs:\n"
+        f"  - tools/x.py={SHA_OLD}\n"
+        f"  - docs/y.md={SHA_NEW}\n"
+        "---\n"
+    )
+    parsed, _body = parse_front_matter(block)
+    assert parsed["verified_blobs"] == [
+        f"tools/x.py={SHA_OLD}",
+        f"docs/y.md={SHA_NEW}",
+    ]
+
+
+def test_staleness_matching_blob_is_fresh_though_git_log_says_changed(
+    tmp_path: Path,
+):
+    """The squash-merge case: the date bound says STALE, the blob says FRESH."""
+    runner = rev_parse_runner(
+        {"HEAD:tools/x.py": SHA_OLD}, log_output="tools/x.py\n"
+    )
+    meta = {
+        "last_verified": "2026-01-01",
+        "verified_against": ["tools/x.py", "docs/y.md"],
+        "verified_blobs": [f"tools/x.py={SHA_OLD}"],
+    }
+
+    status, reason = staleness(
+        meta, tmp_path, runner=runner, today=datetime.date(2026, 6, 1)
+    )
+
+    assert (status, reason) == ("fresh", "")
+    rev_parses = [
+        call for call in runner.calls if call[0][:2] == ["git", "rev-parse"]
+    ]
+    assert rev_parses == [
+        (["git", "rev-parse", "HEAD:tools/x.py"], str(tmp_path))
+    ]
+
+
+def test_staleness_blob_covered_doc_never_runs_git_log(tmp_path: Path):
+    runner = rev_parse_runner(
+        {"HEAD:tools/x.py": SHA_OLD, "HEAD:docs/y.md": SHA_OLD},
+        log_output="tools/x.py\n",  # WOULD be stale if git log were consulted
+    )
+    meta = {
+        "last_verified": "2026-01-01",
+        "verified_against": ["tools/x.py", "docs/y.md"],
+        "verified_blobs": [f"tools/x.py={SHA_OLD}", f"docs/y.md={SHA_OLD}"],
+    }
+
+    assert (
+        staleness(meta, tmp_path, runner=runner, today=datetime.date(2026, 6, 1))
+    ) == ("fresh", "")
+    assert runner.calls == [
+        (["git", "rev-parse", "HEAD:docs/y.md"], str(tmp_path)),
+        (["git", "rev-parse", "HEAD:tools/x.py"], str(tmp_path)),
+    ]
+
+
+def test_staleness_blob_mismatch_is_stale(tmp_path: Path):
+    runner = rev_parse_runner({"HEAD:tools/x.py": SHA_NEW})
+    meta = {
+        "last_verified": "2026-01-01",
+        "verified_against": ["tools/x.py"],
+        "verified_blobs": [f"tools/x.py={SHA_OLD}"],
+    }
+
+    assert staleness(
+        meta, tmp_path, runner=runner, today=datetime.date(2026, 6, 1)
+    ) == (
+        "stale",
+        "blob changed: tools/x.py "
+        "(recorded aaaaaaaaaaaa, current bbbbbbbbbbbb)",
+    )
+
+
+def test_staleness_unresolvable_blob_is_stale_at_head_and_at_rev(tmp_path: Path):
+    meta = {
+        "last_verified": "2026-01-01",
+        "verified_against": ["tools/gone.py"],
+        "verified_blobs": [f"tools/gone.py={SHA_OLD}"],
+    }
+
+    at_head = rev_parse_runner({})
+    assert staleness(
+        meta, tmp_path, runner=at_head, today=datetime.date(2026, 6, 1)
+    ) == ("stale", "watched path missing at HEAD: tools/gone.py")
+
+    at_base = rev_parse_runner({})
+    assert staleness(
+        meta,
+        tmp_path,
+        runner=at_base,
+        today=datetime.date(2026, 6, 1),
+        rev="base1",
+    ) == ("stale", "watched path missing at base1: tools/gone.py")
+    assert at_base.calls == [
+        (["git", "rev-parse", "base1:tools/gone.py"], str(tmp_path))
+    ]
+
+
+def test_staleness_mixed_doc_keeps_the_date_path_for_unblobbed_paths(
+    tmp_path: Path,
+):
+    runner = rev_parse_runner(
+        {"HEAD:tools/x.py": SHA_OLD},
+        log_output="tools/x.py\npersonal/z.md\n",
+    )
+    meta = {
+        "last_verified": "2026-01-01",
+        "verified_against": ["tools/x.py", "personal/z.md"],
+        "verified_blobs": [f"tools/x.py={SHA_OLD}"],
+    }
+
+    status, reason = staleness(
+        meta, tmp_path, runner=runner, today=datetime.date(2026, 6, 1)
+    )
+
+    assert status == "stale"
+    assert reason == "1 tracked file(s) changed since 2026-01-01: personal/z.md"
+    assert runner.calls[1] == (
+        [
+            "git",
+            "log",
+            "--since=2026-01-01",
+            "--name-only",
+            "--pretty=format:",
+        ],
+        str(tmp_path),
+    )
+
+
+def test_staleness_reports_blob_and_date_reasons_together(tmp_path: Path):
+    runner = rev_parse_runner(
+        {"HEAD:tools/x.py": SHA_NEW}, log_output="personal/z.md\n"
+    )
+    meta = {
+        "last_verified": "2026-01-01",
+        "verified_against": ["tools/x.py", "personal/z.md"],
+        "verified_blobs": [f"tools/x.py={SHA_OLD}"],
+    }
+
+    assert staleness(
+        meta, tmp_path, runner=runner, today=datetime.date(2026, 6, 1)
+    ) == (
+        "stale",
+        "blob changed: tools/x.py (recorded aaaaaaaaaaaa, current "
+        "bbbbbbbbbbbb); 1 tracked file(s) changed since 2026-01-01: "
+        "personal/z.md",
+    )
+
+
+def test_staleness_without_verified_blobs_keeps_todays_argv_and_reason(
+    tmp_path: Path,
+):
+    runner = make_runner(0, "tools/x.py\n")
+    meta = {
+        "last_verified": "2026-01-01",
+        "verified_against": ["tools/x.py", "docs/y.md"],
+    }
+
+    status, reason = staleness(
+        meta, tmp_path, runner=runner, today=datetime.date(2026, 6, 1)
+    )
+
+    assert status == "stale"
+    assert reason == "1 tracked file(s) changed since 2026-01-01: tools/x.py"
+    assert runner.calls == [
+        (
+            [
+                "git",
+                "log",
+                "--since=2026-01-01",
+                "--name-only",
+                "--pretty=format:",
+            ],
+            str(tmp_path),
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "tools/x.py",
+        "=a1b2c3d",
+        "tools/x.py=abc",
+        f"tools/x.py={'a' * 41}",
+        f"tools/x.py={SHA_OLD}",
+        ["tools/x.py"],
+        [7],
+        7,
+        {"a": SHA_OLD},
+    ],
+)
+def test_malformed_verified_blobs_is_unknown_and_invalid(tmp_path: Path, value):
+    """A malformed entry is visible to BOTH the gate and ``validate``."""
+    runner = make_runner(0, "tools/x.py\n")
+    meta = dict(BASE_META, verified_blobs=value)
+
+    status, reason = staleness(
+        meta, tmp_path, runner=runner, today=datetime.date(2026, 6, 1)
+    )
+
+    assert status == "unknown"
+    assert reason.startswith("invalid verified_blobs: ")
+    assert runner.calls == []
+    assert any(
+        error.startswith("invalid verified_blobs: ") for error in validate(meta)
+    )
+
+
+def test_validate_refuses_a_bare_string_verified_blobs():
+    errors = validate({"verified_blobs": f"tools/x.py={SHA_OLD}"})
+
+    assert errors == [
+        "invalid verified_blobs: must be a list of strings, not a bare string"
+    ]
+    assert "bare string" in errors[0]
+    assert "verified_blobs" in errors[0]
+
+
+def test_validate_accepts_good_and_absent_verified_blobs():
+    assert validate({"verified_blobs": [f"tools/x.py={SHA_OLD}"]}) == []
+    assert validate({"verified_blobs": []}) == []
+    assert validate({}) == []
+
+
+def test_parse_verified_blobs_splits_on_the_last_equals_and_trims():
+    blobs, errors = parse_verified_blobs(
+        {
+            "verified_blobs": [
+                f"tools/odd=name.py={SHA_OLD}",
+                f"  docs/y.md  =  {SHA_ABBREV}  ",
+            ]
+        }
+    )
+
+    assert errors == []
+    assert blobs == {"tools/odd=name.py": SHA_OLD, "docs/y.md": SHA_ABBREV}
+
+
+def test_staleness_blob_sha_compare_is_case_insensitive(tmp_path: Path):
+    runner = rev_parse_runner({"HEAD:tools/x.py": SHA_OLD})
+    meta = {
+        "last_verified": "2026-01-01",
+        "verified_against": ["tools/x.py"],
+        "verified_blobs": [f"tools/x.py={SHA_OLD.upper()}"],
+    }
+
+    assert staleness(
+        meta, tmp_path, runner=runner, today=datetime.date(2026, 6, 1)
+    ) == ("fresh", "")
+
+
+def test_staleness_excludes_a_self_reference_and_reports_it(tmp_path: Path):
+    meta = {
+        "last_verified": "2026-01-01",
+        "verified_against": ["project/LOG.md", "tools/x.py"],
+        "verified_blobs": [f"tools/x.py={SHA_OLD}"],
+    }
+
+    status, reason = staleness(
+        meta,
+        tmp_path,
+        runner=rev_parse_runner({"HEAD:tools/x.py": SHA_NEW}),
+        today=datetime.date(2026, 6, 1),
+        self_path="project/LOG.md",
+    )
+
+    assert status == "stale"
+    assert reason == (
+        "blob changed: tools/x.py (recorded aaaaaaaaaaaa, current "
+        "bbbbbbbbbbbb); ignored self-reference: project/LOG.md"
+    )
+
+
+def test_staleness_self_reference_only_is_fresh_and_never_runs_git(
+    tmp_path: Path,
+):
+    runner = make_runner(1, "")  # would be "git unavailable" if it ran
+    meta = {
+        "last_verified": "2026-01-01",
+        "verified_against": ["project/LOG.md"],
+        "verified_blobs": [f"project/LOG.md={SHA_OLD}"],
+    }
+
+    assert staleness(
+        meta,
+        tmp_path,
+        runner=runner,
+        today=datetime.date(2026, 6, 1),
+        self_path="project/LOG.md",
+    ) == ("fresh", "ignored self-reference: project/LOG.md")
+    assert runner.calls == []
+
+
+def test_staleness_self_path_not_watched_changes_nothing(tmp_path: Path):
+    runner = make_runner(0, "")
+    meta = {
+        "last_verified": "2026-01-01",
+        "verified_against": ["tools/x.py"],
+    }
+
+    assert staleness(
+        meta,
+        tmp_path,
+        runner=runner,
+        today=datetime.date(2026, 6, 1),
+        self_path="project/OTHER.md",
+    ) == ("fresh", "")
+    assert runner.calls == [
+        (
+            [
+                "git",
+                "log",
+                "--since=2026-01-01",
+                "--name-only",
+                "--pretty=format:",
+            ],
+            str(tmp_path),
+        )
+    ]
+
+
+def test_staleness_unparseable_last_verified_at_is_unknown_even_with_blobs(
+    tmp_path: Path,
+):
+    runner = rev_parse_runner({"HEAD:tools/x.py": SHA_OLD})
+    meta = {
+        "last_verified": "2026-01-01",
+        "last_verified_at": "late yesterday afternoon",
+        "verified_against": ["tools/x.py"],
+        "verified_blobs": [f"tools/x.py={SHA_OLD}"],
+    }
+
+    assert staleness(
+        meta, tmp_path, runner=runner, today=datetime.date(2026, 6, 1)
+    ) == (
+        "unknown",
+        "unparseable last_verified_at: late yesterday afternoon",
+    )
+    assert runner.calls == []
+
+
+def test_blob_sha_returns_the_lowercased_sha_or_none(tmp_path: Path):
+    runner = rev_parse_runner({"HEAD:tools/x.py": SHA_OLD.upper()})
+
+    assert blob_sha(tmp_path, "tools/x.py", runner=runner) == SHA_OLD
+    assert runner.calls == [
+        (["git", "rev-parse", "HEAD:tools/x.py"], str(tmp_path))
+    ]
+
+    at_base = rev_parse_runner({"base1:tools/x.py": SHA_NEW})
+    assert (
+        blob_sha(tmp_path, "tools/x.py", rev="base1", runner=at_base) == SHA_NEW
+    )
+    assert at_base.calls == [
+        (["git", "rev-parse", "base1:tools/x.py"], str(tmp_path))
+    ]
+
+    assert blob_sha(tmp_path, "tools/x.py", runner=rev_parse_runner({})) is None
+    assert (
+        blob_sha(
+            tmp_path,
+            "tools/x.py",
+            runner=raising_runner(FileNotFoundError("git")),
+        )
+        is None
+    )
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git not installed")
+def test_verified_blobs_are_stable_across_a_squash_merge(tmp_path: Path):
+    """The recurrence: a squash merge re-stamps the DATE, not the blob."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q")
+    _write(repo, "tools/x.py", "v1\n")
+    _git(repo, "add", "-A")
+    sha = _git(repo, "hash-object", "tools/x.py").strip()
+    meta = {
+        "last_verified": "2020-01-01",
+        "verified_against": ["tools/x.py"],
+        "verified_blobs": [f"tools/x.py={sha}"],
+    }
+    _write(repo, "kb/doc.md", render_front_matter(meta) + "body\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "land the re-verification")
+    first = _git(repo, "rev-parse", "HEAD").strip()
+
+    assert staleness(meta, repo, runner=_git_runner) == ("fresh", "")
+
+    squash = {
+        "GIT_AUTHOR_DATE": "2030-01-01T00:00:00 +0000",
+        "GIT_COMMITTER_DATE": "2030-01-01T00:00:00 +0000",
+    }
+    _git(repo, "commit", "-q", "--amend", "--no-edit", env=squash)
+    second = _git(repo, "rev-parse", "HEAD").strip()
+
+    assert second != first
+    assert staleness(meta, repo, runner=_git_runner) == ("fresh", "")
+
+    dated_only = {
+        "last_verified": "2020-01-01",
+        "verified_against": ["tools/x.py"],
+    }
+    assert staleness(dated_only, repo, runner=_git_runner)[0] == "stale"
+
+    _write(repo, "tools/x.py", "v2\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "change the watched file")
+    status, reason = staleness(meta, repo, runner=_git_runner)
+    assert status == "stale"
+    assert reason.startswith("blob changed: tools/x.py (recorded ")
 
 
 def test_default_runner_propagates_missing_binary(tmp_path: Path):
