@@ -19,6 +19,8 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
+import pytest
+
 import agent.knowledge.global_kb as global_kb
 import tools.knowledge_base as kb_mod
 from tools.knowledge_base import KnowledgeBaseTool
@@ -84,6 +86,15 @@ def _run(tmp_path: Path, **kwargs) -> str:
 
 def _today() -> str:
     return datetime.now().strftime("%Y-%m-%d")
+
+
+@pytest.fixture(autouse=True)
+def _no_real_blob_probe(monkeypatch):
+    """No git here: by default every entry's blob sha is unresolvable.
+
+    A test that cares about the recorded hash re-patches ``blob_sha`` itself.
+    """
+    monkeypatch.setattr(kb_mod.kb_schema, "blob_sha", lambda *a, **k: None)
 
 
 # ---------------------------------------------------------------------------
@@ -380,3 +391,110 @@ def test_permission_table_still_matches_the_mode_literal():
     declared = set(kb_mod._declared_kb_modes())
     assert declared <= set(kb_mod._MODE_PERMISSION_CATEGORIES)
     assert set(kb_mod._MODE_PERMISSION_CATEGORIES) <= declared
+
+
+# ---------------------------------------------------------------------------
+# verified_blobs: content hashes recorded beside the date stamp.
+# ---------------------------------------------------------------------------
+
+#: A front matter that already records a blob for the OLD artefact list, so a
+#: verify has something stale to prune/repair.
+STALE_BLOBS_FRONT_MATTER = FRONT_MATTER.replace(
+    "verified_against: [tools/old_tool.py]\n",
+    "verified_against: [tools/old_tool.py]\n"
+    f"verified_blobs: [tools/old_tool.py={'c' * 40}]\n",
+)
+
+
+def test_verify_stamps_verified_blobs_for_each_entry(tmp_path, monkeypatch):
+    """Each entry that resolves gets ``<path>=<blob sha>`` in ``verified_blobs``."""
+    sha = "a" * 40
+    calls = []
+
+    def _fake_blob_sha(repo_root, path, **kwargs):
+        calls.append((repo_root, path))
+        return sha
+
+    monkeypatch.setattr(kb_mod.kb_schema, "blob_sha", _fake_blob_sha)
+    _artefact(tmp_path)
+    path = _write(tmp_path, FRONT_MATTER + BODY)
+
+    result = _run(tmp_path, verified_against=[ARTEFACT])
+
+    assert result.startswith("\u2705"), result
+    assert "verified_blobs: 1 of 1 entry stamped" in result, result
+    assert "not blob-stamped" not in result, result
+    meta, _body = kb_mod.kb_schema.parse_front_matter(path.read_text(encoding="utf-8"))
+    assert meta["verified_blobs"] == [f"{ARTEFACT}={sha}"]
+    # Measured against the SAME workspace root the entry was checked under.
+    assert len(calls) == 1, calls
+    root, entry = calls[0]
+    assert Path(root).resolve() == tmp_path.resolve()
+    assert entry == ARTEFACT
+
+
+def test_verify_drops_entries_it_cannot_hash_and_stays_date_covered(tmp_path):
+    """An unresolvable sha is not an error: the entry is simply left out."""
+    _artefact(tmp_path)
+    path = _write(tmp_path, FRONT_MATTER + BODY)
+
+    result = _run(tmp_path, verified_against=[ARTEFACT])
+
+    assert result.startswith("\u2705"), result
+    after = path.read_text(encoding="utf-8")
+    meta, _body = kb_mod.kb_schema.parse_front_matter(after)
+    assert "verified_blobs" not in meta
+    assert "verified_blobs" not in after
+    assert meta["last_verified"] == _today()
+    assert meta["verified_against"] == [ARTEFACT]
+    assert "verified_blobs: 0 of 1 entry stamped" in result, result
+    assert f"- not blob-stamped (date-covered only): {ARTEFACT}" in result, result
+
+
+def test_verify_prunes_verified_blobs_entries_no_longer_verified_against(
+    tmp_path, monkeypatch
+):
+    """The list is rebuilt from ``verified_against``, so old paths fall out."""
+    monkeypatch.setattr(kb_mod.kb_schema, "blob_sha", lambda *a, **k: "b" * 40)
+    _artefact(tmp_path)
+    path = _write(tmp_path, STALE_BLOBS_FRONT_MATTER + BODY)
+
+    result = _run(tmp_path, verified_against=[ARTEFACT])
+
+    assert result.startswith("\u2705"), result
+    after = path.read_text(encoding="utf-8")
+    meta, _body = kb_mod.kb_schema.parse_front_matter(after)
+    assert meta["verified_blobs"] == [f"{ARTEFACT}={'b' * 40}"]
+    assert "tools/old_tool.py" not in after
+
+
+def test_verify_repairs_a_stale_recorded_blob_sha(tmp_path, monkeypatch):
+    """A recorded sha that no longer matches the artefact is overwritten."""
+    fresh = "d" * 40
+    monkeypatch.setattr(kb_mod.kb_schema, "blob_sha", lambda *a, **k: fresh)
+    _artefact(tmp_path)
+    path = _write(tmp_path, STALE_BLOBS_FRONT_MATTER + BODY)
+
+    result = _run(tmp_path, verified_against=[ARTEFACT])
+
+    assert result.startswith("\u2705"), result
+    after = path.read_text(encoding="utf-8")
+    meta, _body = kb_mod.kb_schema.parse_front_matter(after)
+    assert meta["verified_blobs"] == [f"{ARTEFACT}={fresh}"]
+    assert "c" * 40 not in after
+
+
+def test_verify_removes_verified_blobs_when_nothing_resolves(tmp_path):
+    """No stale list survives: when nothing resolves the key is dropped."""
+    _artefact(tmp_path)
+    path = _write(tmp_path, STALE_BLOBS_FRONT_MATTER + BODY)
+
+    result = _run(tmp_path, verified_against=[ARTEFACT])
+
+    assert result.startswith("\u2705"), result
+    after = path.read_text(encoding="utf-8")
+    meta, _body = kb_mod.kb_schema.parse_front_matter(after)
+    assert "verified_blobs" not in meta
+    assert "verified_blobs" not in after
+    assert "tools/old_tool.py" not in after
+    assert "verified_blobs: 0 of 1 entry stamped" in result, result
