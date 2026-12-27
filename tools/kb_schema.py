@@ -697,8 +697,16 @@ def staleness(
     *,
     runner: Runner | None = None,
     today: datetime.date | None = None,
+    rev: str | None = None,
 ) -> tuple[str, str]:
-    """Return ``(status, reason)`` for one front-matter block."""
+    """Return ``(status, reason)`` for one front-matter block.
+
+    ``rev`` measures the SAME claims AT another revision (``git log
+    --since=<since> <rev>``) instead of at the working tree: the base side of a
+    growth-aware gate (``scripts/verify_kb_alive.py --base``).  It exists so the
+    base measurement and the head measurement are one function and can never
+    drift apart.  ``rev=None`` leaves the argv exactly as it was.
+    """
     meta = meta if isinstance(meta, dict) else {}
     today = today if today is not None else datetime.date.today()
     run = runner if runner is not None else default_runner
@@ -743,14 +751,12 @@ def staleness(
     else:
         watched = []
 
-    # (c) ask git what changed since the verification date (or instant).
-    args = [
-        "git",
-        "log",
-        f"--since={since}",
-        "--name-only",
-        "--pretty=format:",
-    ]
+    # (c) ask git what changed since the verification date (or instant) - in the
+    # working tree, or (``rev``) as seen FROM that revision.
+    args = ["git", "log", f"--since={since}"]
+    if rev is not None:
+        args.append(rev)
+    args += ["--name-only", "--pretty=format:"]
     try:
         code, output = run(args, str(repo_root))
     except OSError:
