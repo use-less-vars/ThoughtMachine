@@ -953,22 +953,15 @@ function VendorsTab({ workspaceId }) {
 
   // Case-insensitive substring match over id / label / endpoint only.
   const needle = filter.trim().toLowerCase()
-  const visible = needle
+  const shown = needle
     ? vendors.filter((row) =>
-        [row.id, row.label, row.endpoint]
-          .map((value) => value ?? '')
-          .join(' ')
-          .toLowerCase()
-          .includes(needle)
+        [row.id, row.label, row.endpoint].some((value) =>
+          String(value ?? '')
+            .toLowerCase()
+            .includes(needle)
+        )
       )
     : vendors
-
-  const classTally = ['fixed', 'template', 'unavailable']
-    .map(
-      (cls) =>
-        `${cls} ${vendors.filter((row) => row.endpoint_class === cls).length}`
-    )
-    .join(', ')
 
   return (
     <div className="wdp-tab-content" data-testid="vendors-tab">
@@ -993,25 +986,28 @@ function VendorsTab({ workspaceId }) {
       {phase === 'ready' ? (
         vendors.length === 0 ? (
           <div className="wdp-empty" data-testid="vendors-empty">
-            This workspace reaches no vendors.
+            No vendors reported for this workspace.
           </div>
         ) : (
           <div className="wdp-tool-list">
             <div className="wdp-note" data-testid="vendors-count">
-              Vendors ({vendors.length}) — {classTally}
+              {shown.length} of {vendors.length} vendors
             </div>
             <input
               type="text"
               className="wdp-input"
               data-testid="vendors-filter-input"
-              placeholder="Filter vendors…"
+              placeholder="Filter vendors"
+              aria-label="Filter vendors"
               value={filter}
               onChange={(event) => setFilter(event.target.value)}
             />
-            {visible.length === 0 ? (
-              <div className="wdp-empty">No vendors match the filter.</div>
+            {shown.length === 0 ? (
+              <div className="wdp-empty" data-testid="vendors-filter-empty">
+                No vendors match the filter.
+              </div>
             ) : (
-              visible.map((row) => {
+              shown.map((row) => {
                 const hasEndpoint =
                   typeof row.endpoint === 'string' && row.endpoint.length > 0
                 return (
@@ -1020,7 +1016,7 @@ function VendorsTab({ workspaceId }) {
                     className="wdp-tool-row"
                     data-testid={`vendors-row-${row.id}`}
                   >
-                    <div className="wdp-tool-name">{row.label ?? row.id}</div>
+                    <div className="wdp-tool-name">{row.label || row.id}</div>
                     <div className="wdp-tool-perm">{row.id}</div>
                     <div
                       className="wdp-tool-perm"
