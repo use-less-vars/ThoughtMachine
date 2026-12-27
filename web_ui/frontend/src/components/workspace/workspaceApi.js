@@ -234,3 +234,23 @@ export async function fetchMcpServers(workspaceId) {
   return payload
 }
 
+// The vendors this workspace can reach (read-only list for the Vendors tab).
+// GET /api/workspace/{id}/vendors serves { workspace_id, vendors: [...], count }.
+// Each row is EXACTLY these 11 keys:
+//   {id, label, endpoint, placeholders, endpoint_class, protocol, docs_url,
+//    key_env_vars, evidence, source, blocked_reason}
+// `endpoint_class` is 'fixed' | 'template' | 'unavailable'; an 'unavailable'
+// row carries a null `endpoint` plus a non-empty `blocked_reason`.
+// A 2xx whose body has no `vendors` array is a failed read, not an empty list.
+export async function fetchVendors(workspaceId) {
+  const res = await fetch(
+    API_BASE + '/api/workspace/' + encodeURIComponent(workspaceId) + '/vendors'
+  )
+  if (!res.ok) throw await parseError(res)
+  const payload = await res.json()
+  if (!payload || typeof payload !== 'object' || !Array.isArray(payload.vendors)) {
+    throw new Error('no vendors array in the response')
+  }
+  return payload
+}
+

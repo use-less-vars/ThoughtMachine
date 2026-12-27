@@ -2324,3 +2324,166 @@ describe('WorkspaceDetailPage \u2014 MCP servers tab', () => {
     expect(screen.queryByTestId(/^mcp-server-row-/)).toBeNull()
   })
 })
+
+// Realistic GET /api/workspace/{id}/vendors payload: the route serves
+// {workspace_id, vendors: [...], count}. Each row is listed by name and
+// declared endpoint only; an 'unavailable' row carries a null endpoint plus a
+// non-empty blocked_reason. A 2xx whose body has no vendors array is a failed
+// read, not an empty list.
+const VENDORS_URL = `/api/workspace/${WORKSPACE_ID}/vendors`
+
+describe('WorkspaceDetailPage \u2014 Vendors tab', () => {
+  async function openVendorsTab() {
+    render(<WorkspaceDetailPage workspaceId={WORKSPACE_ID} />)
+    await screen.findByText('Research Sandbox')
+    fireEvent.click(screen.getByRole('tab', { name: 'Vendors' }))
+  }
+
+  it('lists the rows and the count from the payload', async () => {
+    stubFetchByUrl(
+      routesFor(makeSummary(), {
+        [VENDORS_URL]: jsonOk({
+          workspace_id: WORKSPACE_ID,
+          count: 3,
+          vendors: [
+            {
+              id: 'tavily',
+              label: 'Tavily Search',
+              endpoint: 'https://x/{region}/v1',
+              endpoint_class: 'template',
+              blocked_reason: null,
+            },
+            {
+              id: 'github',
+              label: 'GitHub API',
+              endpoint: 'https://api.github.com/v1',
+              endpoint_class: 'fixed',
+              blocked_reason: null,
+            },
+            {
+              id: 'internal-crm',
+              label: 'Internal CRM',
+              endpoint: null,
+              endpoint_class: 'unavailable',
+              blocked_reason: 'no public endpoint known for this vendor',
+            },
+          ],
+        }),
+      })
+    )
+    await openVendorsTab()
+
+    expect(await screen.findByTestId('vendors-count')).toHaveTextContent('3 of 3 vendors')
+    expect(screen.getByTestId('vendors-row-tavily')).toBeInTheDocument()
+    expect(screen.getByTestId('vendors-row-github')).toBeInTheDocument()
+    expect(screen.getByTestId('vendors-row-internal-crm')).toBeInTheDocument()
+    // The declared endpoint is echoed verbatim, template placeholder included.
+    expect(screen.getByTestId('vendors-row-tavily')).toHaveTextContent('https://x/{region}/v1')
+  })
+
+  it('shows the backend message and no empty state when the vendors read fails', async () => {
+    stubFetchByUrl(
+      routesFor(makeSummary(), {
+        [VENDORS_URL]: jsonErr('vendors registry unavailable', 500),
+      })
+    )
+    await openVendorsTab()
+
+    const error = await screen.findByTestId('vendors-error')
+    expect(error).toHaveTextContent('vendors registry unavailable')
+    expect(screen.queryByTestId('vendors-empty')).toBeNull()
+  })
+
+  it('treats a 2xx without a vendors array as a failed read, not an empty list', async () => {
+    stubFetchByUrl(
+      routesFor(makeSummary(), {
+        [VENDORS_URL]: jsonOk({ workspace_id: WORKSPACE_ID }),
+      })
+    )
+    await openVendorsTab()
+
+    const error = await screen.findByTestId('vendors-error')
+    expect(error).toHaveTextContent('no vendors array in the response')
+    expect(screen.queryByTestId('vendors-empty')).toBeNull()
+  })
+
+  it('narrows the rows and the count as the filter is typed', async () => {
+    stubFetchByUrl(
+      routesFor(makeSummary(), {
+        [VENDORS_URL]: jsonOk({
+          workspace_id: WORKSPACE_ID,
+          count: 3,
+          vendors: [
+            {
+              id: 'tavily',
+              label: 'Tavily Search',
+              endpoint: 'https://x/{region}/v1',
+              endpoint_class: 'template',
+              blocked_reason: null,
+            },
+            {
+              id: 'github',
+              label: 'GitHub API',
+              endpoint: 'https://api.github.com/v1',
+              endpoint_class: 'fixed',
+              blocked_reason: null,
+            },
+            {
+              id: 'internal-crm',
+              label: 'Internal CRM',
+              endpoint: null,
+              endpoint_class: 'unavailable',
+              blocked_reason: 'no public endpoint known for this vendor',
+            },
+          ],
+        }),
+      })
+    )
+    await openVendorsTab()
+
+    const input = await screen.findByTestId('vendors-filter-input')
+    fireEvent.change(input, { target: { value: 'tavily' } })
+
+    expect(await screen.findByTestId('vendors-row-tavily')).toBeInTheDocument()
+    expect(screen.queryByTestId('vendors-row-github')).toBeNull()
+    expect(screen.queryByTestId('vendors-row-internal-crm')).toBeNull()
+    expect(screen.getByTestId('vendors-count')).toHaveTextContent('1 of 3 vendors')
+
+    fireEvent.change(input, { target: { value: 'no-such-vendor' } })
+    expect(await screen.findByTestId('vendors-filter-empty')).toHaveTextContent(
+      'No vendors match the filter.'
+    )
+    expect(screen.getByTestId('vendors-count')).toHaveTextContent('0 of 3 vendors')
+  })
+
+  it('shows the blocked reason and no endpoint text for an unavailable vendor', async () => {
+    stubFetchByUrl(
+      routesFor(makeSummary(), {
+        [VENDORS_URL]: jsonOk({
+          workspace_id: WORKSPACE_ID,
+          count: 1,
+          vendors: [
+            {
+              id: 'internal-crm',
+              label: 'Internal CRM',
+              endpoint: null,
+              endpoint_class: 'unavailable',
+              blocked_reason: 'no public endpoint known for this vendor',
+            },
+          ],
+        }),
+      })
+    )
+    await openVendorsTab()
+
+    const row = await screen.findByTestId('vendors-row-internal-crm')
+    expect(screen.getByTestId('vendors-endpoint-class-internal-crm')).toHaveTextContent(
+      'unavailable'
+    )
+    expect(screen.getByTestId('vendors-blocked-internal-crm')).toHaveTextContent(
+      'no public endpoint known for this vendor'
+    )
+    // No endpoint text is painted for a blocked row, and the null never leaks.
+    expect(row.textContent).not.toContain('null')
+  })
+})

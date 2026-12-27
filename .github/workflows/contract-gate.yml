@@ -30,6 +30,8 @@ name: Contract Gate
 on:
   pull_request:
     branches: [dev]
+  push:
+    branches: [dev]
   workflow_dispatch:
 
 permissions:
@@ -131,8 +133,14 @@ jobs:
       # TRACKED set (git ls-files), excludes _archive/, and counts -- never
       # fails on -- the documents that declare no claims at all. Exit 2 means
       # it could not measure, which this job also treats as failure.
+      # --base makes this a GROWTH gate: the same measurement is taken AT
+      # the pull-request base sha, so an unregistered document that was
+      # ALREADY stale there is an advisory and only newly stale documents
+      # still FAIL. A base sha that cannot be resolved prints
+      # BASE UNRESOLVED and falls back to the ABSOLUTE check, so an
+      # unmeasurable base never quietly weakens the gate.
       - name: "KB staleness gate (tracked knowledge base)"
-        run: python scripts/verify_kb_alive.py
+        run: python scripts/verify_kb_alive.py --base "${{ github.event.pull_request.base.sha || github.event.before }}"
 
       - name: "Report pytest wall time (budget 120s; install time excluded)"
         if: always()

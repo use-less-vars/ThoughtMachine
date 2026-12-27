@@ -7,6 +7,18 @@ and ``scripts/kb_audit.py`` are expected to import it later.
 Nothing here may assume the knowledge base is about software.  A
 ``verified_against`` entry simply names a file that, *if it changes, invalidates
 my claims* -- a code path or a document path are equally valid.
+
+WHY a *blob* sha is the verification evidence: ``verified_blobs`` records the git
+BLOB sha of a watched file, which hashes that file's CONTENT and nothing else.
+``verified_against`` alone can only be judged against a wall-clock bound
+(``git log --since=<last_verified>``), and a wall-clock bound does not survive a
+squash merge: the squash commit that lands a re-verification is stamped at MERGE
+time, later than the bound the document itself wrote, so the document is stale
+again the instant it arrives.  A commit sha does not survive the merge either --
+the squash mints a new one.  Content does: the blob sha is identical before and
+after a squash, a rebase and a re-ordering of commits, so it is the one piece of
+evidence that means the same thing on both sides of the merge.  The date path
+stays, unchanged, as the fallback for a document that carries no blob entry.
 """
 
 from __future__ import annotations
@@ -38,6 +50,8 @@ __all__ = [
     "link_graph",
     "classify_dangling",
     "default_runner",
+    "blob_sha",
+    "parse_verified_blobs",
     "staleness",
     "badge",
     "FRICTION_FILENAME",
@@ -64,6 +78,7 @@ PRIORITY_KEYS: tuple[str, ...] = (
     "owner",
     "last_verified",
     "verified_against",
+    "verified_blobs",
     "evidence",
     "expires_when",
 )
@@ -317,6 +332,18 @@ def validate(meta: dict) -> list[str]:
             errors.append(
                 "invalid verified_against: must be a list of strings"
             )
+
+    # ``verified_blobs`` is parsed by :func:`parse_verified_blobs` (section 4,
+    # beside the rules that consume it) so the wording a writer sees here and the
+    # reason the gate reports can never drift apart.  A bare string is refused
+    # for the same reason ``verified_against`` refuses one: the value has to name
+    # both a watched path and a blob sha, and a bare string cannot say which is
+    # which.
+    if meta.get("verified_blobs") is not None:
+        _blobs, blob_errors = parse_verified_blobs(meta)
+        errors.extend(
+            f"invalid verified_blobs: {error}" for error in blob_errors
+        )
 
     if meta.get("expires_when") is not None:
         expires = meta["expires_when"]
@@ -691,17 +718,116 @@ def default_runner(args: list[str], cwd: str) -> tuple[int, str]:
     return result.exit_code, result.stdout
 
 
+#: A blob sha as git prints it: abbreviated (>= 7) or full (40) hex digits.
+_BLOB_SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
+
+#: Leading digits of a recorded blob sha shown in a ``stale`` reason.
+_SHORT_SHA = 12
+
+
+def _norm_watch_path(value: str) -> str:
+    """Normalise a watched path so ``./x.py`` and ``x.py`` compare equal."""
+    text = value.strip().replace("\\", "/")
+    while text.startswith("./"):
+        text = text[2:]
+    return text
+
+
+def blob_sha(
+    repo_root: Path,
+    path: str,
+    *,
+    rev: str | None = None,
+    runner: Runner | None = None,
+) -> str | None:
+    """Return the git BLOB sha of ``path`` at ``rev`` (default ``HEAD``).
+
+    A blob sha hashes a file's CONTENT and nothing else, so it survives a
+    squash merge, a rebase and a re-ordering of commits -- the one piece of
+    evidence that means the same thing on both sides of a merge.  ``None``
+    means the sha could NOT be resolved (no git, a bad revision, a path absent
+    at that revision): :func:`staleness` reports that as ``stale``, never as
+    ``fresh``.
+    """
+    spec = rev if rev is not None else "HEAD"
+    run = runner if runner is not None else default_runner
+    try:
+        code, output = run(["git", "rev-parse", f"{spec}:{path}"], str(repo_root))
+    except Exception:
+        return None
+    if code != 0:
+        return None
+    sha = (output or "").strip().lower()
+    return sha or None
+
+
+def parse_verified_blobs(meta: dict) -> tuple[dict[str, str], list[str]]:
+    """Parse ``verified_blobs`` into ``({path: blob sha}, errors)``.
+
+    Each entry is ``"<watched path>=<blob sha>"``; the LAST ``=`` splits, so a
+    path may itself contain ``=``.  The error strings are the exact wording
+    :func:`validate` reports, so the message a writer sees and the reason the
+    gate reports can never drift apart.
+    """
+    errors: list[str] = []
+    blobs: dict[str, str] = {}
+    raw = meta.get("verified_blobs") if isinstance(meta, dict) else None
+    if raw is None:
+        return blobs, errors
+    if isinstance(raw, str):
+        return blobs, ["must be a list of strings, not a bare string"]
+    if not isinstance(raw, (list, tuple)):
+        return blobs, ["must be a list of strings"]
+    for entry in raw:
+        if not isinstance(entry, str):
+            errors.append(f"entry {entry!r}: must be a string")
+            continue
+        if "=" not in entry:
+            errors.append(f"entry {entry!r}: must be '<path>=<blob sha>'")
+            continue
+        path, _sep, sha = entry.rpartition("=")
+        path = _norm_watch_path(path)
+        sha = sha.strip()
+        if not path:
+            errors.append(f"entry {entry!r}: empty path")
+            continue
+        if not _BLOB_SHA_RE.match(sha):
+            errors.append(
+                f"entry {entry!r}: {sha!r} is not 7-40 hex characters of blob sha"
+            )
+            continue
+        blobs[path] = sha
+    return blobs, errors
+
+
 def staleness(
     meta: dict,
     repo_root: Path,
     *,
     runner: Runner | None = None,
     today: datetime.date | None = None,
+    rev: str | None = None,
+    self_path: str | None = None,
 ) -> tuple[str, str]:
-    """Return ``(status, reason)`` for one front-matter block."""
+    """Return ``(status, reason)`` for one front-matter block.
+
+    ``rev`` measures the SAME claims AT another revision (``git log
+    --since=<since> <rev>``, ``git rev-parse <rev>:<path>``) instead of at the
+    working tree: the base side of a growth-aware gate
+    (``scripts/verify_kb_alive.py --base``).  It exists so the base measurement
+    and the head measurement are one function and can never drift apart.
+    ``rev=None`` leaves the argv exactly as it was.
+
+    A ``verified_blobs`` entry is judged by CONTENT (the git blob sha of the
+    watched path), which survives a squash merge; every watched path WITHOUT a
+    blob entry keeps the date bound.  ``self_path`` is the document's own path:
+    a document that watches itself is dropped from the watched set and the
+    exclusion is REPORTED, never silent.
+    """
     meta = meta if isinstance(meta, dict) else {}
     today = today if today is not None else datetime.date.today()
     run = runner if runner is not None else default_runner
+    spec = rev if rev is not None else "HEAD"
 
     # (a) an explicit expiry wins over everything else.
     expires = meta.get("expires_when")
@@ -736,41 +862,86 @@ def staleness(
             return ("unknown", f"unparseable last_verified_at: {instant}")
         since = verified_at.isoformat()
 
+    # (b3) the content-addressed evidence.  A malformed entry is an ``unknown``
+    # for the same reason an unparseable ``last_verified_at`` is: a typo must be
+    # visible to the gate, never silently dropped.
+    blobs, blob_errors = parse_verified_blobs(meta)
+    if blob_errors:
+        return ("unknown", f"invalid verified_blobs: {blob_errors[0]}")
+
     if isinstance(verified_against, str):
         watched = [verified_against]
     elif isinstance(verified_against, list):
         watched = [item for item in verified_against if isinstance(item, str)]
     else:
         watched = []
+    watched = [_norm_watch_path(item) for item in watched]
 
-    # (c) ask git what changed since the verification date (or instant).
-    args = [
-        "git",
-        "log",
-        f"--since={since}",
-        "--name-only",
-        "--pretty=format:",
-    ]
-    try:
-        code, output = run(args, str(repo_root))
-    except OSError:
-        # Missing git, an OS error, or a refused host port (``PermissionError``
-        # is an ``OSError``): the default runner raises, an injected one may too.
-        return ("unknown", "git unavailable")
-    if code != 0:
-        return ("unknown", "git unavailable")
+    # (b4) a document that watches ITSELF goes stale on its own edits, so the
+    # self-reference is dropped -- and named in the reason, never dropped
+    # silently.
+    ignored_self = None
+    if self_path is not None:
+        own = _norm_watch_path(self_path)
+        if own in watched:
+            ignored_self = own
+            watched = [item for item in watched if item != own]
 
-    # (d) intersect the changed set with the watched set.
-    changed = {
-        line.strip() for line in (output or "").splitlines() if line.strip()
-    }
-    tracked = sorted(changed.intersection(watched))
-    if tracked:
-        listed = ", ".join(tracked[:3])
-        return (
-            "stale",
-            f"{len(tracked)} tracked file(s) changed since {since}: {listed}",
-        )
+    # (c) split the watched set: a path WITH a blob entry is judged by content,
+    # every other watched path keeps the date bound.
+    blob_watched = sorted({path for path in watched if path in blobs})
+    date_watched = {path for path in watched if path not in blobs}
+    reasons: list[str] = []
+
+    # (d) ask git for the blob sha each blob-watched path has NOW.
+    for path in blob_watched:
+        recorded = blobs[path].lower()
+        current = blob_sha(repo_root, path, rev=rev, runner=run)
+        if current is None:
+            reasons.append(f"watched path missing at {spec}: {path}")
+        elif current != recorded:
+            reasons.append(
+                f"blob changed: {path} "
+                f"(recorded {recorded[:_SHORT_SHA]}, "
+                f"current {current[:_SHORT_SHA]})"
+            )
+
+    # (e) ask git what changed since the verification date (or instant) - in the
+    # working tree, or (``rev``) as seen FROM that revision - for the paths the
+    # blob entries do not cover.
+    if date_watched:
+        args = ["git", "log", f"--since={since}"]
+        if rev is not None:
+            args.append(rev)
+        args += ["--name-only", "--pretty=format:"]
+        try:
+            code, output = run(args, str(repo_root))
+        except OSError:
+            # Missing git, an OS error, or a refused host port
+            # (``PermissionError`` is an ``OSError``): the default runner
+            # raises, an injected one may too.
+            return ("unknown", "git unavailable")
+        if code != 0:
+            return ("unknown", "git unavailable")
+
+        changed = {
+            line.strip() for line in (output or "").splitlines() if line.strip()
+        }
+        tracked = sorted(changed.intersection(date_watched))
+        if tracked:
+            listed = ", ".join(tracked[:3])
+            reasons.append(
+                f"{len(tracked)} tracked file(s) changed since {since}: {listed}"
+            )
+
+    # (f) any reason at all is ``stale``; the self-reference note rides along.
+    if reasons:
+        reason = "; ".join(reasons)
+        if ignored_self is not None:
+            reason += f"; ignored self-reference: {ignored_self}"
+        return ("stale", reason)
+    if ignored_self is not None:
+        return ("fresh", f"ignored self-reference: {ignored_self}")
     return ("fresh", "")
 
 
