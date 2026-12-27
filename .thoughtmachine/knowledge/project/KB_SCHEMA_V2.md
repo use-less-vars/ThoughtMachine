@@ -2,7 +2,8 @@
 tier: 2
 title: KB entry schema v2 - typed, supersedable, budget-enforced entries
 owner: infra
-last_verified: 2026-12-26
+last_verified: 2026-12-27
+last_verified_at: 2026-12-27T19:55:16Z
 verified_against: [tools/knowledge_base.py, tools/kb_schema.py, tools/kb_size_ratchet.py, scripts/kb_audit.py, docs/architecture/kb-resource-manifest.md]
 expires_when: 2027-03-12
 ---
@@ -18,6 +19,10 @@ expires_when: 2027-03-12
 - `tools/kb_schema.py::validate` checks value *shapes* only - `tier` in 0-3, `last_verified` a date, `verified_against` a list, `expires_when` a date or `never`. It requires no key, so `{}` validates, and unknown keys pass silently.
 - `tools/knowledge_base.py::_mode_append` refuses an append only when the file's *existing* front matter fails `validate` - the refusal returns before the write - and skips the check entirely when the file has no front matter (`legacy_no_meta`, which prints the hint).
 - `tools/knowledge_base.py::_require_evidence_class` refuses an entry that names no evidence class: `tools/kb_schema.py::parse_evidence_tag` reads a line-opening `[CLASS]` token against the closed five `tools/kb_schema.py::EVIDENCE_CLASSES`, and the refusal lands at append, update and `create_domain` before any byte is written. `TM_KB_EVIDENCE_OFF` in the environment is the escape hatch; `report_friction`, `archive` and `verify` are exempt. Gate: `tests/test_kb_evidence_gate.py`.
+
+One optional front-matter key is read by the staleness bound rather than by `validate`:
+
+- `last_verified_at` (optional) - a full ISO-8601 instant such as `2026-12-27T19:58:00Z`, a trailing `Z` and a naive value both tolerated. When it is present it replaces `last_verified`'s date as the `--since=` bound `tools/kb_schema.py::staleness` hands `git log`, so the freshness bound is sub-day instead of a date; present and unparseable (a date-only string included) gives `("unknown", "unparseable last_verified_at: <value>")` with no git call. Absent, the bound is the date, byte for byte as before.
 
 Everything else is aspiration:
 
@@ -81,7 +86,7 @@ Supersession is not deletion: nothing is removed; `_mode_archive` still moves wh
 
 ## D. Budget enforcement
 
-Ceilings are the per-file numbers in `scripts/kb_size_baseline.json` (161 entries, `free_bytes: 16384`).
+Ceilings are the per-file numbers in `scripts/kb_size_baseline.json` (163 entries, `free_bytes: 16384`).
 
 - **B1** Append computes projected size (current bytes + separator + entry bytes) and **REFUSES** when it would exceed the target's recorded ceiling. The refusal names file, ceiling, projected size, overshoot and remedy (archive under `_archive/`, or distill under this schema). It belongs at the existing single seam - `tools/knowledge_base.py::_mode_append` - i.e. before the write. **NOT IMPLEMENTED**: the tool never imports the ratchet, so no write is refused for size today.
 - **B2** Compatibility: pre-schema entries carry no id and no tag. They render `UNCLASSIFIED`, are never refused on read, and are migrated opportunistically when next touched. Cut-off **2027-06-30**: after it, a new entry without `evidence:` is refused. Refusing writes into untagged files would freeze the corpus exactly where it is worst.
@@ -187,6 +192,8 @@ Everything below is a PROPOSAL. [MEASURED] No claim id, no supersession link and
 
 - [MEASURED] Today `last_verified` is checked as a date and `verified_against` as a list (the first bullet of the Status list above), and this document's own expiring truth is a typed date, `expires_when: 2027-03-12`, over the five-file `verified_against` list named in §G - a date comparable to nothing.
 
+- [MEASURED] That date is the fallback bound, not the only one: when the optional `last_verified_at` key is present `tools/kb_schema.py::staleness` passes its instant to `git log --since=` (a trailing `Z` and a naive value both parse), and a value that is present and names no ISO-8601 datetime returns `("unknown", "unparseable last_verified_at: <value>")` with no git call. `tools/kb_schema.py::validate` has no key whitelist, so the key passes it silently whether or not it parses. Gates: `tests/test_kb_schema.py::test_staleness_last_verified_at_is_the_git_bound`, `::test_staleness_last_verified_at_tolerates_zulu_and_naive`, `::test_staleness_unknown_when_last_verified_at_is_unparseable`.
+
 - [PLAN] **K5 The current-truth query.** One query returns the live set: entries neither superseded (S1) nor refuted (K2), in the reader's scopes (K8), computed at read time from the links - no materialised "current" table, for the reason §C gives for deriving status. Superseded history is returned only on request (S1's opt-in) and every answer carries S1's count line, so an empty result cannot be read as a clean KB.
 
 - [PLAN] **K6 Todo and calendar are projections of that one set.** A TODO view lists live claims carrying an open obligation (an owner, a state, or a `PLAN` intent not yet enforced); a calendar view answers "what expires when" from `expires_when`, from `last_verified`, and from each named artefact's last change. Both are queries, never exports: a stored projection is the second source of truth §C rejects for status.
@@ -207,4 +214,4 @@ Everything below is a PROPOSAL. [MEASURED] No claim id, no supersession link and
 
 - [INFERRED] Order of landing: K1 and K4 first, because an id that survives a move and a freshness clock derived from artefacts are the two facts every other rule here reads; K5's query and K6's views are then pure functions of them.
 
-- [MEASURED] This section adds 6,888 B to a file blessed at 17,708 B, and the 2026-12-26 re-verification adds the rest; §G above admits a rise only with a fresh ruling, so the whole is provisional until the 27,289 recorded in `scripts/kb_size_baseline.json` is blessed.
+- [MEASURED] This section adds 6,888 B to a file blessed at 17,708 B, and the 2026-12-26 re-verification adds the rest; §G above admits a rise only with a fresh ruling, so the whole is provisional until the 28,623 recorded in `scripts/kb_size_baseline.json` is blessed.

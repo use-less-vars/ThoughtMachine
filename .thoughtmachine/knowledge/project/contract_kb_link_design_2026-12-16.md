@@ -2,7 +2,8 @@
 tier: 2
 title: Contract ledger to artefact edges (staleness for contract claims)
 owner: infra
-last_verified: 2026-12-26
+last_verified: 2026-12-27
+last_verified_at: 2026-12-27T19:58:10Z
 verified_against: [.thoughtmachine/knowledge/project/CONTRACTS.md, docs/CONTRACTS.md, scripts/kb_audit.py, tools/kb_schema.py, .thoughtmachine/knowledge/project/KB_SCHEMA_V2.md]
 expires_when: never
 ---
@@ -44,20 +45,25 @@ being Known gap 2.
 [MEASURED] Staleness is per document, not per claim: scripts/kb_audit.py
 report_stale takes candidates = documents with tier "2" and a non-empty
 verified_against, and per watched path _one_path_verdict clones
-doc.meta, swaps verified_against=[rel] and calls
+doc.meta, swaps verified_against=[rel] - the clone keeps the document's optional
+last_verified_at, so the instant reaches every per-path probe - and calls
 kb_schema.staleness(probe, repo, runner=_git_runner).
 
 [MEASURED] That verdict comes from tools/kb_schema.py::staleness:
 expires_when wins if set; else last_verified and verified_against are required,
-or ("unknown", "no last_verified/verified_against"); else it runs
-`git log --since=<date> --name-only --pretty=format:` (run from staleness); OSError or a
+or ("unknown", "no last_verified/verified_against"); else the git bound is
+last_verified's date, or the optional last_verified_at instant when that key is
+present, and an instant that is present and unparseable returns ("unknown",
+"unparseable last_verified_at: <value>") with no git call made; else it runs
+`git log --since=<bound> --name-only --pretty=format:` (run from staleness); OSError or a
 non-zero rc gives ("unknown", "git unavailable") (staleness's git-unavailable branch); the changed set is
 intersected with the watched list, yielding ("stale", "N tracked
-file(s) changed since <date>: ...") or ("fresh", "").
+file(s) changed since <bound>: ...") or ("fresh", "").
 
 [MEASURED] Two granularity facts follow: the watched set is matched against
 whole changed-path lines, so a `path::Symbol` spelling never matches (staleness);
-and --since takes a date, not a timestamp (staleness). The KB ledger is excluded
+and --since takes a date, or the optional last_verified_at instant when that key
+is present, never a per-file commit time (staleness). The KB ledger is excluded
 twice over - tier 1 (:2), empty verified_against (:6) - which is why a contract
 claim cannot go STALE today: the machinery exists and nothing is wired to it.
 
@@ -71,7 +77,10 @@ where class "external" - a real file outside the KB root - is not a defect.
 
 [MEASURED] Front-matter validation is shape-only: kb_schema.validate
 (named by KB_SCHEMA_V2.md, section "Status: what the code obeys today") checks tier 0-3, a date last_verified,
-a list verified_against and an expires_when of date-or-never; `{}` validates, so
+a list verified_against and an expires_when of date-or-never; the optional
+last_verified_at is not checked there at all - validate has no key whitelist, so
+the key passes whether or not it parses, and kb_schema.staleness is what reads
+it; `{}` validates, so
 a path in verified_against is never required to exist at load time.
 
 [MEASURED] The answer to a git-less host is the model to copy: git_usable
@@ -136,7 +145,7 @@ link-class check of the kind classify_dangling already computes and the
 audit does not yet call. A second step would add a claim-level section to
 scripts/kb_audit.py grouping report_stale's per-path verdicts under the rows
 listing them; until then the ledger is honest but unread, and the reader maps
-"N tracked file(s) changed since <date>" to a row by hand.
+"N tracked file(s) changed since <bound>" to a row by hand.
 
 [PLAN] Not claimed here: that any contract is stale or fresh today (unmeasured,
 no git); that the Artefacts column exists (it does not); that docs/CONTRACTS.md
