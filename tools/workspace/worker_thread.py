@@ -5678,10 +5678,20 @@ class WorkerThread(threading.Thread):
         # resolved_tool_names).  The dict-keyed-by-class-name shape is kept for
         # the process-mode kwarg map (worker_runtime_process._OPTIONAL_KWARGS).
         try:
+            # The BASE of that list is the GATE-DERIVED offered set: a tool the
+            # security gate would refuse for this worker's effective profile is
+            # never handed out.  One derivation -- the agent's own -- fed the
+            # SAME session/workspace ids, so this mirror and the list the
+            # worker's Agent builds cannot disagree (and it FAILS CLOSED).
+            from agent.core.agent import _gate_offered_tool_names
+            gate_names = _gate_offered_tool_names(
+                _config, self.session_id, self.workspace_id
+            )
             self._tool_classes = {
                 cls.__name__: cls
                 for cls in _config.get_filtered_tool_classes(
-                    allowed_names=resolved_tool_names
+                    allowed_names=resolved_tool_names,
+                    gate_names=gate_names,
                 )
             }
         except Exception as exc:

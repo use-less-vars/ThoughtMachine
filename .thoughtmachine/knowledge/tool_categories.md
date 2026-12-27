@@ -157,10 +157,10 @@ banned < ask < read < write < full
 
 ### Agent configuration (`agent/config/models.py`)
 
-`AgentConfig.enabled_tools` filters which tools are available. The
-`get_filtered_tool_classes()` method additionally respects `rag_enabled` and
-`kb_enabled` flags. Categories are **not** used for filtering — only the
-security gate uses them.
+`AgentConfig.enabled_tools` filters which tools are available and
+`get_filtered_tool_classes()` respects `rag_enabled`/`kb_enabled`. Categories
+**do** filter: the base is the gate-derived offered set, which `gate_names`
+only narrows.
 
 ### Worker tool resolution (`tools/workspace/worker.py`)
 

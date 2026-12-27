@@ -178,6 +178,20 @@ class ToolBase(BaseModel):
         """
         return cls.required_categories
 
+    @classmethod
+    def offer_probe_arguments(cls) -> dict:
+        """Return the params dict used to PROBE this tool's requirements.
+
+        ``security_gate.allowed_tool_names`` asks
+        :meth:`get_required_categories` with these params to decide whether the
+        gate would OFFER the tool at all.  The default ``{}`` asks the
+        params-less question (the same one
+        :meth:`get_required_category_variants` asks).  A subclass whose
+        requirements are meaningless without a params shape overrides this to
+        name the cheapest legal one.
+        """
+        return {}
+
     # Image attachment ids minted by THIS call (only meaningful when
     # ``returns_image_attachment`` is True).  A private attribute, so it can
     # never appear in a generated schema, a model_dump, or LLM arguments.

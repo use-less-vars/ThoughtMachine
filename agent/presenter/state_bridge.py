@@ -18,7 +18,6 @@ from agent.config import AgentConfig, load_default_config, load_factory_config, 
 from agent.config.loader import _compute_config_diff
 from agent.config import loader as config_loader
 from agent.config.provider_profile import ProviderManager
-from tools import SIMPLIFIED_TOOL_CLASSES
 from session.models import Session, RuntimeParams, ObservableList
 
 class StateBridge:
@@ -271,8 +270,12 @@ class StateBridge:
             raise ValueError('Neither OPENAI_API_KEY nor DEEPSEEK_API_KEY environment variables are set, and no api_key in config. Please set one of them or add api_key to config.')
 
         enabled_tools = config.get('enabled_tools', [])
+        # Late-bound read of the live registry: ``tools.SIMPLIFIED_TOOL_CLASSES``
+        # is REBOUND (never mutated) by ``tools/__init__`` while it populates,
+        # so a module-level by-value import can freeze an EMPTY/partial list.
+        from tools import simplified_tool_classes
         tool_classes = []
-        for tool_cls in SIMPLIFIED_TOOL_CLASSES:
+        for tool_cls in simplified_tool_classes():
             if tool_cls.__name__ in enabled_tools:
                 tool_classes.append(tool_cls)
 

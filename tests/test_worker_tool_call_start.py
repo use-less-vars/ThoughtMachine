@@ -383,15 +383,29 @@ class TestParallelToolCallIds:
         assert [e["tool_name"] for e in calls] == ["Thought", "NoSuchTool"], calls
 
         # Attribution (not just position): each result must describe the call
-        # carrying the SAME id, not merely the result in the same slot. Neither
-        # name resolves to a real tool class in this harness, so each result is
-        # the deterministic "Unknown tool: <its own name>" text.
+        # carrying the SAME id, not merely the result in the same slot.  Neither
+        # name is OFFERED here, but the two names refuse for DIFFERENT reasons,
+        # so the expected text is per name:
+        #   * "NoSuchTool" matches no registered tool class at all -> the
+        #     registry owns that refusal: "Unknown tool: NoSuchTool".
+        #   * "Thought" IS a registered tool class with no required capability
+        #     categories, so the gate allows it and the refusal names the real
+        #     layer -- nothing is offered because enabled_tools is empty.
+        # Reporting "Unknown tool: Thought" for the second one blamed the wrong
+        # layer (the offered set is the gate-allowed set).
+        expected_by_name = {
+            "Thought": (
+                "Permission denied: Thought is not offered in this session: "
+                "withheld by the session's enabled_tools allowlist."
+            ),
+            "NoSuchTool": "Unknown tool: NoSuchTool",
+        }
         name_by_id = {e["tool_call_id"]: e["tool_name"] for e in calls}
         for result in results:
             cid = result["tool_call_id"]
             assert cid in name_by_id, results
             assert result["tool_name"] == name_by_id[cid], (cid, result)
-            assert result["result"] == f"Unknown tool: {name_by_id[cid]}", (cid, result)
+            assert result["result"] == expected_by_name[name_by_id[cid]], (cid, result)
 
 
 # ======================================================================

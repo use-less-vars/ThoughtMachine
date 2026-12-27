@@ -261,6 +261,13 @@ class SessionConfig(BaseModel):
         ``enabled_tools=[...]``, ``system_prompt="..."`` -- survives untouched,
         and a later :meth:`update_tools` / :meth:`update_prompt` replaces those
         values in every mode.
+
+        The preset is an ALLOWLIST over the GATE-DERIVED offered set, never a
+        grant: the BASE of the runtime tool list is what the security gate
+        would offer for this session's effective profile
+        (``security_gate.allowed_tool_names``), so a mode -- ``custom``
+        included -- can only narrow that base and can never hand out a tool the
+        gate refuses.
         """
         if not self.mode:
             return self
@@ -311,7 +318,9 @@ class SessionConfig(BaseModel):
 
         Replaces the tool list in EVERY mode (``agent``, ``engineer``,
         ``custom``): the mode supplies a default preset at construction time,
-        it does not lock the list afterwards.
+        it does not lock the list afterwards.  The list stays a NARROWING of the
+        gate-derived offered set -- tools the security gate refuses for this
+        session remain unavailable whatever is written here.
         """
         self.enabled_tools = list(new_tools)
 

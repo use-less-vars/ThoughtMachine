@@ -411,7 +411,7 @@ stopped at that surface; this contract does not claim otherwise.
    `required=['credential:use']` before the vault is read and refuses when the gate answers no
    (`agent/core/agent.py:1202-1290`), and a gate that cannot be imported, or whose effective
    permissions never resolve, is a denial rather than an allow
-   (`agent/core/agent.py::_resolve_credential_placeholder:1173-1323`).
+   (`agent/core/agent.py::_resolve_credential_placeholder:1278-1390`).
 2. *No value in argv, the audit trail, a log or an exception.* The port writes key NAMES only —
    `credential_names` (declared order), `credential_key_names` (sorted), `stripped_env_keys` —
    into its PRE row (`thoughtmachine/host_port.py:1425-1428`), and promises in its own docstring that env values are
@@ -457,7 +457,7 @@ stopped at that surface; this contract does not claim otherwise.
 `thoughtmachine/host_port.py::_preflight:1319-1339`, `thoughtmachine/host_port.py:1281-1308`,
 `thoughtmachine/host_port.py:1382-1428`, `agent/core/tool_executor.py:1068-1093`,
 `agent/core/tool_executor.py:1117-1138`,
-`agent/core/agent.py::_resolve_credential_placeholder:1173-1323`, `agent/credentials/injector.py:73-99`,
+`agent/core/agent.py::_resolve_credential_placeholder:1278-1390`, `agent/credentials/injector.py:73-99`,
 `agent/credentials/injector.py::_validate_key`, `thoughtmachine/validation.py:63-67`,
 `security/sandboxed_execution.py:37-46`, `thoughtmachine/git_auth_env.py:50`,
 `tools/git_write_tool.py:2047-2054`, `web_ui/backend/workspace_routes.py:4111-4149`,
@@ -492,7 +492,7 @@ child environment; the vault reader shape-checks the name; and the git askpass c
 env-only. The three holes measured against the earlier row are CLOSED by #852 (`b7aafd0d`), each now
 with a test that detects its return: the agent `api_key` placeholder resolved with neither a
 `credential:use` check nor a `CREDENTIAL_USE` event and is now gated and audited
-(`agent/core/agent.py::_resolve_credential_placeholder:1173-1323`,
+(`agent/core/agent.py::_resolve_credential_placeholder:1278-1390`,
 `tests/test_credential_contract_holes.py:107-171`); the sandboxed door applied no credential-shaped
 scan and now drops inherited matching keys and refuses a matching `extra_env` key
 (`security/sandboxed_execution.py::_build_env:301-349`,

@@ -23,7 +23,7 @@ import logging
 import queue
 import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -2173,6 +2173,86 @@ def check_required_categories(
         if _pending_requests_lock is not None:
             with _pending_requests_lock:
                 _pending_security_requests.pop(request_id, None)
+
+
+def allowed_tool_names(
+    effective: Dict[str, Any],
+    tool_classes: Iterable[type],
+) -> frozenset[str]:
+    """Return the ``tool_name()`` of every tool class the gate would OFFER.
+
+    The gate-derived set is the BASE of the runtime tool list: a tool class is
+    offerable only when AT LEAST ONE of its requirement sets passes
+    :func:`check_required_categories` against *effective*.  The requirement
+    sets come from ``get_required_category_variants()`` (one per legal call
+    shape, ORed -- the gate ANDs any single list) and the probe arguments from
+    ``offer_probe_arguments()``.  Every downstream filter (``enabled_tools``,
+    ``resolved_tool_names``) can then only NARROW this set -- nothing outside
+    it can be granted back.
+
+    The probe runs with every prompt-related argument at its default, so an
+    ``ask``-gated category is refused here exactly as it is in a worker
+    context: nothing is published, nobody is prompted, no pending request is
+    registered, and no event bus is touched.
+
+    FAIL-SOFT: when the probe cannot be computed (the class raises), the tool
+    is OFFERED -- a broken probe must not silently delete a tool -- and the
+    number of such classes is reported in ONE ``logger.warning`` so the
+    degradation is never silent.
+
+    Args:
+        effective: Output of ``get_effective_permissions()``.
+        tool_classes: The candidate tool classes.
+
+    Returns:
+        The frozenset of offered tool names.
+    """
+    offered: set[str] = set()
+    unprobed: List[str] = []
+    for cls in tool_classes:
+        try:
+            name = cls.tool_name()
+        except Exception:
+            name = getattr(cls, "__name__", repr(cls))
+        try:
+            probe_factory = getattr(cls, "offer_probe_arguments", None)
+            probe = probe_factory() if callable(probe_factory) else {}
+            # Every requirement set the tool can demand (one per legal call
+            # shape) is probed and the outcome ORed: the tool is offerable when
+            # ANY shape it can really perform is grantable.  The gate ANDs the
+            # list it is given, so the params-less UNION would strip a tool
+            # whose granted shape is only one of several (GitWriteTool under a
+            # ``write_on_feature_branch`` grant).  An EMPTY variant list
+            # degrades to the params-less probe -- fail-closed.
+            variant_factory = getattr(cls, "get_required_category_variants", None)
+            variants = (
+                variant_factory(probe) if callable(variant_factory) else None
+            ) or [cls.get_required_categories(probe)]
+            offerable = False
+            for required in variants:
+                offerable, _reason = check_required_categories(
+                    required,
+                    effective,
+                    tool_name=name,
+                    tool_args=probe,
+                    description=f"offerability probe for '{name}'",
+                )
+                if offerable:
+                    break
+        except Exception:
+            unprobed.append(name)
+            offered.add(name)
+            continue
+        if offerable:
+            offered.add(name)
+    if unprobed:
+        logger.warning(
+            "allowed_tool_names: %d tool class(es) could not be probed and are "
+            "OFFERED fail-soft: %s",
+            len(unprobed),
+            ", ".join(sorted(unprobed)),
+        )
+    return frozenset(offered)
 
 
 def resolve_prompt(request_id: str, approved: bool, remember: bool = False) -> bool:

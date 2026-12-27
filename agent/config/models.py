@@ -1,7 +1,7 @@
 """
 Configuration models for the ThoughtMachine agent.
 """
-from typing import ClassVar, Optional, Callable, List, Any, Dict, FrozenSet, Literal, Tuple
+from typing import ClassVar, Optional, Callable, List, Any, Dict, FrozenSet, Literal, Tuple, Iterable
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 from pydantic import BaseModel, Field, field_validator, model_validator, model_serializer, ConfigDict
@@ -9,7 +9,6 @@ from agent.logging import log
 from agent.config.secret import Secret
 from agent.config.presets import AGENT_TOOLS, ENGINEER_TOOLS
 from agent.models.worker_definition import ignore_permission_footprint
-from tools import SIMPLIFIED_TOOL_CLASSES
 from thoughtmachine.security import SessionPermissions
 from thoughtmachine.timeout_constants import SOFT_BUDGET_FALLBACK_SECONDS
 
@@ -32,6 +31,24 @@ def _tool_matches_names(cls, names) -> bool:
     (a tool resolvable at spawn but filtered out at run time) creeps back in.
     """
     return cls.tool_name() in names or cls.__name__ in names
+
+
+def _default_enabled_tools() -> List[str]:
+    """Default ``enabled_tools``: the simplified toolset, read at CALL time.
+
+    ``tools.SIMPLIFIED_TOOL_CLASSES`` is REBOUND (not mutated) by
+    ``tools/__init__.py`` on every registration (``register_tool`` /
+    ``register_tool_class`` / ``_update_simplified_toolset``), so a
+    module-level ``from tools import SIMPLIFIED_TOOL_CLASSES`` is a by-value
+    snapshot that goes stale -- and is EMPTY when this module is imported
+    while the ``tools`` package is still mid-init
+    (``tools/__init__`` -> ``tools.container_control`` ->
+    ``agent.config.defaults`` -> ``agent.config/__init__`` -> here), which left
+    ``AgentConfig(mode='custom').enabled_tools == []`` and every runtime tool
+    list empty.  Read the LIVE registry through the accessor, at call time.
+    """
+    from tools import simplified_tool_classes
+    return [cls.tool_name() for cls in simplified_tool_classes()]
 
 
 def normalize_base_url(url: Optional[str]) -> Optional[str]:
@@ -379,14 +396,16 @@ class AgentConfig(BaseModel):
     kb_path: Optional[str] = Field(default=None, description="Path to knowledge base directory (None = default .thoughtmachine/knowledge/)")
     tool_output_token_limit: int = Field(default=10000, description='Maximum token limit for tool outputs (default 10,000 tokens)')
     detail: Literal['minimal', 'normal', 'verbose'] = Field(default='normal', description='Detail level for event display')
-    enabled_tools: List[str] = Field(default_factory=lambda: [cls.tool_name() for cls in SIMPLIFIED_TOOL_CLASSES], description='List of enabled tool names (stable tool_name(); legacy class names also accepted)')
+    enabled_tools: List[str] = Field(default_factory=_default_enabled_tools, description='List of enabled tool names (stable tool_name(); legacy class names also accepted)')
     # Defence in depth (capability registry phase 2): the tool names a frozen
     # ``CapabilityRegistry`` resolved for THIS instance.  ``None`` (the default)
     # means "no narrowing", so the main agent and every pre-registry path keep
-    # exactly the ``enabled_tools``-only behaviour.  When set, the runtime tool
-    # list becomes the INTERSECTION of ``enabled_tools`` and this set (see
-    # ``get_filtered_tool_classes``), so a bug that widens ``enabled_tools``
-    # cannot widen real tool availability.
+    # exactly the gate-derived behaviour.  When set, the runtime tool list
+    # becomes the INTERSECTION of the BASE -- the gate-derived offered set (see
+    # ``security_gate.allowed_tool_names``) -- ``enabled_tools`` and this set
+    # (see ``get_filtered_tool_classes``).  Neither ``enabled_tools`` nor this
+    # set is ever a BASE: both only NARROW, so a bug that widens
+    # ``enabled_tools`` cannot widen real tool availability.
     resolved_tool_names: Optional[FrozenSet[str]] = Field(default=None, description='Resolved capability-registry tool names; None means no narrowing beyond enabled_tools')
     timeout_seconds: int = Field(default=SOFT_BUDGET_FALLBACK_SECONDS, description='Maximum runtime in seconds before timeout')
     time_monitor_enabled: bool = Field(default=False, description='Enable time-based execution monitoring')
@@ -635,8 +654,18 @@ class AgentConfig(BaseModel):
         d.pop('stop_check', None)
         return d
 
-    def get_filtered_tool_classes(self, enabled_tools=None, allowed_names=None):
-        """Get tool classes filtered based on rag_enabled and enabled_tools.
+    def get_filtered_tool_classes(
+        self, enabled_tools=None, allowed_names=None, gate_names=None
+    ):
+        """Get tool classes filtered based on rag_enabled, the gate-derived
+        offered set and enabled_tools.
+
+        The BASE of the returned list is the GATE-DERIVED set: the tools the
+        security gate would actually offer for this session's effective
+        profile (see ``security_gate.allowed_tool_names``).  Every other
+        filter here -- ``gate_names``, ``enabled_tools`` and
+        ``self.resolved_tool_names`` -- only NARROWS that base: a tool the gate
+        refuses is never handed out, whatever a config or preset asks for.
 
         Args:
             enabled_tools: Optional override list of enabled tool names.
@@ -647,6 +676,12 @@ class AgentConfig(BaseModel):
                           provided, a class must ALSO match one of these names,
                           so the runtime list is an intersection and the
                           allowlist can only withdraw, never grant.
+            gate_names: Optional gate-derived offered tool names -- the BASE
+                          of the runtime list.  ``None`` (the default) means
+                          NO gate narrowing, so the result is exactly what the
+                          other filters produce.  When provided, a class must
+                          ALSO be in this set, so it can only withdraw, never
+                          grant.
 
         Returns:
             List of tool class objects.
@@ -657,6 +692,24 @@ class AgentConfig(BaseModel):
             tool_classes = [cls for cls in tool_classes if cls.__name__ != 'SearchCodebaseTool']
         if not self.kb_enabled:
             tool_classes = [cls for cls in tool_classes if cls.__name__ != 'KnowledgeBaseTool']
+        if gate_names is not None:
+            # The gate-derived offered set is the BASE: a tool the security gate
+            # would refuse for this session's effective profile is never handed
+            # out, whatever enabled_tools / the registry ask for.  Only
+            # withdraws -- a class dropped here is not resurrected by appearing
+            # in enabled_tools or allowed_names.
+            offered = frozenset(_LEGACY_TOOL_NAMES.get(name, name) for name in gate_names)
+            dropped = [cls for cls in tool_classes if not _tool_matches_names(cls, offered)]
+            tool_classes = [cls for cls in tool_classes if _tool_matches_names(cls, offered)]
+            if not tool_classes:
+                # A gate wipe-out must never be silent: name the count dropped.
+                log(
+                    'WARNING',
+                    'config.models',
+                    'gate-derived offered tool set is EMPTY -- dropping '
+                    f'{len(dropped)} tool(s): '
+                    f'{sorted({cls.tool_name() for cls in dropped})}',
+                )
         active_tools = enabled_tools if enabled_tools is not None else self.enabled_tools
         if active_tools is not None:
             # Legacy class names (configs written before the naming cleanup,
