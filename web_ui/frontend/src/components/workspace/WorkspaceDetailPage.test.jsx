@@ -252,11 +252,32 @@ function credentialReferencesPayload(overrides = {}) {
   }
 }
 
+// Realistic GET /api/workspace/{id}/provider-references payload (see
+// thoughtmachine/workspace_references.provider_references_report):
+//   {workspace_id, references: [{provider_id, status, label, imported_at,
+//    reason?}], fail_closed_reason, resolved_at}
+// `status` is 'resolved' | 'dangling'; `reason` is present only when dangling;
+// `label` is the profile's public label and is null when dangling;
+// `imported_at` is null on every row (the reused allowed_providers list holds
+// ids only).
+const PROVIDER_REFERENCES_URL = `/api/workspace/${WORKSPACE_ID}/provider-references`
+
+function providerReferencesPayload(overrides = {}) {
+  return {
+    workspace_id: WORKSPACE_ID,
+    references: [],
+    fail_closed_reason: null,
+    resolved_at: '2026-09-01T12:00:00Z',
+    ...overrides,
+  }
+}
+
 function routesFor(summary, extra = {}) {
   return {
     [`/api/workspace/${WORKSPACE_ID}/summary`]: summaryRoute(summary),
     '/api/tools': jsonOk({ tools: [] }),
     [CREDENTIAL_REFERENCES_URL]: jsonOk(credentialReferencesPayload()),
+    [PROVIDER_REFERENCES_URL]: jsonOk(providerReferencesPayload()),
     ...extra,
   }
 }
@@ -1246,6 +1267,885 @@ describe('WorkspaceDetailPage \u2014 Credentials tab', () => {
   })
 })
 
+describe('WorkspaceDetailPage \u2014 Providers tab', () => {
+  async function openProvidersTab() {
+    render(<WorkspaceDetailPage workspaceId={WORKSPACE_ID} />)
+    await screen.findByText('Research Sandbox')
+    fireEvent.click(screen.getByRole('tab', { name: 'Providers' }))
+  }
+
+  it('reads the workspace provider-references route and lists resolved and dangling rows', async () => {
+    const fetchMock = stubFetchByUrl(
+      routesFor(makeSummary(), {
+        [PROVIDER_REFERENCES_URL]: jsonOk(
+          providerReferencesPayload({
+            references: [
+              {
+                provider_id: 'openai',
+                status: 'resolved',
+                label: 'OpenAI',
+                imported_at: null,
+              },
+              {
+                provider_id: 'anthropic',
+                status: 'resolved',
+                label: 'Anthropic',
+                imported_at: null,
+              },
+              {
+                provider_id: 'ghost-provider',
+                status: 'dangling',
+                label: null,
+                imported_at: null,
+                reason: "provider 'ghost-provider' not found in the provider store",
+              },
+            ],
+          })
+        ),
+      })
+    )
+    await openProvidersTab()
+
+    expect(await screen.findByTestId('provider-reference-row-openai')).toBeInTheDocument()
+    expect(screen.getByTestId('provider-reference-status-openai')).toHaveTextContent(
+      'resolved'
+    )
+    expect(screen.getByTestId('provider-reference-label-openai')).toHaveTextContent(
+      'label: OpenAI'
+    )
+    expect(screen.getByTestId('provider-reference-label-anthropic')).toHaveTextContent(
+      'label: Anthropic'
+    )
+    // a resolved row carries no dangling copy
+    expect(screen.queryByTestId('provider-reference-dangling-openai')).toBeNull()
+
+    // The dangling row is LISTED, never filtered out, and carries the backend's
+    // reason verbatim; it has no label to show.
+    expect(screen.getByTestId('provider-reference-row-ghost-provider')).toBeInTheDocument()
+    expect(screen.getByTestId('provider-reference-status-ghost-provider')).toHaveTextContent(
+      'dangling'
+    )
+    expect(screen.getByTestId('provider-reference-reason-ghost-provider')).toHaveTextContent(
+      "provider 'ghost-provider' not found in the provider store"
+    )
+    expect(screen.getByTestId('provider-reference-dangling-ghost-provider')).toBeInTheDocument()
+    expect(screen.queryByTestId('provider-reference-label-ghost-provider')).toBeNull()
+
+    // imported_at is never rendered by this tab.
+    expect(screen.getByTestId('providers-tab').textContent).not.toContain('imported')
+
+    // resolved_at is echoed; the request went to the workspace's own route.
+    expect(screen.getByTestId('providers-resolved-at')).toHaveTextContent(
+      'resolved 2026-09-01T12:00:00Z'
+    )
+    expect(fetchMock.mock.calls.map(([u]) => String(u))).toContain(PROVIDER_REFERENCES_URL)
+  })
+
+  it('shows the loading note with zero rows while the fetch is in flight', async () => {
+    let settle
+    stubFetchByUrl(
+      routesFor(makeSummary(), {
+        [PROVIDER_REFERENCES_URL]: () =>
+          new Promise((resolve) => {
+            settle = resolve
+          }),
+      })
+    )
+    await openProvidersTab()
+
+    expect(screen.getByTestId('providers-loading')).toBeInTheDocument()
+    expect(screen.queryByTestId(/^provider-reference-row-/)).toBeNull()
+    expect(screen.queryByTestId('providers-empty')).toBeNull()
+
+    await act(async () => {
+      settle(jsonOk(providerReferencesPayload({ references: [] })))
+    })
+    expect(await screen.findByTestId('providers-empty')).toBeInTheDocument()
+  })
+
+  it('renders the empty copy only for a successful response with an empty references array', async () => {
+    stubFetchByUrl(
+      routesFor(makeSummary(), {
+        [PROVIDER_REFERENCES_URL]: jsonOk(providerReferencesPayload({ references: [] })),
+      })
+    )
+    await openProvidersTab()
+
+    expect(
+      await screen.findByText('This workspace references no providers.')
+    ).toBeInTheDocument()
+    expect(screen.queryByTestId('providers-fail-closed')).toBeNull()
+    expect(screen.queryByTestId('providers-error')).toBeNull()
+  })
+
+  it('echoes fail_closed_reason verbatim and never claims the workspace references nothing', async () => {
+    const reason =
+      'workspace capabilities.json is unreadable, so the provider reference list cannot be resolved: Expecting value: line 1 column 1 (char 0)'
+    stubFetchByUrl(
+      routesFor(makeSummary(), {
+        [PROVIDER_REFERENCES_URL]: jsonOk(
+          providerReferencesPayload({ references: [], fail_closed_reason: reason })
+        ),
+      })
+    )
+    await openProvidersTab()
+
+    expect(await screen.findByTestId('providers-fail-closed')).toHaveTextContent(reason)
+    expect(screen.queryByText('This workspace references no providers.')).toBeNull()
+  })
+
+  it('shows an alert carrying the backend message when the request fails', async () => {
+    stubFetchByUrl(
+      routesFor(makeSummary(), {
+        [PROVIDER_REFERENCES_URL]: jsonErr('workspace ws-1 not found', 404),
+      })
+    )
+    await openProvidersTab()
+
+    const alert = await screen.findByTestId('providers-error')
+    expect(alert).toHaveAttribute('role', 'alert')
+    expect(alert).toHaveTextContent('workspace ws-1 not found')
+    expect(screen.queryByTestId('providers-empty')).toBeNull()
+  })
+
+  it('treats a 2xx without a references array as a failed read, not an empty list', async () => {
+    stubFetchByUrl(
+      routesFor(makeSummary(), {
+        [PROVIDER_REFERENCES_URL]: jsonOk({ workspace_id: WORKSPACE_ID }),
+      })
+    )
+    await openProvidersTab()
+
+    const error = await screen.findByTestId('providers-error')
+    expect(error).toHaveTextContent('no references array')
+    expect(screen.queryByTestId('providers-empty')).toBeNull()
+  })
+})
+
+describe('WorkspaceDetailPage \u2014 credentials reference mutations', () => {
+  async function openCredentialsTab() {
+    render(<WorkspaceDetailPage workspaceId={WORKSPACE_ID} />)
+    await screen.findByText('Research Sandbox')
+    fireEvent.click(screen.getByRole('tab', { name: 'Credentials' }))
+  }
+
+  it('POSTs exactly {name} to the credential-references route and repaints from the returned report', async () => {
+    const mutationCalls = []
+    stubFetchByUrl(
+      routesFor(makeSummary(), {
+        [CREDENTIAL_REFERENCES_URL]: (url, init) => {
+          if (init && init.method === 'POST') {
+            mutationCalls.push({ url, init })
+            return jsonOk(
+              credentialReferencesPayload({
+                references: [
+                  {
+                    name: 'github-token',
+                    status: 'resolved',
+                    resolved_from: 'workspace',
+                    imported_at: null,
+                  },
+                  {
+                    name: 'db-password',
+                    status: 'resolved',
+                    resolved_from: 'workspace',
+                    imported_at: null,
+                  },
+                ],
+              })
+            )
+          }
+          return jsonOk(
+            credentialReferencesPayload({
+              references: [
+                {
+                  name: 'github-token',
+                  status: 'resolved',
+                  resolved_from: 'workspace',
+                  imported_at: null,
+                },
+              ],
+            })
+          )
+        },
+      })
+    )
+    await openCredentialsTab()
+
+    expect(await screen.findByTestId('credential-reference-row-github-token')).toBeInTheDocument()
+    // The GET report does not carry the new name yet.
+    expect(screen.queryByTestId('credential-reference-row-db-password')).toBeNull()
+
+    fireEvent.change(screen.getByTestId('credentials-add-input'), {
+      target: { value: 'db-password' },
+    })
+    fireEvent.click(screen.getByTestId('credentials-add-button'))
+
+    // The row appears only because the POST report listed it -- never optimistically.
+    expect(await screen.findByTestId('credential-reference-row-db-password')).toBeInTheDocument()
+    expect(screen.getByTestId('credential-reference-status-db-password')).toHaveTextContent(
+      'resolved'
+    )
+
+    expect(mutationCalls.length).toBe(1)
+    expect(mutationCalls[0].url).toBe(CREDENTIAL_REFERENCES_URL)
+    expect(mutationCalls[0].init.method).toBe('POST')
+    expect(JSON.parse(mutationCalls[0].init.body)).toEqual({ name: 'db-password' })
+  })
+
+  it('renders the 404 detail.errors message verbatim and keeps the rows and the typed value', async () => {
+    const message = "credential reference 'db-password' is not declared in this workspace"
+    stubFetchByUrl(
+      routesFor(makeSummary(), {
+        [CREDENTIAL_REFERENCES_URL]: (url, init) => {
+          if (init && init.method === 'POST') {
+            return jsonErr({ errors: [{ code: 'credential_not_found', message }] }, 404)
+          }
+          return jsonOk(
+            credentialReferencesPayload({
+              references: [
+                {
+                  name: 'github-token',
+                  status: 'resolved',
+                  resolved_from: 'workspace',
+                  imported_at: null,
+                },
+              ],
+            })
+          )
+        },
+      })
+    )
+    await openCredentialsTab()
+
+    expect(await screen.findByTestId('credential-reference-row-github-token')).toBeInTheDocument()
+
+    fireEvent.change(screen.getByTestId('credentials-add-input'), {
+      target: { value: 'db-password' },
+    })
+    fireEvent.click(screen.getByTestId('credentials-add-button'))
+
+    const alert = await screen.findByTestId('credentials-mutation-error')
+    expect(alert).toHaveAttribute('role', 'alert')
+    // The {code, message} entry is reduced to its message text, never stringified.
+    expect(alert).toHaveTextContent(message)
+    expect(alert.textContent).not.toContain('[object Object]')
+
+    // The list is untouched: nothing was added or removed.
+    expect(screen.getByTestId('credential-reference-row-github-token')).toBeInTheDocument()
+    expect(screen.queryByTestId('credential-reference-row-db-password')).toBeNull()
+    // The typed value stays so the user can retry.
+    expect(screen.getByTestId('credentials-add-input')).toHaveValue('db-password')
+  })
+
+  it('DELETEs the row url with no body and repaints from the returned {workspace_id, removed, references}', async () => {
+    const deleteCalls = []
+    stubFetchByUrl(
+      routesFor(makeSummary(), {
+        [`${CREDENTIAL_REFERENCES_URL}/db-password`]: (url, init) => {
+          deleteCalls.push({ url, init })
+          return jsonOk({
+            workspace_id: WORKSPACE_ID,
+            removed: 'db-password',
+            references: [
+              {
+                name: 'github-token',
+                status: 'resolved',
+                resolved_from: 'workspace',
+                imported_at: null,
+              },
+            ],
+          })
+        },
+        [CREDENTIAL_REFERENCES_URL]: jsonOk(
+          credentialReferencesPayload({
+            references: [
+              {
+                name: 'github-token',
+                status: 'resolved',
+                resolved_from: 'workspace',
+                imported_at: null,
+              },
+              {
+                name: 'db-password',
+                status: 'resolved',
+                resolved_from: 'workspace',
+                imported_at: null,
+              },
+            ],
+          })
+        ),
+      })
+    )
+    await openCredentialsTab()
+
+    expect(await screen.findByTestId('credential-reference-row-db-password')).toBeInTheDocument()
+    expect(screen.getByTestId('credentials-resolved-at')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId('credential-reference-remove-db-password'))
+
+    await waitFor(() =>
+      expect(screen.queryByTestId('credential-reference-remove-db-password')).toBeNull()
+    )
+    expect(screen.getByTestId('credential-reference-row-github-token')).toBeInTheDocument()
+    // The DELETE body carries no resolved_at, so the resolved note is gone.
+    expect(screen.queryByTestId('credentials-resolved-at')).toBeNull()
+
+    expect(deleteCalls.length).toBe(1)
+    expect(deleteCalls[0].url).toBe(`${CREDENTIAL_REFERENCES_URL}/db-password`)
+    expect(deleteCalls[0].init.method).toBe('DELETE')
+    expect(deleteCalls[0].init.body).toBeUndefined()
+  })
+
+  it('renders the DELETE 404 detail.errors message verbatim and keeps the row', async () => {
+    const message = "credential reference 'db-password' is not declared in this workspace"
+    stubFetchByUrl(
+      routesFor(makeSummary(), {
+        [`${CREDENTIAL_REFERENCES_URL}/db-password`]: jsonErr(
+          { errors: [{ code: 'credential_not_found', message }] },
+          404
+        ),
+        [CREDENTIAL_REFERENCES_URL]: jsonOk(
+          credentialReferencesPayload({
+            references: [
+              {
+                name: 'db-password',
+                status: 'resolved',
+                resolved_from: 'workspace',
+                imported_at: null,
+              },
+            ],
+          })
+        ),
+      })
+    )
+    await openCredentialsTab()
+
+    expect(await screen.findByTestId('credential-reference-row-db-password')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId('credential-reference-remove-db-password'))
+
+    const alert = await screen.findByTestId('credentials-mutation-error')
+    expect(alert).toHaveTextContent(message)
+    expect(alert.textContent).not.toContain('[object Object]')
+    // The row survives a failed removal.
+    expect(screen.getByTestId('credential-reference-row-db-password')).toBeInTheDocument()
+    expect(screen.getByTestId('credential-reference-remove-db-password')).toBeInTheDocument()
+    expect(screen.getByTestId('credential-reference-remove-db-password')).not.toBeDisabled()
+  })
+
+  it('disables the add button for a blank or whitespace-only name and issues no POST', async () => {
+    const fetchMock = stubFetchByUrl(
+      routesFor(makeSummary(), {
+        [CREDENTIAL_REFERENCES_URL]: (url, init) => {
+          if (init && init.method === 'POST') {
+            return jsonOk(credentialReferencesPayload({ references: [] }))
+          }
+          return jsonOk(
+            credentialReferencesPayload({
+              references: [
+                {
+                  name: 'github-token',
+                  status: 'resolved',
+                  resolved_from: 'workspace',
+                  imported_at: null,
+                },
+              ],
+            })
+          )
+        },
+      })
+    )
+    await openCredentialsTab()
+
+    expect(await screen.findByTestId('credential-reference-row-github-token')).toBeInTheDocument()
+    expect(screen.getByTestId('credentials-add-button')).toBeDisabled()
+
+    fireEvent.change(screen.getByTestId('credentials-add-input'), {
+      target: { value: '   ' },
+    })
+    expect(screen.getByTestId('credentials-add-button')).toBeDisabled()
+
+    fireEvent.click(screen.getByTestId('credentials-add-button'))
+
+    expect(fetchMock.mock.calls.some(([, init]) => init && init.method === 'POST')).toBe(false)
+    expect(screen.queryByTestId('credentials-mutation-error')).toBeNull()
+    expect(screen.queryByTestId('credentials-loading')).toBeNull()
+  })
+
+  it('locks every control while an add is in flight, then repaints on release with one POST', async () => {
+    let release
+    const gate = new Promise((resolve) => {
+      release = resolve
+    })
+    const fetchMock = stubFetchByUrl(
+      routesFor(makeSummary(), {
+        [CREDENTIAL_REFERENCES_URL]: (url, init) => {
+          if (init && init.method === 'POST') {
+            return gate.then(() =>
+              jsonOk(
+                credentialReferencesPayload({
+                  references: [
+                    {
+                      name: 'github-token',
+                      status: 'resolved',
+                      resolved_from: 'workspace',
+                      imported_at: null,
+                    },
+                    {
+                      name: 'db-password',
+                      status: 'resolved',
+                      resolved_from: 'workspace',
+                      imported_at: null,
+                    },
+                  ],
+                })
+              )
+            )
+          }
+          return jsonOk(
+            credentialReferencesPayload({
+              references: [
+                {
+                  name: 'github-token',
+                  status: 'resolved',
+                  resolved_from: 'workspace',
+                  imported_at: null,
+                },
+              ],
+            })
+          )
+        },
+      })
+    )
+    await openCredentialsTab()
+
+    expect(await screen.findByTestId('credential-reference-row-github-token')).toBeInTheDocument()
+
+    fireEvent.change(screen.getByTestId('credentials-add-input'), {
+      target: { value: 'db-password' },
+    })
+    fireEvent.click(screen.getByTestId('credentials-add-button'))
+
+    // While the mutation is pending every write control is locked and the
+    // list has not been touched optimistically.
+    await waitFor(() => expect(screen.getByTestId('credentials-add-button')).toBeDisabled())
+    expect(screen.getByTestId('credentials-add-button')).toHaveTextContent('Adding...')
+    expect(screen.getByTestId('credential-reference-remove-github-token')).toBeDisabled()
+    expect(screen.queryByTestId('credential-reference-row-db-password')).toBeNull()
+
+    // A second click while pending is a no-op.
+    fireEvent.click(screen.getByTestId('credentials-add-button'))
+    fireEvent.click(screen.getByTestId('credential-reference-remove-github-token'))
+    expect(
+      fetchMock.mock.calls.filter(([, init]) => init && init.method === 'POST').length
+    ).toBe(1)
+    expect(
+      fetchMock.mock.calls.filter(([, init]) => init && init.method === 'DELETE').length
+    ).toBe(0)
+
+    await act(async () => {
+      release()
+    })
+
+    expect(await screen.findByTestId('credential-reference-row-db-password')).toBeInTheDocument()
+    expect(
+      fetchMock.mock.calls.filter(([, init]) => init && init.method === 'POST').length
+    ).toBe(1)
+    expect(screen.getByTestId('credential-reference-remove-github-token')).not.toBeDisabled()
+  })
+})
+
+describe('WorkspaceDetailPage \u2014 providers reference mutations', () => {
+  async function openProvidersTab() {
+    render(<WorkspaceDetailPage workspaceId={WORKSPACE_ID} />)
+    await screen.findByText('Research Sandbox')
+    fireEvent.click(screen.getByRole('tab', { name: 'Providers' }))
+  }
+
+  it('POSTs exactly {provider_id} to the provider-references route and repaints from the returned report', async () => {
+    const mutationCalls = []
+    stubFetchByUrl(
+      routesFor(makeSummary(), {
+        [PROVIDER_REFERENCES_URL]: (url, init) => {
+          if (init && init.method === 'POST') {
+            mutationCalls.push({ url, init })
+            return jsonOk(
+              providerReferencesPayload({
+                references: [
+                  {
+                    provider_id: 'anthropic',
+                    status: 'resolved',
+                    label: 'Anthropic',
+                    imported_at: null,
+                  },
+                  {
+                    provider_id: 'openai',
+                    status: 'resolved',
+                    label: 'OpenAI',
+                    imported_at: null,
+                  },
+                ],
+              })
+            )
+          }
+          return jsonOk(
+            providerReferencesPayload({
+              references: [
+                {
+                  provider_id: 'anthropic',
+                  status: 'resolved',
+                  label: 'Anthropic',
+                  imported_at: null,
+                },
+              ],
+            })
+          )
+        },
+      })
+    )
+    await openProvidersTab()
+
+    expect(await screen.findByTestId('provider-reference-row-anthropic')).toBeInTheDocument()
+    // The GET report does not carry the new id yet.
+    expect(screen.queryByTestId('provider-reference-row-openai')).toBeNull()
+
+    fireEvent.change(screen.getByTestId('providers-add-input'), {
+      target: { value: 'openai' },
+    })
+    fireEvent.click(screen.getByTestId('providers-add-button'))
+
+    // The row appears only because the POST report listed it -- never optimistically.
+    expect(await screen.findByTestId('provider-reference-row-openai')).toBeInTheDocument()
+    expect(screen.getByTestId('provider-reference-status-openai')).toHaveTextContent('resolved')
+    expect(screen.getByTestId('provider-reference-label-openai')).toHaveTextContent('label: OpenAI')
+
+    expect(mutationCalls.length).toBe(1)
+    expect(mutationCalls[0].url).toBe(PROVIDER_REFERENCES_URL)
+    expect(mutationCalls[0].init.method).toBe('POST')
+    expect(JSON.parse(mutationCalls[0].init.body)).toEqual({ provider_id: 'openai' })
+  })
+
+  it('renders the 404 detail.errors message verbatim and keeps the rows and the typed value', async () => {
+    const message = "provider reference 'ghost-provider' is not declared in this workspace"
+    stubFetchByUrl(
+      routesFor(makeSummary(), {
+        [PROVIDER_REFERENCES_URL]: (url, init) => {
+          if (init && init.method === 'POST') {
+            return jsonErr({ errors: [{ code: 'provider_not_found', message }] }, 404)
+          }
+          return jsonOk(
+            providerReferencesPayload({
+              references: [
+                {
+                  provider_id: 'anthropic',
+                  status: 'resolved',
+                  label: 'Anthropic',
+                  imported_at: null,
+                },
+              ],
+            })
+          )
+        },
+      })
+    )
+    await openProvidersTab()
+
+    expect(await screen.findByTestId('provider-reference-row-anthropic')).toBeInTheDocument()
+
+    fireEvent.change(screen.getByTestId('providers-add-input'), {
+      target: { value: 'ghost-provider' },
+    })
+    fireEvent.click(screen.getByTestId('providers-add-button'))
+
+    const alert = await screen.findByTestId('providers-mutation-error')
+    expect(alert).toHaveAttribute('role', 'alert')
+    // The {code, message} entry is reduced to its message text, never stringified.
+    expect(alert).toHaveTextContent(message)
+    expect(alert.textContent).not.toContain('[object Object]')
+
+    // The list is untouched: nothing was added or removed.
+    expect(screen.getByTestId('provider-reference-row-anthropic')).toBeInTheDocument()
+    expect(screen.queryByTestId('provider-reference-row-ghost-provider')).toBeNull()
+    // The typed value stays so the user can retry.
+    expect(screen.getByTestId('providers-add-input')).toHaveValue('ghost-provider')
+  })
+
+  it('DELETEs the row url with no body and repaints from the returned {workspace_id, removed, references}', async () => {
+    const deleteCalls = []
+    stubFetchByUrl(
+      routesFor(makeSummary(), {
+        [`${PROVIDER_REFERENCES_URL}/ghost-provider`]: (url, init) => {
+          deleteCalls.push({ url, init })
+          return jsonOk({
+            workspace_id: WORKSPACE_ID,
+            removed: 'ghost-provider',
+            references: [
+              {
+                provider_id: 'anthropic',
+                status: 'resolved',
+                label: 'Anthropic',
+                imported_at: null,
+              },
+            ],
+          })
+        },
+        [PROVIDER_REFERENCES_URL]: jsonOk(
+          providerReferencesPayload({
+            references: [
+              {
+                provider_id: 'anthropic',
+                status: 'resolved',
+                label: 'Anthropic',
+                imported_at: null,
+              },
+              {
+                provider_id: 'ghost-provider',
+                status: 'dangling',
+                label: null,
+                imported_at: null,
+                reason: "provider 'ghost-provider' not found in the provider store",
+              },
+            ],
+          })
+        ),
+      })
+    )
+    await openProvidersTab()
+
+    expect(await screen.findByTestId('provider-reference-row-ghost-provider')).toBeInTheDocument()
+    expect(screen.getByTestId('providers-resolved-at')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId('provider-reference-remove-ghost-provider'))
+
+    await waitFor(() =>
+      expect(screen.queryByTestId('provider-reference-remove-ghost-provider')).toBeNull()
+    )
+    expect(screen.getByTestId('provider-reference-row-anthropic')).toBeInTheDocument()
+    // The DELETE body carries no resolved_at, so the resolved note is gone.
+    expect(screen.queryByTestId('providers-resolved-at')).toBeNull()
+
+    expect(deleteCalls.length).toBe(1)
+    expect(deleteCalls[0].url).toBe(`${PROVIDER_REFERENCES_URL}/ghost-provider`)
+    expect(deleteCalls[0].init.method).toBe('DELETE')
+    expect(deleteCalls[0].init.body).toBeUndefined()
+  })
+
+  it('renders the DELETE 404 detail.errors message verbatim and keeps the row', async () => {
+    const message = "provider reference 'ghost-provider' is not declared in this workspace"
+    stubFetchByUrl(
+      routesFor(makeSummary(), {
+        [`${PROVIDER_REFERENCES_URL}/ghost-provider`]: jsonErr(
+          { errors: [{ code: 'provider_not_found', message }] },
+          404
+        ),
+        [PROVIDER_REFERENCES_URL]: jsonOk(
+          providerReferencesPayload({
+            references: [
+              {
+                provider_id: 'ghost-provider',
+                status: 'dangling',
+                label: null,
+                imported_at: null,
+                reason: "provider 'ghost-provider' not found in the provider store",
+              },
+            ],
+          })
+        ),
+      })
+    )
+    await openProvidersTab()
+
+    expect(await screen.findByTestId('provider-reference-row-ghost-provider')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId('provider-reference-remove-ghost-provider'))
+
+    const alert = await screen.findByTestId('providers-mutation-error')
+    expect(alert).toHaveTextContent(message)
+    expect(alert.textContent).not.toContain('[object Object]')
+    // The row survives a failed removal.
+    expect(screen.getByTestId('provider-reference-row-ghost-provider')).toBeInTheDocument()
+    expect(screen.getByTestId('provider-reference-remove-ghost-provider')).not.toBeDisabled()
+  })
+
+  it('disables the add button for a blank or whitespace-only id and issues no POST', async () => {
+    const fetchMock = stubFetchByUrl(
+      routesFor(makeSummary(), {
+        [PROVIDER_REFERENCES_URL]: (url, init) => {
+          if (init && init.method === 'POST') {
+            return jsonOk(providerReferencesPayload({ references: [] }))
+          }
+          return jsonOk(
+            providerReferencesPayload({
+              references: [
+                {
+                  provider_id: 'anthropic',
+                  status: 'resolved',
+                  label: 'Anthropic',
+                  imported_at: null,
+                },
+              ],
+            })
+          )
+        },
+      })
+    )
+    await openProvidersTab()
+
+    expect(await screen.findByTestId('provider-reference-row-anthropic')).toBeInTheDocument()
+    expect(screen.getByTestId('providers-add-button')).toBeDisabled()
+
+    fireEvent.change(screen.getByTestId('providers-add-input'), { target: { value: '   ' } })
+    expect(screen.getByTestId('providers-add-button')).toBeDisabled()
+
+    fireEvent.click(screen.getByTestId('providers-add-button'))
+
+    expect(fetchMock.mock.calls.some(([, init]) => init && init.method === 'POST')).toBe(false)
+    expect(screen.queryByTestId('providers-mutation-error')).toBeNull()
+    expect(screen.queryByTestId('providers-loading')).toBeNull()
+  })
+
+  it('locks every control while an add is in flight, then repaints on release with one POST', async () => {
+    let release
+    const gate = new Promise((resolve) => {
+      release = resolve
+    })
+    const fetchMock = stubFetchByUrl(
+      routesFor(makeSummary(), {
+        [PROVIDER_REFERENCES_URL]: (url, init) => {
+          if (init && init.method === 'POST') {
+            return gate.then(() =>
+              jsonOk(
+                providerReferencesPayload({
+                  references: [
+                    {
+                      provider_id: 'anthropic',
+                      status: 'resolved',
+                      label: 'Anthropic',
+                      imported_at: null,
+                    },
+                    {
+                      provider_id: 'openai',
+                      status: 'resolved',
+                      label: 'OpenAI',
+                      imported_at: null,
+                    },
+                  ],
+                })
+              )
+            )
+          }
+          return jsonOk(
+            providerReferencesPayload({
+              references: [
+                {
+                  provider_id: 'anthropic',
+                  status: 'resolved',
+                  label: 'Anthropic',
+                  imported_at: null,
+                },
+              ],
+            })
+          )
+        },
+      })
+    )
+    await openProvidersTab()
+
+    expect(await screen.findByTestId('provider-reference-row-anthropic')).toBeInTheDocument()
+
+    fireEvent.change(screen.getByTestId('providers-add-input'), {
+      target: { value: 'openai' },
+    })
+    fireEvent.click(screen.getByTestId('providers-add-button'))
+
+    // While the mutation is pending every write control is locked and the
+    // list has not been touched optimistically.
+    await waitFor(() => expect(screen.getByTestId('providers-add-button')).toBeDisabled())
+    expect(screen.getByTestId('providers-add-button')).toHaveTextContent('Adding...')
+    expect(screen.getByTestId('provider-reference-remove-anthropic')).toBeDisabled()
+    expect(screen.queryByTestId('provider-reference-row-openai')).toBeNull()
+
+    // A second click while pending is a no-op.
+    fireEvent.click(screen.getByTestId('providers-add-button'))
+    fireEvent.click(screen.getByTestId('provider-reference-remove-anthropic'))
+    expect(
+      fetchMock.mock.calls.filter(([, init]) => init && init.method === 'POST').length
+    ).toBe(1)
+    expect(
+      fetchMock.mock.calls.filter(([, init]) => init && init.method === 'DELETE').length
+    ).toBe(0)
+
+    await act(async () => {
+      release()
+    })
+
+    expect(await screen.findByTestId('provider-reference-row-openai')).toBeInTheDocument()
+    expect(
+      fetchMock.mock.calls.filter(([, init]) => init && init.method === 'POST').length
+    ).toBe(1)
+    expect(screen.getByTestId('provider-reference-remove-anthropic')).not.toBeDisabled()
+  })
+
+  it('lists a dangling row returned by the POST report with its Remove control and dangling copy', async () => {
+    stubFetchByUrl(
+      routesFor(makeSummary(), {
+        [PROVIDER_REFERENCES_URL]: (url, init) => {
+          if (init && init.method === 'POST') {
+            return jsonOk(
+              providerReferencesPayload({
+                references: [
+                  {
+                    provider_id: 'openai',
+                    status: 'resolved',
+                    label: 'OpenAI',
+                    imported_at: null,
+                  },
+                  {
+                    provider_id: 'ghost-provider',
+                    status: 'dangling',
+                    label: null,
+                    imported_at: null,
+                    reason: "provider 'ghost-provider' not found in the provider store",
+                  },
+                ],
+              })
+            )
+          }
+          return jsonOk(providerReferencesPayload({ references: [] }))
+        },
+      })
+    )
+    await openProvidersTab()
+
+    expect(await screen.findByTestId('providers-empty')).toBeInTheDocument()
+
+    fireEvent.change(screen.getByTestId('providers-add-input'), {
+      target: { value: 'ghost-provider' },
+    })
+    fireEvent.click(screen.getByTestId('providers-add-button'))
+
+    // A dangling row is LISTED, never filtered out, and stays removable.
+    expect(await screen.findByTestId('provider-reference-row-ghost-provider')).toBeInTheDocument()
+    expect(screen.getByTestId('provider-reference-status-ghost-provider')).toHaveTextContent(
+      'dangling'
+    )
+    expect(screen.getByTestId('provider-reference-dangling-ghost-provider')).toHaveTextContent(
+      'Dangling: the referenced provider profile is missing and cannot be used.'
+    )
+    expect(
+      screen.getByTestId('provider-reference-reason-ghost-provider')
+    ).toHaveTextContent("provider 'ghost-provider' not found in the provider store")
+    expect(screen.queryByTestId('provider-reference-label-ghost-provider')).toBeNull()
+    expect(screen.getByTestId('provider-reference-remove-ghost-provider')).toBeInTheDocument()
+    expect(screen.getByTestId('provider-reference-remove-ghost-provider')).not.toBeDisabled()
+
+    // The resolved sibling row renders alongside it.
+    expect(screen.getByTestId('provider-reference-label-openai')).toHaveTextContent('label: OpenAI')
+    expect(screen.getByTestId('providers-tab').textContent).not.toContain('imported')
+  })
+})
+
 // Realistic GET /api/workspace/{id}/mcp_servers payload: the route serves the
 // workspace's mcp_servers.json VERBATIM as a bare JSON array (no field
 // whitelist, no redaction), so a row MAY carry env / args / headers /
@@ -1424,4 +2324,3 @@ describe('WorkspaceDetailPage \u2014 MCP servers tab', () => {
     expect(screen.queryByTestId(/^mcp-server-row-/)).toBeNull()
   })
 })
-
