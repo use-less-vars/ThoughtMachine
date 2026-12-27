@@ -3,7 +3,7 @@ tier: 2
 title: Brief design (the context a spawned worker is handed)
 owner: infra
 last_verified: 2026-12-27
-last_verified_at: 2026-12-27T19:55:16Z
+last_verified_at: 2026-12-27T19:58:10Z
 verified_against: [.thoughtmachine/knowledge/project/KB_SCHEMA_V2.md, tools/kb_schema.py]
 expires_when: never
 ---

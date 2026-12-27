@@ -3,7 +3,7 @@ tier: 2
 title: Contract ledger to artefact edges (staleness for contract claims)
 owner: infra
 last_verified: 2026-12-27
-last_verified_at: 2026-12-27T19:55:16Z
+last_verified_at: 2026-12-27T19:58:10Z
 verified_against: [.thoughtmachine/knowledge/project/CONTRACTS.md, docs/CONTRACTS.md, scripts/kb_audit.py, tools/kb_schema.py, .thoughtmachine/knowledge/project/KB_SCHEMA_V2.md]
 expires_when: never
 ---
