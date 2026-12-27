@@ -34,6 +34,14 @@ except ImportError:
     dump_messages = lambda messages, label: None
 DEBUG_CONTEXT = os.environ.get('DEBUG_CONTEXT') is not None
 
+#: Content of the synthetic tool result emitted for a tool call whose result was
+#: never committed.  The call itself is KEPT (dropping it erased the record that
+#: the call was ever made); only its missing result is stood in for, so the
+#: assistant's ``tool_calls`` have one result each.
+MISSING_TOOL_RESULT_CONTENT = (
+    '[no result committed: the tool call was interrupted before it returned]'
+)
+
 # Import shared turn-grouping utility
 try:
     from agent.core.message_utils import group_messages_into_turns
@@ -126,6 +134,17 @@ class ContextBuilder(ABC):
         3. Assistant messages with tool_calls that don't have complete tool responses
         4. Duplicate tool messages for the same tool_call_id
         
+        A tool call whose result never landed KEEPS its place in the assistant
+        message's ``tool_calls``; the missing result is represented by ONE
+        synthetic ``role: 'tool'`` message per missing ``tool_call_id``, emitted
+        in ``tool_calls`` order where a real result would have gone
+        (``context_builder.MISSING_TOOL_RESULT_CONTENT``).  Dropping the
+        ``tool_calls`` instead turned an interrupted call into a silent gap: an
+        assistant with no calls left is indistinguishable from one that never
+        called anything.  The result window is idempotent: a synthetic result
+        carries its own ``tool_call_id``, so a second pass reads the window as
+        complete and emits nothing further.
+
         INVARIANT: this may hide a tool CALL that never produced a result -- it
         may never hide a result the harness already handed to the model.  The
         result is evidence, and a model that loses evidence reports phantom
@@ -194,8 +213,9 @@ class ContextBuilder(ABC):
                     # A committed Respond's answer lives only in its call
                     # arguments: Respond.execute() returns self.content as the
                     # tool result, so nothing copies it into assistant content.
-                    # If that result never landed, popping tool_calls below
-                    # would erase the only copy of the answer. Recover it first.
+                    # If that result never landed, the call's arguments are the
+                    # only copy of the answer. Recover it into the assistant
+                    # content as well as standing in for the missing result.
                     _content = cleaned_msg.get('content')
                     if isinstance(_content, str):
                         _empty_content = not _content.strip()
@@ -206,13 +226,34 @@ class ContextBuilder(ABC):
                         recovered = ContextBuilder._recover_orphaned_payloads(tool_calls, missing_ids)
                         if recovered:
                             cleaned_msg['content'] = recovered
-                    cleaned_msg.pop('tool_calls', None)
+                    # The tool_calls STAY: popping them erased the only record
+                    # that the call was ever made, and left an assistant message
+                    # that reads as if it had never called anything.  Every call
+                    # gets a result -- the committed one where it landed, a
+                    # synthetic one where it did not -- emitted in tool_calls
+                    # order, so the window is complete and a second pass over
+                    # this output is stable (idempotent).
                     result.append(cleaned_msg)
+                    name_on_results = any('name' in tm for tm in tool_messages)
+                    for tc in tool_calls:
+                        tc_id = tc.get('id')
+                        if not tc_id:
+                            continue
+                        if tc_id in tool_call_id_to_message:
+                            result.append(tool_call_id_to_message[tc_id])
+                            continue
+                        synthesized = {
+                            'role': 'tool',
+                            'tool_call_id': tc_id,
+                            'content': MISSING_TOOL_RESULT_CONTENT,
+                        }
+                        if name_on_results:
+                            name = (tc.get('function') or {}).get('name') or tc.get('name')
+                            if name:
+                                synthesized['name'] = name
+                        result.append(synthesized)
                     result.extend(deferred_notices)
-                    logger.debug(f'[DEBUG_CONTEXT] Removing incomplete tool sequence: {len(tool_call_id_to_call)} calls but only {len(tool_call_id_to_message)} valid tool messages ({missing_count} missing)')
-                    if _empty_content and not recovered:
-                        missing_names = sorted({str((tc.get('function') or {}).get('name') or tc.get('name') or 'unknown') for tc in tool_calls if tc.get('id') in missing_ids})
-                        logger.warning(f'[DEBUG_CONTEXT] Dropping tool_calls with no committed result leaves an EMPTY assistant message: tool_calls={missing_names} tool_call_ids={missing_ids} ({missing_count} missing) - any payload carried only by those calls is no longer visible to the model')
+                    logger.debug(f'[DEBUG_CONTEXT] Synthesizing {missing_count} missing tool result(s) for an incomplete tool sequence: {len(tool_call_id_to_call)} calls, {len(tool_call_id_to_message)} committed results, missing tool_call_ids={missing_ids}')
                     i = j
                 else:
                     result.append(msg)
