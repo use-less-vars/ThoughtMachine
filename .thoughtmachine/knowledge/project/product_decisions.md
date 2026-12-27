@@ -2,7 +2,8 @@
 tier: 2
 title: Product decisions (running list)
 owner: housekeeping
-last_verified: 2026-12-26
+last_verified: 2026-12-27
+last_verified_at: 2026-12-27T19:55:16Z
 verified_against: [agent/config/models.py, agent/config/presets.py, session/tool_presets.py, resources/engineer_system_prompt.txt, tools/kb_schema.py]
 expires_when: never
 ---

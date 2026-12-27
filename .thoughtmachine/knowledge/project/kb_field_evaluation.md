@@ -2,7 +2,8 @@
 tier: 2
 title: Field evaluation ledger - KB v0.1
 owner: infra
-last_verified: 2026-12-25
+last_verified: 2026-12-27
+last_verified_at: 2026-12-27T19:55:16Z
 verified_against: [tools/kb_schema.py, tools/knowledge_base.py]
 expires_when: never
 ---
