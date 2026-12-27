@@ -79,10 +79,16 @@ const IMAGE_ONLY_QUERY_PLACEHOLDER = '[Image attached]'
  */
 const ACK_TIMEOUT_MS = 10000
 
+/* A resume is fire-and-forget too: 'resuming' is cleared only by a state frame,
+ * so a silent server would leave the bar claiming to resume forever. Bound the
+ * wait the same way the send ack is bounded. */
+const RESUME_TIMEOUT_MS = 10000
+
 const BLOCKED_MESSAGE =
   'This session is no longer available on the server -- your message was not sent. Start a new session, then send it again.'
 const QUEUED_MESSAGE = 'Queued -- will send when the connection returns'
 const NO_CONFIRMATION_MESSAGE = 'No confirmation from the server'
+const RESUME_NO_CONFIRMATION_MESSAGE = 'No confirmation from the server that the resume took effect -- the turn may still be paused. Send Resume again or Stop.'
 /* State-scoped channel notice. Distinct from the send-scoped notice below:
  * this one answers "is my channel up?" before any send is attempted, the
  * other answers "what happened to the message I just sent?". Both may be
@@ -294,6 +300,26 @@ function QueryBar({ sendCommand, status, isRunning, config, mode, sessionId, ses
     setSendNotice({ kind: 'rejected', text: rejectionMessage(queryOutcome.reason) })
   }, [queryOutcome])
 
+  /* The resume path has no answer channel of its own either: pauseIntent
+   * 'resuming' is cleared only by a state frame, so a server that says nothing
+   * leaves the bar claiming to resume indefinitely and the Resume control
+   * withdrawn. While a resume is pending, arm a timer; if it fires and the
+   * store still holds 'resuming' for this session (no frame has settled it),
+   * drop the intent and report the silence. The cleanup cancels the timer as
+   * soon as a frame settles the resume, so a normal resume never reaches it.
+   * The draft is NOT cleared: a timeout is a report, not a reason to lose text. */
+  useEffect(() => {
+    if (!resumePending || !sessionId) return undefined
+    const timer = setTimeout(() => {
+      // Re-read the store at fire time: only clear the intent this timer was
+      // armed for, never one a state frame has already settled.
+      if (useStore.getState().pauseIntent[sessionId] !== 'resuming') return
+      setPauseIntent(sessionId, null)
+      setSendNotice({ kind: 'timeout', text: RESUME_NO_CONFIRMATION_MESSAGE })
+    }, RESUME_TIMEOUT_MS)
+    return () => clearTimeout(timer)
+  }, [resumePending, sessionId])
+
   const addImageFile = async (file) => {
     const mediaType = String(file.type || '').toLowerCase()
     if (!ALLOWED_MEDIA_TYPES.includes(mediaType)) {
@@ -412,6 +438,14 @@ function QueryBar({ sendCommand, status, isRunning, config, mode, sessionId, ses
     } else if (isPaused) {
       const trimmedQuery = query.trim()
       const hasImages = imagesRef.current.length > 0
+      /* An empty draft has nothing to continue WITH: the backend refuses an
+       * empty query ('Query cannot be empty.'), so a paused Run with no text
+       * and no attached image resumes the turn instead of sending a blank
+       * message. resume_session takes no query, so nothing is lost. */
+      if (!trimmedQuery && !hasImages) {
+        handleResume()
+        return
+      }
       if (hasImages) {
         registerPastedImagePreviews(imagesRef.current, trimmedQuery || IMAGE_ONLY_QUERY_PLACEHOLDER)
       }
@@ -427,6 +461,9 @@ function QueryBar({ sendCommand, status, isRunning, config, mode, sessionId, ses
 
   const handleStop = () => {
     sendCommand('stop_session', {})
+    // Stop also cancels a resume that is still waiting for its state frame, so
+    // the operator is not left watching a resume notice that never settles.
+    if (resumePending && sessionId) setPauseIntent(sessionId, null)
   }
 
   const handleResume = () => {
