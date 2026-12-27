@@ -2,7 +2,7 @@
 tier: 2
 title: Design pass - container lifecycle and reclamation
 owner: housekeeping
-last_verified: 2026-12-26
+last_verified: 2026-12-27
 verified_against:
   - infra/container_manager.py
 expires_when: 2027-03-05
