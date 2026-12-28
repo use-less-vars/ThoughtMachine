@@ -123,6 +123,7 @@ import asyncio
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import shutil
@@ -1328,6 +1329,16 @@ async def lifespan(app: FastAPI):
     """Lifespan handler — registers signal handlers for graceful shutdown."""
     log('INFO', 'server', 'ThoughtMachine Web UI server starting ...')
     log('INFO', 'server', f'Starting ThoughtMachine server — revision {_SERVER_REVISION}')
+    # Operator-facing shutdown affordance.  It can only be armed from inside
+    # the RUNNING server: uvicorn owns SIGINT/SIGTERM while it serves, so
+    # arming it at import time would be clobbered.
+    #
+    # `kill -USR1 <pid>` (live stack dump) is NOT armed here: main()'s first
+    # statement arms crash forensics (_install_crash_forensics -> FaultCapture
+    # in tools/crash_forensics.py), which already registers SIGUSR1 with
+    # faulthandler and points it at the fault log.  A second registration here
+    # would silently retarget that dump to stderr (the default file).
+    _install_sigint_force_exit()
 
     # Stdlib logging console layer (human-readable lifecycle lines)
     try:
@@ -7464,6 +7475,67 @@ def _install_crash_forensics(directory=None) -> dict:
         return {'unavailable': reason}
 
 
+# ── Shutdown ergonomics: bounded grace, force-exit ────────────────────────
+# uvicorn's defaults leave two operator traps open:
+#
+# 1. `timeout_graceful_shutdown` defaults to None — uvicorn waits FOREVER for
+#    in-flight requests/tasks.  One stuck WebSocket and the process never
+#    exits.  GRACEFUL_SHUTDOWN_TIMEOUT_S bounds that wait.
+# 2. A hung shutdown must stay escapable: the first Ctrl+C asks for a graceful
+#    exit (chained to uvicorn's handler), a second one hard-exits.
+#
+# The third operator affordance — `kill -USR1 <pid>` dumps every thread's stack
+# and keeps the process alive — is owned by FaultCapture
+# (tools/crash_forensics.py), armed by _install_crash_forensics() as the first
+# statement of main().  Nothing here registers SIGUSR1: a second registration
+# would move the dump off the fault log and onto stderr.
+#
+# None of this is installed at import time — importing this module must never
+# hijack the signal handlers of the importing process.
+GRACEFUL_SHUTDOWN_TIMEOUT_S = 5
+
+_SIGINT_PRESSES = 0  # SIGINT presses seen by the counting handler
+_SIGINT_PREVIOUS_HANDLER: Any = None  # handler the counting handler wraps
+_SIGINT_FORCE_EXIT_ARMED = False  # True once the counting handler was installed
+
+
+def _sigint_force_exit_handler(signum, frame):
+    """Count SIGINT presses: the 1st stays graceful, the 2nd forces exit."""
+    global _SIGINT_PRESSES
+    _SIGINT_PRESSES += 1
+    if _SIGINT_PRESSES >= 2:
+        log('WARNING', 'server', f'Interrupt #{_SIGINT_PRESSES} — forcing exit')
+        os._exit(1)
+    previous = _SIGINT_PREVIOUS_HANDLER
+    if callable(previous) and previous is not _sigint_force_exit_handler:
+        try:
+            return previous(signum, frame)
+        except Exception as exc:
+            log('WARNING', 'server', f'Previous SIGINT handler failed: {exc}')
+    return None
+
+
+def _install_sigint_force_exit() -> bool:
+    """Install the counting SIGINT handler, wrapping whatever is installed.
+
+    Idempotent: re-installing keeps the handler it wraps.  Returns False
+    (never raises) off the main thread or when the platform refuses.
+    """
+    global _SIGINT_PREVIOUS_HANDLER, _SIGINT_FORCE_EXIT_ARMED
+    try:
+        current = signal.getsignal(signal.SIGINT)
+        if current is _sigint_force_exit_handler:
+            _SIGINT_FORCE_EXIT_ARMED = True
+            return True
+        _SIGINT_PREVIOUS_HANDLER = current
+        signal.signal(signal.SIGINT, _sigint_force_exit_handler)
+    except (ValueError, OSError) as exc:
+        log('WARNING', 'server', f'Counting SIGINT handler not installed: {exc}')
+        return False
+    _SIGINT_FORCE_EXIT_ARMED = True
+    return True
+
+
 def main():
     """Run the server via `python -m web_ui.backend.server`.
 
@@ -7523,17 +7595,29 @@ def main():
     # Pass the app OBJECT directly — using the string form would
     # double-import this module, creating a second copy where _SERVE_FRONTEND
     # is still False and the StaticFiles mount is missing.
-    uvicorn.run(
-        app,
-        host=args.host,
-        port=args.port,
-        reload=args.reload,
-        log_level="info",
-        # Explicit rather than inherited: 16 MiB is uvicorn 0.54.0's default
-        # (config.py:207), but a pasted screenshot must fit in one frame, so
-        # the contract is stated here instead of depending on the dependency.
-        ws_max_size=WS_MAX_SIZE_BYTES,
-    )
+    try:
+        uvicorn.run(
+            app,
+            host=args.host,
+            port=args.port,
+            reload=args.reload,
+            log_level="info",
+            # Explicit rather than inherited: 16 MiB is uvicorn 0.54.0's default
+            # (config.py:207), but a pasted screenshot must fit in one frame, so
+            # the contract is stated here instead of depending on the dependency.
+            ws_max_size=WS_MAX_SIZE_BYTES,
+            # Explicit rather than inherited: uvicorn's default is None, i.e.
+            # wait forever for in-flight requests/tasks, which one stuck
+            # WebSocket turns into a process that never exits.
+            timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_TIMEOUT_S,
+        )
+    finally:
+        # uvicorn restores the SIGINT handler it found when it started serving,
+        # which drops the counting handler armed during startup.  Re-arm it for
+        # interpreter exit: a thread that never finishes would otherwise leave
+        # Ctrl+C with no force-exit escape.
+        if _SIGINT_FORCE_EXIT_ARMED:
+            _install_sigint_force_exit()
 
 if __name__ == "__main__":
     main()
