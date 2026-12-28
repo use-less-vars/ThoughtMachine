@@ -14,7 +14,8 @@
  */
 
 import React, { useEffect, useRef, useState } from 'react'
-import { derivePendingWorkerCalls } from './waitingOnWorkers'
+import { derivePendingWorkerCalls } from './derivePendingWorkerCalls'
+import { formatWaitSummary } from '../utils/waitSummary'
 
 /* Coarse, human-scale duration: `12s` under a minute, `2m` from there on. */
 function formatElapsed(ms) {
@@ -24,7 +25,8 @@ function formatElapsed(ms) {
 }
 
 function WaitingOnWorkers({ messages }) {
-  const { waitingTargets, waitingCalls, runningCalls, calls } = derivePendingWorkerCalls(messages)
+  const pending = derivePendingWorkerCalls(messages)
+  const { waitingCalls, runningCalls, calls } = pending
 
   // tool_call_id -> firstSeenMs. `null` marks a call that was already pending
   // on the mount pass: its wait started before this component existed.
@@ -60,17 +62,11 @@ function WaitingOnWorkers({ messages }) {
 
   if (waitingCalls + runningCalls === 0) return null
 
-  let sentence
-  if (waitingCalls > 0) {
-    if (waitingTargets === null) sentence = '⏳ Waiting on workers…'
-    else if (waitingTargets === 1) sentence = '⏳ Waiting on 1 worker…'
-    else sentence = `⏳ Waiting on ${waitingTargets} workers…`
-    if (runningCalls > 0) sentence += ` (+${runningCalls} running)`
-  } else if (runningCalls === 1) {
-    sentence = '⚙ Worker running…'
-  } else {
-    sentence = `⚙ ${runningCalls} workers running…`
-  }
+  // The sentence is the ONLY thing the strip renders. `pending` is an OBJECT,
+  // and React refuses an object child (minified error #31), so it never reaches
+  // the render slot: formatWaitSummary is the single value -> text boundary and
+  // always returns a string.
+  const sentence = formatWaitSummary(pending)
 
   return (
     <div

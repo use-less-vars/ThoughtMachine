@@ -200,3 +200,24 @@ describe('WaitingOnWorkers — duration', () => {
     expect(timersAfter).toBe(0)
   })
 })
+
+describe('WaitingOnWorkers — the summary never reaches React as an object', () => {
+  it('renders the waiting sentence for a pending join among untrustworthy rows', () => {
+    const messages = [
+      call('t1', { action: 'join', query_ids: ['a', 'b'] }),
+      // A row whose content is an already-parsed object carrying unusable
+      // arguments, and one whose envelope does not parse at all. The derivation
+      // must skip both -- and neither may leak into the render slot as a value.
+      { role: 'tool_call', tool_call_id: 't2', content: { name: 'Worker', arguments: { action: 42 } } },
+      { role: 'tool_call', tool_call_id: 't3', content: '{broken' },
+    ]
+    const { container } = render(<WaitingOnWorkers messages={messages} />)
+    const body = text(container)
+
+    expect(body).toContain(`${HOURGLASS} Waiting on 2 workers${ELLIPSIS}`)
+    expect(body).not.toContain('[object Object]')
+    expect(body).not.toContain('waitingTargets')
+    expect(body).not.toContain('runningCalls')
+  })
+})
+
