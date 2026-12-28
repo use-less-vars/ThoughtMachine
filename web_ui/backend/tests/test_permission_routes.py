@@ -1600,14 +1600,17 @@ class TestNoticeCannotBeLost:
 class TestHostBashState:
     """``host_bash_state`` rides the permission responses as a TOP-LEVEL sibling.
 
-    The badge has three states and NONE of them is derivable from the
-    effective map alone: ``live`` (granted AND the workspace operator's
-    ``allow_host_resources`` policy lets it run), ``armed`` (the grant is
-    intact and is refused ONLY by that operator policy, so one policy flip
-    enables it), ``off`` (no grant).  A client re-deriving the badge from
-    ``effective["host_bash"]`` would render ``deny`` for both ``armed`` and
-    ``off`` and could not tell the user their grant is one policy flip from
-    working.
+    The badge has four states and NONE of them is derivable from the
+    effective map alone: ``live`` (granted AND neither the workspace
+    ``allow_host_resources`` policy nor the workspace ceiling refuses it),
+    ``armed`` (the grant is intact and is refused ONLY by that operator
+    policy, so one policy flip enables it), ``capped`` (the grant is intact
+    and is refused ONLY by the workspace CEILING, so raising the ceiling
+    enables it -- the host-resource policy is not what blocks it), ``off``
+    (no grant enabling the host shell).  A client re-deriving the badge from
+    ``effective["host_bash"]`` would render ``deny`` for all of ``armed``,
+    ``capped`` and ``off`` and could not tell the user their grant is one
+    policy flip or one ceiling change from working.
 
     Pinned here as a FATE of the wire: the state rides the session GET/PUT
     bodies and the ``permissions_changed`` broadcast frame, ALWAYS as a

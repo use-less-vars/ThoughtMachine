@@ -395,6 +395,18 @@ def test_load_session_response_shape_contract(contract_server):
         f"present keys: {sorted(fe_config.keys())}"
     )
 
+    # host_bash_state rides session_loaded as a TOP-LEVEL sibling of the
+    # permission maps (never inside them): the badge state is not derivable
+    # from those maps alone, so a client must be told it outright.
+    assert "host_bash_state" in evt, (
+        f"session_loaded must carry host_bash_state; "
+        f"present keys: {sorted(evt.keys())}"
+    )
+    assert evt["host_bash_state"] in {"live", "armed", "capped", "off"}, (
+        f"session_loaded.host_bash_state {evt['host_bash_state']!r} is not one of "
+        f"live/armed/capped/off"
+    )
+
 
 # ══════════════════════════════════════════════════════════════════════════════
 # Test B: load_session on a MISSING (dead) session id reports load_error

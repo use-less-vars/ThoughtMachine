@@ -120,8 +120,49 @@ class TestBridgePermissionsRoundtrip:
 
         result = bridge.apply_config({})
         assert "permissions" in result, f"apply_config failed: {result}"
-        assert result["host_bash_state"] in {"live", "armed", "off"}, result
+        assert result["host_bash_state"] in {"live", "armed", "capped", "off"}, result
         assert "host_bash_state" not in result["permissions"], result["permissions"]
+
+    # ------------------------------------------------------------------
+    # 1a'') host_bash_state reports ``capped`` when the WORKSPACE CEILING
+    # lowers a session grant that enables the host shell -- with NO
+    # host-resource veto anywhere in play.
+    # ------------------------------------------------------------------
+
+    def test_host_bash_state_is_capped_when_only_the_ceiling_lowers_it(
+        self, monkeypatch
+    ):
+        """A session grant enabling host_bash + a ceiling lowering it -> ``capped``.
+
+        ``effective["host_bash"]`` alone cannot tell ``capped`` from ``off``
+        (both render the category as denied), and ``capped`` must never be
+        confused with ``armed`` (which is the host-resource-policy veto: the
+        operator's host-execution switch is off).  Here the switch is ON, so
+        the ONLY reason the shell is refused is the workspace ceiling.
+        """
+        from security.security_gate import get_effective_permissions, host_bash_state
+        from thoughtmachine.security import SessionPermissions
+        from thoughtmachine.workspace_capabilities import WorkspaceCapabilities
+
+        # Isolate the ceiling mechanics from the orthogonal host-resource
+        # policy: the workspace ALLOWS host resources, so no veto can fire.
+        monkeypatch.setattr(
+            "tools.host_resource_policy.workspace_allows_host_resources",
+            lambda _ws: True,
+        )
+        effective = get_effective_permissions(
+            SessionPermissions(host_bash="allow"),
+            WorkspaceCapabilities(),  # fully permissive capabilities
+            {"host_bash": "ask"},  # 'ask' is not a ceiling -> binary deny
+        )
+        # The ceiling lowered the category to a deny...
+        assert effective["host_bash"] == {"use": "deny"}, effective["host_bash"]
+        # ...but the pre-ceiling session grant DID enable the host shell.
+        assert getattr(effective, "_ceiling_annotations", {}).get("host_bash") == {
+            "pre": {"use": "allow"},
+            "level": "false",
+        }
+        assert host_bash_state(effective) == "capped"
 
     # ------------------------------------------------------------------
     # 1b) roundtrip: save → load ⇒ permissions preserved
