@@ -563,7 +563,18 @@ class ToolExecutor:
                 None,
             )
             if not tool_class:
-                error_msg = f'Unknown tool: {tool_name}'
+                # The offered set IS the gate-allowed set, so a tool the
+                # session's permissions withhold reaches this branch.  Do NOT
+                # answer "Unknown tool: X" for a tool the registry knows
+                # about -- that blames the wrong layer; re-adjudicate the
+                # call and report what the gate actually says.
+                error_msg = self._withheld_tool_result(
+                    tool_name,
+                    arguments,
+                    agent_id,
+                    session_id=session_id,
+                    workspace_id=workspace_id,
+                )
                 tool_result = error_msg
                 tool_execution_result = {'result': tool_result, 'tool_type': 'normal', 'success': False}
                 tool_type = 'normal'
@@ -665,6 +676,277 @@ class ToolExecutor:
                     })
                 return (executed_tools, final_detected, respond_result, summary_text if summary_requested else None, summary_keep_recent_turns if summary_requested else None)
         return (executed_tools, final_detected, respond_result, summary_text if summary_requested else None, summary_keep_recent_turns if summary_requested else None)
+
+    def _gate_verdict_for_call(
+        self,
+        tool_class,
+        tool_name: str,
+        arguments: Dict[str, Any],
+        agent_id: int,
+        session_perms_obj,
+        session_id: str = "",
+        workspace_id: str = "",
+    ) -> Tuple[Optional[Dict[str, Any]], Optional[str], Optional[str]]:
+        """Adjudicate ONE tool call through the unified security gate.
+
+        Returns ``(effective, ws_id, refusal)``: ``refusal`` is the gate's own
+        refusal message (``None`` when the call is allowed), ``effective`` is
+        the resolved effective permission set and ``ws_id`` the workspace id
+        the gate resolved.  ``effective`` is ``None`` when the gate never
+        adjudicated the call (gate unavailable) -- which is itself a
+        fail-closed denial the caller must not read as an allow.
+
+        This is the ONE gate path for a call: an OFFERED call
+        (``_execute_single_tool``) and the refusal of a WITHHELD call
+        (``_withheld_tool_result``) both come through here, so neither can
+        disagree with the other about the layer or the wording.
+        """
+
+        # The live resolution, handed back to the caller: the caller's
+        # worker-context injection has to tell whether a live
+        # resolution happened (instead of relying on ``locals()``).  Bound
+        # BEFORE the gate-unavailable early return below, which hands both
+        # names back: an unbound local there is an UnboundLocalError, not a
+        # fail-closed denial.
+        effective: Optional[Dict[str, Any]] = None
+
+        # SECURITY (F4): the workspace id is resolved INSIDE the gate branch
+        # below (the precedence there is security-relevant), but the
+        # pinned-tool injection at the session_id injection site needs a
+        # binding that exists even when the gate branch does not run -- so
+        # the seed (the explicitly passed workspace id) is hoisted here and
+        # the cascade in the branch refines it in place.
+        ws_id: Optional[str] = workspace_id or None
+
+        # A circular import can interrupt the module-level gate import
+        # above (security.security_gate caught mid-initialisation), leaving
+        # GATE_AVAILABLE False even though the gate is importable now that
+        # module import has settled.  Re-attempt the binding at first gate
+        # entry -- and if the gate genuinely cannot be resolved, deny
+        # (fail closed) rather than silently executing the tool ungated.
+        if session_perms_obj is not None and not GATE_AVAILABLE:
+            if not _ensure_gate_imported():
+                return effective, ws_id, (
+                    'Permission denied: security gate unavailable; '
+                    'tool execution denied (fail-closed).'
+                )
+
+        if GATE_AVAILABLE and session_perms_obj is not None:
+            # Resolve the workspace ID the gate is entitled to enforce.
+            #
+            # PRECEDENCE (security-relevant -- do not reorder):
+            #   1. the explicitly passed `workspace_id`, i.e. the id the
+            #      agent hands down from its LIVE session record on every
+            #      tool call (agent.py:1952);
+            #   2. the persisted session record, read through the store's
+            #      purpose-built probe (`load_session_workspace_id`: one
+            #      file-existence check / registry hit, no payload parse)
+            #      or, when the store does not expose it, the legacy
+            #      payload probe;
+            #   3. `self.config.workspace_path` -- LAST, and only as a
+            #      legacy fallback.
+            #
+            # `config.workspace_path` is a DEPRECATED, RESTART_REQUIRED
+            # construction-time snapshot: a hot-swap replaces
+            # `self.config` wholesale with an AgentConfig that carries no
+            # workspace_path at all (agent.py:791-797), so resolving from
+            # the snapshot FIRST silently loses the workspace the session
+            # is actually pinned to and the gate then enforces the wrong
+            # capability ceiling (or the fail-closed floor). The live
+            # identities are authoritative; the snapshot is not.
+            #
+            # Widening or narrowing this set changes WHO can execute
+            # category-gated tools: whichever id wins decides the
+            # capability ceiling and the on-disk grant record the gate
+            # reads, so a source that yields the wrong id both under- and
+            # over-privileges.
+            workspace_path = getattr(self.config, 'workspace_path', None)
+            required_categories = tool_class.get_required_categories(arguments)
+            if not ws_id and session_id:
+                try:
+                    _store = self._get_session_store()
+                    _load_ws_id = getattr(_store, 'load_session_workspace_id', None)
+                    if callable(_load_ws_id):
+                        ws_id = _load_ws_id(session_id) or None
+                except Exception:  # noqa: BLE001 - best-effort probe
+                    pass
+                if not ws_id:
+                    ws_id = self._resolve_workspace_id_from_session(session_id)
+            if not ws_id and workspace_path and resolve_workspace_id:
+                ws_id = resolve_workspace_id(workspace_path)
+            # Fail-closed: when a workspace_path is configured but NO
+            # source above could resolve a workspace id, deny execution
+            # instead of silently falling back to (potentially
+            # permissive) default capabilities. The refusal NAMES why it
+            # is refusing, so an unresolvable-workspace denial stays
+            # distinguishable from a category denial. Only tools that
+            # actually declare required capability categories are gated
+            # -- tools with no required categories have nothing to be
+            # permissive about and keep executing (e.g. introspection
+            # probes in tests).
+            if workspace_path and not ws_id and required_categories:
+                return effective, ws_id, (
+                    f"DENIED: could not resolve workspace_id for workspace_path={workspace_path}; "
+                    "tool execution denied (fail-closed). No workspace id resolved from the "
+                    "explicit workspace_id argument, the persisted session record, or the "
+                    "configured workspace_path."
+                )
+            caps = get_workspace_capabilities(ws_id) if ws_id else WorkspaceCapabilities()
+            # Disk-authoritative permissions mode: when BOTH a session id
+            # and a workspace id are available, ask the gate to read the
+            # session's on-disk permissions record (vault sidecar,
+            # fail-closed on any store error) instead of trusting the
+            # in-memory mirror.  Workers now carry the REAL parent
+            # session/workspace ids (propagated at spawn through
+            # WorkerContext), so their vault sidecar record exists and
+            # disk-pure mode applies uniformly to main agents AND worker
+            # sub-agents: grants/revocations made to the parent session
+            # are re-read on every tool call, so stale in-memory mirrors
+            # no longer outlive the vault.  The legacy 2-arg merge below
+            # is kept only for genuinely id-less executors (direct
+            # construction, legacy paths, empty session_id).
+            if session_id and ws_id:
+                effective = get_effective_permissions(
+                    session_perms_obj,
+                    caps,
+                    session_id=session_id,
+                    workspace_id=ws_id,
+                )
+            else:
+                # Fail-closed: an id-less executor (no session_id and/or
+                # no resolvable workspace_id) has no on-disk authority to
+                # read, so it must NOT inherit the in-memory mirror
+                # (self.config.session_permissions), which can be
+                # over-broad relative to the workspace ceiling / stored
+                # record.  Merge against the deny-all profile so the
+                # result can only ever restrict, never grant.
+                effective = get_effective_permissions(
+                    _DISK_FAIL_CLOSED_SESSION, caps
+                )
+
+            ok, error_msg = check_required_categories(
+                required_categories,
+                effective,
+                tool_name=tool_name,
+                tool_args=arguments,
+                description=getattr(tool_class, 'describe_action', lambda a: '')(arguments),
+                event_bus=self._event_bus or global_event_bus,
+                agent_id=str(agent_id),
+                session_id=session_id,
+                is_worker_context=self._is_worker_context,
+                # The workspace whose config.json records the host-execution
+                # switch (``allow_host_resources``); the gate reads it from
+                # its single owner with this id.
+                workspace_id=ws_id or '',
+            )
+
+            # ── Widening observability (worker context only) ──────────
+            # Compare this call's resolution against the one observed on a
+            # previous call by this executor and audit every category that
+            # became MORE permissive.  This is the visible signature of a
+            # post-spawn GRANT: the resolution above is re-read from disk,
+            # so a grant written between two tool calls shows up here as a
+            # rank increase even though the worker was never respawned.
+            # Observe the resolved dict: ``effective`` is the live session ∩
+            # workspace-ceiling resolution the gate just authorised — a
+            # worker declares no permissions of its own and inherits the
+            # session grant — so what is compared is what this worker can
+            # actually do.  The event reports a change in EFFECTIVE
+            # authority.  Storing the baseline from the same point keeps
+            # consecutive observations comparable.  Runs before the
+            # ``if not ok`` early return so a denied call also refreshes
+            # the baseline.
+            if self._is_worker_context:
+                self._record_permission_widening(effective, session_id)
+
+            if not ok:
+                return effective, ws_id, error_msg
+
+            # Resource binding check: tools bound to a hidden resource
+            # (requires_resource, e.g. git) may only run when the session
+            # holds the resource's read grain.
+            requires_resource = getattr(tool_class, 'requires_resource', None)
+            if requires_resource:
+                ok2, err2 = check_requires_resource(
+                    requires_resource,
+                    effective,
+                    tool_name=tool_name,
+                    description=getattr(tool_class, 'describe_action', lambda a: '')(arguments),
+                )
+                if not ok2:
+                    return effective, ws_id, err2
+        return effective, ws_id, None
+
+    def _withheld_tool_result(
+        self,
+        tool_name: str,
+        arguments: Dict[str, Any],
+        agent_id: int,
+        session_id: str = "",
+        workspace_id: str = "",
+    ) -> str:
+        """Result text for a call whose tool is NOT in the offered set.
+
+        The offered set IS the gate-allowed set, so a tool withheld by the
+        session's permissions never appears in ``self.tool_classes`` and its
+        call lands in the not-found branch.  Answering "Unknown tool: X" for
+        a tool the registry KNOWS about blames the wrong layer and hides the
+        real reason, so the call is re-adjudicated through the same gate path
+        an offered call takes and the gate's own wording is returned.
+        "Unknown tool: X" is kept ONLY for a name that matches no registered
+        tool class at all.
+        """
+        try:
+            import tools as _tools_module
+
+            _registry = list(_tools_module.simplified_tool_classes() or ())
+        except Exception:  # noqa: BLE001 - registry unreadable, fall back
+            _registry = list(self.tool_classes or ())
+
+        known_class = None
+        for _cls in _registry:
+            try:
+                _cls_tool_name = _cls.tool_name()
+            except Exception:  # noqa: BLE001 - a class without a readable name
+                _cls_tool_name = ""
+            if _cls_tool_name == tool_name or getattr(_cls, '__name__', '') == tool_name:
+                known_class = _cls
+                break
+
+        if known_class is None:
+            return f'Unknown tool: {tool_name}'
+
+        session_perms_obj = self.config.session_permissions
+        if session_perms_obj is None:
+            session_perms_obj = SessionPermissions() if SessionPermissions else None
+
+        try:
+            effective, _ws_id, refusal = self._gate_verdict_for_call(
+                known_class,
+                tool_name,
+                arguments,
+                agent_id,
+                session_perms_obj,
+                session_id=session_id,
+                workspace_id=workspace_id,
+            )
+        except Exception as exc:  # noqa: BLE001 - fail closed, never allow
+            return (
+                'Permission denied: the security gate could not adjudicate '
+                f"'{tool_name}': {exc}"
+            )
+
+        if refusal is not None:
+            return refusal
+        if effective is None:
+            return (
+                'Permission denied: security gate unavailable; '
+                'tool execution denied (fail-closed).'
+            )
+        return (
+            f'Permission denied: {tool_name} is not offered in this session: '
+            "withheld by the session's enabled_tools allowlist."
+        )
 
     def _execute_single_tool(self, tool_class, arguments: Dict[str, Any], tool_name: str, agent_id: int, get_summary_requested, get_summary_text, get_summary_keep_recent_turns, session_id: str = "", workspace_id: str = "") -> Dict[str, Any]:
         """
@@ -774,173 +1056,21 @@ class ToolExecutor:
             if session_perms_obj is None:
                 session_perms_obj = SessionPermissions() if SessionPermissions else None
 
-            # A circular import can interrupt the module-level gate import
-            # above (security.security_gate caught mid-initialisation), leaving
-            # GATE_AVAILABLE False even though the gate is importable now that
-            # module import has settled.  Re-attempt the binding at first gate
-            # entry -- and if the gate genuinely cannot be resolved, deny
-            # (fail closed) rather than silently executing the tool ungated.
-            if session_perms_obj is not None and not GATE_AVAILABLE:
-                if not _ensure_gate_imported():
-                    return {'result': 'Permission denied: security gate unavailable; tool execution denied (fail-closed).', 'tool_type': 'normal', 'success': False}
-
-            # Assigned by the gate branch below; pre-declared so the
-            # worker-context injection further down can tell whether a live
-            # resolution happened (instead of relying on ``locals()``).
-            effective: Optional[Dict[str, Any]] = None
-
-            # SECURITY (F4): the workspace id is resolved INSIDE the gate branch
-            # below (the precedence there is security-relevant), but the
-            # pinned-tool injection at the session_id injection site needs a
-            # binding that exists even when the gate branch does not run -- so
-            # the seed (the explicitly passed workspace id) is hoisted here and
-            # the cascade in the branch refines it in place.
-            ws_id: Optional[str] = workspace_id or None
-
-            if GATE_AVAILABLE and session_perms_obj is not None:
-                # Resolve the workspace ID the gate is entitled to enforce.
-                #
-                # PRECEDENCE (security-relevant -- do not reorder):
-                #   1. the explicitly passed `workspace_id`, i.e. the id the
-                #      agent hands down from its LIVE session record on every
-                #      tool call (agent.py:1952);
-                #   2. the persisted session record, read through the store's
-                #      purpose-built probe (`load_session_workspace_id`: one
-                #      file-existence check / registry hit, no payload parse)
-                #      or, when the store does not expose it, the legacy
-                #      payload probe;
-                #   3. `self.config.workspace_path` -- LAST, and only as a
-                #      legacy fallback.
-                #
-                # `config.workspace_path` is a DEPRECATED, RESTART_REQUIRED
-                # construction-time snapshot: a hot-swap replaces
-                # `self.config` wholesale with an AgentConfig that carries no
-                # workspace_path at all (agent.py:791-797), so resolving from
-                # the snapshot FIRST silently loses the workspace the session
-                # is actually pinned to and the gate then enforces the wrong
-                # capability ceiling (or the fail-closed floor). The live
-                # identities are authoritative; the snapshot is not.
-                #
-                # Widening or narrowing this set changes WHO can execute
-                # category-gated tools: whichever id wins decides the
-                # capability ceiling and the on-disk grant record the gate
-                # reads, so a source that yields the wrong id both under- and
-                # over-privileges.
-                workspace_path = getattr(self.config, 'workspace_path', None)
-                required_categories = tool_class.get_required_categories(arguments)
-                if not ws_id and session_id:
-                    try:
-                        _store = self._get_session_store()
-                        _load_ws_id = getattr(_store, 'load_session_workspace_id', None)
-                        if callable(_load_ws_id):
-                            ws_id = _load_ws_id(session_id) or None
-                    except Exception:  # noqa: BLE001 - best-effort probe
-                        pass
-                    if not ws_id:
-                        ws_id = self._resolve_workspace_id_from_session(session_id)
-                if not ws_id and workspace_path and resolve_workspace_id:
-                    ws_id = resolve_workspace_id(workspace_path)
-                # Fail-closed: when a workspace_path is configured but NO
-                # source above could resolve a workspace id, deny execution
-                # instead of silently falling back to (potentially
-                # permissive) default capabilities. The refusal NAMES why it
-                # is refusing, so an unresolvable-workspace denial stays
-                # distinguishable from a category denial. Only tools that
-                # actually declare required capability categories are gated
-                # -- tools with no required categories have nothing to be
-                # permissive about and keep executing (e.g. introspection
-                # probes in tests).
-                if workspace_path and not ws_id and required_categories:
-                    return {'result': (
-                        f"DENIED: could not resolve workspace_id for workspace_path={workspace_path}; "
-                        "tool execution denied (fail-closed). No workspace id resolved from the "
-                        "explicit workspace_id argument, the persisted session record, or the "
-                        "configured workspace_path."
-                    ), 'tool_type': 'normal', 'success': False}
-                caps = get_workspace_capabilities(ws_id) if ws_id else WorkspaceCapabilities()
-                # Disk-authoritative permissions mode: when BOTH a session id
-                # and a workspace id are available, ask the gate to read the
-                # session's on-disk permissions record (vault sidecar,
-                # fail-closed on any store error) instead of trusting the
-                # in-memory mirror.  Workers now carry the REAL parent
-                # session/workspace ids (propagated at spawn through
-                # WorkerContext), so their vault sidecar record exists and
-                # disk-pure mode applies uniformly to main agents AND worker
-                # sub-agents: grants/revocations made to the parent session
-                # are re-read on every tool call, so stale in-memory mirrors
-                # no longer outlive the vault.  The legacy 2-arg merge below
-                # is kept only for genuinely id-less executors (direct
-                # construction, legacy paths, empty session_id).
-                if session_id and ws_id:
-                    effective = get_effective_permissions(
-                        session_perms_obj,
-                        caps,
-                        session_id=session_id,
-                        workspace_id=ws_id,
-                    )
-                else:
-                    # Fail-closed: an id-less executor (no session_id and/or
-                    # no resolvable workspace_id) has no on-disk authority to
-                    # read, so it must NOT inherit the in-memory mirror
-                    # (self.config.session_permissions), which can be
-                    # over-broad relative to the workspace ceiling / stored
-                    # record.  Merge against the deny-all profile so the
-                    # result can only ever restrict, never grant.
-                    effective = get_effective_permissions(
-                        _DISK_FAIL_CLOSED_SESSION, caps
-                    )
-
-                ok, error_msg = check_required_categories(
-                    required_categories,
-                    effective,
-                    tool_name=tool_name,
-                    tool_args=arguments,
-                    description=getattr(tool_class, 'describe_action', lambda a: '')(arguments),
-                    event_bus=self._event_bus or global_event_bus,
-                    agent_id=str(agent_id),
-                    session_id=session_id,
-                    is_worker_context=self._is_worker_context,
-                    # The workspace whose config.json records the host-execution
-                    # switch (``allow_host_resources``); the gate reads it from
-                    # its single owner with this id.
-                    workspace_id=ws_id or '',
-                )
-
-                # ── Widening observability (worker context only) ──────────
-                # Compare this call's resolution against the one observed on a
-                # previous call by this executor and audit every category that
-                # became MORE permissive.  This is the visible signature of a
-                # post-spawn GRANT: the resolution above is re-read from disk,
-                # so a grant written between two tool calls shows up here as a
-                # rank increase even though the worker was never respawned.
-                # Observe the resolved dict: ``effective`` is the live session ∩
-                # workspace-ceiling resolution the gate just authorised — a
-                # worker declares no permissions of its own and inherits the
-                # session grant — so what is compared is what this worker can
-                # actually do.  The event reports a change in EFFECTIVE
-                # authority.  Storing the baseline from the same point keeps
-                # consecutive observations comparable.  Runs before the
-                # ``if not ok`` early return so a denied call also refreshes
-                # the baseline.
-                if self._is_worker_context:
-                    self._record_permission_widening(effective, session_id)
-
-                if not ok:
-                    return {'result': error_msg, 'tool_type': 'normal', 'success': False}
-
-                # Resource binding check: tools bound to a hidden resource
-                # (requires_resource, e.g. git) may only run when the session
-                # holds the resource's read grain.
-                requires_resource = getattr(tool_class, 'requires_resource', None)
-                if requires_resource:
-                    ok2, err2 = check_requires_resource(
-                        requires_resource,
-                        effective,
-                        tool_name=tool_name,
-                        description=getattr(tool_class, 'describe_action', lambda a: '')(arguments),
-                    )
-                    if not ok2:
-                        return {'result': err2, 'tool_type': 'normal', 'success': False}
+            # The verdict comes from ONE shared path
+            # (``_gate_verdict_for_call``) so an offered call and the refusal
+            # of a WITHHELD tool cannot disagree about the layer or the
+            # wording.
+            effective, ws_id, gate_refusal = self._gate_verdict_for_call(
+                tool_class,
+                tool_name,
+                arguments,
+                agent_id,
+                session_perms_obj,
+                session_id=session_id,
+                workspace_id=workspace_id,
+            )
+            if gate_refusal is not None:
+                return {'result': gate_refusal, 'tool_type': 'normal', 'success': False}
             # Inject session permissions dict so the tool can apply
             # fine-grained security (e.g., DockerCodeRunner uses it
             # to decide container network/filesystem modes).

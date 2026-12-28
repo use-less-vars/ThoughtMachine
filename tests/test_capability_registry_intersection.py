@@ -211,14 +211,27 @@ def test_build_agent_config_resolved_tool_names_is_none_without_registry(tmp_pat
 
 
 def test_build_agent_config_mirrors_runtime_tool_classes(tmp_path):
-    """``_tool_classes`` is the SAME list the agent will hand to its executor."""
+    """``_tool_classes`` is the SAME list the agent will hand to its executor.
+
+    The mirror uses the runtime's OWN call shape -- GATE BASE INCLUDED.  This
+    worker's session has the default (read-only) profile, so the gate refuses
+    ``filesystem:write`` and ``FileEditor`` is not in the mirror either.
+    """
+    from agent.core.agent import _gate_offered_tool_names
+
     thread = _worker(tmp_path, _definition("intersect", ["FileEditor", "DateTimeTool"]))
 
     cfg = thread._build_agent_config()
 
-    expected = cfg.get_filtered_tool_classes(allowed_names=cfg.resolved_tool_names)
+    expected = cfg.get_filtered_tool_classes(
+        allowed_names=cfg.resolved_tool_names,
+        gate_names=_gate_offered_tool_names(cfg, thread.session_id, thread.workspace_id),
+    )
     assert set(thread._tool_classes) == {cls.__name__ for cls in expected}
     assert set(thread._tool_classes.values()) == set(expected)
+    # The gate base really narrowed the mirror (control: a category-free tool stays).
+    assert "FileEditor" not in thread._tool_classes
+    assert "DateTimeTool" in thread._tool_classes
 
 
 # ---------------------------------------------------------------------------

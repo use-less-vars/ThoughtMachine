@@ -28,7 +28,6 @@ from agent.logging import log
 from agent.logging_helpers import dump_messages
 from pydantic import ValidationError
 from llm_providers.exceptions import ProviderError, RateLimitExceeded
-from tools import SIMPLIFIED_TOOL_CLASSES
 from tools.utils import model_to_openai_tool
 from tools.summarize_tool import SummarizeTool
 from tools.cancellation import _active_pause_event
@@ -637,6 +636,99 @@ def _reading_mode_actor() -> str:
     return _READING_MODE_SYSTEM_ACTOR
 
 
+def _gate_effective_permissions(config, session_id, workspace_id, purpose: str):
+    """Resolve the security gate's EFFECTIVE permission map for one session.
+
+    The ONE derivation of the effective profile in this module: the map comes
+    from the very gate call a tool call is judged by
+    (``get_effective_permissions``), with the same disk-authoritative /
+    fail-closed split, so anything computed from it agrees with the gate that
+    will judge the call.
+
+    Module-level, not a method: a test double standing in for the agent must
+    not have to grow a method to be judged.
+
+    Returns the effective map, or ``None`` when the gate cannot be imported or
+    the profile cannot be resolved -- callers MUST then FAIL CLOSED.
+    """
+    try:
+        from security.security_gate import (
+            get_workspace_capabilities,
+            get_effective_permissions,
+            _DISK_FAIL_CLOSED_SESSION,
+        )
+        from thoughtmachine.workspace_capabilities import WorkspaceCapabilities
+    except ImportError as gate_import_error:
+        log('ERROR', 'core.gate',
+            f"gate unavailable for {purpose}: {gate_import_error}")
+        return None
+
+    try:
+        session_perms_obj = getattr(config, 'session_permissions', None)
+        if session_perms_obj is None:
+            from thoughtmachine.security import SessionPermissions
+            session_perms_obj = SessionPermissions()
+        caps = (
+            get_workspace_capabilities(workspace_id)
+            if workspace_id and get_workspace_capabilities
+            else WorkspaceCapabilities()
+        )
+        if session_id and workspace_id:
+            # Disk-authoritative: the stored session record is the authority,
+            # exactly as for a tool call.
+            return get_effective_permissions(
+                session_perms_obj,
+                caps,
+                session_id=session_id,
+                workspace_id=workspace_id,
+            )
+        # Fail-closed: no on-disk authority to read, so merge against the
+        # deny-all profile (restrict only).
+        return get_effective_permissions(_DISK_FAIL_CLOSED_SESSION, caps)
+    except Exception as gate_error:
+        log('ERROR', 'core.gate',
+            f"gate could not evaluate the effective profile for {purpose}: {gate_error}")
+        return None
+
+
+def _gate_offered_tool_names(config, session_id, workspace_id):
+    """The gate-derived offered tool-name set for the runtime tool list.
+
+    ``security_gate.allowed_tool_names`` answers which tool classes the gate
+    would actually OFFER for this session's effective profile; that set is the
+    BASE of the runtime list, which every other filter
+    (``get_filtered_tool_classes(gate_names=...)``) can only NARROW.
+
+    FAILS CLOSED: an unresolvable profile or an unimportable gate yields an
+    EMPTY set -- the gate cannot say a tool is allowed, so none is offered
+    (and ``get_filtered_tool_classes`` logs the wipe-out rather than hiding it).
+    """
+    effective = _gate_effective_permissions(
+        config, session_id, workspace_id, 'the offered tool set'
+    )
+    if not isinstance(effective, dict):
+        return frozenset()
+    try:
+        from security.security_gate import allowed_tool_names
+    except ImportError as gate_import_error:
+        log('ERROR', 'core.gate',
+            f"gate unavailable for the offered tool set: {gate_import_error}")
+        return frozenset()
+    # Read the registry at CALL time: ``tools.SIMPLIFIED_TOOL_CLASSES`` is
+    # REBOUND (never mutated) by ``tools/__init__`` while it populates, so a
+    # module-level ``from tools import SIMPLIFIED_TOOL_CLASSES`` taken while
+    # ``tools`` is mid-init freezes an EMPTY/partial list forever -- and this
+    # gate would then offer nothing. ``simplified_tool_classes()`` is the
+    # late-bound accessor for the live registry.
+    from tools import simplified_tool_classes
+    try:
+        return allowed_tool_names(effective, simplified_tool_classes())
+    except Exception as gate_error:
+        log('ERROR', 'core.gate',
+            f"gate could not derive the offered tool set: {gate_error}")
+        return frozenset()
+
+
 class Agent:
     """Modular agent coordinating specialized components."""
     SAFETY_MARGIN = 1000
@@ -699,11 +791,18 @@ class Agent:
         self.debug_context = DebugContext(self.logger)
         self._pending_warnings = []  # Buffer for token warnings, flushed after turn commit
         self._pending_warning_events = []  # Buffer for token warning events, yielded after turn commit
-        # Defence in depth: ``resolved_tool_names`` (set only by a worker spawn
-        # from its frozen capability registry) narrows the runtime list by
-        # INTERSECTION; ``None`` on the main agent leaves this unchanged.
+        # The BASE of the runtime list is the GATE-DERIVED offered set: a tool
+        # the security gate would refuse for this session's effective profile
+        # is never handed out, whatever enabled_tools / the registry ask for.
+        # Defence in depth on top of it: ``resolved_tool_names`` (set only by a
+        # worker spawn from its frozen capability registry) narrows the list
+        # further by INTERSECTION; ``None`` on the main agent leaves it alone.
         self.tool_classes = config.get_filtered_tool_classes(
-            allowed_names=config.resolved_tool_names
+            allowed_names=config.resolved_tool_names,
+            gate_names=_gate_offered_tool_names(
+                config, self.session_id,
+                getattr(self._session, 'workspace_id', None),
+            ),
         )
         # Register MCP tools in background (non-blocking, no startup delay)
         # MCP tools become available later once background registration completes.
@@ -1107,8 +1206,14 @@ class Agent:
 
         # Rebuild tools if enabled_tools changed
         if new_config.enabled_tools != old_config.enabled_tools:
+            # Re-derive the gate's offered set for the NEW config: the hot swap
+            # must not hand out a tool the gate refuses today.
             self.tool_classes = new_config.get_filtered_tool_classes(
-                allowed_names=new_config.resolved_tool_names
+                allowed_names=new_config.resolved_tool_names,
+                gate_names=_gate_offered_tool_names(
+                    new_config, self.session_id,
+                    getattr(self._session, 'workspace_id', None),
+                ),
             )
             self.tool_definitions = [model_to_openai_tool(cls) for cls in self.tool_classes]
             # Preserve event bus from old executor before closing
@@ -1208,57 +1313,19 @@ class Agent:
         # read until the grant is confirmed.
         from agent.logging import log
         try:
-            from security.security_gate import (
-                get_workspace_capabilities,
-                get_effective_permissions,
-                check_required_categories,
-                _DISK_FAIL_CLOSED_SESSION,
-            )
-            from thoughtmachine.workspace_capabilities import WorkspaceCapabilities
+            from security.security_gate import check_required_categories
         except ImportError as gate_import_error:
             check_required_categories = None
-            get_effective_permissions = None
-            _DISK_FAIL_CLOSED_SESSION = None
-            WorkspaceCapabilities = None
-            get_workspace_capabilities = None
             log('ERROR', 'core.credentials',
                 f"credential:use gate unavailable for the api_key placeholder: {gate_import_error}")
 
         effective = None
-        if (
-            check_required_categories is not None
-            and get_effective_permissions is not None
-            and WorkspaceCapabilities is not None
-        ):
-            try:
-                session_perms_obj = getattr(self.config, 'session_permissions', None)
-                if session_perms_obj is None:
-                    from thoughtmachine.security import SessionPermissions
-                    session_perms_obj = SessionPermissions()
-                caps = (
-                    get_workspace_capabilities(ws_id)
-                    if ws_id and get_workspace_capabilities
-                    else WorkspaceCapabilities()
-                )
-                if self.session_id and ws_id:
-                    # Disk-authoritative: the stored session record is the
-                    # authority, exactly as for a tool call.
-                    effective = get_effective_permissions(
-                        session_perms_obj,
-                        caps,
-                        session_id=self.session_id,
-                        workspace_id=ws_id,
-                    )
-                else:
-                    # Fail-closed: no on-disk authority to read, so merge
-                    # against the deny-all profile (restrict only).
-                    effective = get_effective_permissions(
-                        _DISK_FAIL_CLOSED_SESSION, caps
-                    )
-            except Exception as gate_error:
-                log('ERROR', 'core.credentials',
-                    f"credential:use gate could not evaluate the api_key placeholder: {gate_error}")
-                effective = None
+        if check_required_categories is not None:
+            # The SAME effective profile the offered tool set is derived from:
+            # one derivation, so the two can never disagree.
+            effective = _gate_effective_permissions(
+                self.config, self.session_id, ws_id, 'the api_key placeholder'
+            )
 
         event_bus = getattr(getattr(self, 'tool_executor', None), '_event_bus', None) or global_event_bus
         if (
@@ -1376,9 +1443,14 @@ class Agent:
             self.llm_client = LLMClient(new_config, self._session, old_logger)
             self.provider = self.llm_client.provider
 
-            # Rebuild tool_classes and tool_definitions
+            # Rebuild tool_classes and tool_definitions (gate-derived BASE,
+            # re-read on restart so a revocation made in between wins)
             self.tool_classes = new_config.get_filtered_tool_classes(
-                allowed_names=new_config.resolved_tool_names
+                allowed_names=new_config.resolved_tool_names,
+                gate_names=_gate_offered_tool_names(
+                    new_config, self.session_id,
+                    getattr(self._session, 'workspace_id', None),
+                ),
             )
             self.tool_definitions = [model_to_openai_tool(cls) for cls in self.tool_classes]
             _cp_state_before = getattr(self, 'state', None)
@@ -3328,9 +3400,10 @@ class Agent:
                 raise ValueError(f"Preset '{preset_name_or_obj}' not found. Available: {loader.list_presets()}")
         else:
             preset = preset_name_or_obj
+        from tools import simplified_tool_classes
         tool_classes = []
         preset_tool_names = set(preset.tools or [])
-        for tool_cls in SIMPLIFIED_TOOL_CLASSES:
+        for tool_cls in simplified_tool_classes():
             if tool_cls.__name__ in preset_tool_names:
                 tool_classes.append(tool_cls)
         config_data = {'api_key': api_key or '', 'base_url': base_url, 'model': preset.model, 'temperature': preset.temperature, 'enabled_tools': list(preset_tool_names), 'system_prompt': preset.system_prompt, 'provider_type': 'openai_compatible', 'max_turns': overrides.get('max_turns', 100), 'detail': overrides.get('detail', 'normal'), 'workspace_path': overrides.get('workspace_path'), 'tool_output_token_limit': overrides.get('tool_output_token_limit', 10000), 'token_monitor_warning_threshold': overrides.get('token_monitor_warning_threshold'), 'token_monitor_critical_threshold': overrides.get('token_monitor_critical_threshold'), 'turn_monitor_enabled': overrides.get('turn_monitor_enabled', True), 'enable_logging': overrides.get('enable_logging', True), 'log_dir': overrides.get('log_dir'), 'log_level': overrides.get('log_level', 'INFO'), 'enable_file_logging': overrides.get('enable_file_logging', True), 'jsonl_format': overrides.get('jsonl_format', True), 'log_categories': overrides.get('log_categories', ['SESSION', 'LLM', 'TOOLS']), 'max_file_size_mb': overrides.get('max_file_size_mb', 10)}
