@@ -20,8 +20,7 @@
  */
 
 import React, { useEffect, useMemo, useRef, useState, useCallback } from 'react'
-import useStore, { usePermissionVocab } from '../store/useStore'
-import { entriesFor, isEntryMap } from '../data/permissionVocab'
+import useStore from '../store/useStore'
 import useSessionTabsStore from '../sessionTabsStore'
 import ChatPanel from './ChatPanel'
 import QueryBar from './QueryBar'
@@ -237,54 +236,37 @@ function SessionTab({ sessionId, tabId, hubReady, staggerMs = 0, loadOnConnect =
   // ── Host-shell danger flag ──
   // host_bash runs commands on the HOST, outside the sandbox, so an ENABLED
   // grant must never read as just another permission: it earns a danger badge
-  // in the header. The grant is read in the shape the security gate now
-  // serves: an ENTRY MAP (host_bash { use: 'deny' | 'ask' | 'allow' }), whose
-  // entries come from the SERVED vocabulary (GET /api/permission-vocab,
-  // read through data/permissionVocab.js) — ENABLED only when EVERY served
-  // host_bash entry is 'allow'. A legacy scalar grant ('allow' / the boolean
-  // true) is still honoured as the FALLBACK shape; every other value (ask /
-  // banned / false / absent) shows NOTHING — an unknown grant is never
-  // painted as dangerous.
+  // in the header.
   //
-  // ONE source for the GRANT, and it is the live WS-sourced EFFECTIVE grant.
-  // The fallback to the config snapshot is deliberately GONE: a config snapshot
-  // can be OLDER than the grant (it is only refreshed by a config apply), so
-  // after a revoke it would keep re-lighting the badge the backend had just
-  // taken away — a revoked host-shell grant kept looking available. The live
-  // set is kept current by the `permissions_changed` frame, patched into the
-  // store by receivePermissionsChanged.
+  // The badge is SERVER-DECIDED, and the client re-derives NOTHING. The server
+  // ships `host_bash_state` as a TOP-LEVEL sibling of the permission dict
+  // (security_gate.host_bash_state), and the store patches it into
+  // sessionConfigs[id].hostBashState from every frame that carries it. FOUR
+  // server values, four renderings:
+  //   'live'   -> RED   chip: granted AND the workspace switch is on
+  //   'armed'  -> AMBER chip: granted, workspace switch OFF
+  //   'capped' -> AMBER OUTLINE chip: granted and switched on, but the
+  //               WORKSPACE CEILING refuses host calls (raise it to allow)
+  //   'off'    -> nothing: no grant to warn about (ask / banned / absent)
   //
-  // The badge itself, though, is NOT derived from that grant alone: the server
-  // decides it and ships `host_bash_state` as a TOP-LEVEL sibling of the
-  // permission dict ('live' | 'armed' | 'off', security_gate.host_bash_state),
-  // because the EFFECTIVE grant cannot tell "granted, but the workspace
-  // host-execution switch is off" from "not granted" — the veto OVERWRITES
-  // host_bash to 'banned' in exactly both cases. Two states, two meanings:
-  //   'live'  -> RED   chip: granted AND the switch is on (commands may run)
-  //   'armed' -> AMBER chip: granted, switch OFF (refused until it is on)
-  //   'off'   -> nothing: no grant to warn about (ask / banned / absent)
+  // WHY the client must not re-derive this from the effective grant: the
+  // 'armed' / 'capped' / 'off' distinction lives on Python-side PROVENANCE
+  // ATTRIBUTES the UI never sees, and the veto OVERWRITES host_bash to
+  // 'banned' in every non-live case, so the grant cannot tell "not granted"
+  // from "granted, switch off" from "granted, ceiling-capped". Any local rule
+  // would be a guess painted as a warning.
+  //
+  // `hostBashState` ABSENT / null / any unrecognised value renders the
+  // 'unknown' chip: the server did not report a state, which is NOT the same
+  // as 'off' and must not be silently swallowed.
   // Colour is never the only carrier: text, title and aria-label all say it.
-  // An ABSENT state string (an older producer that never sends the sibling)
-  // falls back to the original grant-only rule, byte-identical to the badge
-  // this replaced, so nothing regresses for such a payload.
-  const permissionVocab = usePermissionVocab()
-  const hostBashGrant = sessionConfig?.permissions?.host_bash
-  // Entry map: ENABLED when every entry the SERVED vocab names for host_bash is
-  // 'allow'. When the vocab is UNAVAILABLE ({} -> no entries) the grant's own
-  // values decide, so an unserved vocab never silently hides a real grant.
-  const hostBashEntryNames = entriesFor(permissionVocab, 'host_bash').map((entry) => entry.name)
-  const hostBashEntryMapValues = isEntryMap(hostBashGrant) ? Object.values(hostBashGrant) : []
-  const hostBashEnabled = isEntryMap(hostBashGrant)
-    ? (hostBashEntryNames.length > 0
-      ? hostBashEntryNames.every((name) => hostBashGrant[name] === 'allow')
-      : hostBashEntryMapValues.length > 0 && hostBashEntryMapValues.every((policy) => policy === 'allow'))
-    : (hostBashGrant === 'allow' || hostBashGrant === true || hostBashGrant === 'true')
   const hostBashState = sessionConfig?.hostBashState
   const hostBashBadge =
     hostBashState === 'armed' ? 'armed'
       : hostBashState === 'live' ? 'live'
-        : hostBashState === 'off' ? null
-          : (hostBashEnabled ? 'live' : null)
+        : hostBashState === 'capped' ? 'capped'
+          : hostBashState === 'off' ? null
+            : 'unknown'
   const history = sessionMessages ?? EMPTY_MESSAGES
   // Streaming view: history plus (only while a turn is streaming) the in-flight
   // assistant bubble. Kept out of `history` because the store may not hold a
@@ -1600,6 +1582,24 @@ function SessionTab({ sessionId, tabId, hubReady, staggerMs = 0, loadOnConnect =
                   aria-label="Host shell (host_bash) is ENABLED for this session: the agent may run commands on the host, outside the sandbox."
                 >
                   host_bash
+                </span>
+              ) : null}
+              {hostBashBadge === 'capped' ? (
+                <span
+                  className="session-header-host-bash-badge session-header-host-bash-badge--capped"
+                  title="Host shell allowed by session grant, but the WORKSPACE CEILING refuses it — raise the ceiling to allow host calls."
+                  aria-label="Host shell allowed by session grant, but the WORKSPACE CEILING refuses it — raise the ceiling to allow host calls."
+                >
+                  host_bash · capped by workspace ceiling
+                </span>
+              ) : null}
+              {hostBashBadge === 'unknown' ? (
+                <span
+                  className="session-header-host-bash-badge session-header-host-bash-badge--unknown"
+                  title="The server did not report a host-bash state for this session — this is NOT the same as 'off'."
+                  aria-label="The server did not report a host-bash state for this session — this is NOT the same as 'off'."
+                >
+                  host_bash · state unknown
                 </span>
               ) : null}
               <div className="session-header-spacer" />
