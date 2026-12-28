@@ -3580,6 +3580,17 @@ async def websocket_endpoint(ws: WebSocket, project: Optional[str] = None):
                                 log('WARNING', 'server',
                                     f"load_session: cached-path ceiling re-apply failed: {exc}")
 
+                    # The host-shell badge state, resolved ONCE for this
+                    # load_session message and shared by the session_loaded frame
+                    # below and the config_changed frame after it: the server's
+                    # own computation (never a client derivation) feeds both, so
+                    # the two frames cannot advertise different states.
+                    _loaded_permissions = config_manager.resolve_effective_permissions(
+                        bridge._session_config,
+                        bridge._session_id or (bridge._loaded_session.session_id if bridge._loaded_session else None),
+                        bridge._session_config.workspace_id or bridge._workspace_id,
+                    ) if bridge._session_config else {}
+
                     if not _bridge_loaded_session:
                         _loaded_meta = bridge._session or bridge._loaded_session
                         if _loaded_meta is None:
@@ -3597,15 +3608,6 @@ async def websocket_endpoint(ws: WebSocket, project: Optional[str] = None):
                                 "config": fe_config,
                             })
                         else:
-                            # The host-shell badge state, from the SAME server
-                            # computation the config_changed frame below carries:
-                            # resolve the session's effective permissions the way
-                            # the /permissions echo does, then ask the gate.
-                            _loaded_permissions = config_manager.resolve_effective_permissions(
-                                bridge._session_config,
-                                bridge._session_id or (bridge._loaded_session.session_id if bridge._loaded_session else None),
-                                bridge._session_config.workspace_id or bridge._workspace_id,
-                            ) if bridge._session_config else {}
                             await ws.send_json({
                                 "type": "session_loaded",
                                 "session_id": session_id,
@@ -3631,11 +3633,9 @@ async def websocket_endpoint(ws: WebSocket, project: Optional[str] = None):
                         # Send config_changed so the frontend shows the session's actual config
                         # (fe_config computed above — Fix 4a)
                         settings = config_manager.extract_settings(fe_config) if isinstance(fe_config, dict) else {}
-                        permissions = config_manager.resolve_effective_permissions(
-                            bridge._session_config,
-                            bridge._session_id or (bridge._loaded_session.session_id if bridge._loaded_session else None),
-                            bridge._session_config.workspace_id or bridge._workspace_id,
-                        ) if bridge._session_config else {}
+                        # The SAME resolve the session_loaded frame above carries:
+                        # one computation per message, never two that can drift.
+                        permissions = _loaded_permissions
                         await ws.send_json({
                             "type": "config_changed",
                             "config": fe_config,
@@ -4243,11 +4243,9 @@ async def websocket_endpoint(ws: WebSocket, project: Optional[str] = None):
                     # Send config from bridge so frontend gets workspace path etc.
                     fe_config = config_manager.get_frontend_config(bridge)
                     settings = config_manager.extract_settings(fe_config) if isinstance(fe_config, dict) else {}
-                    permissions = config_manager.resolve_effective_permissions(
-                        bridge._session_config,
-                        bridge._session_id or (bridge._loaded_session.session_id if bridge._loaded_session else None),
-                        bridge._session_config.workspace_id or bridge._workspace_id,
-                    ) if bridge._session_config else {}
+                    # The SAME resolve the session_loaded frame above carries:
+                    # one computation per message, never two that can drift.
+                    permissions = _loaded_permissions
                     await ws.send_json({
                         "type": "config_changed",
                         "config": fe_config,
@@ -4478,11 +4476,9 @@ async def websocket_endpoint(ws: WebSocket, project: Optional[str] = None):
                     })
                     fe_config = config_manager.get_frontend_config(bridge)
                     settings = config_manager.extract_settings(fe_config) if isinstance(fe_config, dict) else {}
-                    permissions = config_manager.resolve_effective_permissions(
-                        bridge._session_config,
-                        bridge._session_id or (bridge._loaded_session.session_id if bridge._loaded_session else None),
-                        bridge._session_config.workspace_id or bridge._workspace_id,
-                    ) if bridge._session_config else {}
+                    # The SAME resolve the session_loaded frame above carries:
+                    # one computation per message, never two that can drift.
+                    permissions = _loaded_permissions
                     await ws.send_json({
                         "type": "config_changed",
                         "config": fe_config,

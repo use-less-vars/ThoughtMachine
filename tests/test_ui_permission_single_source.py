@@ -1,7 +1,7 @@
-"""Static guard: the host_bash pill has exactly ONE source, wired end to end.
+"""Static guard: the host_bash badge has exactly ONE source, wired end to end.
 
-The bug this pins
------------------
+The two bugs this pins
+----------------------
 ``PUT /api/session/{id}/permissions`` publishes a cross-tab websocket frame
 ``permissions_changed``.  Nothing in the UI listened for it, and the header
 danger pill read a SECOND source as a fallback::
@@ -11,15 +11,28 @@ danger pill read a SECOND source as a fallback::
 
 The ``config`` snapshot is only refreshed by a ``config_changed`` apply, so a
 grant revoked from another tab (or from ``PUT /api/workspace/{ws}/permissions``)
-left the pill lit: the snapshot was older than the grant.  Deleting the fallback
-fixed the rendering, but three things must stay true for it to STAY fixed, and
-each one is a separate assertion here:
+left the pill lit: the snapshot was older than the grant.  Deleting that
+fallback was not enough on its own: the pill then DERIVED its state from the
+effective grant, and the grant cannot express it.  ``armed`` vs ``off`` vs
+``capped`` lives on Python-side provenance -- the veto carrier's own attribute
+and the workspace ceiling's annotations, neither of which crosses a JSON
+boundary -- so a client-side derivation can paint the RED "host shell is on"
+chip for a session the workspace refuses.  The server now ships
+``host_bash_state`` as a top-level sibling of ``permissions`` and the badge maps
+that string only.
+
+Five things must stay true for it to STAY fixed, and each one is a separate
+assertion here:
 
 1. ``SessionTab.jsx`` never reads a ``session_permissions`` snapshot for the
    host_bash pill (the pattern is matched, not the bare word, and JS comments are
    stripped first -- so prose explaining the removal, or a reader of a DIFFERENT
-   permission, does not trip it).  The surviving single source is pinned
-   positively too, so "delete the badge" is not a way to pass.
+   permission, does not trip it); it reads ``sessionConfig?.hostBashState``
+   EXACTLY ONCE, a second read being a re-derivation creeping back; and it never
+   touches the ``host_bash`` GRANT at all -- no property read of that key and no
+   comparison of it against an 'allow' / true grant.  The four server states
+   plus the 'unknown' default are pinned positively too, so "delete the badge"
+   is not a way to pass.
 2. The store keeps a real ``receivePermissionsChanged`` PATCH reducer and
    ``SessionTab.jsx`` dispatches the frame's ``session_id`` into it -- a refactor
    that renames the reducer or drops the case severs the wire silently, because
@@ -87,7 +100,7 @@ def _strip_js_comments(text: str) -> str:
 
 
 # ==========================================================================
-# 1. one source for the host_bash pill
+# 1. one source for the host_bash badge: the server-decided state field
 # ==========================================================================
 # A read of the config SNAPSHOT for the host_bash key, in any of the shapes it
 # has legitimately taken: config?.session_permissions?.host_bash,
@@ -95,13 +108,26 @@ def _strip_js_comments(text: str) -> str:
 _SNAPSHOT_HOST_BASH = re.compile(
     r"session_permissions\s*(?:\?\.|\.)\s*(?:host_bash\b|\[\s*['\"]host_bash['\"]\s*\])"
 )
-# The surviving single source: the live effective set published over the WS.
-_LIVE_HOST_BASH = re.compile(
-    r"sessionConfig\s*\?\.\s*permissions\s*\?\.\s*host_bash\b"
+# The ONE live source: the server-decided state string the store patches into
+# sessionConfigs[id].hostBashState.  It must be read exactly ONCE -- a second
+# read is a re-derivation creeping back in.
+_SERVER_STATE_READ = re.compile(r"sessionConfig\s*\?\s*\.\s*hostBashState\b")
+# The GRANT is not consulted at all: no property read of the host_bash key ...
+_HOST_BASH_GRANT_READ = re.compile(
+    r"\.\s*host_bash\b|\[\s*['\"]host_bash['\"]\s*\]"
 )
+# ... and no comparison of a host_bash value against an open grant.
+_HOST_BASH_GRANT_COMPARE = re.compile(
+    r"\bhost_bash\b\s*(?:===|!==|==|!=)\s*"
+    r"(?:['\"](?:allow|true)['\"]|true\b|false\b)"
+)
+# The badge's four server states plus the honest default, pinned POSITIVELY on
+# the render side so deleting the pill is not a way to pass.  'off' is
+# deliberately absent: it must render NOTHING.
+_BADGE_RENDERINGS = ("armed", "live", "capped", "unknown")
 
 
-def test_session_tab_reads_host_bash_from_one_source_only():
+def test_session_tab_badge_reads_the_server_state_field_once_and_never_the_grant():
     code = _strip_js_comments(_read(_SESSION_TAB))
 
     hits = [
@@ -112,15 +138,56 @@ def test_session_tab_reads_host_bash_from_one_source_only():
         "SessionTab.jsx reads the host_bash grant from a config *snapshot* at "
         f"line(s) {[h[0] for h in hits]} ({[h[1] for h in hits]}).  A config "
         "snapshot can be older than the grant, so it must not be a fallback: "
-        "the pill's only source is sessionConfig?.permissions?.host_bash, fed "
-        "by the permissions_changed frame."
+        "the badge's only source is sessionConfig?.hostBashState, fed by the "
+        "server's host_bash_state sibling."
     )
 
-    assert _LIVE_HOST_BASH.search(code), (
-        "SessionTab.jsx no longer derives the host_bash pill from the live "
-        "effective set (sessionConfig?.permissions?.host_bash).  Deleting the "
-        "second source must not mean deleting the badge: the danger pill is a "
-        "safety affordance and needs exactly one live reader."
+    reads = [
+        code.count("\n", 0, m.start()) + 1 for m in _SERVER_STATE_READ.finditer(code)
+    ]
+    assert len(reads) == 1, (
+        "SessionTab.jsx must read the server-decided badge state "
+        "(`sessionConfig?.hostBashState`) exactly ONCE (found "
+        f"{len(reads)} at line(s) {reads}).  A second read is a second "
+        "derivation of a safety verdict: 'armed' / 'capped' / 'off' live on "
+        "Python-side provenance -- the veto carrier's own attribute and the "
+        "workspace ceiling's annotations -- and no JSON in the payload "
+        "distinguishes them, so a client-side derivation can paint the RED "
+        "'host shell is on' chip for a session the workspace refuses."
+    )
+
+    grant_reads = [
+        (code.count("\n", 0, m.start()) + 1, m.group(0))
+        for m in _HOST_BASH_GRANT_READ.finditer(code)
+    ]
+    assert not grant_reads, (
+        "SessionTab.jsx reads the host_bash GRANT at line(s) "
+        f"{[g[0] for g in grant_reads]} ({[g[1] for g in grant_reads]}).  The "
+        "badge must not consult the grant: an effective grant cannot express "
+        "'granted but the switch is off' or 'granted but the workspace ceiling "
+        "refuses it', and a chip derived from it can light RED on a session the "
+        "workspace refuses."
+    )
+
+    grant_compares = [m.group(0) for m in _HOST_BASH_GRANT_COMPARE.finditer(code)]
+    assert not grant_compares, (
+        "SessionTab.jsx compares a host_bash grant against an open grant "
+        f"({grant_compares}): that is the deleted derivation returning.  The "
+        "badge maps the server's host_bash_state string and nothing else."
+    )
+
+    for state in _BADGE_RENDERINGS:
+        assert re.search(
+            r"hostBashBadge\s*===\s*['\"]%s['\"]" % state, code
+        ), (
+            f"SessionTab.jsx no longer renders the '{state}' badge (no "
+            f"`hostBashBadge === '{state}'` branch).  Dropping the second "
+            "source must not mean deleting the badge: the chip is a safety "
+            "affordance and needs exactly one live reader."
+        )
+    assert not re.search(r"hostBashBadge\s*===\s*['\"]off['\"]", code), (
+        "SessionTab.jsx renders a chip for host_bash_state 'off': 'off' must be "
+        "silence, so it has to map to no badge at all."
     )
 
 
