@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 /*
- * waitingOnWorkers.test.js
+ * derivePendingWorkerCalls.test.js
  *
  * The derivation behind the "agent is waiting on workers" strip. It is the only
  * thing allowed to decide WHAT the strip claims, so every case here is a
@@ -18,7 +18,7 @@
  *   - resolved/foreign rows cannot inflate the counts.
  */
 import { describe, it, expect } from 'vitest'
-import { derivePendingWorkerCalls } from '../waitingOnWorkers'
+import { derivePendingWorkerCalls } from '../derivePendingWorkerCalls'
 
 function envelope(name, args) {
   return JSON.stringify({ name, arguments: args })

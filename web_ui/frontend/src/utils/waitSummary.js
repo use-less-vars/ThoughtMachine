@@ -3,7 +3,7 @@
  *
  * The single value -> text boundary for the waiting-on-workers strip.
  *
- * `derivePendingWorkerCalls` (components/waitingOnWorkers.js) returns an OBJECT:
+ * `derivePendingWorkerCalls` (components/derivePendingWorkerCalls.js) returns an OBJECT:
  *
  *   { waitingTargets, waitingCalls, runningCalls, calls }
  *

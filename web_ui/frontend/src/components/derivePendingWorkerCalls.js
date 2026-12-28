@@ -1,5 +1,18 @@
 /*
- * waitingOnWorkers.js
+ * derivePendingWorkerCalls.js
+ *
+ * Named after what it exports, and deliberately NOT after the component that
+ * imports it. `WaitingOnWorkers.jsx` (this directory) is the React component;
+ * until this rename the pure module beside it was `waitingOnWorkers.js` -- the
+ * two basenames differed only in CASE. On a case-insensitive filesystem
+ * (Windows, and macOS by default) those are the same file name, and Vite's
+ * default extension order tries `.js` before `.jsx`, so ChatPanel.jsx's
+ * `import WaitingOnWorkers from './WaitingOnWorkers'` bound THIS module, called
+ * it as a component, and React was handed the object it returns -> minified
+ * React error #31 on session open. Linux CI could not see it. So: a module in
+ * this directory must never again share a case-insensitive basename with a
+ * component, and `src/__tests__/caseCollision.test.js` fails the build if two
+ * files in one directory do.
  *
  * Pure derivation of the pending Worker tool calls a transcript already holds.
  * No React, no imports: every number the strip shows has to be traceable to a

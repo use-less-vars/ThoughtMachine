@@ -14,7 +14,7 @@
  */
 
 import React, { useEffect, useRef, useState } from 'react'
-import { derivePendingWorkerCalls } from './waitingOnWorkers'
+import { derivePendingWorkerCalls } from './derivePendingWorkerCalls'
 import { formatWaitSummary } from '../utils/waitSummary'
 
 /* Coarse, human-scale duration: `12s` under a minute, `2m` from there on. */

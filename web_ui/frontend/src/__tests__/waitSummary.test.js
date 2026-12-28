@@ -17,7 +17,7 @@
  */
 import { describe, it, expect } from 'vitest'
 import { formatWaitSummary } from '../utils/waitSummary'
-import { derivePendingWorkerCalls } from '../components/waitingOnWorkers'
+import { derivePendingWorkerCalls } from '../components/derivePendingWorkerCalls'
 
 const HOURGLASS = '\u23f3'
 const GEAR = '\u2699'
