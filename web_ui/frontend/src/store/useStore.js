@@ -356,10 +356,12 @@ const useStore = create((set) => ({
         [sessionId]: {
           config: payload?.config ?? null,
           permissions: payload?.permissions ?? null,
-          // session_loaded carries NO host_bash_state (the badge is lit by
-          // config_changed / permissions_changed), so a (re)load RESETS it to
-          // null exactly like the permissions it describes -- a state from a
-          // previous snapshot must not outlive the snapshot it belonged to.
+          // session_loaded CARRIES host_bash_state ('live' | 'armed' |
+          // 'capped' | 'off') whenever a session could be resolved, so a
+          // (re)load REPLACES the state from the snapshot; a frame that omits
+          // it (the load_error frames carry none) RESETS it to null -> the
+          // 'unknown' chip. Either way a state from a previous snapshot must
+          // not outlive the snapshot it belonged to.
           hostBashState: payload?.host_bash_state ?? null,
           providers: payload?.providers || [],
           tools: normalizeTools(payload?.tools),

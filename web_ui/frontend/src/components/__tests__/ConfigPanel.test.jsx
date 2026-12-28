@@ -761,8 +761,10 @@ describe('Permissions tab — per-entry edits PUT the entry map', () => {
 // The header badge's FIRST PAINT on a fresh tab is ConfigPanel's GET echo (and
 // the PUT echo after a grant). Both ride as a TOP-LEVEL `host_bash_state`
 // sibling of the effective dict, and the store's single writer patches
-// sessionConfigs[id].hostBashState from it. An ABSENT sibling must keep the
-// state already known.
+// sessionConfigs[id].hostBashState from it. An ABSENT sibling CLEARS it to
+// null (the 'unknown' chip): the server seeds the field on every path, so an
+// omission is a producer regression, never a revocation to keep a stale state
+// across.
 // ==========================================================================
 describe('Permissions tab — host_bash_state from the permissions echo', () => {
   const ARMED_GET = {
@@ -831,7 +833,7 @@ describe('Permissions tab — host_bash_state from the permissions echo', () => 
     expect(hostBashState()).toBeNull();
   });
 
-  it('keeps a KNOWN hostBashState when the GET echo omits the sibling', async () => {
+  it('CLEARS a KNOWN hostBashState when the GET echo omits the sibling (no silent retain)', async () => {
     registerSession();
     useStore.getState().receivePermissionsChanged('s1', { host_bash_state: 'live' });
     expect(hostBashState()).toBe('live');
@@ -840,8 +842,10 @@ describe('Permissions tab — host_bash_state from the permissions echo', () => 
     await waitFor(() =>
       expect(useStore.getState().sessionConfigs.s1.permissions).toEqual({ host_bash: 'banned' })
     );
-    // An absent sibling is not a revocation: the state we already knew survives.
-    expect(hostBashState()).toBe('live');
+    // An absent sibling CLEARS the badge to 'unknown' (null): the server seeds
+    // host_bash_state on every path, so an omission must not leave a stale
+    // 'live' on screen.
+    expect(hostBashState()).toBeNull();
   });
 
   it('forwards host_bash_state from the PUT echo', async () => {

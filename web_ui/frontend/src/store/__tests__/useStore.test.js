@@ -364,14 +364,17 @@ describe('receivePermissionsChanged', () => {
 });
 
 // ==========================================================================
-// hostBashState — server-decided badge state ('live' | 'armed' | 'off')
+// hostBashState — server-decided badge state
+// ('live' | 'armed' | 'capped' | 'off'; null -> the 'unknown' chip)
 //
 // A TOP-LEVEL sibling of `permissions` on every sessionConfigs entry — never
 // a key INSIDE the permissions dict (that vocabulary is iterated).
-// session_loaded RESETS it (no host_bash_state -> null); config_changed and
-// permissions_changed PATCH it, and an ABSENT key keeps the state already
-// known (an older producer must not clear it). permissions_changed still
-// never creates an entry.
+// ALL THREE writers (session_loaded, config_changed, permissions_changed) take
+// the state from the sibling whenever it is PRESENT and CLEAR it to null when
+// it is ABSENT: the server seeds the field on every path, so an omission is a
+// producer regression (guarded by
+// tests/test_host_bash_state_payload_completeness.py) and must never leave a
+// stale state on screen.  permissions_changed still never creates an entry.
 // ==========================================================================
 describe('hostBashState — server-decided badge state', () => {
   it('receiveSessionLoaded resets it to null when the payload has no host_bash_state', () => {
@@ -384,28 +387,43 @@ describe('hostBashState — server-decided badge state', () => {
     expect(useStore.getState().sessionConfigs.s1.hostBashState).toBe('armed');
   });
 
-  it('receiveConfigChanged patches it and an absent key keeps the known state', () => {
+  it('receiveSessionLoaded stores each of the four states verbatim', () => {
+    for (const state of ['live', 'armed', 'capped', 'off']) {
+      useStore.getState().receiveSessionLoaded('s1', { host_bash_state: state });
+      expect(useStore.getState().sessionConfigs.s1.hostBashState).toBe(state);
+    }
+  });
+
+  it('receiveSessionLoaded CLEARS a previously known state when the payload omits the key (reconnect)', () => {
+    useStore.getState().receiveSessionLoaded('s1', { host_bash_state: 'live' });
+    expect(useStore.getState().sessionConfigs.s1.hostBashState).toBe('live');
+    // A newer snapshot without the sibling replaces the state: no stale 'live'.
+    useStore.getState().receiveSessionLoaded('s1', { session_id: 's1' });
+    expect(useStore.getState().sessionConfigs.s1.hostBashState).toBeNull();
+  });
+
+  it('receiveConfigChanged patches a present host_bash_state and CLEARS it to null when the key is absent', () => {
     useStore.getState().receiveSessionLoaded('s1', {});
     useStore.getState().receiveConfigChanged('s1', {
       config: { mode: 'agent' },
       host_bash_state: 'armed',
     });
     expect(useStore.getState().sessionConfigs.s1.hostBashState).toBe('armed');
-    // An older producer that omits the key must not clear it.
+    // An absent key CLEARS the state (-> null -> the 'unknown' chip).
     useStore.getState().receiveConfigChanged('s1', { config: { mode: 'agent' } });
-    expect(useStore.getState().sessionConfigs.s1.hostBashState).toBe('armed');
+    expect(useStore.getState().sessionConfigs.s1.hostBashState).toBeNull();
   });
 
-  it('receivePermissionsChanged patches it and an absent key keeps the known state', () => {
+  it('receivePermissionsChanged patches a present host_bash_state and CLEARS it to null when the key is absent', () => {
     useStore.getState().receiveSessionLoaded('s1', {});
     useStore.getState().receivePermissionsChanged('s1', {
       permissions: { git: 'allow' },
       host_bash_state: 'live',
     });
     expect(useStore.getState().sessionConfigs.s1.hostBashState).toBe('live');
-    // An absent host_bash_state keeps the state already known.
+    // An absent host_bash_state CLEARS the state (no silent retain).
     useStore.getState().receivePermissionsChanged('s1', { permissions: { git: 'allow' } });
-    expect(useStore.getState().sessionConfigs.s1.hostBashState).toBe('live');
+    expect(useStore.getState().sessionConfigs.s1.hostBashState).toBeNull();
   });
 
   it('receivePermissionsChanged for an unregistered session creates no entry', () => {
