@@ -3255,45 +3255,18 @@ class WorkerThread(threading.Thread):
     def _wait_interrupt_reason(self) -> Optional[str]:
         """``reason`` when the CALLER's turn was stopped/paused/cancelled, else ``None``.
 
-        Read from the bindings of the thread that is blocked in ``send_query``
-        (the turn-running thread the controller/agent binds), exactly as
-        ``Sleep.execute`` and ``Worker._join_cancel_check`` do:
-
-          * **stop** (``tools.cancellation.active_stop_event``): the kill switch
-            the session bus binds to the turn-running thread.  Checked FIRST,
-            the same precedence as ``signal_bus.wait`` and the host port: a stop
-            preempts everything, so it is reported as ``stop`` even when a pause
-            or a turn cancel is also set.
-          * **pause** (``tools.cancellation.pause_requested``): the SHARED event
-            the controller owns.  It is the only pause signal that can cross
-            into a thread blocked inside a tool, which is why the controller
-            binds it to the turn-running thread for the turn.
-          * **turn cancel**: the turn token (``detach()``/``kill()``/a
-            cross-process 'stop').  Only a BOUND token counts, so an unbound
-            thread keeps the legacy full-deadline wait -- a leftover fallback
-            interrupt must never abort an unrelated wait.
-
-        Stop is checked first, then pause: pause is a request to wind down, not
-        a cancel, and the reasons are distinguished by ``reason`` (see
-        ``Sleep``).
+        The predicate itself lives in
+        :func:`tools.workspace.job_join.wait_interrupt_reason`, the ONE job-keyed
+        wait family: STOP first (``tools.cancellation.active_stop_event``),
+        then PAUSE (``tools.sleep_tool.pause_requested``), then only a BOUND turn
+        token -- an unbound thread keeps its legacy full-deadline wait.  Read
+        from the bindings of the thread that is blocked in ``send_query`` (the
+        turn-running thread the controller/agent binds), exactly as
+        ``Sleep.execute`` and ``Worker._join_cancel_check`` do.
         """
-        try:
-            from tools.cancellation import active_stop_event
+        from tools.workspace.job_join import wait_interrupt_reason
 
-            stop_token = active_stop_event()
-            if stop_token is not None and stop_token.is_set():
-                return "stop"
-        except Exception:  # pragma: no cover - defensive
-            pass
-        from tools.sleep_tool import _tls, cancel_reason, is_interrupted, pause_requested
-        try:
-            if pause_requested():
-                return "paused"
-            if getattr(_tls, "event", None) is not None and is_interrupted():
-                return cancel_reason() or "turn_cancelled"
-        except Exception:  # pragma: no cover - defensive
-            return None
-        return None
+        return wait_interrupt_reason()
 
     def _interrupted_reply(self, query_id: str, reason: str, started: float) -> str:
         """The envelope ``send_query`` returns when its WAIT is interrupted.
