@@ -137,6 +137,39 @@ export async function upsertCredential({ name, secret }) {
   }
 }
 
+// The SAME POST, but a failure is REPORTED instead of collapsed to null: the
+// route answers 400 with a JSON `detail` saying why the name was refused
+// (thoughtmachine/validation.py `validate_credential_name`, reached through
+// global_routes._validate_credential_name), and upsertCredential() above throws
+// that body away.  Success is unchanged ('created' | 'rotated' | 'saved'); a
+// non-2xx resolves { error: true, detail } -- detail the body's non-empty
+// string `detail`, else null -- and a transport failure resolves null, exactly
+// as upsertCredential() does today (so the caller keeps its own fallback).
+export async function upsertCredentialDetailed({ name, secret }) {
+  try {
+    const res = await fetch(API_BASE + '/api/credentials', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, value: secret }),
+    })
+    let data = null
+    try {
+      data = await res.json()
+    } catch {
+      data = null
+    }
+    if (!res.ok) {
+      const detail = data && typeof data.detail === 'string' && data.detail.trim() ? data.detail : null
+      return { error: true, detail }
+    }
+    if (data && data.created) return 'created'
+    if (data && data.updated) return 'rotated'
+    return 'saved'
+  } catch {
+    return null
+  }
+}
+
 // The definition label a "used by" join shows: the catalog row's own
 // display_name (the backend's label), else its name.
 function definitionLabel(row) {
