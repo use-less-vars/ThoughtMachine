@@ -95,3 +95,38 @@ def test_cli_import_does_not_hijack_signal_handlers():
         f"stdout: {result.stdout}\nstderr: {result.stderr}"
     )
     assert "OK" in result.stdout
+
+
+# ── The shutdown affordances are armed by the running server ────────────
+
+
+def test_sigint_counts_and_second_press_forces_exit(monkeypatch):
+    """1st SIGINT stays graceful (chained); the 2nd hard-exits the process."""
+    import signal
+    import types
+
+    import web_ui.backend.server as server_mod
+
+    exits = []
+    monkeypatch.setattr(
+        server_mod, "os", types.SimpleNamespace(_exit=exits.append)
+    )
+    monkeypatch.setattr(server_mod, "log", lambda *a, **kw: None)
+    monkeypatch.setattr(server_mod, "_SIGINT_PRESSES", 0)
+    chained = []
+    monkeypatch.setattr(
+        server_mod,
+        "_SIGINT_PREVIOUS_HANDLER",
+        lambda signum, frame: chained.append(signum),
+    )
+
+    # 1st press: the wrapped handler runs, nothing hard-exits.
+    server_mod._sigint_force_exit_handler(signal.SIGINT, None)
+    assert chained == [signal.SIGINT]
+    assert exits == []
+    assert server_mod._SIGINT_PRESSES == 1
+
+    # 2nd press: force exit.
+    server_mod._sigint_force_exit_handler(signal.SIGINT, None)
+    assert exits == [1]
+    assert server_mod._SIGINT_PRESSES == 2

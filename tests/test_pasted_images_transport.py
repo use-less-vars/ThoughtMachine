@@ -562,3 +562,28 @@ def test_uvicorn_websocket_frame_budget_is_16_mib(monkeypatch, tmp_path):
     assert "ws_max_size" in captured, captured
     assert captured["ws_max_size"] == 16 * 1024 * 1024
     assert captured["ws_max_size"] == server_mod.WS_MAX_SIZE_BYTES
+
+
+# ── T5.6 the graceful shutdown window is bounded ──────────────────────
+
+
+def test_uvicorn_run_bounds_graceful_shutdown(monkeypatch, tmp_path):
+    """main() must bound the graceful shutdown wait: None waits forever."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr("pathlib.Path.home", lambda: tmp_path)
+
+    import web_ui.backend.server as server_mod
+
+    captured = {}
+    monkeypatch.setattr("uvicorn.run", lambda *a, **kw: captured.update(kw))
+    monkeypatch.setattr("sys.argv", ["server"])
+
+    server_mod.main()
+
+    assert "timeout_graceful_shutdown" in captured, captured
+    assert captured["timeout_graceful_shutdown"] is not None
+    assert captured["timeout_graceful_shutdown"] > 0
+    assert (
+        captured["timeout_graceful_shutdown"]
+        == server_mod.GRACEFUL_SHUTDOWN_TIMEOUT_S
+    )

@@ -535,6 +535,53 @@ def test_server_wiring_never_raises_when_dir_unusable():
     assert "fault_log" not in result, result
 
 
+def test_server_startup_path_owns_sigusr1_at_the_fault_log(tmp_path):
+    """The server's own startup path is what the SIGUSR1 dump lands in.
+
+    ``main()`` arms crash forensics as its first statement, and that
+    registration is the one that makes ``kill -USR1 <pid>`` dump every
+    thread's stack into the fault log.  A second registration anywhere in the
+    server would silently retarget the dump to stderr, so this pins the target
+    itself -- in a child, because a missing handler means SIGUSR1 kills the
+    process, not that an assertion fails.
+    """
+    directory = tmp_path / "logs" / "forensics"
+    body = f"""
+TMP = {str(tmp_path)!r}
+from web_ui.backend.server import _install_crash_forensics
+
+result = _install_crash_forensics(cf.forensics_dir(TMP))
+print("fault_log=" + str(result.get("fault_log")), flush=True)
+print("READY", flush=True)
+os.kill(os.getpid(), signal.SIGUSR1)
+time.sleep(30)
+"""
+    proc, seen = _spawn(tmp_path, body, "server_sigusr1")
+    try:
+        fault_log = Path(seen.get("fault_log", ""))
+        assert fault_log.is_file(), (
+            f"the startup path armed no fault log: {seen}; stderr={_stderr(proc)}"
+        )
+        found, text = _wait_for_text(
+            fault_log.parent, proc.pid, "Current thread", timeout=10.0
+        )
+        assert found, (
+            f"no live stack dump in the fault log after SIGUSR1; "
+            f"logs={[p.name for p in _fault_logs(directory, proc.pid)]}; "
+            f"stderr={_stderr(proc)}"
+        )
+        assert "Fatal Python error" not in text, (
+            "the SIGUSR1 dump looks like a fatal dump -- the process was not "
+            f"supposed to die: {text[:400]!r}"
+        )
+        assert proc.poll() is None, (
+            f"the server child died on SIGUSR1 (rc={proc.poll()}); "
+            f"stderr={_stderr(proc)}"
+        )
+    finally:
+        _close(proc)
+
+
 
 
 # ---------------------------------------------------------------------------
