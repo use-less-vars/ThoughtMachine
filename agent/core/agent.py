@@ -2175,7 +2175,7 @@ class Agent:
                     pause_debug(f'  [{i}] {role}: {content_preview}...')
                 original_len = len(messages)
                 messages = ContextBuilder._cleanup_orphaned_tool_messages(messages)
-                if original_len != len(messages):
+                if len(messages) < original_len:
                     log('DEBUG', 'core.agent', f'[DEBUG_CONTEXT] Agent: cleaned {original_len - len(messages)} orphaned tool messages from final context')
                 # The session addendum joins the request HERE, on every turn, and
                 # only in the OUTGOING payload: ``build()`` hands back references

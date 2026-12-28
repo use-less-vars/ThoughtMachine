@@ -21,10 +21,12 @@ unjournalled.  The contract:
   the seam ``run()`` dequeues from (``worker_thread.py:3473`` for the get, the
   bare-string branch at ``:3608-3613``), so the crashed caller's work RUNS --
   exactly once.
-* ``cancelled`` is terminal and ``recoverable`` is the DETACH park's record
-  (the RESUME path's business, NOT spawn's): neither is adopted, and the file is
-  left byte-identical -- which is also the assertion message that names the
-  reason.
+* ``cancelled`` is terminal and never adopted: the file is left untouched --
+  which is also the assertion message that names the reason.  ``recoverable`` is
+  the DETACH park's record (the RESUME path's business, NOT spawn's) and is never
+  adopted either, but a DEAD incarnation's is now ARCHIVED by
+  ``WorkerThread._journal_write`` (never adopted); a LIVE foreign incarnation's
+  record is still refused.
 * Nothing on disk, a corrupt journal, or a record at this epoch or newer: no
   adoption, no raise, no behaviour change.
 * VACUITY: with adoption neutered, the very same fixture leaves the successor's
@@ -46,6 +48,7 @@ from __future__ import annotations
 
 _WS = "ws-test"
 
+import json
 import sys
 from pathlib import Path
 
@@ -341,10 +344,25 @@ def test_a_cancelled_record_is_not_adopted(tmp_path):
 # ── 3. ``recoverable`` is the RESUME path's business ─────────────────────────
 
 def test_a_recoverable_record_is_not_adopted_by_spawn(tmp_path):
-    """The detach park's record belongs to RESUME, not to spawn."""
+    """The detach park's record belongs to RESUME, not to spawn.
+
+    The predecessor's incarnation is DEAD in this fixture -- nothing is
+    registered live for this worker slot, the state a crash leaves behind -- and
+    that liveness gate is what allows its record to be ARCHIVED.
+    """
     thread = _wire(_unstarted_thread(tmp_path))
-    _plant_predecessor_record(thread, status=STATUS_RECOVERABLE)
-    before_bytes = journal_path(thread._worker_dir).read_bytes()
+    dead, _dead_fence = _plant_predecessor_record(thread, status=STATUS_RECOVERABLE)
+    assert thread._journal_foreign_incarnation_is_live() is False, (
+        "the fixture's predecessor is not dead: the liveness gate would refuse "
+        "the archive this test expects"
+    )
+
+    # Snapshotted MID-turn: WRITE POINT 3 clears the journal at the end of the
+    # turn, and what matters here is that the successor's WP1 could land at all.
+    mid_turn = {}
+    thread._agent = _ScriptedAgent(
+        mid_turn=lambda: mid_turn.update(snapshot=_unfenced_snapshot(thread))
+    )
 
     thread._run_tool_loop(NEW_QUERY)
 
@@ -352,11 +370,32 @@ def test_a_recoverable_record_is_not_adopted_by_spawn(tmp_path):
         "a recoverable record was adopted at spawn: that record is the DETACH "
         "park's, and replaying it is the RESUME path's business, not spawn's"
     )
-    assert journal_path(thread._worker_dir).read_bytes() == before_bytes, (
-        "the spawn path touched the detach park's record"
+    # This used to pin the predecessor's BYTES UNTOUCHED and its record still in
+    # place.  That pin WAS the defect: it enshrined a successor permanently
+    # unjournalled behind an unownable ``recoverable`` record, whose only cure
+    # was deleting a file by hand.  The dead predecessor's record is ARCHIVED
+    # instead -- inert evidence under a name nothing reads -- never adopted and
+    # never deleted.
+    archives = sorted(thread._worker_dir.glob("inflight.reclaimed.*.json"))
+    assert len(archives) == 1, (
+        "the dead predecessor's recoverable record was not archived exactly "
+        f"once: {[path.name for path in archives]!r}"
     )
-    record, _axes, _why = _unfenced_snapshot(thread)
-    assert record is not None and record.status == STATUS_RECOVERABLE
+    archived = json.loads(archives[0].read_text(encoding="utf-8"))
+    assert archived["query"] == DEAD_QUERY, archived["query"]
+    assert archived["query_id"] == dead.query_id, archived["query_id"]
+    assert archived["status"] == STATUS_RECOVERABLE, (
+        "the archived record was re-stamped: only adoption may do that, and "
+        f"nothing adopted it ({archived['status']!r})"
+    )
+
+    # ...and the successor's own WRITE POINT 1 LANDED: the archive freed the
+    # slot the record used to wedge.
+    recorded, _axes, why = mid_turn["snapshot"]
+    assert recorded is not None and why is None, (
+        f"the successor's own WRITE POINT 1 was still refused: {why!r}"
+    )
+    assert recorded.query == NEW_QUERY, recorded.query
 
 
 # ── 4. nothing on disk ───────────────────────────────────────────────────────

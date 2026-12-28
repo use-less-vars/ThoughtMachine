@@ -317,7 +317,7 @@ class SessionLifecycle:
             original_len = len(session.user_history)
             cleaned = ContextBuilder._cleanup_orphaned_tool_messages(session.user_history)
             session.user_history[:] = cleaned
-            if original_len != len(session.user_history):
+            if len(session.user_history) < original_len:
                 log('WARNING', 'presenter.lifecycle', f'Cleaned {original_len - len(session.user_history)} orphaned tool messages on session load')
             self.state_bridge.bind_session(session)
             self.state_bridge.update_external_file_path(filepath)
@@ -377,7 +377,7 @@ class SessionLifecycle:
         original_len = len(session.user_history)
         cleaned = ContextBuilder._cleanup_orphaned_tool_messages(session.user_history)
         session.user_history[:] = cleaned
-        if original_len != len(session.user_history):
+        if len(session.user_history) < original_len:
             log('WARNING', 'presenter.lifecycle', f'Cleaned {original_len - len(session.user_history)} orphaned tool messages on session load')
         self.state_bridge.current_session = session
         self.state_bridge.current_session_id = str(session.session_id)
