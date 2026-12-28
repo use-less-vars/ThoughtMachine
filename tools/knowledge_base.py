@@ -526,9 +526,11 @@ class KnowledgeBaseTool(ToolBase):
         stopped you from completing the task. Appends ONE line to the workspace
         friction ledger; append-only, never edited.
       - **verify**: Re-stamp ONE workspace-scope domain file's front matter --
-        ``last_verified`` becomes today and ``verified_against`` becomes the
-        artefact paths passed in ``verified_against`` -- leaving the body
-        byte-for-byte untouched. Workspace scope only (the global KB is read-only
+        ``last_verified`` becomes today, ``verified_against`` becomes the
+        artefact paths passed in ``verified_against``, and ``verified_blobs``
+        records the git blob sha of each entry that resolves (``<path>=<sha>``;
+        an entry with no resolvable sha is left out, date-covered only) --
+        leaving the body byte-for-byte untouched. Workspace scope only (the global KB is read-only
         for agents, so a global-scope verify is refused). Every entry must be an
         existing path under the workspace root: a value that is not a path at all
         (a glob such as ``tools/*.py``, a ref such as ``dev@66c94a95``, whitespace,
@@ -587,7 +589,7 @@ class KnowledgeBaseTool(ToolBase):
     requires_capabilities: ClassVar[List[str]] = ["read_files", "write_files"]
 
     mode: Literal["list", "read", "append", "update", "status", "search", "create_domain", "summary", "archive", "health", "report_friction", "verify"] = Field(
-        ..., description="Operation mode: list (with optional tree), read (with optional max_tokens and section), append (with optional append_section for section-targeted appends), update, status, search, create_domain, summary, archive (with optional older_than_days, default 30), health, report_friction (record a tool/permission/protocol limitation), or verify (re-stamp one workspace domain file's last_verified and verified_against, with required verified_against)"
+        ..., description="Operation mode: list (with optional tree), read (with optional max_tokens and section), append (with optional append_section for section-targeted appends), update, status, search, create_domain, summary, archive (with optional older_than_days, default 30), health, report_friction (record a tool/permission/protocol limitation), or verify (re-stamp one workspace domain file's last_verified and verified_against, with required verified_against, plus the verified_blobs content hash of each entry that resolves)"
     )
     domain: Optional[str] = Field(
         None,
@@ -1129,7 +1131,7 @@ class KnowledgeBaseTool(ToolBase):
         lines.append("- `mode=create_domain domain=<name> category=<project|personal>` — Add a new domain")
         lines.append("- `mode=archive domain=<name> older_than_days=<n>` — Move dated entries older than n days (default 30) into `_archive/`")
         lines.append("- `mode=report_friction friction=\"...\" error_type=<type>` — Record a tool/permission/protocol limitation in the friction ledger")
-        lines.append("- `mode=verify domain=<name> verified_against=[<path>, ...]` — Re-stamp a domain file's `last_verified`/`verified_against` front matter, body untouched")
+        lines.append("- `mode=verify domain=<name> verified_against=[<path>, ...]` — Re-stamp a domain file's `last_verified`/`verified_against` front matter, record each resolvable entry's git blob sha in `verified_blobs`, body untouched")
         return "\n".join(lines)
 
     def _mode_list_global(self, kb_root: Path) -> str:
@@ -2027,6 +2029,12 @@ class KnowledgeBaseTool(ToolBase):
         text (see :func:`_kb_front_matter_body_offset`), so it is preserved
         byte-for-byte rather than re-rendered.
 
+        ``verified_blobs`` is rewritten alongside: each entry's git blob sha
+        (:func:`kb_schema.blob_sha`, rendered ``"<path>=<sha>"``) is recorded,
+        an entry whose sha cannot be resolved is left out of the list (it stays
+        date-covered only), and when nothing resolves the key is dropped rather
+        than written empty.
+
         Refused, before any byte is written: an entry that is not a path at all
         (glob, ref, whitespace, trailing '/', a comma or a quote, an absolute
         path, a '..' segment), an entry that is a path but does
@@ -2123,6 +2131,25 @@ class KnowledgeBaseTool(ToolBase):
             previous_label = str(previous) if previous not in (None, "") else "(unset)"
             meta["last_verified"] = today
             meta["verified_against"] = entries
+            # Content hashes, so a later staleness check can compare an
+            # artefact's blob instead of trusting the date. Built from
+            # `entries` alone, so a recorded blob for a path no longer
+            # verified is pruned; an entry whose sha cannot be resolved (no
+            # git, uncommitted path) is simply left out -- it stays
+            # date-covered -- and an empty result drops the key rather than
+            # writing an empty list.
+            stamps: List[str] = []
+            unstamped: List[str] = []
+            for entry in entries:
+                sha = kb_schema.blob_sha(ws_root, entry)
+                if sha:
+                    stamps.append(f"{entry}={sha}")
+                else:
+                    unstamped.append(entry)
+            if stamps:
+                meta["verified_blobs"] = stamps
+            else:
+                meta.pop("verified_blobs", None)
             new_text = kb_schema.render_front_matter(meta) + text[offset:]
 
             try:
@@ -2136,13 +2163,21 @@ class KnowledgeBaseTool(ToolBase):
 
         self._log_debug(f"Verified {rel_path}: last_verified {previous_label} -> {today}")
         noun = "entry" if len(entries) == 1 else "entries"
-        return "\n".join([
+        receipt = [
             f"✅ Verified **{domain_name}** (`{rel_path}`).",
             f"- last_verified: {previous_label} -> {today}",
             f"- verified_against: {len(entries)} {noun} written",
+            f"- verified_blobs: {len(stamps)} of {len(entries)} {noun} stamped",
+        ]
+        if unstamped:
+            receipt.append(
+                f"- not blob-stamped (date-covered only): {', '.join(unstamped)}"
+            )
+        receipt += [
             f"- Entries existence-checked: {checked}",
             "- Body: untouched (byte-for-byte)",
-        ])
+        ]
+        return "\n".join(receipt)
 
     def _mode_update(self, kb_root: Path) -> str:
         """Replace a section's content in a domain file.

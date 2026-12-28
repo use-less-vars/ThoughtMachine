@@ -5,7 +5,7 @@ owner: infra
 last_verified: 2026-12-27
 last_verified_at: 2026-12-27T19:55:16Z
 verified_against: [tools/kb_schema.py, tools/knowledge_base.py]
-verified_blobs: [tools/kb_schema.py=f284be22593dea08236f0f7c2532e6e140792e73, tools/knowledge_base.py=bbec9f352916570ce84e9112710fc211c737dbb6]
+verified_blobs: [tools/kb_schema.py=f284be22593dea08236f0f7c2532e6e140792e73, tools/knowledge_base.py=55713b81d1173666ccf28365b2f0a34e360881f7]
 expires_when: never
 ---
 
