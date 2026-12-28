@@ -172,6 +172,7 @@ from thoughtmachine.container_record.lifecycle_policy import (
 # sibling of ``permissions`` in every permissions-carrying payload so the
 # client never derives the state itself: ``live`` (grant enabled, no veto) |
 # ``armed`` (grant enabled but the workspace host-execution switch vetoed it) |
+# ``capped`` (grant enabled but the workspace ceiling lowered it) |
 # ``off`` (grant not enabled).
 from security.security_gate import host_bash_state
 
@@ -2617,6 +2618,16 @@ async def websocket_endpoint(ws: WebSocket, project: Optional[str] = None):
                                     f"for workspace {workspace_id} (existing session {existing_session.session_id} "
                                     f"had conversation, preserved intact)")
 
+                                # The host-shell badge state, from the SAME server
+                                # computation the config_changed frame below carries:
+                                # resolve the new session's effective permissions, then
+                                # ask the gate.  Never derived client-side.
+                                _loaded_permissions = config_manager.resolve_effective_permissions(
+                                    bridge._session_config,
+                                    bridge._session_id or (bridge._loaded_session.session_id if bridge._loaded_session else None),
+                                    bridge._session_config.workspace_id or bridge._workspace_id,
+                                ) if bridge._session_config else {}
+
                                 # Send session_loaded to frontend so it opens a new tab
                                 await ws.send_json({
                                     "type": "session_loaded",
@@ -2633,6 +2644,7 @@ async def websocket_endpoint(ws: WebSocket, project: Optional[str] = None):
                                     # chat UI renders from the first event; the config_changed
                                     # sent below (step 7) carries the canonical merged config.
                                     "config": msg.get("config"),
+                                    "host_bash_state": host_bash_state(_loaded_permissions),
                                 })
                             elif existing_session is not None:
                                 # No conversation (empty/fresh tab) — reuse the same tab. The
@@ -2681,6 +2693,15 @@ async def websocket_endpoint(ws: WebSocket, project: Optional[str] = None):
                                     f"apply_config: created new session {new_session.session_id} "
                                     f"for workspace {workspace_id} (no prior session)")
 
+                                # The host-shell badge state, from the SAME server
+                                # computation the config_changed frame below carries
+                                # (mirrors site 1 above).
+                                _loaded_permissions = config_manager.resolve_effective_permissions(
+                                    bridge._session_config,
+                                    bridge._session_id or (bridge._loaded_session.session_id if bridge._loaded_session else None),
+                                    bridge._session_config.workspace_id or bridge._workspace_id,
+                                ) if bridge._session_config else {}
+
                                 # Mirror site 1: send session_loaded so the frontend opens the
                                 # freshly created session (same payload as the conversation branch).
                                 await ws.send_json({
@@ -2694,6 +2715,7 @@ async def websocket_endpoint(ws: WebSocket, project: Optional[str] = None):
                                     # adopts this session_loaded silently and rebinds the tab.
                                     "replacement": True,
                                     "config": msg.get("config"),
+                                    "host_bash_state": host_bash_state(_loaded_permissions),
                                 })
                         except Exception as exc:
                             # The old bridge is already stopped at this point; surface the
@@ -3575,6 +3597,15 @@ async def websocket_endpoint(ws: WebSocket, project: Optional[str] = None):
                                 "config": fe_config,
                             })
                         else:
+                            # The host-shell badge state, from the SAME server
+                            # computation the config_changed frame below carries:
+                            # resolve the session's effective permissions the way
+                            # the /permissions echo does, then ask the gate.
+                            _loaded_permissions = config_manager.resolve_effective_permissions(
+                                bridge._session_config,
+                                bridge._session_id or (bridge._loaded_session.session_id if bridge._loaded_session else None),
+                                bridge._session_config.workspace_id or bridge._workspace_id,
+                            ) if bridge._session_config else {}
                             await ws.send_json({
                                 "type": "session_loaded",
                                 "session_id": session_id,
@@ -3583,6 +3614,7 @@ async def websocket_endpoint(ws: WebSocket, project: Optional[str] = None):
                                 "workspace_path": bridge._workspace_path or '',
                                 "is_running": bridge._controller.is_busy if bridge._controller else False,
                                 "config": fe_config,
+                                "host_bash_state": host_bash_state(_loaded_permissions),
                             })
                     # Send tokens_updated so the frontend shows saved token counts
                     loaded = bridge._session or bridge._loaded_session
@@ -4180,6 +4212,14 @@ async def websocket_endpoint(ws: WebSocket, project: Optional[str] = None):
                     # Cache bridge by the new session ID so reconnects reuse it
                     _session_bridges[session_id] = bridge
 
+                    # The host-shell badge state, from the SAME server computation
+                    # the config_changed frame below carries: resolve the new
+                    # session's effective permissions, then ask the gate.
+                    _loaded_permissions = config_manager.resolve_effective_permissions(
+                        bridge._session_config,
+                        bridge._session_id or (bridge._loaded_session.session_id if bridge._loaded_session else None),
+                        bridge._session_config.workspace_id or bridge._workspace_id,
+                    ) if bridge._session_config else {}
                     await ws.send_json({
                         "type": "session_loaded",
                         "session_id": new_session.session_id,
@@ -4188,6 +4228,7 @@ async def websocket_endpoint(ws: WebSocket, project: Optional[str] = None):
                         "workspace_path": bridge._workspace_path or '',
                         "is_running": bridge._controller.is_busy if bridge._controller else False,
                         "config": frontend_config if isinstance(frontend_config, dict) else None,
+                        "host_bash_state": host_bash_state(_loaded_permissions),
                     })
                     # Reset token display for a fresh session
                     await ws.send_json({
@@ -4404,6 +4445,14 @@ async def websocket_endpoint(ws: WebSocket, project: Optional[str] = None):
                         fe_config = config_manager.get_frontend_config(bridge)
                     except Exception:
                         fe_config = None
+                    # The host-shell badge state, from the SAME server computation
+                    # the config_changed frame below carries: resolve the new
+                    # session's effective permissions, then ask the gate.
+                    _loaded_permissions = config_manager.resolve_effective_permissions(
+                        bridge._session_config,
+                        bridge._session_id or (bridge._loaded_session.session_id if bridge._loaded_session else None),
+                        bridge._session_config.workspace_id or bridge._workspace_id,
+                    ) if bridge._session_config else {}
                     await ws.send_json({
                         "type": "session_loaded",
                         "session_id": new_session.session_id,
@@ -4416,6 +4465,7 @@ async def websocket_endpoint(ws: WebSocket, project: Optional[str] = None):
                         # apply_config workspace-switch branch).
                         "replacement": True,
                         "config": fe_config,
+                        "host_bash_state": host_bash_state(_loaded_permissions),
                     })
                     await ws.send_json({
                         "type": "tokens_updated",

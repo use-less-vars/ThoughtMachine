@@ -660,7 +660,8 @@ def host_bash_grant_enabled(value: Any) -> bool:
 
 
 def host_bash_state(effective: Dict[str, Any]) -> str:
-    """Return the host-shell state of *effective*: ``live`` / ``armed`` / ``off``.
+    """Return the host-shell state of *effective*: ``live`` / ``armed`` /
+    ``capped`` / ``off``.
 
     ``live``   -- the grant enables the host shell and the workspace
                   host-resource policy does not veto it (the RED chip).
@@ -668,19 +669,31 @@ def host_bash_state(effective: Dict[str, Any]) -> str:
                   host-execution switch is OFF, so the veto forced ``host_bash``
                   to ``banned`` anyway (the AMBER chip: permitted by the grant,
                   refused today).
+    ``capped`` -- the grant enables the host shell but the WORKSPACE CEILING
+                  lowered ``host_bash`` below it (no host-resource veto), so
+                  the shell is granted by the session and cut by the workspace
+                  (the CAPPED chip: permitted by the grant, denied by the
+                  ceiling -- hence a silent ``off`` would be a lie).
     ``off``    -- the grant does not enable the host shell, so there is nothing
                   to badge -- whether or not the policy veto fired.
 
     Server-authoritative on purpose.  ``effective["host_bash"]`` alone cannot
     tell ``armed`` from ``off`` -- the veto overwrites it with ``banned`` in
     BOTH cases -- so the pre-veto grant recorded on the veto carrier is the
-    only distinction, and it lives here, not in the client.
+    only distinction, and it lives here, not in the client.  ``capped`` is the
+    same shape: the ceiling also overwrites ``host_bash``, so the SESSION's
+    pre-ceiling grant is read off the ceiling annotation's ``pre`` slot.
     """
     if _host_resource_veto_of(effective):
         grant = getattr(effective, "_host_resource_veto_grant", None)
         return "armed" if host_bash_grant_enabled(grant) else "off"
     if host_bash_grant_enabled(effective.get("host_bash")):
         return "live"
+    annotation = _ceiling_annotations_of(effective).get("host_bash")
+    if isinstance(annotation, dict) and host_bash_grant_enabled(
+        annotation.get("pre")
+    ):
+        return "capped"
     return "off"
 
 
