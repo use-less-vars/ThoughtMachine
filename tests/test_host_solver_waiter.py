@@ -22,7 +22,7 @@ import types
 
 import pytest
 
-import tools.host_solver_tool as solver_mod
+import tools.workspace.job_join as job_join_mod
 from tools.host_solver_tool import SOLVER_WAIT_SLICE_SECONDS, wait_for_solver_job
 from tools.signal_bus import SignalBus
 from tools.workspace.job_registry import TERMINAL_STATUSES
@@ -137,9 +137,13 @@ class _FakeBus(SignalBus):
 
 
 def _install_bus(monkeypatch, **kwargs):
-    """Hand the waiter a fake bus (see :class:`_FakeBus`) and return it."""
+    """Hand the waiter a fake bus (see :class:`_FakeBus`) and return it.
+
+    The slice loop now lives in ``tools/workspace/job_join.py``, so the fake bus
+    is installed THERE -- the module whose ``signal_bus`` the loop calls.
+    """
     bus = _FakeBus(**kwargs)
-    monkeypatch.setattr(solver_mod, "signal_bus", bus)
+    monkeypatch.setattr(job_join_mod, "signal_bus", bus)
     return bus
 
 
@@ -307,7 +311,7 @@ class TestTimeout:
         bus = _install_bus(monkeypatch, clock=clock)
         registry = _WaiterRegistry(records={WAIT_JOB: _running(WAIT_JOB)})
         monkeypatch.setattr(
-            solver_mod, "time", types.SimpleNamespace(monotonic=clock.monotonic)
+            job_join_mod, "time", types.SimpleNamespace(monotonic=clock.monotonic)
         )
         # 0.25 = 4 x 0.0625: the waiter spends the budget in slices and only the
         # deadline ends the wait.
@@ -324,7 +328,7 @@ class TestTimeout:
         bus = _install_bus(monkeypatch, clock=clock, spend=0.15)
         registry = _WaiterRegistry(records={WAIT_JOB: _running(WAIT_JOB)})
         monkeypatch.setattr(
-            solver_mod, "time", types.SimpleNamespace(monotonic=clock.monotonic)
+            job_join_mod, "time", types.SimpleNamespace(monotonic=clock.monotonic)
         )
         record = wait_for_solver_job(
             WAIT_JOB, registry=registry, timeout=0.15, slice_seconds=0.03
@@ -357,12 +361,18 @@ class TestTimeout:
 
 
 def _waiter_node():
-    source = pathlib.Path(solver_mod.__file__).read_text(encoding="utf-8")
+    """The AST node of the job-keyed wait LOOP.
+
+    The loop moved to ``tools/workspace/job_join.py::join_job`` (the ONE
+    job-keyed slice loop); ``wait_for_solver_job`` is now a thin wrapper, so the
+    source-shape pins below are retargeted at the loop itself.
+    """
+    source = pathlib.Path(job_join_mod.__file__).read_text(encoding="utf-8")
     tree = ast.parse(source)
     for node in ast.walk(tree):
-        if isinstance(node, ast.FunctionDef) and node.name == "wait_for_solver_job":
+        if isinstance(node, ast.FunctionDef) and node.name == "join_job":
             return node
-    raise AssertionError("wait_for_solver_job not found in tools/host_solver_tool.py")
+    raise AssertionError("join_job not found in tools/workspace/job_join.py")
 
 
 class TestNoSleep:

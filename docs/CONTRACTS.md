@@ -508,7 +508,7 @@ and resolves no value, so a declared name the vault does not hold is admitted th
 call time by the port (`thoughtmachine/resource_definitions/loader.py:391-396`,
 `thoughtmachine/host_port.py:1092-1101`). It spends no grant in production today: the one
 declaration in the tree is the shipped solver's empty list
-(`tools/host_solver_tool.py::_declared_needs_credentials:200-217`).
+(`tools/host_solver_tool.py::_declared_needs_credentials:199-216`).
 Scope, stated honestly: this contract does not claim a credential value never reaches the model's
 context — a value the model is handed is outside what these sites can see — and it assumes the
 host-trusted process is honest, because a child may read its own environment and exfiltrate what it
@@ -548,8 +548,8 @@ credential injection path at all, and the git askpass carrier is a named, audite
 `tools/resource_registry.py::resolve_resource:137-193` (the ladder and its three named refusal
 layers), `tools/resource_registry.py::definition_revision:51-63` (the pin),
 `tools/resource_registry.py::global_definition:66-75` (the global layer);
-`tools/host_solver_tool.py::SolverDefinition.build_argv:140-176` (declared argv only) and
-`tools/host_solver_tool.py::HostSolverTool.execute:596-789` (grant, switch, placement order, and
+`tools/host_solver_tool.py::SolverDefinition.build_argv:139-175` (declared argv only) and
+`tools/host_solver_tool.py::HostSolverTool.execute:588-781` (grant, switch, placement order, and
 the declared `needs.credentials` passed to the port as its `credential_ref`),
 with `tools/host_resource_policy.py::workspace_allows_host_resources:61-74` and
 `security/resource_catalog.py::normalize_session_grant:523`; the spawn itself is the one host door
@@ -569,7 +569,7 @@ exist.
 
 **Verdict:** GAP — nothing in the tree can make a definition outside the shipped set into
 authority. There is no generic invocation tool: the host executors are `host_solver` and
-`host_bash` (`tools/host_solver_tool.py::SOLVER_DEFINITIONS:235-237`, `tools/host_bash_tool.py`),
+`host_bash` (`tools/host_solver_tool.py::SOLVER_DEFINITIONS:234-236`, `tools/host_bash_tool.py`),
 so a user resource would have to be a declared solver; the global layer the ladder resolves is the
 Python constant `SOLVER_DEFINITIONS`, never a definition file
 (`tools/resource_registry.py::global_definition:66-75`), so no vault-authored definition can
@@ -579,7 +579,7 @@ neither a directory nor `tool_declarations`
 the definition directory is the package directory
 (`thoughtmachine/resource_definitions/loader.py::DEFINITIONS_DIR`) and `needs.credentials` spends
 no grant in production: the one declaration in the tree is the shipped solver's empty list
-(`tools/host_solver_tool.py::_declared_needs_credentials:200-217`). Two hand-authored catalogues coexist — the definitions shipped under
+(`tools/host_solver_tool.py::_declared_needs_credentials:199-216`). Two hand-authored catalogues coexist — the definitions shipped under
 `thoughtmachine/resource_definitions/` and `agent/config/resource_catalog.json` — and are not
 derived from one another; placement and needs are derived at request time
 (`web_ui/backend/server.py::_solver_declared_credentials:5058-5075`), so a user resource has no UI

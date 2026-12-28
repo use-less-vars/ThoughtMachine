@@ -3,9 +3,9 @@ tier: 2
 title: Contract ledger to artefact edges (staleness for contract claims)
 owner: infra
 last_verified: 2026-12-28
-last_verified_at: 2026-12-28T02:11:20Z
+last_verified_at: 2026-12-28T02:15:12Z
 verified_against: [.thoughtmachine/knowledge/project/CONTRACTS.md, docs/CONTRACTS.md, scripts/kb_audit.py, tools/kb_schema.py, .thoughtmachine/knowledge/project/KB_SCHEMA_V2.md]
-verified_blobs: [.thoughtmachine/knowledge/project/CONTRACTS.md=834f22d6e8453d63da75e6c0dace1b473773d3db, docs/CONTRACTS.md=e0678d7b9fe22a9d006fb512fcc6273d4c141a12, scripts/kb_audit.py=2b7e935a231c525aff03bc06dbdb3be6770e25ef, tools/kb_schema.py=f284be22593dea08236f0f7c2532e6e140792e73, .thoughtmachine/knowledge/project/KB_SCHEMA_V2.md=ecbb7dc380d28ee105c800eb0ebc896b4049829c]
+verified_blobs: [.thoughtmachine/knowledge/project/CONTRACTS.md=834f22d6e8453d63da75e6c0dace1b473773d3db, docs/CONTRACTS.md=4b1717776a3339e42d928ae99be96c5f823709ff, scripts/kb_audit.py=2b7e935a231c525aff03bc06dbdb3be6770e25ef, tools/kb_schema.py=f284be22593dea08236f0f7c2532e6e140792e73, .thoughtmachine/knowledge/project/KB_SCHEMA_V2.md=ecbb7dc380d28ee105c800eb0ebc896b4049829c]
 expires_when: never
 ---
 

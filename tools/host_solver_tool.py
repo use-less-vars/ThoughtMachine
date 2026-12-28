@@ -44,7 +44,6 @@ import logging
 import re
 import sys
 import threading
-import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -416,46 +415,39 @@ def wait_for_solver_job(
 ) -> Optional[Dict[str, Any]]:
     """Block until *job_id* reaches a terminal status; return its record.
 
-    Waits on the signal bus channel ``job:<id>:done`` -- the wake the watcher
-    publishes once the record is terminal -- and RE-READS the record after
-    every wake: a timeout slice and a wake are indistinguishable on purpose,
-    so the predicate decides, never the wake.  The cursor is read BEFORE the
-    first record read, so a completion between the read and the block is not
-    lost.  There is no ``time.sleep`` here.
+    The wait now lives in ``tools/workspace/job_join.py`` (:func:`join_job`),
+    the ONE job-keyed slice loop; this function is the solver's naming of it.
 
-    Returns the terminal record, or (on ``timeout`` or a pause) the last record
-    seen (``None`` when the job is unknown) -- the caller checks ``status``.
+    That loop waits on the signal bus channel ``job:<id>:done`` -- the wake the
+    watcher publishes once the record is terminal -- and RE-READS the record
+    after every wake: a timeout slice and a wake are indistinguishable on
+    purpose, so the predicate decides, never the wake.  The cursor is read
+    BEFORE the first record read, so a completion between the read and the
+    block is not lost.  There is no ``time.sleep`` here.
+
+    Returns the terminal record, or (on ``timeout`` or an interrupt) the last
+    record seen (``None`` when the job is unknown) -- the caller checks
+    ``status``.  A job handle that cannot be waited on at all raises
+    ``ValueError`` naming ``job_handle_nonpollable``.
+
+    When *registry* is omitted the wait is handed this module's OWN
+    :func:`solver_job_registry` result, so monkeypatching that seam still
+    steers the wait (``join_job`` would otherwise resolve the singleton
+    itself).
     """
-    reg = registry if registry is not None else solver_job_registry()
-    from tools.cancellation import active_pause_event, active_stop_event
-    from tools.workspace.job_registry import TERMINAL_STATUSES
+    from tools.workspace.job_join import join_job
 
-    channel = f"job:{job_id}:done"
-    cursor = signal_bus.cursor(channel)
-    pause_event = active_pause_event()
-    stop_event = active_stop_event()
-    deadline = None if timeout is None else time.monotonic() + float(timeout)
-    while True:
-        record = reg.job(job_id, session_id=session_id)
-        if record is not None and record.get("status") in TERMINAL_STATUSES:
-            return record
-        wait = float(slice_seconds)
-        if deadline is not None:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return record
-            wait = min(wait, remaining)
-        woke = signal_bus.wait(
-            [channel],
-            {channel: cursor},
-            wait,
-            pause_event=pause_event,
-            stop_event=stop_event,
-        )
-        if woke.get("seq") is not None:
-            cursor = max(cursor, int(woke["seq"]))
-        if woke.get("interrupted"):
-            return record
+    reg = registry if registry is not None else solver_job_registry()
+    result = join_job(
+        job_id,
+        registry=reg,
+        session_id=session_id,
+        timeout=timeout,
+        slice_seconds=slice_seconds,
+    )
+    if result["outcome"] == "denied":
+        raise ValueError(f"(denied by: job_handle_nonpollable — {result['why']})")
+    return result["record"]
 
 
 def release_session(workspace_id: Optional[str], session_id: Optional[str]) -> int:
