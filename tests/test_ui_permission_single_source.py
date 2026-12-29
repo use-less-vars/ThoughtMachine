@@ -561,3 +561,54 @@ def test_permissions_resolved_at_has_a_reader_outside_the_store():
         "`sessionConfigs[sessionId]?.permissionsResolvedAt`; the field must be "
         "consumed as store state, not merely named."
     )
+
+
+# ==========================================================================
+# 7. NO snapshot writer may BLANK a known permissions map by omission
+#    (the STORE half of the same single-source invariant)
+#
+# The tab-local fallback is at most optional (section 4 above), so every
+# consumer of the enforced profile reads the STORE field: ConfigPanel's
+# `storeEnforcedPermissions` -> the `effectivePermissions` prop ->
+# SessionWorkspaceTab's `effectivePermissions || permissions ||
+# permissionDefaults`.  A writer that nulls a KNOWN permissions map because its
+# payload omitted the key therefore drops the pill straight onto the safe-deny
+# DEFAULTS -- silently, with no error anywhere on screen.  An absent
+# `permissions` key is not a revocation: only a payload that CARRIES a map (or
+# a first load, where there is nothing to preserve) may change the field.
+# `receivePermissionsChanged` already documents that rule and never nulls a
+# known set; the two SNAPSHOT writers used to.
+# ==========================================================================
+_PERMISSIONS_ASSIGN = re.compile(
+    r"\bpermissions:\s*payload\?\s*\.\s*permissions\s*\?\?"
+)
+_PRESERVED_PERMISSIONS = re.compile(
+    r"\bpermissions:\s*payload\?\s*\.\s*permissions\s*\?\?\s*"
+    r"(?:state\.sessionConfigs\[sessionId\]\s*\?\s*\.\s*permissions"
+    r"|existing\.permissions)\s*\?\?\s*null"
+)
+
+
+def test_no_snapshot_writer_blanks_a_known_permissions_map_by_omission():
+    store = _strip_js_comments(_read(_STORE))
+
+    for action in ("receiveSessionLoaded", "receiveConfigChanged"):
+        body = _reducer_body(store, action)
+
+        assert _PERMISSIONS_ASSIGN.search(body) is not None, (
+            f"`{action}` in useStore.js no longer assigns `permissions:` from "
+            "the payload.  Either the field was renamed or the writer was "
+            "moved -- the guard cannot check the write, so it fails rather "
+            "than passing on an empty slice."
+        )
+        assert _PRESERVED_PERMISSIONS.search(body) is not None, (
+            f"`{action}` assigns `permissions: payload?.permissions ?? null`: a "
+            "snapshot that OMITS the key blanks a permissions map the store "
+            "already knew.  With the tab-local fallback gone, the pill then "
+            "renders the safe-deny DEFAULTS (SessionWorkspaceTab: "
+            "`effectivePermissions || permissions || permissionDefaults`) with "
+            "no error anywhere on screen.  An absent key is not a revocation "
+            "-- preserve the known map on omission, e.g. "
+            "`payload?.permissions ?? existing.permissions ?? null`."
+        )
+
