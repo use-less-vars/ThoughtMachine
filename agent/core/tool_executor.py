@@ -3,6 +3,7 @@ Tool execution and dispatch logic.
 
 Extracted from agent.py to separate tool execution concerns.
 """
+import contextvars
 import json
 import logging
 import threading
@@ -26,6 +27,15 @@ from agent.core.turn_transaction import TurnTransaction
 from agent.core.turn_demand import Disposition
 from tools.respond import Respond
 from tools.summarize_tool import SummarizeTool
+from agent.core.tool_signal_classes import (
+    BOUNDED_SYNC,
+    ToolDeadlineExceeded,
+    UnclassifiedToolError,
+    bounded_sync_deadline_seconds,
+    container_denial_refusal,
+    is_registered_tool_class,
+    signal_class_for,
+)
 
 # Module logger used for the fail-closed id-less entry observation below.
 logger = logging.getLogger(__name__)
@@ -824,6 +834,23 @@ class ToolExecutor:
                     _DISK_FAIL_CLOSED_SESSION, caps
                 )
 
+            # ── Bounded-sync contract: a container denial is a FAST refusal ──
+            # The verdict is already in ``effective``, so a container-category
+            # tool whose grant denies containers is refused HERE -- before the
+            # category gate and before any container client is touched, so a
+            # denied call costs no Docker round trip and cannot hang. The
+            # wording is the container manager's own, so the refusal the agent
+            # reads and the refusal the resource layer would raise agree.
+            _container_refusal = container_denial_refusal(
+                required_categories,
+                effective,
+                session_permissions=session_perms_obj,
+                workspace_id=ws_id,
+                session_id=session_id,
+            )
+            if _container_refusal is not None:
+                return effective, ws_id, _container_refusal
+
             ok, error_msg = check_required_categories(
                 required_categories,
                 effective,
@@ -1027,6 +1054,7 @@ class ToolExecutor:
                     ),
                     'tool_type': 'normal',
                     'success': False,
+                    'failure_reason': 'unauthenticated_session',
                 }
             try:
                 tool_class.model_validate(tool_args)
@@ -1036,9 +1064,9 @@ class ToolExecutor:
                     infra_fields = {"workspace_path", "worktree_root", "token_limit", "is_docker", "container_workspace_path", "tool", "agent_config", "session_permissions", "session_id", "is_worker_context"}
                     valid_fields = [f for f in valid_field_names if f not in infra_fields]
                     valid_fields_str = ', '.join(valid_fields)
-                    return {'result': f'Invalid arguments: {e}\n\nValid fields: {valid_fields_str}', 'tool_type': 'normal', 'success': False}
+                    return {'result': f'Invalid arguments: {e}\n\nValid fields: {valid_fields_str}', 'tool_type': 'normal', 'success': False, 'failure_reason': 'invalid_arguments'}
                 except Exception:
-                    return {'result': f'Invalid arguments: {e}', 'tool_type': 'normal', 'success': False}
+                    return {'result': f'Invalid arguments: {e}', 'tool_type': 'normal', 'success': False, 'failure_reason': 'invalid_arguments'}
             # Now inject infrastructure fields (safe because validation passed)
             # workspace_path is ALWAYS taken from the executor config: it is an
             # infrastructure field, so a caller-supplied value must never win.
@@ -1070,7 +1098,7 @@ class ToolExecutor:
                 workspace_id=workspace_id,
             )
             if gate_refusal is not None:
-                return {'result': gate_refusal, 'tool_type': 'normal', 'success': False}
+                return {'result': gate_refusal, 'tool_type': 'normal', 'success': False, 'failure_reason': 'permission_denied'}
             # Inject session permissions dict so the tool can apply
             # fine-grained security (e.g., DockerCodeRunner uses it
             # to decide container network/filesystem modes).
@@ -1241,6 +1269,7 @@ class ToolExecutor:
                             if not ok_cred:
                                 return {
                                     'result': err_cred,
+                                    'failure_reason': 'credential_denied',
                                     'tool_type': 'normal',
                                     'success': False,
                                 }
@@ -1255,7 +1284,7 @@ class ToolExecutor:
                             tool_args = injector.inject(tool_args)
                 except Exception as exc:
                     log('ERROR', 'core.credentials', "Credential injection failed for tool '%s': %s", tool_name, exc)
-                    return {'result': f"Credential injection failed: {exc}", 'tool_type': 'normal', 'success': False}
+                    return {'result': f"Credential injection failed: {exc}", 'tool_type': 'normal', 'success': False, 'failure_reason': 'credential_injection_failed'}
 
                 # Audit trail: one CREDENTIAL_USE event per injected credential
                 # name.  Names only -- values are never placed on the bus.
@@ -1301,7 +1330,7 @@ class ToolExecutor:
                     if hasattr(self.logger, 'log_tool_debug') and hasattr(tool_instance, '_set_agent_logger'):
                         tool_instance._set_agent_logger(self.logger)
             log('DEBUG', 'core.pause', f'TOOL EXECUTE START [{tool_name}]')
-            tool_result = tool_instance.execute()
+            tool_result = self._run_under_signal_class(tool_instance, tool_class, tool_name)
             log('DEBUG', 'core.pause', f'TOOL EXECUTE END [{tool_name}]')
             # Apply framework-level output truncation unless tool opts out
             if not tool_instance.skip_output_truncation:
@@ -1334,10 +1363,94 @@ class ToolExecutor:
                     if _attachment_ids:
                         _single_result['attachment_ids'] = _attachment_ids
                 return _single_result
+        except ToolDeadlineExceeded as e:
+            # Contract 11: the call was ABANDONED at its bounded-sync deadline
+            # (it was NOT interrupted -- see _run_under_signal_class).
+            return {
+                'result': f'Tool call abandoned: {e}',
+                'tool_type': 'normal',
+                'success': False,
+                'failure_reason': e.failure_reason,
+            }
+        except UnclassifiedToolError as e:
+            return {
+                'result': f'Error executing tool: {e}',
+                'tool_type': 'normal',
+                'success': False,
+                'failure_reason': e.failure_reason,
+            }
         except ValidationError as e:
-            return {'result': f'Invalid arguments: {e}', 'tool_type': 'normal', 'success': False}
+            return {
+                'result': f'Invalid arguments: {e}',
+                'tool_type': 'normal',
+                'success': False,
+                'failure_reason': 'invalid_arguments',
+            }
         except Exception as e:
-            return {'result': f'Error executing tool: {e}', 'tool_type': 'normal', 'success': False}
+            return {
+                'result': f'Error executing tool: {e}',
+                'tool_type': 'normal',
+                'success': False,
+                'failure_reason': 'tool_error',
+            }
+
+    def _run_under_signal_class(self, tool_instance, tool_class, tool_name: str) -> Any:
+        """Run ONE tool call under its declared signal class (Contract 11).
+
+        ``bounded_sync`` tools run under a wall-clock deadline: the call is
+        dispatched on a daemon worker thread (inside a copy of the caller's
+        contextvars, so the tool still sees the ambient session/ledger state)
+        and joined for at most ``bounded_sync_deadline_seconds()``. On expiry
+        :class:`ToolDeadlineExceeded` is raised and the caller turns it into a
+        ``failure_reason='tool_timeout'`` result. The call is ABANDONED, not
+        interrupted -- Python cannot kill a thread -- which is why the deadline
+        is a waiter-side bound and why container state may still be pending.
+
+        ``cooperative_long`` and ``async_job`` tools run INLINE, exactly as
+        before: they own their own cancellation (stop token, wait cursor, job
+        handle) and must never be abandoned by the executor.
+
+        Raises:
+            UnclassifiedToolError: the tool declares no signal class.
+            ToolDeadlineExceeded: a bounded-sync call outlived its deadline.
+        """
+        try:
+            signal_class = signal_class_for(tool_class)
+        except UnclassifiedToolError:
+            if is_registered_tool_class(tool_class):
+                raise
+            # An UNREGISTERED class is a test double, not a shipped tool: run
+            # it inline, byte-for-byte as before this contract.  Every shipped
+            # tool is registered, and the parity test
+            # (tests/test_bounded_sync_contract.py) refuses to ship one that
+            # declares no signal class.
+            return tool_instance.execute()
+        if signal_class != BOUNDED_SYNC:
+            return tool_instance.execute()
+
+        deadline = bounded_sync_deadline_seconds()
+        box: Dict[str, Any] = {}
+
+        def _run() -> None:
+            try:
+                box['result'] = tool_instance.execute()
+            except BaseException as exc:  # re-raised on the caller's thread
+                box['error'] = exc
+
+        context = contextvars.copy_context()
+        thread = threading.Thread(
+            target=context.run,
+            args=(_run,),
+            name=f'tool-{tool_name}',
+            daemon=True,
+        )
+        thread.start()
+        thread.join(deadline)
+        if thread.is_alive():
+            raise ToolDeadlineExceeded(tool_name, deadline)
+        if 'error' in box:
+            raise box['error']
+        return box['result']
 
     def _record_permission_widening(self, effective: Any, session_id: str) -> None:
         """Audit per-category permission WIDENING between tool calls (worker).
