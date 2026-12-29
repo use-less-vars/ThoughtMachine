@@ -143,6 +143,23 @@ jobs:
       - name: "KB staleness gate (tracked knowledge base)"
         run: python scripts/verify_kb_alive.py --base "${{ github.event.pull_request.base.sha || github.event.before }}"
 
+      # The contract path tripwire reads the path sets out of docs/CONTRACTS.md and
+      # refuses a diff that changes a file a contract names as a fulfilment path
+      # unless the diff ALSO carries a receipt (an evidence file it touched) or an
+      # explicit `unaffected` declaration in the pull-request body. Unlike the
+      # citation check above it does NOT fail open on a missing base sha: it has no
+      # always-on document to fall back to, so it reports UNMEASURED and exits 2 --
+      # a workflow_dispatch run (no pull_request body, no base sha) is therefore a
+      # FAILURE here, not a pass. The receipt it writes lands in the gitignored
+      # .thoughtmachine/pr/ and is an artifact only, never a tracked file.
+      - name: "Contract path tripwire (mapped fulfilment code changed => receipt or unaffected declaration)"
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          python3 scripts/contract_path_tripwire.py --check \
+            --base "${{ github.event.pull_request.base.sha || github.event.before }}" \
+            --pr-body-env PR_BODY
+
       - name: "Report pytest wall time (budget 120s; install time excluded)"
         if: always()
         run: |
