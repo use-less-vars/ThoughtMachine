@@ -293,7 +293,7 @@ One entry point does four checks in this order, first refusal wins `[PLAN]`:
    once: "Host execution is disabled for this workspace (allow_host_resources=false)"
    (`[DEV=S3]` `tools/host_solver_tool.py:657`; same switch at `tools/ci_read_tool.py:239-255` and
    `tools/git_info_tool.py:581-615`). The UI already shows this as a separate badge state
-   (`host_bash_state`: `live`/`armed`/`off`, `[S3]` `security_gate.py:625`).
+   (`host_bash_state`: `live`/`armed`/`capped`/`off`, `[S3]` `security_gate.py:625`).
 4. **Session entry policy**: absent -> deny; `deny` -> refuse; `ask` -> prompt; `allow` -> permit.
    `ask` in WORKER context is DENY today and stays deny: `[S3]` `security_gate.py:1810-1815`
    ("ask requires interactive approval; not available in worker context"), reached because

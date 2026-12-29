@@ -3614,6 +3614,23 @@ class WebAgentBridge:
             # (is_running ? RUNNING : IDLE), so no information is lost.
             if not isinstance(_fe_state, str) or not _fe_state:
                 _fe_state = "RUNNING" if _is_running else "IDLE"
+            # The host-shell badge state, decided by the gate the SAME way
+            # apply_config does (Step 6): resolve the session's effective
+            # permissions, then ask host_bash_state.  The initial-load frame
+            # carries it so the chat UI paints the badge from the first event
+            # instead of waiting for a /permissions round-trip.  A breakage here
+            # degrades to the neutral "off" (no chip for a state that cannot be
+            # proven) rather than dropping the whole frame.
+            try:
+                from security.security_gate import host_bash_state
+                _permissions = self._config_manager.resolve_effective_permissions(
+                    self._session_config,
+                    self._session_id or (self._loaded_session.session_id if self._loaded_session else None),
+                    self._session_config.workspace_id or self._workspace_id,
+                )
+                _host_bash_state = host_bash_state(_permissions)
+            except Exception:
+                _host_bash_state = "off"
             self._forwarder.broadcast(self._session_id, "session_loaded", {
                 "session_id": session_id,
                 "session_name": session.metadata.get('name', 'Untitled Session'),
@@ -3629,6 +3646,7 @@ class WebAgentBridge:
                 "is_running": _is_running,
                 "state": _fe_state,
                 "config": _fe_config,
+                "host_bash_state": _host_bash_state,
                 # Full tool list (name/enabled/description) so the store's
                 # receiveSessionLoaded can populate the tools panel without a
                 # separate /api/tools round-trip (session_loaded tools fix).

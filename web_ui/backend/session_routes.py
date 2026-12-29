@@ -119,6 +119,7 @@ class SessionDetailResponse(BaseModel):
     workspace_id: str = ""
     mode: str = "agent"
     session_size_bytes: Optional[int] = None
+    host_bash_state: str = "off"
 
 
 # ── Helpers ──────────────────────────────────────────────────────────────────
@@ -306,6 +307,19 @@ async def get_session(session_id: str) -> Dict[str, Any]:
 
         message_count = len(session.user_history) if session.user_history else 0
 
+        # The host-shell badge state, computed with the SAME call the permission
+        # echo (GET /{session_id}/permissions) makes, so the session detail and
+        # the echo can never disagree about the badge.  Reused, never
+        # re-derived; an unreadable permission source degrades to the neutral
+        # "off" instead of taking the metadata down with it.
+        try:
+            _effective = _compute_effective_session_permissions(
+                session.workspace_id or "", session.session_id
+            )
+            _host_bash_state = _ceiling_provenance(_effective)["host_bash_state"]
+        except Exception:
+            _host_bash_state = "off"
+
         return {
             "session_id": session.session_id,
             "name": session.metadata.get('name', 'Untitled Session'),
@@ -315,6 +329,7 @@ async def get_session(session_id: str) -> Dict[str, Any]:
             "workspace_id": session.workspace_id or "",
             "mode": session.mode,
             "session_size_bytes": store.get_session_size_bytes(session_id),
+            "host_bash_state": _host_bash_state,
         }
     except HTTPException:
         raise
@@ -455,7 +470,8 @@ def _ceiling_provenance(effective: Dict[str, Any]) -> Dict[str, Any]:
 
     ``host_bash_state`` also rides here -- a TOP-LEVEL sibling of ``effective``,
     never a key inside it -- because the PUT response and the GET echo are how a
-    tab learns the host-shell badge state (``live`` / ``armed`` / ``off``).  It
+    tab learns the host-shell badge state (``live`` / ``armed`` / ``capped`` /
+    ``off``).  It
     is decided by the gate (``host_bash_state``) and is NOT derivable from
     ``effective["host_bash"]``, which reads ``banned`` both when the grant never
     allowed the host shell (``off``) and when the workspace host-execution

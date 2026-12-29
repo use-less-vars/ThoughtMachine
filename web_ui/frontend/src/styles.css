@@ -1969,6 +1969,31 @@ body {
   color: #1e1e2e;
 }
 
+/* CAPPED variant: the session grant is enabled AND the workspace
+   host-execution switch is ON, but the WORKSPACE CEILING refuses host calls
+   (raise the ceiling to allow them). Still a warning, but a weaker one than
+   ARMED's solid amber and the LIVE chip's solid red, so it is drawn as an
+   OUTLINE in the same amber (--warning) instead of a fill: transparent
+   background, amber text and a 1px amber border. The border is added here on
+   top of the base padding/radius, so the chip keeps the same geometry as
+   ARMED and its TEXT carries the state, never the colour alone. */
+.session-header-host-bash-badge--capped {
+  background: transparent;
+  color: var(--warning, #f9e2af);
+  border: 1px solid var(--warning, #f9e2af);
+}
+
+/* UNKNOWN variant: the server reported NO host_bash_state for this session
+   (or a value this client does not recognise). That is NOT the same as 'off'
+   -- 'off' means "no grant to warn about", while unknown means "we were not
+   told" -- so the chip stays visible but reads as INFORMATION, not a warning:
+   neutral muted surface/text/border, deliberately NOT red and NOT amber. */
+.session-header-host-bash-badge--unknown {
+  background: var(--bg-surface, #313244);
+  color: var(--text-secondary, #a6adc8);
+  border: 1px solid var(--border, #45475a);
+}
+
 .session-header-spacer {
   flex: 1;
 }

@@ -1140,18 +1140,20 @@ describe('SessionTab — reasoning_delta streaming', () => {
 });
 
 // ────────────────────────────────────────────────────────────────────────────
-// Host-shell danger badge
-// An ENABLED host_bash grant runs commands on the HOST, outside the sandbox, so
-// the session header must never render it as just another permission: it
-// carries a danger badge for 'allow' (and the boolean true) only, and drops it
-// the moment the grant is revoked. Levels rank banned < ask < allow (mirrors
-// data/permissionVocab.js SESSION_RESOURCE_VOCAB.host_bash).
-// NOTE: EXECUTED in the change that added the server-decided badge state --
-// run from web_ui/frontend with:
-//   TMPDIR=/tmp npx vitest run src/components/__tests__/SessionTab.test.jsx
-// (61 passed / 61 in this file). The state-driven cases were additionally
-// checked against a MUTATED badge ('armed' rendered as live, and 'off' falling
-// through to the grant rule): both mutations were caught by these tests.
+// Host-shell badge
+// The badge is SERVER-DECIDED: the header reads the TOP-LEVEL `host_bash_state`
+// sibling the server ships next to the permission dict, and re-derives NOTHING.
+// Four values, four renderings, plus one honest default:
+//   'live'   -> RED   chip ('host_bash'): granted AND the switch is on
+//   'armed'  -> AMBER chip ('host_bash · switch off'): granted, switch OFF
+//   'capped' -> CAPPED chip ('host_bash · capped by workspace ceiling'):
+//               granted and switched on, but the workspace ceiling refuses it
+//   'off'    -> nothing to warn about
+//   ABSENT / null / unrecognised -> the 'unknown' chip ('host_bash · state
+//               unknown'): the server reported no state, which is NOT 'off'
+// The GRANT never paints a chip ('allow', { use: 'allow' }, true -- none of
+// them): the veto overwrites host_bash to 'banned' in every non-live case, so a
+// grant-derived chip would be a guess painted as a warning.
 // ────────────────────────────────────────────────────────────────────────────
 describe('SessionTab — host_bash danger badge', () => {
   const badge = () => document.querySelector('.session-header-host-bash-badge');
@@ -1159,7 +1161,9 @@ describe('SessionTab — host_bash danger badge', () => {
   // Load sess-1 exactly like the server does on load_session: session_loaded
   // first (it carries NO top-level permissions), then config_changed with the
   // gate-resolved effective dict (config_manager.resolve_effective_permissions),
-  // which is what the store saves as sessionConfigs[id].permissions.
+  // which is what the store saves as sessionConfigs[id].permissions. The frame
+  // also carries host_bash_state 'off', so the chip is SILENT here: the cases
+  // below exist to prove a GRANT on its own never paints one.
   async function loadWithHostBash(hostBash) {
     const ws = await connectWs();
     act(() =>
@@ -1176,6 +1180,7 @@ describe('SessionTab — host_bash danger badge', () => {
         session_id: 'sess-1',
         config: { mode: 'custom' },
         permissions: { container: false, filesystem: 'read', git: 'read', host_bash: hostBash },
+        host_bash_state: 'off',
       })
     );
     await waitFor(() => {
@@ -1184,7 +1189,7 @@ describe('SessionTab — host_bash danger badge', () => {
     return ws;
   }
 
-  it("flags an 'allow' grant as dangerous and drops the badge when it is revoked", async () => {
+  it("never derives a chip from the GRANT: an 'allow' grant with state 'off' paints nothing", async () => {
     renderTab({ sessionId: 'sess-1' });
     const ws = await loadWithHostBash('banned');
     // The non-renaming header branch (the one that hosts the badge) is rendered,
@@ -1192,34 +1197,37 @@ describe('SessionTab — host_bash danger badge', () => {
     expect(document.querySelector('.session-header-rename-btn')).not.toBeNull();
     expect(badge()).toBeNull();
 
-    // The session grants itself host-shell access → the header flags it.
+    // The session grants itself host-shell access → STILL nothing on screen: the
+    // badge is server-decided, so a grant on its own can never paint one.
     act(() =>
       ws.receive({
         type: 'config_changed',
         session_id: 'sess-1',
         config: { mode: 'custom', session_permissions: { host_bash: 'allow' } },
         permissions: { host_bash: 'allow' },
+        host_bash_state: 'off',
       })
     );
     await waitFor(() => {
-      expect(badge()).not.toBeNull();
+      expect(useStore.getState().sessionConfigs['sess-1']?.permissions?.host_bash).toBe('allow');
     });
-    expect(badge().textContent).toContain('host_bash');
-    // The danger is explained, not merely coloured.
-    expect(badge().getAttribute('title')).toMatch(/outside the sandbox/i);
+    expect(useStore.getState().sessionConfigs['sess-1'].hostBashState).toBe('off');
+    expect(badge()).toBeNull();
 
-    // Revoking the grant removes the badge again.
+    // Revoking the grant changes nothing either: the state is still 'off'.
     act(() =>
       ws.receive({
         type: 'config_changed',
         session_id: 'sess-1',
         config: { mode: 'custom', session_permissions: { host_bash: 'banned' } },
         permissions: { host_bash: 'banned' },
+        host_bash_state: 'off',
       })
     );
     await waitFor(() => {
-      expect(badge()).toBeNull();
+      expect(useStore.getState().sessionConfigs['sess-1']?.permissions?.host_bash).toBe('banned');
     });
+    expect(badge()).toBeNull();
   });
 
   it("does not flag 'ask' — approval-gated access is not an open grant", async () => {
@@ -1229,9 +1237,9 @@ describe('SessionTab — host_bash danger badge', () => {
     expect(badge()).toBeNull();
   });
 
-  // The grant now arrives as an ENTRY MAP (host_bash { use: <policy> }); the
-  // badge still lights only when the entry is actually ENABLED.
-  it('flags an entry-map host_bash grant ({ use: \'allow\' }) as dangerous', async () => {
+  // The grant can also arrive as an ENTRY MAP (host_bash { use: <policy> }); it
+  // still paints nothing on its own -- only the server's top-level state does.
+  it("does not flag an entry-map host_bash grant ({ use: 'allow' }) -- the grant is not consulted", async () => {
     renderTab({ sessionId: 'sess-1' });
     const ws = await loadWithHostBash('banned');
     expect(document.querySelector('.session-header-rename-btn')).not.toBeNull();
@@ -1243,12 +1251,13 @@ describe('SessionTab — host_bash danger badge', () => {
         session_id: 'sess-1',
         config: { mode: 'custom', session_permissions: { host_bash: { use: 'allow' } } },
         permissions: { host_bash: { use: 'allow' } },
+        host_bash_state: 'off',
       })
     );
     await waitFor(() => {
-      expect(badge()).not.toBeNull();
+      expect(useStore.getState().sessionConfigs['sess-1']?.permissions?.host_bash).toEqual({ use: 'allow' });
     });
-    expect(badge().textContent).toContain('host_bash');
+    expect(badge()).toBeNull();
   });
 
   it('does not flag a denied entry-map host_bash grant ({ use: \'deny\' })', async () => {
@@ -1260,6 +1269,7 @@ describe('SessionTab — host_bash danger badge', () => {
         session_id: 'sess-1',
         config: { mode: 'custom', session_permissions: { host_bash: { use: 'deny' } } },
         permissions: { host_bash: { use: 'deny' } },
+        host_bash_state: 'off',
       })
     );
     await waitFor(() => {
@@ -1277,6 +1287,7 @@ describe('SessionTab — host_bash danger badge', () => {
         session_id: 'sess-1',
         config: { mode: 'custom', session_permissions: { host_bash: { use: 'ask' } } },
         permissions: { host_bash: { use: 'ask' } },
+        host_bash_state: 'off',
       })
     );
     await waitFor(() => {
@@ -1285,27 +1296,35 @@ describe('SessionTab — host_bash danger badge', () => {
   });
 
   // ── Server-decided state ────────────────────────────────────────────────
-  // The badge is NOT derived from the grant alone any more: the server decides
-  // it and ships `host_bash_state`, a TOP-LEVEL sibling of the permission dict
-  // ('live' | 'armed' | 'off'). The effective grant cannot express "granted,
-  // but the workspace host-execution switch is off" -- the veto overwrites
-  // host_bash to 'banned' in BOTH that case and in "not granted". Two states,
-  // two meanings:
-  //   'live'  -> RED   chip (granted AND the switch is on)
-  //   'armed' -> AMBER chip (granted, switch OFF -> calls are refused)
-  //   'off'   -> nothing to warn about
-  //   ABSENT  -> the original grant-only rule (an older producer)
+  // The badge is NEVER derived from the grant: the server decides it and ships
+  // `host_bash_state`, a TOP-LEVEL sibling of the permission dict. The effective
+  // grant cannot express "granted, but the switch is off" or "granted, but the
+  // workspace ceiling refuses it" -- the veto overwrites host_bash to 'banned'
+  // in every non-live case. Four values, four renderings, plus one honest
+  // default:
+  //   'live'   -> RED   chip (granted AND the switch is on)
+  //   'armed'  -> AMBER chip (granted, switch OFF -> calls are refused)
+  //   'capped' -> CAPPED chip (switch on, but the workspace ceiling refuses it)
+  //   'off'    -> nothing to warn about
+  //   ABSENT / null / unrecognised -> the UNKNOWN chip ("did not report a
+  //               state", which is NOT the same as 'off')
   const RED_BADGE_CLASS = 'session-header-host-bash-badge';
   const AMBER_BADGE_CLASS = 'session-header-host-bash-badge session-header-host-bash-badge--armed';
+  const CAPPED_BADGE_CLASS = 'session-header-host-bash-badge session-header-host-bash-badge--capped';
+  const UNKNOWN_BADGE_CLASS = 'session-header-host-bash-badge session-header-host-bash-badge--unknown';
   const RED_TITLE =
     'Host shell (host_bash) is ENABLED for this session: the agent may run commands on the host, outside the sandbox.';
   const AMBER_TITLE =
     'Host shell allowed by session grant; workspace host-execution switch is OFF — host calls will be refused until it is on.';
+  const CAPPED_TITLE =
+    'Host shell allowed by session grant, but the WORKSPACE CEILING refuses it — raise the ceiling to allow host calls.';
+  const UNKNOWN_TITLE =
+    "The server did not report a host-bash state for this session — this is NOT the same as 'off'.";
 
   // Load sess-1 with an EXPLICIT effective-permission dict plus (optionally)
   // the server-decided `host_bash_state` sibling. `hostBashState` left
-  // undefined OMITS the key from the frame entirely -- exactly how an older
-  // producer looks, and what the fallback rule is asserted against.
+  // undefined OMITS the key from the frame entirely, which is what the UNKNOWN
+  // chip is asserted against.
   async function loadHostBashState({ permissions, hostBashState }) {
     const ws = await connectWs();
     act(() =>
@@ -1354,7 +1373,8 @@ describe('SessionTab — host_bash danger badge', () => {
   it("paints the AMBER chip when the server says 'armed' -- granted, but the switch is OFF", async () => {
     renderTab({ sessionId: 'sess-1' });
     // The REAL server shape: the veto has already overwritten the grant to
-    // 'banned', so this chip cannot possibly come from the grant-only rule.
+    // 'banned', so this chip cannot possibly come from the GRANT (which is
+    // never consulted to paint a chip).
     await loadHostBashState({ permissions: { host_bash: 'banned' }, hostBashState: 'armed' });
     await waitFor(() => {
       expect(badge()).not.toBeNull();
@@ -1387,8 +1407,8 @@ describe('SessionTab — host_bash danger badge', () => {
     expect(badge()).toBeNull();
 
     // An 'off' verdict SUPPRESSES even an 'allow' grant: the server has decided
-    // there is nothing to warn about and the grant-only rule must not
-    // second-guess it. (Synthetic fixture: with the switch off the server
+    // there is nothing to warn about and the grant must not second-guess it.
+    // (Synthetic fixture: with the switch off the server
     // overwrites the grant to 'banned', so this shape is a discriminator, not
     // a wire shape.)
     act(() =>
@@ -1497,20 +1517,26 @@ describe('SessionTab — host_bash danger badge', () => {
     expect(badge().className).toBe(AMBER_BADGE_CLASS);
   });
 
-  it('falls back to the grant-only rule when the payload has NO host_bash_state', async () => {
+  it('paints the UNKNOWN chip when the payload has NO host_bash_state -- the grant is never consulted', async () => {
     renderTab({ sessionId: 'sess-1' });
-    // NEGATIVE CONTROL: the same 'live' fixture with the sibling key REMOVED.
-    // An older producer must still light the red chip off the grant alone.
+    // The same 'allow' grant that used to light the red chip, with the sibling
+    // key REMOVED. Nothing is inferred from the grant: the chip says the state
+    // is unknown instead of guessing 'live'.
     await loadHostBashState({ permissions: { host_bash: 'allow' } });
     expect(useStore.getState().sessionConfigs['sess-1'].hostBashState).toBeNull();
     await waitFor(() => {
       expect(badge()).not.toBeNull();
     });
-    expect(badge().className).toBe(RED_BADGE_CLASS);
-    expect(badge().getAttribute('title')).toBe(RED_TITLE);
+    expect(badge().className).toBe(UNKNOWN_BADGE_CLASS);
+    expect(badge().textContent).toBe('host_bash · state unknown');
+    expect(badge().getAttribute('title')).toBe(UNKNOWN_TITLE);
+    expect(badge().getAttribute('aria-label')).toBe(UNKNOWN_TITLE);
+    // Unknown never wears the danger styling of a live/armed/capped verdict.
+    expect(badge().className).not.toContain('--armed');
+    expect(badge().className).not.toContain('--capped');
 
-    // The vetoed grant with the key still absent shows NOTHING: the amber chip
-    // is payload-driven and is never inferred from a 'banned' grant.
+    // A vetoed ('banned') grant with the key still absent renders the SAME
+    // unknown chip: 'banned' is not evidence of 'off' either.
     act(() =>
       lastWs().receive({
         type: 'config_changed',
@@ -1523,20 +1549,21 @@ describe('SessionTab — host_bash danger badge', () => {
       expect(useStore.getState().sessionConfigs['sess-1']?.permissions?.host_bash).toBe('banned');
     });
     expect(useStore.getState().sessionConfigs['sess-1'].hostBashState).toBeNull();
-    expect(badge()).toBeNull();
+    expect(badge().className).toBe(UNKNOWN_BADGE_CLASS);
+    expect(badge().textContent).toBe('host_bash · state unknown');
   });
 
-  it('keeps the known state when a permissions_changed frame omits host_bash_state', async () => {
+  it('CLEARS to unknown when a permissions_changed frame omits host_bash_state (no silent retain)', async () => {
     renderTab({ sessionId: 'sess-1' });
     const ws = await loadHostBashState({ permissions: { host_bash: 'banned' }, hostBashState: 'armed' });
     await waitFor(() => {
       expect(badge()?.className).toBe(AMBER_BADGE_CLASS);
     });
 
-    // A permissions_changed from a producer that does not send the sibling (or
-    // an in-app writer that does not forward it) changes something else -- the
-    // git grant -- and omits host_bash_state. The state already known must
-    // SURVIVE: an absent field is not a revocation.
+    // A permissions_changed that omits the sibling changes something else (the
+    // git grant). The server seeds host_bash_state on EVERY path, so an absent
+    // key is a producer regression, not a licence to keep showing 'armed': the
+    // state is cleared to null and the header says "unknown".
     act(() =>
       ws.receive({
         type: 'permissions_changed',
@@ -1549,15 +1576,34 @@ describe('SessionTab — host_bash danger badge', () => {
     await waitFor(() => {
       expect(useStore.getState().sessionConfigs['sess-1']?.permissions?.git).toBe('write');
     });
+    expect(useStore.getState().sessionConfigs['sess-1'].hostBashState).toBeNull();
+    expect(badge().className).toBe(UNKNOWN_BADGE_CLASS);
+    expect(badge().textContent).toBe('host_bash · state unknown');
+    expect(badge().getAttribute('title')).toBe(UNKNOWN_TITLE);
+
+    // Sibling assertion: the SAME frame WITH the sibling restores the amber chip.
+    act(() =>
+      ws.receive({
+        type: 'permissions_changed',
+        session_id: 'sess-1',
+        permissions: { container: false, filesystem: 'read', git: 'write', host_bash: 'banned' },
+        raw: { git: 'write' },
+        resolved_at: 1700000004,
+        host_bash_state: 'armed',
+      })
+    );
+    await waitFor(() => {
+      expect(badge()?.className).toBe(AMBER_BADGE_CLASS);
+    });
     expect(useStore.getState().sessionConfigs['sess-1'].hostBashState).toBe('armed');
-    expect(badge().className).toBe(AMBER_BADGE_CLASS);
   });
 
-  // FIRST PAINT: the badge must not wait for a WS frame. ConfigPanel GETs
+  // FIRST PAINT from the permissions GET echo: ConfigPanel GETs
   // /api/session/{id}/permissions the moment the tab mounts, and its echo
-  // carries the same TOP-LEVEL `host_bash_state` sibling a frame does -- the
-  // store's single writer patches it, so the header lights the amber chip with
-  // NO socket frame at all (session_loaded itself carries no state).
+  // carries the same TOP-LEVEL `host_bash_state` sibling a frame does. It is
+  // fed through the store's single permissions writer, so the header lights the
+  // amber chip off that echo alone: the fixture's session_loaded carries NO
+  // host_bash_state on purpose, so the amber chip can only have come from it.
   it('FIRST PAINT from the permissions GET echo: the amber chip needs no WS frame', async () => {
     vi.stubGlobal(
       'fetch',
@@ -1599,8 +1645,9 @@ describe('SessionTab — host_bash danger badge', () => {
   });
 
   // NEGATIVE CONTROL: the same echo with the sibling key REMOVED. Nothing is
-  // inferred from the grant (here 'banned'), so no chip is painted at all.
-  it('FIRST PAINT control: a GET echo WITHOUT host_bash_state leaves no chip', async () => {
+  // inferred from the grant (here 'banned'), so the header says "unknown"
+  // instead of guessing a verdict.
+  it('FIRST PAINT control: a GET echo WITHOUT host_bash_state paints the UNKNOWN chip', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async (url) => {
@@ -1635,7 +1682,161 @@ describe('SessionTab — host_bash danger badge', () => {
     });
     expect(useStore.getState().sessionConfigs['sess-1'].hostBashState).toBeNull();
     expect(document.querySelector('.session-header-rename-btn')).not.toBeNull();
+    expect(badge()).not.toBeNull();
+    expect(badge().className).toBe(UNKNOWN_BADGE_CLASS);
+    expect(badge().textContent).toBe('host_bash · state unknown');
+    expect(badge().getAttribute('title')).toBe(UNKNOWN_TITLE);
+  });
+
+  // ── FIRST PAINT from the snapshot itself ────────────────────────────────
+  // session_loaded CARRIES host_bash_state, so the chip is right on the very
+  // first paint -- no config_changed / permissions echo needed.
+  it.each([
+    ['live', RED_BADGE_CLASS, 'host_bash', RED_TITLE],
+    ['armed', AMBER_BADGE_CLASS, 'host_bash · switch off', AMBER_TITLE],
+    ['capped', CAPPED_BADGE_CLASS, 'host_bash · capped by workspace ceiling', CAPPED_TITLE],
+    ['off', null, null, null],
+  ])(
+    "FIRST PAINT from session_loaded for state '%s'",
+    async (state, expectedClass, expectedText, expectedTitle) => {
+      renderTab({ sessionId: 'sess-1' });
+      const ws = await connectWs();
+      act(() =>
+        ws.receive({
+          type: 'session_loaded',
+          session_id: 'sess-1',
+          session_name: 'S1',
+          config: { mode: 'custom' },
+          // The real server shape: the veto has already overwritten the grant.
+          permissions: { host_bash: 'banned' },
+          host_bash_state: state,
+        })
+      );
+      await waitFor(() => {
+        expect(useStore.getState().sessionConfigs['sess-1']?.hostBashState).toBe(state);
+      });
+      // The non-renaming header branch (the one that hosts the badge) rendered,
+      // so an absent chip below is a real "no chip", not "nothing rendered".
+      expect(document.querySelector('.session-header-rename-btn')).not.toBeNull();
+      if (expectedClass === null) {
+        expect(badge()).toBeNull();
+        return;
+      }
+      expect(badge()).not.toBeNull();
+      expect(badge().className).toBe(expectedClass);
+      expect(badge().textContent).toBe(expectedText);
+      expect(badge().getAttribute('title')).toBe(expectedTitle);
+      expect(badge().getAttribute('aria-label')).toBe(expectedTitle);
+    }
+  );
+
+  // A (re)load REPLACES the state: a state from a previous snapshot must never
+  // outlive the snapshot it belonged to.
+  it('reconnect: a session_loaded with host_bash_state "off" clears a previously live chip', async () => {
+    renderTab({ sessionId: 'sess-1' });
+    const ws = await connectWs();
+    act(() =>
+      ws.receive({
+        type: 'session_loaded',
+        session_id: 'sess-1',
+        session_name: 'S1',
+        config: { mode: 'custom' },
+        permissions: { host_bash: 'allow' },
+        host_bash_state: 'live',
+      })
+    );
+    await waitFor(() => {
+      expect(badge()?.className).toBe(RED_BADGE_CLASS);
+    });
+
+    // The tab reloads and the server now reports 'off' (the workspace switch was
+    // turned off in between): the red chip must be GONE, not silently retained.
+    act(() =>
+      ws.receive({
+        type: 'session_loaded',
+        session_id: 'sess-1',
+        session_name: 'S1',
+        config: { mode: 'custom' },
+        permissions: { host_bash: 'banned' },
+        host_bash_state: 'off',
+      })
+    );
+    await waitFor(() => {
+      expect(useStore.getState().sessionConfigs['sess-1']?.hostBashState).toBe('off');
+    });
+    expect(document.querySelector('.session-header-rename-btn')).not.toBeNull();
     expect(badge()).toBeNull();
+  });
+
+  it('reconnect: a session_loaded with host_bash_state "capped" replaces the live chip with the capped one', async () => {
+    renderTab({ sessionId: 'sess-1' });
+    const ws = await connectWs();
+    act(() =>
+      ws.receive({
+        type: 'session_loaded',
+        session_id: 'sess-1',
+        session_name: 'S1',
+        config: { mode: 'custom' },
+        permissions: { host_bash: 'allow' },
+        host_bash_state: 'live',
+      })
+    );
+    await waitFor(() => {
+      expect(badge()?.className).toBe(RED_BADGE_CLASS);
+    });
+
+    // Reloaded under a tighter workspace ceiling: the verdict is now 'capped'.
+    act(() =>
+      ws.receive({
+        type: 'session_loaded',
+        session_id: 'sess-1',
+        session_name: 'S1',
+        config: { mode: 'custom' },
+        permissions: { host_bash: 'banned' },
+        host_bash_state: 'capped',
+      })
+    );
+    await waitFor(() => {
+      expect(useStore.getState().sessionConfigs['sess-1']?.hostBashState).toBe('capped');
+    });
+    expect(badge().className).toBe(CAPPED_BADGE_CLASS);
+    expect(badge().textContent).toBe('host_bash · capped by workspace ceiling');
+    expect(badge().getAttribute('title')).toBe(CAPPED_TITLE);
+    expect(badge().getAttribute('aria-label')).toBe(CAPPED_TITLE);
+  });
+
+  // 'capped' outranks the grant too: an ENABLED entry still reads as capped (the
+  // workspace ceiling refuses it), never as the plain red "it is live" chip.
+  it("paints the CAPPED chip on 'capped' even when the grant is an enabled { use: 'allow' } entry", async () => {
+    renderTab({ sessionId: 'sess-1' });
+    const ws = await connectWs();
+    act(() =>
+      ws.receive({
+        type: 'session_loaded',
+        session_id: 'sess-1',
+        session_name: 'S1',
+        config: { mode: 'custom' },
+      })
+    );
+    act(() =>
+      ws.receive({
+        type: 'config_changed',
+        session_id: 'sess-1',
+        config: { mode: 'custom' },
+        permissions: { host_bash: { use: 'allow' } },
+        host_bash_state: 'capped',
+      })
+    );
+    await waitFor(() => {
+      expect(useStore.getState().sessionConfigs['sess-1']?.permissions?.host_bash).toEqual({ use: 'allow' });
+    });
+    expect(useStore.getState().sessionConfigs['sess-1'].hostBashState).toBe('capped');
+    expect(badge()).not.toBeNull();
+    expect(badge().className).toBe(CAPPED_BADGE_CLASS);
+    expect(badge().textContent).toBe('host_bash · capped by workspace ceiling');
+    expect(badge().getAttribute('title')).toBe(CAPPED_TITLE);
+    expect(badge().getAttribute('aria-label')).toBe(CAPPED_TITLE);
+    expect(badge().className).not.toBe(RED_BADGE_CLASS);
   });
 });
 

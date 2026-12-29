@@ -1,5 +1,5 @@
-"""Edge2 / Change 3b — the six ``resolve_effective_permissions`` push sites now
-pass a GUARDED fallback session id instead of the raw ``_session_id``.
+"""Edge2 / Change 3b — the ``resolve_effective_permissions`` push sites now pass a
+GUARDED fallback session id instead of the raw ``_session_id``.
 
 There is a window in which a bridge is *loaded but its id is unset*:
 ``create_session`` / ``load_session`` populate ``bridge._loaded_session`` +
@@ -15,8 +15,16 @@ The fix passes the guarded canonical fallback:
 
     bridge._session_id or (bridge._loaded_session.session_id if bridge._loaded_session else None)
 
-at every one of the six sites.  The gate itself is untouched, the resolved
-profile remains ceiling-capped, and no banned input becomes allowed.
+at every one of the nine sites (seven in ``server.py``, two in ``bridge.py``).
+The gate itself is untouched, the resolved profile remains ceiling-capped, and
+no banned input becomes allowed.
+
+Three sites are newer than this change: the two ``session_loaded`` frames of the
+``apply_config`` branches (which now carry ``host_bash_state``, resolved from the
+same gate) and ``bridge.load_session``.  The ``session_loaded`` frames of
+``load_session`` / ``new_session`` / ``set_project`` reuse the resolve their own
+message already performs (``permissions = _loaded_permissions``) rather than
+resolving a second time, so they add no site.
 
 TRUTHING criterion (this change is a truthing, not a widening):
 "A change that moves a reported permission value from false-deny-all to
@@ -88,7 +96,7 @@ DENY_ALL = {
     "ee_solver": {"use": "deny"},
 }
 
-# The real, gate-computed, ceiling-capped profile the six sites must be able to
+# The real, gate-computed, ceiling-capped profile the nine sites must be able to
 # report for the loaded-but-id-unset session below: the on-disk session grants
 # (filesystem=write, git=write, network=outbound) under the BINARY workspace
 # ceiling (filesystem=True, git=True, network=False, container=False,
@@ -120,6 +128,7 @@ BRIDGE_PATH = _ROOT / "web_ui" / "backend" / "bridge.py"
 # The enclosing scope each file's site(s) live in (a function/method name).
 SERVER_SCOPE = "websocket_endpoint"
 BRIDGE_SCOPE = "apply_config"
+BRIDGE_LOAD_SCOPE = "load_session"
 
 SERVER_GUARDED = (
     "bridge._session_id or "
@@ -137,11 +146,14 @@ BRIDGE_RAW = "self._session_id"
 #  (path, scope, ordinal) only.
 SITES = [
     (SERVER_PATH, SERVER_SCOPE, 1, "server.get_config", "bridge", SERVER_GUARDED, SERVER_RAW),
-    (SERVER_PATH, SERVER_SCOPE, 2, "server.apply_config_failure", "bridge", SERVER_GUARDED, SERVER_RAW),
-    (SERVER_PATH, SERVER_SCOPE, 3, "server.load_session", "bridge", SERVER_GUARDED, SERVER_RAW),
-    (SERVER_PATH, SERVER_SCOPE, 4, "server.new_session", "bridge", SERVER_GUARDED, SERVER_RAW),
-    (SERVER_PATH, SERVER_SCOPE, 5, "server.set_project", "bridge", SERVER_GUARDED, SERVER_RAW),
+    (SERVER_PATH, SERVER_SCOPE, 2, "server.apply_config_new_session", "bridge", SERVER_GUARDED, SERVER_RAW),
+    (SERVER_PATH, SERVER_SCOPE, 3, "server.apply_config_no_prior_session", "bridge", SERVER_GUARDED, SERVER_RAW),
+    (SERVER_PATH, SERVER_SCOPE, 4, "server.apply_config_failure", "bridge", SERVER_GUARDED, SERVER_RAW),
+    (SERVER_PATH, SERVER_SCOPE, 5, "server.load_session", "bridge", SERVER_GUARDED, SERVER_RAW),
+    (SERVER_PATH, SERVER_SCOPE, 6, "server.new_session", "bridge", SERVER_GUARDED, SERVER_RAW),
+    (SERVER_PATH, SERVER_SCOPE, 7, "server.set_project", "bridge", SERVER_GUARDED, SERVER_RAW),
     (BRIDGE_PATH, BRIDGE_SCOPE, 1, "bridge.apply_config", "self", BRIDGE_GUARDED, BRIDGE_RAW),
+    (BRIDGE_PATH, BRIDGE_LOAD_SCOPE, 1, "bridge.load_session", "self", BRIDGE_GUARDED, BRIDGE_RAW),
 ]
 
 # label -> the ``command == '<name>'`` branch the site must sit inside, where the
@@ -150,11 +162,14 @@ SITES = [
 # structurally, so a reordering of the sites is caught.
 EXPECTED_COMMAND = {
     "server.get_config": "get_config",
+    "server.apply_config_new_session": "apply_config",
+    "server.apply_config_no_prior_session": "apply_config",
     "server.apply_config_failure": "apply_config",
     "server.load_session": "load_session",
     "server.new_session": "new_session",
     "server.set_project": "set_project",
     "bridge.apply_config": None,
+    "bridge.load_session": None,
 }
 
 
@@ -370,20 +385,24 @@ def disk_store(monkeypatch, tmp_path):
     return tmp_path
 
 
-# ── Completeness: exactly the six known sites, no more ────────────────────────
+# ── Completeness: exactly the nine known sites, no more ────────────────────────
 
 
-def test_server_has_exactly_five_resolve_sites():
+def test_server_has_exactly_seven_resolve_sites():
     calls = _resolve_calls(SERVER_PATH)
-    assert len(calls) == 5, _summary(SERVER_PATH, calls)
-    # all five live in the websocket endpoint ...
-    assert [scope for scope, _cmd, _node in calls] == [SERVER_SCOPE] * 5, (
+    assert len(calls) == 7, _summary(SERVER_PATH, calls)
+    # all seven live in the websocket endpoint ...
+    assert [scope for scope, _cmd, _node in calls] == [SERVER_SCOPE] * 7, (
         _summary(SERVER_PATH, calls)
     )
     # ... and their source-order ordinals sit in these command branches (this is
     # the structural stand-in for the old line-number list).
+    # apply_config has three: its two ``session_loaded`` branches (which now
+    # carry ``host_bash_state``) and the failure-path ``config_changed``.
     assert [cmd for _scope, cmd, _node in calls] == [
         "get_config",
+        "apply_config",
+        "apply_config",
         "apply_config",
         "load_session",
         "new_session",
@@ -391,13 +410,16 @@ def test_server_has_exactly_five_resolve_sites():
     ], _summary(SERVER_PATH, calls)
 
 
-def test_bridge_has_exactly_one_resolve_site():
+def test_bridge_has_exactly_two_resolve_sites():
     calls = _resolve_calls(BRIDGE_PATH)
-    assert len(calls) == 1, _summary(BRIDGE_PATH, calls)
-    assert [scope for scope, _cmd, _node in calls] == [BRIDGE_SCOPE], (
-        _summary(BRIDGE_PATH, calls)
+    assert len(calls) == 2, _summary(BRIDGE_PATH, calls)
+    assert [scope for scope, _cmd, _node in calls] == [
+        BRIDGE_SCOPE,
+        BRIDGE_LOAD_SCOPE,
+    ], _summary(BRIDGE_PATH, calls)
+    assert [cmd for _scope, cmd, _node in calls] == [None, None], _summary(
+        BRIDGE_PATH, calls
     )
-    assert [cmd for _scope, cmd, _node in calls] == [None], _summary(BRIDGE_PATH, calls)
 
 
 # ── Source contract: every site's 2nd argument is the guarded fallback ─────────
@@ -449,7 +471,7 @@ def test_site_guarded_argument_handles_missing_loaded_session(
     )
 
 
-# ── Behaviour: the six sites now report the true profile in that window ────────
+# ── Behaviour: the nine sites now report the true profile in that window ────────
 
 
 @pytest.mark.parametrize(

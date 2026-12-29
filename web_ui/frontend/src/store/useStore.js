@@ -356,10 +356,12 @@ const useStore = create((set) => ({
         [sessionId]: {
           config: payload?.config ?? null,
           permissions: payload?.permissions ?? null,
-          // session_loaded carries NO host_bash_state (the badge is lit by
-          // config_changed / permissions_changed), so a (re)load RESETS it to
-          // null exactly like the permissions it describes -- a state from a
-          // previous snapshot must not outlive the snapshot it belonged to.
+          // session_loaded CARRIES host_bash_state ('live' | 'armed' |
+          // 'capped' | 'off') whenever a session could be resolved, so a
+          // (re)load REPLACES the state from the snapshot; a frame that omits
+          // it (the load_error frames carry none) RESETS it to null -> the
+          // 'unknown' chip. Either way a state from a previous snapshot must
+          // not outlive the snapshot it belonged to.
           hostBashState: payload?.host_bash_state ?? null,
           providers: payload?.providers || [],
           tools: normalizeTools(payload?.tools),
@@ -406,11 +408,14 @@ const useStore = create((set) => ({
             config: payload?.config ?? null,
             permissions: payload?.permissions ?? null,
             // The server-decided host_bash badge state ('live' | 'armed' |
-            // 'off'), a TOP-LEVEL sibling of `permissions` -- NEVER a key
-            // inside it (that dict is the permission vocabulary and is
-            // iterated).  An ABSENT key keeps the known state: an older
-            // producer must not clear it.
-            hostBashState: payload?.host_bash_state ?? existing.hostBashState ?? null,
+            // 'capped' | 'off'), a TOP-LEVEL sibling of `permissions` -- NEVER a
+            // key inside it (that dict is the permission vocabulary and is
+            // iterated).  An ABSENT key CLEARS it (-> null -> the 'unknown'
+            // chip) rather than keeping a stale 'live': the field is seeded by
+            // the server on every path, so an omission means a producer
+            // regressed (guarded by
+            // tests/test_host_bash_state_payload_completeness.py).
+            hostBashState: payload?.host_bash_state ?? null,
             providers: payload?.providers || existing.providers || [],
             tools: payload?.tools !== undefined ? normalizeTools(payload.tools) : (existing.tools ?? []),
             // Never drop the live binding on a partial config_changed: keep the
@@ -431,9 +436,11 @@ const useStore = create((set) => ({
   // workspace_path / isLoaded must survive it.  It also never NULLS a known
   // set out -- a frame without `permissions` keeps the previous grants, since
   // an absent field is not a revocation (same reasoning as providers/tools in
-  // receiveConfigChanged above), and for the same reason an absent
-  // `host_bash_state` keeps the state already known: an older producer does
-  // not get to clear it.
+  // receiveConfigChanged above).  `host_bash_state` is the ONE exception: the
+  // server seeds that sibling on every path, so an ABSENT key clears the badge
+  // to unknown (null) instead of keeping a stale state -- an omission means a
+  // producer regressed (guarded by
+  // tests/test_host_bash_state_payload_completeness.py).
   // It NEVER CREATES, either: a `permissions_changed` frame -- or the GET echo
   // ConfigPanel feeds through this same writer -- for a session the store never
   // registered describes a phantom's permission set, so an absent entry leaves
@@ -450,9 +457,13 @@ const useStore = create((set) => ({
           [sessionId]: {
             ...existing,
             permissions: payload?.permissions ?? existing.permissions ?? null,
-            // Server-decided badge state ('live' | 'armed' | 'off'), a
-            // TOP-LEVEL sibling of `permissions`; absent -> keep what we know.
-            hostBashState: payload?.host_bash_state ?? existing.hostBashState ?? null,
+            // Server-decided badge state ('live' | 'armed' | 'capped' | 'off'),
+            // a TOP-LEVEL sibling of `permissions`; an ABSENT key CLEARS it
+            // (-> null -> the 'unknown' chip) rather than keeping a stale
+            // 'live' -- the server seeds the field on every path, so an
+            // omission means a producer regressed (guarded by
+            // tests/test_host_bash_state_payload_completeness.py).
+            hostBashState: payload?.host_bash_state ?? null,
             raw: payload?.raw ?? existing.raw ?? null,
             permissionsResolvedAt: payload?.resolved_at ?? existing.permissionsResolvedAt ?? null,
           },
