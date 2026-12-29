@@ -4,7 +4,7 @@ This ledger names the invariants the machine actually guarantees, each with the 
 enforces it and a test that fails when the behaviour it pins is broken — proved by hand, where it has
 been proved, and marked GAP where it has not. Every test it names is run by
 the fast contract gate (`.github/workflows/contract-gate.yml`), which runs more than it names: the gate
-enumerates thirty test files today and this ledger cites seventeen of them, because
+enumerates thirty-one test files today and this ledger cites twenty of them, because
 `tests/test_contracts_ledger_parity.py` enforces *cited ⊆ run* rather than equality, and the uncited
 extras are gate-only additions explained in that workflow's own header. Parity with the other ledger —
 the invariant list in `.thoughtmachine/knowledge/project/architecture_invariants.md` — is enforced by
@@ -16,7 +16,7 @@ reach is stated below — so a green gate states that the named tests passed, wh
 the tests, not a proof about the control. It does not claim the wider suite is worthless — it claims that
 the invariants this ledger names are the merge-blocking ones: Contract Gate is among the contexts
 `dev` requires (measured; see *What CI actually runs — and what this document does not claim* below),
-so a change that turns one of the thirty files red cannot merge — provided the named test detects
+so a change that turns one of the thirty-one files red cannot merge — provided the named test detects
 the break, which is the verdict column's claim and not the gate's — and a change that breaks anything
 else is still caught by the main matrix.
 
@@ -259,7 +259,7 @@ configuration exists for these suites: no Stryker config, no `mutation` script i
 `scripts/mutation_specs.py`) declares no JS subject, so it cannot see them. The two mutation proofs
 recorded in this contract's commit message are hand measurements, not a CI check, and nothing will
 re-run them.
-`.github/workflows/contract-gate.yml` is pytest-only over a hand-enumerated list of thirty files under
+`.github/workflows/contract-gate.yml` is pytest-only over a hand-enumerated list of thirty-one files under
 `tests/`, so it cannot run these JS suites — which is also why the JS paths above are cited without the
 backticked repo-relative form that `tests/test_contracts_ledger_parity.py` parses. What does run them is
 `platform-matrix.yml`'s `web-ui-frontend-suite` job (vitest over `src`), which cannot detect a mutation.
@@ -590,6 +590,51 @@ names that do exist — declared argv and the pinned revision — belong to the 
 inherited by a user resource, not newly proved, and the loader's schema closure is the loader's own
 shape check, not a workspace-scope shadowing refusal.
 
+## Contract 11: Host execution has seven doors in three kinds — and the inventory says so
+
+**Invariant:** Every module in the scanned trees that reaches a host process is either an inventoried
+door or an exception justified in the census — and that inventory is stated in two places that must
+agree in BOTH directions: the normative `INVENTORY | <kind> | <module> | <reason>` block in the
+`thoughtmachine/host_port.py` docstring (`thoughtmachine/host_port.py:16-22`) and the `DOORS` table in
+`tests/test_host_execution_door_inventory.py`. The docstring may not re-state the refuted single-door
+claim (`the single host-execution port`, `the ONLY module in`, `exactly ONE door`), and the sentence
+that summarises the table must count the table: seven doors, three kinds.
+
+**Enforcement sites:** the docstring inventory block at `thoughtmachine/host_port.py:16-22`, whose
+form is documented at `thoughtmachine/host_port.py:11-14` and whose summary sentence sits at
+`thoughtmachine/host_port.py:3-4`; the authoritative table is `DOORS` in
+`tests/test_host_execution_door_inventory.py` (seven entries; `KINDS` = gated chokepoint, fixed argv
+internal, ungated at spawn), and the census it may not contradict is
+`tests/test_host_port_kill_switch.py` — its `SCAN_ROOTS`, `SANCTIONED_MODULES` and `ALLOWED_OFFENDERS`
+are read by AST rather than restated, so the same fact is not accounted for a third time.
+
+**Mutation-proof test:** `tests/test_host_execution_door_inventory.py` — `TestPredicate` pins the
+scanner (each predicate shape found, prose, comments and strings not counted as calls, a `shell=True`
+handed to a non-subprocess call still a hit, unparseable source raising, and a non-vacuity floor of
+eight spawn sites); `TestAttribution` pins attribution per file, so a brand-new module calling
+`os.system` and a second spawn inside an already-listed module are both visible rather than absorbed;
+`TestData` pins the table itself — kinds from the vocabulary, non-stub justifications, no duplicates,
+every door existing on disk, every door still spawning, every door known to the census;
+`TestDocstringParity` pins docstring ↔ data module for module and kind for kind in both directions,
+and bites on the defect it was written for (the pre-fix sentence claiming three doors over an
+eight-door inventory yields exactly one claim of `3`, and `3 != len(DOORS)` is asserted, not assumed)
+— and `TestKnownGapsAreNamed` pins the surfaces named as outside the inventory and that the three
+caller modules (`tools/host_bash_tool.py`, `tools/workspace/worktree_defaults.py`,
+`tools/mcp_client.py`) are not inventoried as doors. No mutation spec is declared for this contract in
+`scripts/mutation_specs.py`; the drift it guards is hand-reversible in both directions, and
+`tests/test_contracts_ledger_parity.py` fails if this file is cited here and left out of the gate.
+
+**Verdict:** ENFORCED — the inventory covers the scanned trees completely and its two copies cannot
+drift silently in either direction. Scope, stated honestly: this contract is about the inventory, not
+about what any door enforces. The named test never executes `host_run()` and never asserts the
+per-call kill switch, the effective-grant check, the credential-shaped env strip, the cwd containment,
+the argv typing or the fail-closed audit — those live in `tests/test_host_port_kill_switch.py` and
+`tests/test_tool_import_declaration_match.py` — and it derives no kind label from code, so
+`gated chokepoint` is a data string whose accuracy is a reading claim, as is the docstring's note
+that the sandboxed-execution door does NOT call `host_run()`. The invariant in
+`.thoughtmachine/knowledge/project/architecture_invariants.md` §2 still reads GAP for the chokepoint
+itself, and this contract does not close it.
+
 ## Known gaps
 
 1. **Contract 3 — the literal default is unproven (CLOSED).** No test in the tree asserted
@@ -684,11 +729,11 @@ What the trigger blocks and job names add to that table:
   one of the six that does not also run on `push` to `master`. Those five run on `push` to `dev` and
   `master` and on `pull_request`.
 - `contract-gate` is the only workflow with any relationship to this document, and that relationship is
-  manual. It runs `python -m pytest -q -p no:cacheprovider` over a **hand-enumerated list of thirty
+  manual. It runs `python -m pytest -q -p no:cacheprovider` over a **hand-enumerated list of thirty-one
   test files** — no glob, no `-m` expression. Two consequences worth knowing: a new test that proves a
   contract does not join the gate by existing (it must be added to the workflow *and* cited here), and
-  the parity check described in the previous section is itself one of the thirty, so it fails the
-  gate it is part of. Note the direction: the gate runs thirty files and this ledger cites seventeen of
+  the parity check described in the previous section is itself one of the thirty-one, so it fails the
+  gate it is part of. Note the direction: the gate runs thirty-one files and this ledger cites twenty of
   them, because the parity check enforces *cited ⊆ run*, not equality. The job carries
   `timeout-minutes: 10` and separately reports wall time against a stated 120-second budget; that
   budget is observed, not enforced.
@@ -762,3 +807,40 @@ The push rejection at `544bd407` settles the underlying fact that EDGE 8 dispute
 Counts still do not have to reconcile: run rows are per-job, per-matrix-leg and per-workflow (§ above enumerates eighteen jobs), so "13 rows", "10 required checks" and the eighteen enumerated jobs are three different tallies of three different things.
 
 `CI_PROCESS.md:66-69` reproduces both notes above with different punctuation and backticking — a third rendering of the same two facts. Reconciling it with the files' actual bytes is a follow-up: that file is a hashed bundle member, so any edit to it requires regenerating `HANDOFF.md` in the same pass.
+
+## Entry template — receipts, not citations (CDD method change, 2026-12-29)
+
+Additive: four fields per row, and none of the nine rows above is rewritten; a row that carries
+none of them is admitted as *unrowed*, never skipped. A receipt is not a softer citation — a
+citation asks whether the line still exists, a receipt asks whether the guarantee still holds. The
+four markers are written below inside backticks so a mechanical reader cannot mistake a definition
+for a row.
+
+- `**Path set:**` — the code files a row's enforcement claim actually lives in, named down to the
+  symbol where the claim is about one. Falsified when the file disappears, or when the pinned line
+  no longer carries the symbol.
+- `**Coverage receipt:**` — the test(s) that detect a regression in each named branch. Falsified by
+  running the named test against the mutated branch, or by the test file dropping out of the gate
+  list — which is why `test-backed` requires the test to be in `.github/workflows/contract-gate.yml`'s
+  hand-enumerated list, not merely collected by a glob.
+- `**Migration reader receipt:**` — a removal claim is a statement about the tree and needs a reader
+  that fails while the string is still on disk, or an explicit note that the row makes no removal
+  claim.
+- `**Entry class:**` — one of `test-backed`, `mutation-backed`, `doc-only`, `gap`.
+
+A tolerance is never asserted as a requirement; a receipt pins the invariant, not the fallback.
+
+### E1 — class: test-backed guarantee (no contract clause)
+
+**Guarantee:** the tree has seven host-execution doors in three kinds (gated chokepoint, fixed argv
+internal, ungated at spawn), and the operator kill switch is fail-closed on JSON `true` only.
+
+**Path set:** `thoughtmachine/host_port.py` (`:3-4` summary sentence, `:16-22` `INVENTORY`,
+`:1205-1207` kill switch), `tools/host_resource_policy.py` (`:61`, `:74`).
+
+**Coverage receipt:** `tests/test_host_execution_door_inventory.py`.
+
+**Migration reader receipt:** none yet — `docs/CAPABILITIES.md:133-135` still asserts
+`allow_host_resources` is REMOVED; that claim needs a reader.
+
+**Entry class:** `test-backed`.
