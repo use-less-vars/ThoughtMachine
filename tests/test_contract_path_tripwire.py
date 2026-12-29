@@ -112,12 +112,13 @@ def test_the_census_reads_contract_9_off_the_real_ledger():
     assert census["tool"] == "contract_path_tripwire"
     assert census["schema"] == 1
     assert census["mode"] == "census"
-    # 9 ledger rows (the ledger has no Contract 4) + the 2 indicators.
-    assert len(census["entries"]) == 11
+    # 10 ledger rows (the ledger has no Contract 4) + the 2 indicators.
+    # Contract 11 joined the ledger in #914.
+    assert len(census["entries"]) == 12
 
     by_id = {entry["id"]: entry for entry in census["entries"]}
-    assert sorted(by_id) == ["B1", "B2", "C1", "C10", "C2", "C3", "C5", "C6",
-                             "C7", "C8", "C9"]
+    assert sorted(by_id) == ["B1", "B2", "C1", "C10", "C11", "C2", "C3", "C5",
+                             "C6", "C7", "C8", "C9"]
 
     c9 = by_id["C9"]
     assert c9["kind"] == "contract"
