@@ -191,12 +191,69 @@ def test_parity_check_rejects_an_unclassified_tool():
 # 5. Every error result carries failure_reason
 # ---------------------------------------------------------------------------
 
+def _documented_reason(node, known_exceptions, handler=None):
+    """True when *node* is a ``failure_reason`` guaranteed to be non-empty.
+
+    Two shapes are accepted, and ONLY two:
+
+    1. a non-empty string literal -- the common case;
+    2. ``<x>.failure_reason`` where ``<x>`` is EITHER an exception class of
+       ``agent.core.tool_signal_classes`` OR the variable bound by the
+       ``except <Exc> as <x>`` clause the ``return`` sits in, and that class's
+       own ``failure_reason`` is a non-empty string.  ``tool_executor.py``
+       returns the reason CARRIED BY the exception it just caught, which is a
+       stronger statement than a copied literal (a subclass may override it);
+       a static walk cannot see an attribute's value, so it is asserted on the
+       class instead.
+
+    WHY THIS CHECK WAS NARROWED (host run, 2 failed / 4 passed): the first
+    version demanded a string LITERAL, which flagged the ``ToolDeadlineExceeded``
+    and ``UnclassifiedToolError`` returns even though both DO carry a reason.
+    The contract is "every error result carries a failure_reason", not "every
+    reason is spelled inline".  Nothing else was relaxed: a missing
+    ``failure_reason``, an empty string, and any other expression still fail.
+    """
+    if isinstance(node, ast.Constant):
+        return isinstance(node.value, str) and bool(node.value)
+    if (
+        isinstance(node, ast.Attribute)
+        and node.attr == "failure_reason"
+        and isinstance(node.value, ast.Name)
+    ):
+        declared = known_exceptions.get(node.value.id)
+        if isinstance(declared, str) and declared:
+            return True
+        # A caught exception variable, e.g. ``except ToolDeadlineExceeded as e:``
+        if handler is not None and handler.name == node.value.id:
+            caught = handler.type
+            if isinstance(caught, ast.Name):
+                declared = known_exceptions.get(caught.id)
+                return isinstance(declared, str) and bool(declared)
+        return False
+    return False
+
+
 def test_every_error_return_carries_a_failure_reason():
     """Static: no ``success: False`` result may be returned without a reason."""
     source = (REPO_ROOT / "agent" / "core" / "tool_executor.py").read_text(
         encoding="utf-8"
     )
     tree = ast.parse(source)
+
+    signal_module = _signal_module()
+    known_exceptions = {}
+    for attr in dir(signal_module):
+        candidate = getattr(signal_module, attr)
+        if isinstance(candidate, type) and issubclass(candidate, BaseException):
+            known_exceptions[attr] = getattr(candidate, "failure_reason", None)
+
+    # Which ``except`` clause does a given ``return`` sit in?  Needed to
+    # resolve the caught exception variable in ``e.failure_reason``.
+    handler_for = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ExceptHandler):
+            for inner in ast.walk(node):
+                handler_for[id(inner)] = node
 
     error_returns = 0
     offenders = []
@@ -212,10 +269,8 @@ def test_every_error_return_carries_a_failure_reason():
             continue
         error_returns += 1
         failure_reason = pairs.get("failure_reason")
-        if not (
-            isinstance(failure_reason, ast.Constant)
-            and isinstance(failure_reason.value, str)
-            and failure_reason.value
+        if not _documented_reason(
+            failure_reason, known_exceptions, handler_for.get(id(node))
         ):
             offenders.append(f"tool_executor.py:{node.lineno}")
 

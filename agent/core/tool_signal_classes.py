@@ -16,8 +16,9 @@ class is what tells the executor how long it may wait for the call:
     The tool starts or signals background work and returns a handle.  Run
     inline; the handle, not the call, is the thing with a lifetime.
 
-There is NO DEFAULT.  A tool class that neither declares a ``signal_class``
-ClassVar nor has an entry in the table below is UNCLASSIFIED:
+There is NO DEFAULT.  A tool class that neither declares a contract
+``signal_class`` ClassVar (one of the three names below) nor has an entry in
+the table below is UNCLASSIFIED:
 ``signal_class_for`` raises :class:`UnclassifiedToolError`, and
 ``tests/test_bounded_sync_contract.py`` fails, so a newly registered tool
 cannot silently inherit "the executor will wait forever for me".
@@ -170,21 +171,25 @@ def bounded_sync_deadline_seconds() -> float:
 def signal_class_for(tool_class: Any) -> str:
     """The signal class of *tool_class*, or raise :class:`UnclassifiedToolError`.
 
-    A class may declare its own class as a ``signal_class`` ClassVar; otherwise
-    it must appear in :data:`SIGNAL_CLASS_TABLE`.  Nothing is inferred: an
-    unlisted tool is a hard error, not a default.
+    A class may declare its own contract class as a ``signal_class`` ClassVar;
+    otherwise it must appear in :data:`SIGNAL_CLASS_TABLE`.  A declared value
+    that is NOT one of :data:`SIGNAL_CLASSES` is read as a foreign vocabulary
+    (see the comment below), never as a contract class.  Nothing is inferred:
+    a tool in neither place is a hard error, not a default.
     """
     name = getattr(tool_class, "__name__", None) or getattr(
         tool_class, "name", None
     ) or repr(tool_class)
     declared: Optional[str] = getattr(tool_class, "signal_class", None)
-    if declared is not None:
-        if declared not in SIGNAL_CLASSES:
-            raise UnclassifiedToolError(
-                f"{name}: signal_class {declared!r} is not one of "
-                f"{SIGNAL_CLASSES}"
-            )
+    if declared in SIGNAL_CLASSES:
         return declared
+    # A ``signal_class`` ClassVar OUTSIDE SIGNAL_CLASSES belongs to another
+    # vocabulary and is left alone rather than coerced.  HostBashTool declares
+    # ``signal_class = "pollable"`` for the pause-wiring guard
+    # (tests/test_signals_pollable_declaration_guard.py) -- a statement about
+    # who may cancel it, not about who owns the wait.  Rewriting it here would
+    # break that guard's vocabulary, so the contract table decides instead;
+    # a tool in NEITHER is still unclassified and still fails closed.
     registered = SIGNAL_CLASS_TABLE.get(name)
     if registered is None:
         raise UnclassifiedToolError(
