@@ -46,8 +46,10 @@ assertion here:
    from the ONE store-derived value, and renders one per-ENTRY policy editor per
    session resource fed by the SERVED vocabulary (``GET /api/permission-vocab``)
    -- the old single-level "Effective profile (enforced):" box is gone.  The
-   tab-local ``sessionPerms.effective`` snapshot survives only as the single
-   mount-time fallback, and BOTH the GET and the PUT echo into the same
+   store field is the PRIMARY supplier: the tab-local ``sessionPerms.effective``
+   snapshot may survive only as the single mount-time fallback, and even that
+   is OPTIONAL (the payload-only ``storeEnforcedPermissions ?? null`` is a
+   stricter fix and passes), and BOTH the GET and the PUT echo into the same
    ``receivePermissionsChanged`` writer as the frame, so the two paths cannot
    diverge.
 5. ``permissionsResolvedAt`` has a READER outside the store: a field nothing
@@ -314,13 +316,28 @@ def test_backend_and_frontend_agree_on_the_event_name():
 #
 #     const enforcedPermissions = storeEnforcedPermissions ?? sessionPerms?.effective ?? null
 #
+# The fallback is OPTIONAL.  Dropping it altogether is a STRICTER fix, not a
+# regression::
+#
+#     const enforcedPermissions = storeEnforcedPermissions ?? null
+#
+# so the guard accepts BOTH shapes: the invariant is that the STORE is the
+# primary supplier and the tab-local snapshot is at most a fallback -- never
+# that the snapshot must still be there.  What it refuses is the snapshot as
+# the sole or the primary supplier.
+#
 # Each guard below asserts a COUNT, so a grep that matches nothing (anchor
 # renamed, control deleted, file moved) fails loudly instead of passing
 # silently.
 _TAB_LOCAL_EFFECTIVE = re.compile(r"sessionPerms\s*(?:\?\.|\.)\s*effective")
-_FALLBACK_EXPR = re.compile(
+# The ONE store-first derivation of ``enforcedPermissions``.
+# ``storeEnforcedPermissions`` MUST come FIRST (the primary supplier); the
+# tab-local fallback tail is OPTIONAL, so both shapes match:
+#   storeEnforcedPermissions ?? sessionPerms?.effective ?? null   (fallback kept)
+#   storeEnforcedPermissions ?? null                              (payload only)
+_STORE_FIRST_DERIVATION = re.compile(
     r"const\s+enforcedPermissions\s*=\s*storeEnforcedPermissions\s*\?\?\s*"
-    r"sessionPerms\s*\?\.\s*effective\s*\?\?\s*null"
+    r"(?:sessionPerms\s*\?\.\s*effective\s*\?\?\s*)?null"
 )
 # The Permissions tab's per-ENTRY policy editors (the displayed profile).
 # The old "Effective profile (enforced):" box was DELETED together with the
@@ -409,32 +426,39 @@ def test_permission_entry_controls_read_the_served_vocabulary():
 def test_tab_local_effective_survives_only_as_the_single_fallback():
     code = _config_panel_code()
 
-    fallback = _FALLBACK_EXPR.search(code)
-    assert fallback is not None, (
-        "the `enforcedPermissions = storeEnforcedPermissions ?? "
-        "sessionPerms?.effective ?? null` derivation is gone from "
-        "ConfigPanel.jsx.  Either the store read was dropped (no live updates) "
-        "or the derivation was renamed -- both sever the single source."
+    derivation = _STORE_FIRST_DERIVATION.search(code)
+    assert derivation is not None, (
+        "no `enforcedPermissions = storeEnforcedPermissions ?? ...` derivation "
+        "in ConfigPanel.jsx.  The store field must be the PRIMARY supplier; "
+        "both `storeEnforcedPermissions ?? sessionPerms?.effective ?? null` and "
+        "the payload-only `storeEnforcedPermissions ?? null` qualify, so a "
+        "dropped tab-local fallback is NOT a failure here.  Either the store "
+        "read was dropped (no live updates), the tab-local snapshot was "
+        "promoted to primary supplier, or the derivation was renamed -- all "
+        "three sever the single source."
     )
 
     hits = [
         (code.count("\n", 0, m.start()) + 1, m.group(0), m.start(), m.end())
         for m in _TAB_LOCAL_EFFECTIVE.finditer(code)
     ]
-    assert len(hits) == 1, (
+    assert len(hits) <= 1, (
         "ConfigPanel.jsx reads the tab-local `sessionPerms.effective` snapshot "
-        f"{len(hits)} time(s) (line(s) {[(h[0], h[1]) for h in hits]}); it must "
-        "appear exactly ONCE, inside the fallback derivation "
-        "`storeEnforcedPermissions ?? sessionPerms?.effective ?? null`.  Every "
-        "additional reader is a second source that a cross-tab "
-        "permissions_changed frame cannot update."
+        f"{len(hits)} time(s) (line(s) {[(h[0], h[1]) for h in hits]}); it may "
+        "appear at most ONCE, and only inside the fallback derivation "
+        "`storeEnforcedPermissions ?? sessionPerms?.effective ?? null` (0 hits "
+        "is the payload-only shape and is fine).  Every additional reader is "
+        "a second source that a cross-tab permissions_changed frame cannot "
+        "update."
     )
-    line, text, start, end = hits[0]
-    assert fallback.start() <= start and end <= fallback.end(), (
-        f"the only `sessionPerms.effective` reader is at line {line} ({text!r}), "
-        "which is OUTSIDE the fallback derivation: a consumer was re-pointed at "
-        "the tab-local snapshot instead of the store field."
-    )
+    if hits:
+        line, text, start, end = hits[0]
+        assert derivation.start() <= start and end <= derivation.end(), (
+            f"the only `sessionPerms.effective` reader is at line {line} "
+            f"({text!r}), which is OUTSIDE the fallback derivation: a consumer "
+            "was re-pointed at the tab-local snapshot instead of the store "
+            "field."
+        )
 
 
 def test_session_workspace_tab_prop_pass_uses_the_store_derived_value():
