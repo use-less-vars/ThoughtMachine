@@ -208,6 +208,15 @@ docs/*
 # re-includes the contents.
 !docs/onboarding/
 !docs/onboarding/**
+
+# Design notes lifted out of .thoughtmachine/design/ (dated 2026-12-26): dated artifacts,
+# cited and superseded, not local scratch. Both lines are required, for the same reason as
+# the docs/onboarding/ pair above: docs/* excludes the docs/design/ DIRECTORY itself, and
+# git cannot re-include files beneath an excluded directory -- the directory negation lets
+# git descend, the ** re-includes the contents.
+!docs/design/
+!docs/design/**
+
 # Dated direction/rulings document for 2026-12-01 — public tier, ships with the repo.
 !docs/DIRECTION_2026-12-01.md
 # First-read machine model doc (wave 2026-10-20): public tier, ships with the repo.
