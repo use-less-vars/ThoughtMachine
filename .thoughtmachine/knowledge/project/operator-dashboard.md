@@ -6,6 +6,7 @@ last_verified: 2026-12-29
 verified_against:
   - ".gitignore"
   - ".thoughtmachine/working_docs/ticket-chore-ticket-front-matter-backfill.md"
+verified_blobs: [.gitignore=db71b996136018685157b663316e08de9b08f80e]
 expires_when: 2027-03-31
 ---
 
