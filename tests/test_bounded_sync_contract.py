@@ -151,6 +151,20 @@ def test_every_registered_tool_declares_a_signal_class():
         "tools with no declared signal class: " + ", ".join(sorted(unclassified))
     )
 
+    # Parity is TWO-WAY.  The check above is registry -> table only, so a
+    # table key naming a tool the registry no longer registers would pass it:
+    # a renamed or deleted tool leaves its signal class behind, and the table
+    # silently classifies something that does not exist.  Assert the reverse
+    # direction here, guarded so an empty table cannot make it vacuous.
+    assert signal_module.SIGNAL_CLASS_TABLE, (
+        "SIGNAL_CLASS_TABLE is empty: the stale-key check below would be vacuous"
+    )
+    stale_keys = set(signal_module.SIGNAL_CLASS_TABLE) - registered_names
+    assert not stale_keys, (
+        "SIGNAL_CLASS_TABLE keys that name no registered tool: "
+        + ", ".join(sorted(stale_keys))
+    )
+
     # The classes that motivate the contract are classified the way the
     # contract requires -- the Docker-daemon tools are BOUNDED, and the
     # tools that own their own cancellation are not.
