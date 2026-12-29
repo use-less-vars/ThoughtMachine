@@ -1624,8 +1624,9 @@ describe('SessionTab — host_bash danger badge', () => {
         return { ok: true, status: 200, json: async () => ({ tools: [] }), text: async () => '' };
       })
     );
-    // The store's permissions writer is a PATCH: it never CREATES an entry, so
-    // the session has to exist first (session_loaded registers it).
+    // This fixture registers the session first so the echo patches a registered
+    // entry; the seeding of an UNREGISTERED session from a full permissions
+    // payload is pinned in useStore.test.js.
     act(() =>
       useStore.getState().receiveSessionLoaded('sess-1', {
         session_id: 'sess-1',
