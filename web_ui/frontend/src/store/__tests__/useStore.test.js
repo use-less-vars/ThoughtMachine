@@ -273,6 +273,28 @@ describe('receiveSessionLoaded', () => {
     expect(useStore.getState().sessionStates.s1.state).toBe('IDLE');
     expect(useStore.getState().sessionStates.s1.isRunning).toBe(false);
   });
+
+  // A (re)load snapshot that OMITS `permissions` is not a revocation.  The
+  // enforced profile reaches the pill from this store field, so nulling a
+  // known map here would silently drop every pill onto the safe-deny defaults.
+  it('PRESERVES a known permissions map when the snapshot omits the key', () => {
+    useStore.getState().receiveSessionLoaded('s1', { permissions: { git: 'allow', network: 'banned' } });
+    expect(useStore.getState().sessionConfigs.s1.permissions).toEqual({
+      git: 'allow',
+      network: 'banned',
+    });
+
+    // Reconnect: the snapshot carries no `permissions` key at all.
+    useStore.getState().receiveSessionLoaded('s1', { session_id: 's1' });
+    expect(useStore.getState().sessionConfigs.s1.permissions).toEqual({
+      git: 'allow',
+      network: 'banned',
+    });
+
+    // A payload that DOES carry a map still replaces it.
+    useStore.getState().receiveSessionLoaded('s1', { permissions: { git: 'read' } });
+    expect(useStore.getState().sessionConfigs.s1.permissions).toEqual({ git: 'read' });
+  });
 });
 
 // ==========================================================================
@@ -312,6 +334,20 @@ describe('receiveConfigChanged', () => {
       workspace_path: undefined,
       isLoaded: true,
     });
+  });
+
+  // Same rule as providers/tools: an omitted `permissions` key is not a
+  // revocation, so a known map survives a partial config_changed.
+  it('PRESERVES a known permissions map when the payload omits the key', () => {
+    useStore.getState().receiveSessionLoaded('s1', { permissions: { git: 'allow' } });
+    useStore.getState().receiveConfigChanged('s1', { config: { mode: 'agent' } });
+    expect(useStore.getState().sessionConfigs.s1.permissions).toEqual({ git: 'allow' });
+
+    useStore.getState().receiveConfigChanged('s1', {
+      config: { mode: 'agent' },
+      permissions: { git: 'banned' },
+    });
+    expect(useStore.getState().sessionConfigs.s1.permissions).toEqual({ git: 'banned' });
   });
 });
 

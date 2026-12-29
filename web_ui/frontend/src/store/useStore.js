@@ -349,13 +349,20 @@ const useStore = create((set) => ({
     set((state) => ({
       // session_loaded is the authoritative snapshot: it carries metadata
       // (session_id/name/workspace) plus is_running so the session's runtime
-      // state is set atomically on (re)load. Config / permissions / providers /
-      // tools arrive via their own events, so default any missing fields here.
+      // state is set atomically on (re)load. Config / providers / tools arrive
+      // via their own events, so default any missing fields here -- except
+      // `permissions`, which is PRESERVED when the payload omits it (below).
       sessionConfigs: {
         ...state.sessionConfigs,
         [sessionId]: {
           config: payload?.config ?? null,
-          permissions: payload?.permissions ?? null,
+          // NEVER BLANK BY OMISSION: a (re)load snapshot that omits
+          // `permissions` is not a revocation -- the profile also arrives via
+          // permissions_changed / the REST echo -- so a known map survives the
+          // reload.  Nulling it here would leave every consumer reading null
+          // and silently rendering the safe-deny defaults instead of the
+          // enforced profile.  A FIRST load (no entry) still defaults to null.
+          permissions: payload?.permissions ?? state.sessionConfigs[sessionId]?.permissions ?? null,
           // session_loaded CARRIES host_bash_state ('live' | 'armed' |
           // 'capped' | 'off') whenever a session could be resolved, so a
           // (re)load REPLACES the state from the snapshot; a frame that omits
@@ -406,7 +413,9 @@ const useStore = create((set) => ({
           ...state.sessionConfigs,
           [sessionId]: {
             config: payload?.config ?? null,
-            permissions: payload?.permissions ?? null,
+            // Same rule as providers/tools below: the payload that omits
+            // `permissions` is not a revocation, so a known map survives it.
+            permissions: payload?.permissions ?? existing.permissions ?? null,
             // The server-decided host_bash badge state ('live' | 'armed' |
             // 'capped' | 'off'), a TOP-LEVEL sibling of `permissions` -- NEVER a
             // key inside it (that dict is the permission vocabulary and is
