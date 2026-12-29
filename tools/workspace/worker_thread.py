@@ -6226,7 +6226,7 @@ class WorkerThread(threading.Thread):
                     break
 
                 elif event_type == "error":
-                    error_msg = event.get("error", "Unknown error")
+                    error_msg = event.get("message", "Unknown error")
                     final_content = json.dumps({"error": error_msg})
                     break
 

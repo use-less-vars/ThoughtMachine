@@ -2559,7 +2559,7 @@ class Agent:
                         yield {
                             'type': 'error',
                             'error_type': 'CONTEXT_OVERFLOW',
-                            'error': (
+                            'message': (
                                 'Context limit exceeded and the oldest messages of this conversation '
                                 'were already pruned for this turn. Increase `token_limit` in the '
                                 f'config (or run SummarizeTool) and retry. ({str(e)})'
