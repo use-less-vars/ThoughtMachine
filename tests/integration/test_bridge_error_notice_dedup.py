@@ -190,11 +190,26 @@ def test_duplicate_error_suppresses_bubble(bridge_mods, notice_text, event):
 _ONLY_CASES = [
     pytest.param(
         [_plain("Please summarise the repo.")],
-        {"type": "error",
-         "error": "Context too large. Please summarise manually and retry. (12345 tokens)",
+        {"type": "error", "error_type": "CONTEXT_OVERFLOW",
+         "message": ("Context limit exceeded and the oldest messages of this "
+                     "conversation were already pruned for this turn. Increase "
+                     "`token_limit` in the config (or run SummarizeTool) and "
+                     "retry. (maximum context length is 200000 tokens)"),
          "stop_reason": "context_full"},
-        "unknown",  # P6 sends 'error', NOT 'message' → renders ⚠ Error: unknown
+        "Context limit exceeded and the oldest messages of this conversation "
+        "were already pruned for this turn. Increase `token_limit` in the "
+        "config (or run SummarizeTool) and retry. (maximum context length is "
+        "200000 tokens)",
         id="P6-agent-context_full",
+    ),
+    pytest.param(
+        # No producer may key the text as 'error' any more (agent/**/*.py
+        # error events use 'message'); the bridge fallback still renders
+        # ⚠ Error: unknown for a message-less event rather than crashing.
+        [_plain("Please summarise the repo.")],
+        {"type": "error", "error_type": "CONTEXT_OVERFLOW", "stop_reason": "context_full"},
+        "unknown",
+        id="P6b-agent-error_without_message",
     ),
     pytest.param(
         [_plain("start me")],
