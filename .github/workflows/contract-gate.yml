@@ -78,6 +78,7 @@ jobs:
             tests/trust/test_gate_contract.py \
             tests/test_worker_is_a_real_process.py \
             tests/test_host_port_kill_switch.py \
+            tests/test_host_execution_door_inventory.py \
             tests/test_tool_import_declaration_match.py \
             tests/test_contracts_ledger_parity.py \
             tests/test_invariants_ledger_parity.py \
