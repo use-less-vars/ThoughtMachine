@@ -799,8 +799,9 @@ describe('Permissions tab — host_bash_state from the permissions echo', () => 
     });
   }
 
-  // The store's single writer is a PATCH: it never CREATES an entry, so the
-  // session must be registered (session_loaded) before the echo can land.
+  // The store's single writer is a PATCH that only SEEDS a missing entry from a
+  // payload carrying a `permissions` map (the echo always carries one), so these
+  // tests register the session first unless they are pinning the seeding itself.
   function registerSession() {
     useStore.getState().receiveSessionLoaded('s1', {
       session_id: 's1',
@@ -869,6 +870,27 @@ describe('Permissions tab — host_bash_state from the permissions echo', () => 
     expect(hostBashState()).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
     await waitFor(() => expect(hostBashState()).toBe('live'));
+  });
+
+  it('seeds the store from the GET echo even when the session is NOT in the store', async () => {
+    // No registerSession(): the store holds NO entry for s1 (session_loaded
+    // never landed, or the session load failed). The echo carries a FULL
+    // permissions map, which the server owns -- so the write must seed the
+    // entry instead of being dropped.
+    useStore.setState({ sessionConfigs: {} });
+    expect(useStore.getState().sessionConfigs.s1).toBeUndefined();
+    stubEcho({ getBody: ARMED_GET });
+    renderPanel({ sessionId: 's1' });
+    await waitFor(() => expect(hostBashState()).toBe('armed'));
+    const entry = useStore.getState().sessionConfigs.s1;
+    expect(entry.permissions).toEqual({ host_bash: 'banned' });
+    expect(entry.raw).toEqual({ host_bash: 'allow' });
+    expect(entry.permissionsResolvedAt).toBe('2024-01-01T00:00:00Z');
+    // The seeded entry keeps the store's normal entry shape.
+    expect(entry.config).toBeNull();
+    expect(entry.providers).toEqual([]);
+    expect(entry.tools).toEqual([]);
+    expect(entry.isLoaded).toBe(false);
   });
 });
 
@@ -1076,8 +1098,10 @@ describe('Permissions tab — permissions resolved_at', () => {
   });
 
   it('falls back to the tab-local resolved_at and renders nothing when neither is known', async () => {
-    // NOT registered in the store: the echo's store write is a no-op (the
-    // writer never creates an entry), so only the tab-local value exists.
+    // NOT registered in the store: the echo carries an EMPTY effective map,
+    // which still seeds the entry (a full permissions map is authoritative), and
+    // its resolved_at is the tab-local one -- so the line reads the same
+    // whichever source wins.
     stubPermissionsGet({ raw: {}, effective: {}, resolved_at: 'T-TAB-ONLY' });
     renderPanel({ sessionId: 's-resolved-unregistered' });
     fireEvent.click(screen.getByRole('button', { name: 'Permissions' }));
@@ -1085,8 +1109,10 @@ describe('Permissions tab — permissions resolved_at', () => {
 
     cleanup();
 
+    // A DIFFERENT session, where NEITHER source knows a resolved_at: the server
+    // sent none and the store has never seen one for it.
     stubPermissionsGet({ raw: {}, effective: {} });
-    renderPanel({ sessionId: 's-resolved-unregistered' });
+    renderPanel({ sessionId: 's-resolved-neither' });
     fireEvent.click(screen.getByRole('button', { name: 'Permissions' }));
     await waitFor(() => expect(screen.getByTestId('perm-entry-git-read')).toBeInTheDocument());
     expect(screen.queryByTestId(RESOLVED_TESTID)).toBeNull();

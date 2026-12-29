@@ -353,24 +353,46 @@ describe('receiveConfigChanged', () => {
 
 // ==========================================================================
 // receivePermissionsChanged — a PATCH of permissions/raw/resolved_at that
-// (a) NEVER CREATES: a `permissions_changed` frame (or the GET/PUT echo that
-//     shares this one writer) for a session the store never registered
-//     describes a phantom's grants -- a load-failed session must stay
-//     unregistered rather than be conjured into existence by it;
+// (a) SEEDS a missing entry from an AUTHORITATIVE payload only: a payload that
+//     carries a full `permissions` map (the GET/PUT echo ConfigPanel shares
+//     with this one writer, and a `permissions_changed` frame) writes the
+//     server's enforced profile into sessionConfigs even when the store never
+//     registered the session -- the server IS the source of truth there, and
+//     dropping it left the pill/badge stale.  A payload WITHOUT `permissions`
+//     (a bare host_bash_state / resolved_at patch) still creates nothing: an
+//     absent field is not a revocation, and there is nothing authoritative to
+//     write for a session the store does not know;
 // (b) never drops anything: the frame carries only the triple, so config /
 //     providers / tools / workspace_path / isLoaded must survive it.
 // ==========================================================================
 describe('receivePermissionsChanged', () => {
-  it('does not create an entry for a session the store never registered', () => {
-    const before = useStore.getState().sessionConfigs;
+  it('seeds an entry from a full permissions payload for an unregistered session', () => {
     useStore.getState().receivePermissionsChanged('sess-x', {
       permissions: { git: 'allow' },
       raw: { git: 'allow' },
       resolved_at: 't1',
     });
+    const entry = useStore.getState().sessionConfigs['sess-x'];
+    // The normal entry shape (DEFAULT_SESSION_CONFIG) plus the patched fields.
+    expect(entry.config).toBeNull();
+    expect(entry.providers).toEqual([]);
+    expect(entry.tools).toEqual([]);
+    expect(entry.isLoaded).toBe(false);
+    expect(entry.hostBashState).toBeNull();
+    expect(entry.permissions).toEqual({ git: 'allow' });
+    expect(entry.raw).toEqual({ git: 'allow' });
+    expect(entry.permissionsResolvedAt).toBe('t1');
+  });
+
+  it('does not create an entry when the payload carries no permissions map', () => {
+    const before = useStore.getState().sessionConfigs;
+    useStore.getState().receivePermissionsChanged('sess-no-perms', {
+      raw: { git: 'allow' },
+      resolved_at: 't1',
+    });
     const after = useStore.getState().sessionConfigs;
-    expect(after['sess-x']).toBeUndefined();
-    expect(Object.keys(after)).not.toContain('sess-x');
+    expect(after['sess-no-perms']).toBeUndefined();
+    expect(Object.keys(after)).not.toContain('sess-no-perms');
     // No key was added, and the action returns the state as-is -- same map.
     expect(after).toBe(before);
   });
@@ -410,7 +432,9 @@ describe('receivePermissionsChanged', () => {
 // it is ABSENT: the server seeds the field on every path, so an omission is a
 // producer regression (guarded by
 // tests/test_host_bash_state_payload_completeness.py) and must never leave a
-// stale state on screen.  permissions_changed still never creates an entry.
+// stale state on screen.  permissions_changed creates an entry only from a
+// payload that carries a `permissions` map; a bare host_bash_state patch does
+// not conjure one into existence.
 // ==========================================================================
 describe('hostBashState — server-decided badge state', () => {
   it('receiveSessionLoaded resets it to null when the payload has no host_bash_state', () => {

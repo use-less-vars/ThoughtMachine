@@ -450,22 +450,27 @@ const useStore = create((set) => ({
   // to unknown (null) instead of keeping a stale state -- an omission means a
   // producer regressed (guarded by
   // tests/test_host_bash_state_payload_completeness.py).
-  // It NEVER CREATES, either: a `permissions_changed` frame -- or the GET echo
-  // ConfigPanel feeds through this same writer -- for a session the store never
-  // registered describes a phantom's permission set, so an absent entry leaves
-  // the state untouched.  A load-failed session is the receipt: it must stay
-  // unregistered rather than be conjured into existence by a permissions echo.
+  // It SEEDS a missing entry from ONE authoritative payload only: a payload
+  // that carries a `permissions` map (the GET/PUT echo ConfigPanel feeds
+  // through this writer and a `permissions_changed` frame both do).  The server
+  // is then the source of truth for a session the store never registered, so
+  // the enforced profile lands instead of being silently dropped.  A payload
+  // WITHOUT `permissions` (a bare `host_bash_state` / `resolved_at` patch) has
+  // nothing authoritative to write for an absent session and leaves the state
+  // untouched -- an absent field is not a revocation.
   receivePermissionsChanged: (sessionId, payload) =>
     set((state) => {
       const existing = state.sessionConfigs[sessionId]
-      // A patch can only patch what exists (see above): no entry, no write.
-      if (!existing) return state
+      // No entry: only a payload carrying a permissions map may seed one.
+      const seeds = payload?.permissions !== undefined && payload?.permissions !== null
+      if (!existing && !seeds) return state
+      const base = existing || DEFAULT_SESSION_CONFIG
       return {
         sessionConfigs: {
           ...state.sessionConfigs,
           [sessionId]: {
-            ...existing,
-            permissions: payload?.permissions ?? existing.permissions ?? null,
+            ...base,
+            permissions: payload?.permissions ?? base.permissions ?? null,
             // Server-decided badge state ('live' | 'armed' | 'capped' | 'off'),
             // a TOP-LEVEL sibling of `permissions`; an ABSENT key CLEARS it
             // (-> null -> the 'unknown' chip) rather than keeping a stale
@@ -473,8 +478,8 @@ const useStore = create((set) => ({
             // omission means a producer regressed (guarded by
             // tests/test_host_bash_state_payload_completeness.py).
             hostBashState: payload?.host_bash_state ?? null,
-            raw: payload?.raw ?? existing.raw ?? null,
-            permissionsResolvedAt: payload?.resolved_at ?? existing.permissionsResolvedAt ?? null,
+            raw: payload?.raw ?? base.raw ?? null,
+            permissionsResolvedAt: payload?.resolved_at ?? base.permissionsResolvedAt ?? null,
           },
         },
       }
