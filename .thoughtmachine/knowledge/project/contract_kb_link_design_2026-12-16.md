@@ -2,10 +2,10 @@
 tier: 2
 title: Contract ledger to artefact edges (staleness for contract claims)
 owner: infra
-last_verified: 2026-12-28
-last_verified_at: 2026-12-28T15:27:10Z
+last_verified: 2026-12-29
+last_verified_at: 2026-12-29T00:00:00Z
 verified_against: [.thoughtmachine/knowledge/project/CONTRACTS.md, docs/CONTRACTS.md, scripts/kb_audit.py, tools/kb_schema.py, .thoughtmachine/knowledge/project/KB_SCHEMA_V2.md]
-verified_blobs: [.thoughtmachine/knowledge/project/CONTRACTS.md=834f22d6e8453d63da75e6c0dace1b473773d3db, docs/CONTRACTS.md=4594a52966a1f0875ce7ba417144ec9c50dcd86b, scripts/kb_audit.py=2b7e935a231c525aff03bc06dbdb3be6770e25ef, tools/kb_schema.py=f284be22593dea08236f0f7c2532e6e140792e73, .thoughtmachine/knowledge/project/KB_SCHEMA_V2.md=ecbb7dc380d28ee105c800eb0ebc896b4049829c]
+verified_blobs: [.thoughtmachine/knowledge/project/CONTRACTS.md=834f22d6e8453d63da75e6c0dace1b473773d3db, docs/CONTRACTS.md=ee67dba9f44dff9f0e84819f6ade4b71c3ca188a, scripts/kb_audit.py=2b7e935a231c525aff03bc06dbdb3be6770e25ef, tools/kb_schema.py=f284be22593dea08236f0f7c2532e6e140792e73, .thoughtmachine/knowledge/project/KB_SCHEMA_V2.md=ecbb7dc380d28ee105c800eb0ebc896b4049829c]
 expires_when: never
 ---
 
@@ -212,3 +212,36 @@ own **Verdict:** line, not in that list.
 `| Claim | Body | Status |` and still holds one data row, the empty seed row
 `| - | - | - |`. It still carries no Artefacts column and no artefact edge, so
 section 3 above stays a proposal.
+
+## **Re-measurement** 2026-12-29 - a Contract 10 code-site citation moved
+
+[MEASURED] docs/CONTRACTS.md changed at this head by exactly one line, inside
+Contract 10: the line span in its code-site citation for
+`web_ui/backend/server.py::_solver_declared_credentials` was shifted down to
+track the current file. Nothing else in that file moved, so every number the
+2026-12-26 re-measurement recorded still holds at this head: 764 lines, 59534
+bytes, the same nine "## Contract N" headings in the same order with Contract 4
+absent, **Verdict:** x9 tallying 8 ENFORCED, 0 PARTIAL and 1 GAP (Contract 10),
+**Invariant:** x9, **Enforcement site:** x5 plus **Enforcement sites:** x4,
+**Mutation-proof test:** x8 plus **Mutation-proof tests:** x1, **Mutation gate:**
+x1, and the seven Known gaps items with their tags unchanged (2, 3 and 7 GAP,
+1, 4 and 6 CLOSED, 5 untagged). Citations on this page name a symbol, never a
+line number, so that renumbering does not reach any claim made here. The
+2026-12-26 section is left as written, not rewritten and not deleted.
+
+[MEASURED] The other four paths this page's verified_blobs pin are unchanged at
+this head, so their digests are carried over unaltered:
+.thoughtmachine/knowledge/project/CONTRACTS.md (still 45 lines, 1707 bytes, tier
+1, owner housekeeping, last_verified 2026-12-03, `verified_against: []`,
+expires_when never, Register table still headed `| Claim | Body | Status |`
+with its one empty seed row), scripts/kb_audit.py, tools/kb_schema.py and
+.thoughtmachine/knowledge/project/KB_SCHEMA_V2.md. Only the docs/CONTRACTS.md
+digest moved.
+
+[MEASURED] Section 2 quotes a 2026-12-16 audit run reporting "8 candidate(s)
+below were not checked". That string is an observation of the tree on that date
+and is left as written; the candidate count is a property of the tree and not
+of the code, so it has grown since: the tier-2 documents carrying a non-empty
+verified_against now number 17 (report_stale's candidate rule itself is
+unchanged). The claim that sentence carries - a git-less host cannot measure
+staleness and says so - is unaffected.
