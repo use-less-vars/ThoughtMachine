@@ -216,6 +216,24 @@ def test_an_unregistered_expired_document_fails_the_build(monkeypatch, tmp_path,
     assert "expired=1" in out, out
 
 
+def test_a_finding_tells_the_author_what_to_run(monkeypatch, tmp_path, capsys):
+    # The failure message is the one place an author looks: it must still name
+    # the stale document AND name the remedy command (scripts/kb_reverify.py),
+    # with the --no-record escape hatch for a doc at its frozen size ceiling.
+    # The verdict itself is unchanged: still exit 1.
+    rc = _gate(monkeypatch, tmp_path, docs={"project/a.md": STALE_META},
+               tracked=("project/a.md",))
+    out = _out(capsys)
+    assert rc == 1, out
+    assert "FAIL project/a.md" in out, out
+    assert "kb_reverify" in out, out
+    assert f"Fix: python -m scripts.kb_reverify {KB}/project/a.md" in out, out
+    assert "--no-record" in out, out
+    assert "scripts/kb_size_baseline.json" in out, out
+    assert out.isascii(), out
+    assert "SUMMARY: fresh=0 stale=1 expired=0 unknown=0" in out, out
+
+
 def test_a_registered_document_that_is_now_fresh_must_lose_its_entry(monkeypatch,
                                                                      tmp_path, capsys):
     rc = _gate(monkeypatch, tmp_path, docs={"project/a.md": FRESH_META},
@@ -400,6 +418,22 @@ def test_a_doc_fresh_at_base_but_stale_at_head_is_new_debt(capsys):
         "FAIL project/a.md: stale -- NEW since base: tools/x.py changed since "
         "2020-01-01."
     ) in out, out
+
+
+def test_a_new_stale_finding_with_a_base_carries_the_same_remedy(capsys):
+    # --base decides WHICH findings fail, never what a failing finding says:
+    # the remedy lines ride along on the growth finding too, before the
+    # summary, and the exit code is still 1.
+    base = _base_of(_verdict("project/a.md", "fresh", FRESH_REASON))
+    rc = GATE.report([_verdict("project/a.md", "stale")], {}, today=TODAY, base=base)
+    out = _out(capsys)
+    assert rc == 1, out
+    fails = [line for line in out.splitlines() if line.startswith("FAIL")]
+    assert len(fails) == 1, out
+    assert "project/a.md" in fails[0], out
+    assert "kb_reverify" in out, out
+    assert ("  delta     : 1 new stale doc(s) versus base" in out), out
+    assert "SUMMARY: fresh=0 stale=1 expired=0 unknown=0" in out, out
 
 
 def test_a_key_missing_from_the_base_mapping_is_new_debt(capsys):

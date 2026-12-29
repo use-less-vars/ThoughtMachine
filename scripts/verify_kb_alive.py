@@ -439,6 +439,21 @@ def _expired_reason(expires_when: str) -> str:
             f"and delete the entry, or renew the date with a stated reason in the PR")
 
 
+def _reverify_hint_lines(key: str) -> list[str]:
+    """The two remedy lines printed under a newly-stale finding.
+
+    MESSAGE TEXT ONLY: nothing here is measured and nothing here decides the
+    verdict - the finding is already a finding.  It exists so the author who
+    reads ``FAIL`` is told what to RUN (``scripts/kb_reverify.py`` re-stamps the
+    pinned blob shas of one document) instead of only that something is wrong.
+    The document is named the way that script resolves it: checkout-relative.
+    """
+    return [
+        f"  Fix: python -m scripts.kb_reverify {DEFAULT_KB_ROOT}/{key}   "
+        f"(re-stamps the pinned blob shas, then re-measure the prose claims it prints)",
+        f"  Note: a doc already at its frozen size ceiling can be re-stamped with "
+        f"--no-record, or the baseline in scripts/kb_size_baseline.json re-frozen",
+    ]
 
 
 # --- the report --------------------------------------------------------------
@@ -504,6 +519,7 @@ def report(verdicts: Sequence[DocVerdict], register: Mapping[str, str],
                     f"{prefix}{verdict.reason}. "
                     f"Re-verify the document and update its front matter, or add it "
                     f"to LEGACY_ALIVE_DOCS and explain the debt in the PR")
+                findings.extend(_reverify_hint_lines(verdict.key))
                 if base is not None:
                     new_stale += 1
         elif registered:
