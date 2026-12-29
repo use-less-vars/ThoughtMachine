@@ -1384,7 +1384,101 @@ class ResourceContainerManager:
             "fallback_used": fallback_used,
         }
 
-    def ensure_resource(self, name):
+    def _resource_provisioning_timeout_seconds(self):
+        """The wall-clock ceiling for ONE provisioning attempt, in seconds.
+
+        Read per call so an operator can set it with
+        ``TM_RESOURCE_PROVISIONING_TIMEOUT_SECONDS`` without a restart.  An
+        unreadable or non-positive value falls back to the default: the bound
+        must never degrade into "wait zero" or "wait forever".
+        """
+        import os
+
+        default = 300.0
+        raw = os.environ.get("TM_RESOURCE_PROVISIONING_TIMEOUT_SECONDS")
+        if not raw or not raw.strip():
+            return default
+        try:
+            value = float(raw)
+        except (TypeError, ValueError):
+            return default
+        if value <= 0:
+            return default
+        return value
+
+    def ensure_resource(self, name, timeout_seconds=None):
+        """Ensure the named hidden resource is available -- BOUNDED.
+
+        :meth:`_ensure_resource_unbounded` is a chain of Docker round trips
+        (image resolve/build, container find/create/start) with no ceiling of
+        its own; called inline it can hold a tool call, and therefore the
+        turn, indefinitely.  So the state machine is dispatched on a daemon
+        worker thread and joined for at most *timeout_seconds* (default:
+        :meth:`_resource_provisioning_timeout_seconds`).
+
+        Bounded and still never raising.  On expiry the caller gets the
+        fail-closed ``unavailable`` result with
+        ``failure_reason='provisioning_timeout'``.  The state machine is
+        ABANDONED, not stopped -- Python cannot kill a thread, so the Docker
+        work it had in flight may still complete; a caller that retries will
+        find whatever it left behind.
+
+        Args:
+            name: Resource name from ``RESOURCE_REGISTRY``.
+            timeout_seconds: Optional ceiling for this attempt, in seconds.
+
+        Returns:
+            dict: the ``_resource_result`` shape.
+        """
+        import threading
+
+        limit = timeout_seconds
+        if limit is None:
+            limit = self._resource_provisioning_timeout_seconds()
+
+        box = {}
+
+        def _run():
+            try:
+                box["result"] = self._ensure_resource_unbounded(name)
+            except BaseException as exc:  # re-raised as a failed result below
+                box["error"] = exc
+
+        thread = threading.Thread(
+            target=_run, name="ensure-resource-%s" % name, daemon=True
+        )
+        thread.start()
+        thread.join(limit)
+
+        if thread.is_alive():
+            return {
+                "mode": "unavailable",
+                "container_id": None,
+                "status": "timeout",
+                "image": None,
+                "detail": (
+                    "provisioning %r exceeded the %gs bound; the state "
+                    "machine was abandoned, not stopped, so container state "
+                    "may still be pending" % (name, limit)
+                ),
+                "failure_reason": "provisioning_timeout",
+                "fallback_used": False,
+            }
+        if "error" in box:
+            exc = box["error"]
+            return {
+                "mode": "unavailable",
+                "container_id": None,
+                "status": "error",
+                "image": None,
+                "detail": "provisioning %r raised %s: %s"
+                % (name, type(exc).__name__, exc),
+                "failure_reason": "provisioning_error",
+                "fallback_used": False,
+            }
+        return box["result"]
+
+    def _ensure_resource_unbounded(self, name):
         """Ensure the named hidden resource is available (state machine).
 
         Modes returned:
@@ -2254,6 +2348,15 @@ def _load_capabilities(workspace_id):
         return None
 
 
+#: The one wording for a policy-denied container.  Owned here, imported by
+#: ``agent.core.tool_signal_classes.container_denial_refusal`` so the refusal
+#: the agent reads and the refusal this layer raises cannot drift apart.
+CONTAINER_POLICY_DENIED_DETAIL = (
+    "session/workspace policy denies container usage "
+    "(effective container=False)"
+)
+
+
 def _container_policy_denied(
     session_permissions=None, workspace_id=None, session_id=None
 ):
@@ -2312,10 +2415,7 @@ def _container_policy_denied(
         return None
     if isinstance(cfg, ContainerConfig):
         if cfg.effective.get("container") is False:
-            return (
-                "session/workspace policy denies container usage "
-                "(effective container=False)"
-            )
+            return CONTAINER_POLICY_DENIED_DETAIL
         return None
     # ContainerConfigError (e.g. ``capabilities_required``) or any other
     # non-ContainerConfig result: capabilities are unavailable -> deny
