@@ -72,7 +72,7 @@ def _stub_docker_boundary(monkeypatch, captured):
         def __init__(self, **kwargs):
             captured.update(kwargs)
 
-        def ensure_resource(self, name):
+        def ensure_resource(self, name, timeout_seconds=None):
             return {
                 "mode": "containerized",
                 "container_id": "fake-container",

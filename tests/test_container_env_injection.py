@@ -504,7 +504,7 @@ class TestGitReadToolPlumbing:
                 ctor_kwargs.append(kwargs)
                 instances.append(self)
 
-            def ensure_resource(self, kind):
+            def ensure_resource(self, kind, timeout_seconds=None):
                 return {
                     "mode": "containerized",
                     "container_id": "c1",

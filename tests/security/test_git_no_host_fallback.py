@@ -1,11 +1,14 @@
-"""Git execution must NEVER silently fall back to the host.
+"""Git execution must NEVER *silently* fall back to the host.
 
-Silent host fallback has been removed:
+The ruled policy (superseding the earlier "no host fallback at all" one):
 
-* When containerized execution is *required* but the container resource is
-  degraded (``host_fallback``) or otherwise unavailable (``unavailable``),
-  ``_run_git_raw`` raises ``RuntimeError`` instead of executing on the
-  hardened host path -- for BOTH read and write operations.
+* When the container resource is degraded (``host_fallback``) or otherwise
+  unavailable (``unavailable``) and the workspace ceiling ALLOWS host
+  resources, ``_run_git_raw`` runs the hardened host path and SAYS SO --
+  ``execution_mode: host`` with a non-empty ``failure_reason`` (this is what
+  makes git work on a Windows host without Docker).
+* With the host port DENIED the call refuses loudly (``RuntimeError`` naming
+  both layers); the host backend never runs.
 * The container-status route no longer projects a host-execution event, and
   the writer that produced it is gone (``web_ui.backend.server`` no longer
   exposes ``_host_execution_json``).
@@ -37,8 +40,8 @@ class _FakeEnsureManager:
         self.result = result
         self.calls = []
 
-    def ensure_resource(self, name):
-        self.calls.append(("ensure_resource", name))
+    def ensure_resource(self, name, timeout_seconds=None):
+        self.calls.append(("ensure_resource", name, timeout_seconds))
         return self.result
 
     def exec(self, command, **kwargs):
@@ -111,7 +114,7 @@ def _host_event_log(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# (a) container unavailable -> hard fail, never host-run
+# (a) container unavailable + host ALLOWED -> host fallback runs, loudly
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize("operation", ["status", "commit"])
 @pytest.mark.parametrize(
@@ -119,10 +122,15 @@ def _host_event_log(tmp_path):
     ["host_fallback", "unavailable"],
     ids=["degraded", "unavailable"],
 )
-def test_container_unavailable_never_runs_on_host(
+def test_container_unavailable_falls_back_to_host_when_allowed(
     tmp_path, monkeypatch, mode, operation
 ):
-    """A degraded/unavailable container MUST raise, never exec on the host."""
+    """Degraded/unavailable container + allow_host_resources -> host runs.
+
+    POLICY FLIP (ruled): host fallback is permitted when the workspace ceiling
+    allows host resources; it is announced (execution_mode: host + a named
+    failure_reason), never silent, and the container is never exec'd.
+    """
     _write_workspace_config(tmp_path, monkeypatch, allow_host=True)
     manager = _FakeEnsureManager(
         {
@@ -143,15 +151,56 @@ def test_container_unavailable_never_runs_on_host(
     monkeypatch.setattr(tool, "_exec_host_raw", host)
 
     args = ["commit", "-m", "x"] if operation == "commit" else ["status"]
+    tool._run_git_raw(tmp_path, args)
+
+    # The host backend ran; the container was never exec'd.
+    assert not [c for c in manager.calls if c[0] == "exec"]
+    assert host.calls == [(str(tmp_path), args)]
+    # The fallback is ANNOUNCED, not silent.
+    assert tool._last_execution_mode == "host"
+    assert tool._last_failure_reason
+    assert "failure_reason: none" not in tool._with_mode("x")
+    # No host-execution event is ever recorded.
+    assert not _host_event_log(tmp_path).exists()
+
+
+@pytest.mark.parametrize(
+    "mode",
+    ["host_fallback", "unavailable"],
+    ids=["degraded", "unavailable"],
+)
+def test_container_unavailable_raised_when_host_port_denied(
+    tmp_path, monkeypatch, mode
+):
+    """Degraded/unavailable container + host DENIED -> loud refusal."""
+    _write_workspace_config(tmp_path, monkeypatch, allow_host=False)
+    manager = _FakeEnsureManager(
+        {
+            "mode": mode,
+            "container_id": None,
+            "status": None,
+            "image": None,
+            "detail": (
+                "resource image unavailable"
+                if mode == "host_fallback"
+                else "container resources disabled/denied"
+            ),
+        }
+    )
+    tool = _container_tool(tmp_path, operation="status")
+    object.__setattr__(tool, "_resource_manager", manager)
+    host = _HostCallRecorder()
+    monkeypatch.setattr(tool, "_exec_host_raw", host)
+
     with pytest.raises(
         RuntimeError, match="containerized git execution unavailable"
-    ):
-        tool._run_git_raw(tmp_path, args)
+    ) as excinfo:
+        tool._run_git_raw(tmp_path, ["status"])
 
-    # Neither backend may run: no container exec, no hardened host exec.
-    assert not [c for c in manager.calls if c[0] == "exec"]
+    assert "allow_host_resources" in str(excinfo.value)
     assert host.calls == []
-    # No host-execution event is ever recorded.
+    assert not [c for c in manager.calls if c[0] == "exec"]
+    assert tool._last_failure_reason
     assert not _host_event_log(tmp_path).exists()
 
     # The route-side host-execution projection is gone.

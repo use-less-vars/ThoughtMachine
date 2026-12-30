@@ -617,6 +617,38 @@ class GitReadTool(ToolBase):
             f"(workspaces/{ws_id}/config.json)"
         )
 
+    def _container_denied_reason(self) -> Optional[str]:
+        """Return the container-denial wording when the grant DENIES it.
+
+        A DEFINITIVE denial only: the resolved effective grant for this call
+        carries ``container=False``.  The wording is the container manager's
+        own (``CONTAINER_POLICY_DENIED_DETAIL``), never a copy, so the refusal
+        a host-fallback git call reports and the refusal the container layer
+        raises cannot drift apart.
+
+        An UNAVAILABLE policy check (``capabilities_required``) is NOT a
+        denial -- ``None`` is returned and the container is still attempted,
+        so a host-fallback host without the capability disk keeps working.
+        Opt-in: with no ``session_permissions`` the check is skipped.
+        """
+        if not self.session_permissions:
+            return None
+        effective = self.effective_permissions or {}
+        if effective.get("container") is not False:
+            return None
+        try:
+            from infra.resource_container_manager import (
+                CONTAINER_POLICY_DENIED_DETAIL,
+            )
+
+            return CONTAINER_POLICY_DENIED_DETAIL
+        except Exception:
+            from agent.core.tool_signal_classes import (
+                FALLBACK_CONTAINER_DENIED_DETAIL,
+            )
+
+            return FALLBACK_CONTAINER_DENIED_DETAIL
+
     def _kill_switch_state(self) -> str:
         """Return the workspace host-resource kill-switch state ("on"/"off").
 
@@ -1194,6 +1226,7 @@ class GitReadTool(ToolBase):
                 timeout=timeout,
             )
             if exit_code != 0:
+                self._note_failure("git_exit_nonzero")
                 return f"Git command failed (exit code {exit_code}):\n{stderr}"
             # §E3: git routes hook stdout to its own stderr (run_hook_ve sets
             # stdout_to_stderr=1), so a successful commit otherwise hides the
@@ -1213,6 +1246,7 @@ class GitReadTool(ToolBase):
             # Fail closed, same reason as TimeoutExpired above.
             raise
         except FileNotFoundError:
+            self._note_failure("git_not_found")
             return "Git command not found (git may not be installed)"
         except PermissionError:
             # Fail closed: a denied git:read/git:write permission must surface
@@ -1224,6 +1258,7 @@ class GitReadTool(ToolBase):
             # injects --no-verify / core.hooksPath=/dev/null).
             raise
         except Exception as e:
+            self._note_failure("git_execution_error")
             return f"Error running git command: {e}"
 
     def _run_git_raw(
@@ -1270,7 +1305,18 @@ class GitReadTool(ToolBase):
             )
             return self._exec_host_raw(repo_root, args, timeout=timeout)
 
-        mode, manager = self._resolve_resource_execution()
+        denied = self._container_denied_reason()
+        if denied:
+            # DEFINITIVE denial from the resolved grant: refuse from the grant
+            # alone -- no resource manager, no Docker, no provisioning.
+            mode = {
+                "mode": "unavailable",
+                "detail": f"container resources disabled/denied: {denied}",
+                "failure_reason": "policy_denied",
+            }
+            manager = None
+        else:
+            mode, manager = self._resolve_resource_execution()
         effective = mode.get("mode")
         detail = mode.get("detail", "")
         failure_reason = mode.get("failure_reason")
@@ -1286,24 +1332,36 @@ class GitReadTool(ToolBase):
             return self._exec_container_raw(
                 repo_root, args, timeout=timeout, manager=manager
             )
-        # "unavailable" OR degraded ("host_fallback"): FAIL LOUD. There is no
-        # host fallback any more -- a container-mode call whose resource is
-        # missing or degraded must not degrade to the host backend.
+        # "unavailable" OR degraded ("host_fallback"): the container cannot
+        # run git here. Fall through to the hardened host backend when the
+        # workspace ceiling allows host resources, naming the reason (never
+        # silently); otherwise refuse naming BOTH layers and touching no
+        # container client.
+        host_denied = self._host_execution_denied_reason()
+        if not host_denied:
+            fallback_reason = failure_reason or "host_fallback"
+            logger.warning(
+                "GitReadTool git resource unavailable (%s); falling back to "
+                "the host git backend (operation=%s, failure_reason=%s)",
+                detail,
+                self.operation,
+                fallback_reason,
+            )
+            self._last_execution_mode = "host"
+            self._last_failure_reason = fallback_reason
+            return self._exec_host_raw(repo_root, args, timeout=timeout)
         logger.error(
-            "GitReadTool git resource unavailable: %s (operation=%s)",
+            "GitReadTool git resource unavailable and host port denied: %s "
+            "(operation=%s)",
             detail,
             self.operation,
         )
         self._last_execution_mode = "unavailable"
-        self._last_failure_reason = failure_reason
+        self._last_failure_reason = failure_reason or "container_unavailable"
+        refusal = f"GitReadTool: containerized git execution unavailable: {detail}"
         if failure_reason:
-            raise RuntimeError(
-                f"GitReadTool: containerized git execution unavailable: "
-                f"{detail} (failure_reason: {failure_reason})"
-            )
-        raise RuntimeError(
-            f"GitReadTool: containerized git execution unavailable: {detail}"
-        )
+            refusal += f" (failure_reason: {failure_reason})"
+        raise RuntimeError(f"{refusal}; host git port denied: {host_denied}")
 
     def _git_environment(self) -> dict:
         """Read half of the ``git_environment`` seam.
@@ -1904,7 +1962,13 @@ class GitReadTool(ToolBase):
             )
 
         try:
-            result = self._resource_manager.ensure_resource("git")
+            from infra.resource_container_manager import (
+                git_resource_provisioning_timeout_seconds,
+            )
+
+            result = self._resource_manager.ensure_resource(
+                "git", timeout_seconds=git_resource_provisioning_timeout_seconds()
+            )
         except Exception as e:
             # ensure_resource never raises by contract, but stay defensive:
             # an unexpected exception is an unavailable resource.
@@ -2533,6 +2597,15 @@ class GitReadTool(ToolBase):
                 )
             rels.append(rel)
         return rels
+
+    def _note_failure(self, reason: str) -> None:
+        """Record WHY a failing git call failed (first reason wins).
+
+        Scoped to ERROR paths only: a successful call keeps
+        ``failure_reason: none`` (byte-exact with the historical trailer).
+        """
+        if not self._last_failure_reason:
+            self._last_failure_reason = reason
 
     def _with_mode(self, output: str) -> str:
         """Append effective execution mode + failure diagnostics.
