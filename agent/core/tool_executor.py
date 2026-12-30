@@ -559,7 +559,7 @@ class ToolExecutor:
                     executed_tools.append({'name': tool_name, 'arguments': {'error': 'Invalid JSON', 'raw': arguments_str}, 'result': tool_result, 'success': False, 'tool_call_id': tool_call.get('id', '')})
                     log_tool_call_raw(tool_name=tool_name, tool_call_id=tool_call['id'], arguments_raw=arguments_str, json_repair_needed=True, session_id=session_id)
                     continue
-            log_tool_call_raw(tool_name=tool_name, tool_call_id=tool_call['id'], arguments_raw=arguments_str, json_repair_needed=json_repair_needed, session_id=session_id)
+            log_tool_call_raw(tool_name=tool_name, tool_call_id=tool_call['id'], arguments_raw=arguments_str, json_repair_needed=json_repair_needed, session_id=session_id, parsed_arguments=arguments)
             if self.logger:
                 self.logger.log_tool_call(tool_name, arguments, tool_call['id'])
             # Resolve by stable tool name first (tool_name()); fall back to the

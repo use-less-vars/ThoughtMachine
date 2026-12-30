@@ -283,6 +283,44 @@ def log_provider_event(
         pass
 
 
+#: A tool-call ``action`` NAME is a short identifier (``query``, ``spawn``,
+#: ``stop`` ...).  A value is only ever written to the console line when it
+#: matches this regex; the regex IS the whole sanitisation rule.
+_ACTION_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,32}$", re.IGNORECASE)
+
+#: The only tool whose ``action`` is written to the console line.  The field
+#: exists to answer "which Worker action hung" (the 2026-12-26 backend hang
+#: logged three unanswered ``Worker`` calls and could not say whether it was a
+#: spawn, a query, a check or a stop), and every other tool's line keeps its
+#: pinned shape, so it is Worker-only.
+_ACTION_LOGGED_TOOL = "Worker"
+
+
+def _tool_action_field(tool_name: str, parsed_arguments: Optional[dict]) -> str:
+    """Return the ``" action=<name>"`` suffix for the tool-call console line.
+
+    Empty unless the call is the ``Worker`` tool, so no other tool's line
+    changes.  ONLY the action NAME is ever logged -- never any other argument
+    content (no queries, no paths, no secrets):
+
+    * arguments that could not be parsed (``None``) -> ``action=<unparsed>``;
+    * no ``action`` key in the parsed arguments -> no field at all;
+    * an ``action`` value that is not a short identifier
+      (:data:`_ACTION_NAME_RE`) -> ``action=<omitted>``;
+    * otherwise the identifier itself, lowercased.
+    """
+    if tool_name != _ACTION_LOGGED_TOOL:
+        return ""
+    if parsed_arguments is None:
+        return " action=<unparsed>"
+    if not isinstance(parsed_arguments, dict) or "action" not in parsed_arguments:
+        return ""
+    action = parsed_arguments.get("action")
+    if not isinstance(action, str) or not _ACTION_NAME_RE.fullmatch(action):
+        return " action=<omitted>"
+    return " action=%s" % action.lower()
+
+
 def log_tool_call_raw(
     *,
     tool_name: str = "",
@@ -290,6 +328,7 @@ def log_tool_call_raw(
     arguments_raw: str = "",
     json_repair_needed: bool = False,
     session_id: str = "",
+    parsed_arguments: Optional[dict] = None,
 ) -> None:
     """Append a raw tool-call argument diagnostic to ``tool_calls_raw_debug.log`` (never raises).
 
@@ -297,6 +336,12 @@ def log_tool_call_raw(
     500 chars of the raw pre-parse argument string are stored
     (``arguments_preview``), and the whole serialized line is redacted
     before writing, so secrets embedded in the arguments never reach disk.
+
+    ``parsed_arguments`` is the call's parsed argument dict, or ``None`` when
+    the arguments could not be parsed.  It is used ONLY to derive the
+    ``action=<name>`` suffix of the console line (see
+    :func:`_tool_action_field`); it never adds argument content to anything
+    written to disk.
     """
     try:
         raw = (
@@ -316,10 +361,11 @@ def log_tool_call_raw(
         }
         _writer("tool_calls_raw_debug.log").write(record, redact_line=True)
         _console_logger.info(
-            "tool call raw name=%s tool_call_id=%s repaired=%s",
+            "tool call raw name=%s tool_call_id=%s repaired=%s%s",
             tool_name or "-",
             tool_call_id or "-",
             bool(json_repair_needed),
+            _tool_action_field(tool_name, parsed_arguments),
         )
     except Exception:
         pass
