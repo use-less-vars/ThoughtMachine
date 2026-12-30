@@ -35,7 +35,6 @@ from __future__ import annotations
 
 import os
 import shutil
-import socket
 import sys
 import tempfile
 from pathlib import Path
@@ -43,15 +42,13 @@ from typing import Any, Callable, Dict, Tuple
 
 from fastapi import APIRouter
 
+from scripts import doctor_checks
 from thoughtmachine.vault import resolve_home_dir, vault_root
 
 router = APIRouter(prefix="/api/setup")
 
 #: Port the backend serves the API on (the launcher's TM_BACKEND_PORT default).
 DEFAULT_BACKEND_PORT = 8000
-
-#: Seconds a connect probe may take; this route is polled by the UI.
-_PROBE_TIMEOUT = 0.25
 
 #: How much of a child-process line is kept in a detail string.
 _DETAIL_MAX = 160
@@ -168,26 +165,6 @@ def _check_docker() -> Tuple[str, str]:
     return "warn", _short(note)
 
 
-def _port_listening(port: int) -> bool:
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    sock.settimeout(_PROBE_TIMEOUT)
-    try:
-        return sock.connect_ex(("127.0.0.1", port)) == 0
-    finally:
-        sock.close()
-
-
-def _port_bindable(port: int) -> bool:
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    try:
-        sock.bind(("127.0.0.1", port))
-        return True
-    except OSError:
-        return False
-    finally:
-        sock.close()
-
-
 def _backend_port() -> int:
     raw = os.environ.get("TM_BACKEND_PORT", "").strip()
     try:
@@ -198,12 +175,25 @@ def _backend_port() -> int:
 
 
 def _check_port() -> Tuple[str, str]:
+    """Advisory: the backend port, read from THE one probe.
+
+    This module runs no probe of its own -- ``doctor_checks.probe_port`` is the
+    same verdict the launcher and ``thoughtmachine.doctor`` read, so the three
+    answers cannot disagree.  ``unknown`` (the probe could not tell) is its own
+    state: it is reported as a WARN carrying the probe's own text, never as "in
+    use" and never as a failure.
+    """
     port = _backend_port()
-    if _port_listening(port):
+    verdict = doctor_checks.probe_port(port)
+    state = verdict.get("state")
+    if state == doctor_checks.PORT_IN_USE:
         return "ok", f"127.0.0.1:{port} is listening"
-    if _port_bindable(port):
+    if state == doctor_checks.PORT_FREE:
         return "warn", f"nothing is listening on 127.0.0.1:{port} yet"
-    return "warn", f"127.0.0.1:{port} is held by a process that is not answering"
+    return (
+        "warn",
+        f"could not verify 127.0.0.1:{port}: {verdict.get('detail') or state}",
+    )
 
 
 # ── the table ─────────────────────────────────────────────────────────────

@@ -16,8 +16,10 @@ Prints a table:
 and exits 1 when any check FAILs, else 0.
 
 The module has no side effects at import time; the small ``_check_*``
-helpers and ``_which``/``_run``/``_python_version_ok``/``_port_free`` are
-module-level so tests can monkeypatch them.
+helpers and ``_which``/``_run``/``_python_version_ok`` are module-level so
+tests can monkeypatch them.  The port check runs no probe of its own: it
+reads ``scripts.doctor_checks.probe_port``, the one probe the launcher and the
+setup-status route also read.
 """
 
 from __future__ import annotations
@@ -25,7 +27,6 @@ from thoughtmachine.vault import vault_root
 
 import os
 import shutil
-import socket
 import subprocess
 import sys
 from typing import Any, Dict, List, Optional
@@ -78,18 +79,6 @@ def _python_version_ok() -> bool:
     return (major, minor) >= (3, 11)
 
 
-def _port_free(port: int) -> bool:
-    """True when nothing listens on 127.0.0.1:``port`` (socket.bind probe)."""
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    try:
-        sock.bind(("127.0.0.1", port))
-        return True
-    except OSError:
-        return False
-    finally:
-        sock.close()
-
-
 # ---------------------------------------------------------------------------
 # individual checks -> {"check": str, "status": "PASS"|"WARN"|"FAIL", "fix": str}
 # ---------------------------------------------------------------------------
@@ -138,10 +127,23 @@ def _check_docker_group() -> Dict[str, Any]:
 
 
 def _check_port(port: int) -> Dict[str, Any]:
+    """Port check, read from THE one probe (``doctor_checks.probe_port``).
+
+    ``unknown`` -- the probe could not tell -- is a WARN, never a PASS and
+    never a FAIL: an unverifiable port must not fail an install.
+    """
     name = "Port %d free" % port
-    if _port_free(port):
+    verdict = doctor_checks.probe_port(port)
+    state = verdict.get("state")
+    if state == doctor_checks.PORT_FREE:
         return {"check": name, "status": "PASS", "fix": ""}
-    return {"check": name, "status": "FAIL", "fix": "free port %d (stop the process using it)" % port}
+    if state == doctor_checks.PORT_IN_USE:
+        return {"check": name, "status": "FAIL", "fix": "free port %d (stop the process using it)" % port}
+    return {
+        "check": name,
+        "status": "WARN",
+        "fix": "could not verify port %d: %s" % (port, verdict.get("detail") or state),
+    }
 
 
 def _check_port_env(name: str, default: int) -> Dict[str, Any]:

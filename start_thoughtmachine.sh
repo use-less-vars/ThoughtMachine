@@ -606,13 +606,15 @@ for port in $PROBE_PORTS; do
     PORT_OUT="$(doctor --check-port "$port" 2>&1)"
     PORT_RC=$?
     if [ "$PORT_RC" -ne 0 ]; then
+        PORT_STATE="$(printf '%s' "$PORT_OUT" | json_get state)"
         PORT_REASON="$(printf '%s' "$PORT_OUT" | json_get reason)"
         PORT_DETAIL="$(printf '%s' "$PORT_OUT" | json_get detail)"
-        # Only reason=in_use is a definite conflict. Anything else - including
-        # "other" (neither ss nor lsof available) and an absent reason - means
-        # the port could not be verified, and must not be reported as another
-        # process holding it.
-        case "$PORT_REASON" in
+        # The probe reports one state: free / in_use / unknown. Only in_use is
+        # a definite conflict; anything else - unknown (the probe could not
+        # tell) and an absent state - means the port could not be verified, and
+        # must not be reported as another process holding it. Older doctor
+        # shims emit only reason, so fall back to it.
+        case "${PORT_STATE:-$PORT_REASON}" in
             in_use)
                 echo "      FAILED: ${PORT_DETAIL:-port $port is in use}."
                 echo "      Stop the other process, then re-run this script."

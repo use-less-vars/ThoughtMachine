@@ -10,7 +10,9 @@ Stdlib only (no third-party imports), typing hints throughout. Every
 
 CLI (``main()``) -- one action flag per helper so the shell wrappers can
 call it. Exactly one flag should be passed per invocation; each run prints
-exactly one JSON object on stdout and exits 0 (ok) / 1 (not ok) / 2 (error):
+exactly one JSON object on stdout and exits 0 (ok) / 1 (not ok) / 2 (error --
+including an --check-port run whose verdict is state="unknown": a port that
+could not be verified is neither ok nor in use):
 
     python3 scripts/doctor_checks.py --check-docker-group [--user NAME]
     python3 scripts/doctor_checks.py --check-docker
@@ -139,15 +141,62 @@ def check_docker_daemon() -> Dict[str, Any]:
     return {"ok": False, "reason": "other", "detail": stderr}
 
 
-def check_port_free(port: int) -> Dict[str, Any]:
-    """Check whether ``port`` has a TCP listener.
+#: The three states a port probe can answer with.  ``unknown`` is its OWN
+#: state: "the probe could not tell" is neither a pass (``free``) nor a fail
+#: (``in_use``) -- either claim would be a fabricated measurement.
+PORT_FREE = "free"
+PORT_IN_USE = "in_use"
+PORT_UNKNOWN = "unknown"
+
+
+def _probe_port_with_lsof(port: int) -> Dict[str, Any]:
+    """The no-iproute2 half of :func:`probe_port` (lsof only, e.g. macOS)."""
+    try:
+        lsof = _run(["lsof", "-nP", "-iTCP:%d" % port, "-sTCP:LISTEN"])
+    except FileNotFoundError:
+        return {
+            "state": PORT_UNKNOWN,
+            "port": port,
+            "detail": "Neither ss nor lsof is available - cannot verify port %d" % port,
+        }
+    except Exception as exc:  # pragma: no cover - defensive
+        return {
+            "state": PORT_UNKNOWN,
+            "port": port,
+            "detail": "could not verify port %d: %s" % (port, exc),
+        }
+    lines = lsof.stdout.splitlines()
+    # Line 0 is the lsof header ("COMMAND PID USER ..."); the first
+    # NON-EMPTY line after it names the listener. No non-empty data
+    # line at all (header only, or a blank line) means nothing is
+    # listening, so the port is free.
+    data = [ln for ln in lines[1:] if ln.strip()]
+    if lsof.returncode != 0 or not data:
+        return {"state": PORT_FREE, "port": port, "detail": "port %d is free" % port}
+    procname = data[0].split()[0]
+    return {
+        "state": PORT_IN_USE,
+        "port": port,
+        "detail": "%d is in use by %s" % (port, procname),
+    }
+
+
+def probe_port(port: int) -> Dict[str, Any]:
+    """THE one port probe -- ``{"state", "port", "detail"}``.
+
+    ``state`` is :data:`PORT_FREE`, :data:`PORT_IN_USE` or
+    :data:`PORT_UNKNOWN`.  Every consumer -- :func:`check_port_free` below,
+    ``web_ui/backend/setup_routes.py`` and ``thoughtmachine/doctor.py`` --
+    reads THIS verdict instead of running a probe of its own, so the three
+    answers cannot drift apart.
 
     Prefers ``ss -ltn`` (iproute2, Linux); on a busy port ``ss -ltnp`` is
     tried to capture the process name. When ``ss`` is missing (e.g. macOS
     ships no iproute2) it falls back to
     ``lsof -nP -iTCP:<port> -sTCP:LISTEN``, mirroring the ss-first / lsof-
     fallback preference start_thoughtmachine.sh already uses (behind
-    ``command -v`` guards) for its frontend probe.
+    ``command -v`` guards) for its frontend probe. When NEITHER binary is
+    available the answer is ``unknown`` -- never "in use".
     """
     needle = ":%d " % port
     try:
@@ -156,31 +205,16 @@ def check_port_free(port: int) -> Dict[str, Any]:
         # `ss` is Linux-only (iproute2); macOS has no iproute2, so fall back
         # to lsof. start_thoughtmachine.sh's frontend probe already prefers
         # ss with an lsof fallback behind `command -v` guards.
-        try:
-            lsof = _run(["lsof", "-nP", "-iTCP:%d" % port, "-sTCP:LISTEN"])
-        except FileNotFoundError:
-            return {
-                "ok": False,
-                "reason": "other",
-                "detail": "Neither ss nor lsof is available - cannot verify port %d" % port,
-            }
-        except Exception as exc:  # pragma: no cover - defensive
-            return {"ok": False, "reason": "other", "detail": str(exc)}
-        lines = lsof.stdout.splitlines()
-        # Line 0 is the lsof header ("COMMAND PID USER ..."); the first
-        # NON-EMPTY line after it names the listener. No non-empty data
-        # line at all (header only, or a blank line) means nothing is
-        # listening, so the port is free.
-        data = [ln for ln in lines[1:] if ln.strip()]
-        if lsof.returncode != 0 or not data:
-            return {"ok": True, "detail": "port %d is free" % port}
-        procname = data[0].split()[0]
-        return {"ok": False, "reason": "in_use", "detail": "%d is in use by %s" % (port, procname)}
+        return _probe_port_with_lsof(port)
     except Exception as exc:  # pragma: no cover - defensive
-        return {"ok": False, "reason": "other", "detail": str(exc)}
+        return {
+            "state": PORT_UNKNOWN,
+            "port": port,
+            "detail": "could not verify port %d: %s" % (port, exc),
+        }
     busy_lines = [ln for ln in proc.stdout.splitlines() if needle in ln]
     if not busy_lines:
-        return {"ok": True, "detail": "port %d is free" % port}
+        return {"state": PORT_FREE, "port": port, "detail": "port %d is free" % port}
     procname: Optional[str] = None
     try:
         p2 = _run(["ss", "-ltnp"])
@@ -193,7 +227,33 @@ def check_port_free(port: int) -> Dict[str, Any]:
     except Exception:  # pragma: no cover - best effort only
         procname = None
     detail = "%d is in use by %s" % (port, procname) if procname else "%d is in use" % port
-    return {"ok": False, "reason": "in_use", "detail": detail}
+    return {"state": PORT_IN_USE, "port": port, "detail": detail}
+
+
+def check_port_free(port: int) -> Dict[str, Any]:
+    """Check whether ``port`` has a TCP listener (the launcher's row).
+
+    A thin translation of :func:`probe_port` -- no probe of its own.
+
+    ``ok`` is True only for a ``free`` verdict; ``reason`` keeps the
+    launcher's ``in_use`` / ``other`` vocabulary (``other`` = could not
+    verify, which is NOT a conflict); ``state`` carries the probe's own
+    three-way verdict so a caller never has to guess.
+    """
+    verdict = probe_port(port)
+    state = verdict["state"]
+    result: Dict[str, Any] = {
+        "ok": state == PORT_FREE,
+        "state": state,
+        "detail": verdict["detail"],
+    }
+    if state == PORT_IN_USE:
+        result["reason"] = "in_use"
+    elif state == PORT_UNKNOWN:
+        # back-compat bucket for callers that only know ok/reason. NOT a
+        # conflict: the launcher reads `state` first and warns on `unknown`.
+        result["reason"] = "other"
+    return result
 
 
 def check_node_version(floor: str = "18") -> Dict[str, Any]:
@@ -801,7 +861,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         if args.check_docker:
             return _emit(check_docker_daemon())
         if args.check_port is not None:
-            return _emit(check_port_free(args.check_port))
+            result = check_port_free(args.check_port)
+            rc = _emit(result)
+            # A port that could not be verified is neither a pass (0) nor a
+            # conflict (1): it gets its own exit code so no caller can fold it
+            # into either. The launcher reads `state`, not the exit code alone.
+            return 2 if result.get("state") == PORT_UNKNOWN else rc
         if args.check_node:
             return _emit(check_node_version(args.floor))
         if args.check_python:

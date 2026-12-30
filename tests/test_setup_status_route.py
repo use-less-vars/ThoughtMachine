@@ -71,8 +71,11 @@ def _stub_environment(monkeypatch, tmp_path) -> Path:
     monkeypatch.setattr(setup_routes, "vault_root", lambda: vault)
     monkeypatch.setattr(setup_routes, "_frontend_dist", lambda: dist)
     monkeypatch.setattr(setup_routes.shutil, "which", lambda _name: "/usr/bin/git")
-    monkeypatch.setattr(setup_routes, "_port_listening", lambda _port: True)
-    monkeypatch.setattr(setup_routes, "_port_bindable", lambda _port: True)
+    monkeypatch.setattr(
+        setup_routes.doctor_checks,
+        "probe_port",
+        lambda port: {"state": "in_use", "port": port, "detail": "stub"},
+    )
     monkeypatch.setattr(auth_token, "token_path", lambda: token)
     monkeypatch.setattr(auth_token, "read_token", lambda *a, **k: "a-token")
     monkeypatch.setenv("TM_BACKEND_PORT", "8123")
@@ -297,13 +300,13 @@ def test_a_non_mapping_docker_probe_result_is_a_warn(monkeypatch, tmp_path):
 
 
 def test_a_socket_error_in_the_port_probe_is_a_warn(monkeypatch, tmp_path):
-    """The real port probe raising (e.g. no sockets left) is advisory."""
+    """The shared port probe raising (e.g. no subprocesses left) is advisory."""
     _stub_environment(monkeypatch, tmp_path)
 
     def _socket_boom(_port):
         raise OSError("Too many open files")
 
-    monkeypatch.setattr(setup_routes, "_port_listening", _socket_boom)
+    monkeypatch.setattr(setup_routes.doctor_checks, "probe_port", _socket_boom)
 
     payload = setup_routes.setup_status()
 
@@ -517,9 +520,20 @@ def test_the_advisory_flag_reaches_the_http_response(monkeypatch, tmp_path):
 
 
 # ── port probe ───────────────────────────────────────────────────────────
+def _probe_returning(state: str, detail: str = "stub"):
+    """A stand-in for the ONE probe, naming the state the route must read."""
+
+    def _probe(port: int) -> Dict[str, Any]:
+        return {"state": state, "port": port, "detail": detail}
+
+    return _probe
+
+
 def test_port_listening_is_ok(monkeypatch):
     monkeypatch.setenv("TM_BACKEND_PORT", "8123")
-    monkeypatch.setattr(setup_routes, "_port_listening", lambda _port: True)
+    monkeypatch.setattr(
+        setup_routes.doctor_checks, "probe_port", _probe_returning("in_use")
+    )
 
     status, detail = setup_routes._check_port()
 
@@ -530,8 +544,9 @@ def test_port_listening_is_ok(monkeypatch):
 
 def test_port_with_nothing_listening_is_a_warn(monkeypatch):
     monkeypatch.setenv("TM_BACKEND_PORT", "8123")
-    monkeypatch.setattr(setup_routes, "_port_listening", lambda _port: False)
-    monkeypatch.setattr(setup_routes, "_port_bindable", lambda _port: True)
+    monkeypatch.setattr(
+        setup_routes.doctor_checks, "probe_port", _probe_returning("free")
+    )
 
     status, detail = setup_routes._check_port()
 
@@ -540,23 +555,34 @@ def test_port_with_nothing_listening_is_a_warn(monkeypatch):
     assert "nothing is listening" in detail
 
 
-def test_port_held_by_an_unresponsive_process_is_a_warn(monkeypatch):
+def test_an_unverifiable_port_is_a_warn_and_never_a_conflict(monkeypatch):
+    """unknown is its own state: a WARN, never "in use" and never a failure."""
     monkeypatch.setenv("TM_BACKEND_PORT", "8123")
-    monkeypatch.setattr(setup_routes, "_port_listening", lambda _port: False)
-    monkeypatch.setattr(setup_routes, "_port_bindable", lambda _port: False)
+    monkeypatch.setattr(
+        setup_routes.doctor_checks,
+        "probe_port",
+        _probe_returning("unknown", "Neither ss nor lsof is available"),
+    )
 
     status, detail = setup_routes._check_port()
 
     assert status == "warn"
     assert "8123" in detail
-    assert "held by" in detail
+    assert "could not verify" in detail
+    assert "held by" not in detail
+    assert "in use" not in detail
 
 
 def test_port_falls_back_to_the_default_when_the_env_is_unusable(monkeypatch):
     monkeypatch.setenv("TM_BACKEND_PORT", "not-a-port")
     seen: List[int] = []
+
+    def _recording_probe(port: int) -> Dict[str, Any]:
+        seen.append(port)
+        return {"state": "in_use", "port": port, "detail": "stub"}
+
     monkeypatch.setattr(
-        setup_routes, "_port_listening", lambda port: seen.append(port) or True
+        setup_routes.doctor_checks, "probe_port", _recording_probe
     )
 
     status, detail = setup_routes._check_port()
