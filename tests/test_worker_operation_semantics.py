@@ -1084,6 +1084,69 @@ class TestWorkerPauseResumeSemantics(_OpSemBase):
         self.assertIn("main agent is paused", result.get("note", ""))
         self.assertLess(elapsed, 5.0)
 
+    def test_pause_during_inflight_worker_join_returns_paused(self):
+        """A pause bound to the CALLING thread ends an in-flight join promptly.
+
+        MEASURED (2026-12-30): the pause reaches the join's OWN poll loop.
+        ``_action_join`` resolves ``active_pause_event()`` /
+        ``active_stop_event()`` from the calling thread
+        (``tools/cancellation.py`` thread-locals) at loop entry and returns
+        the paused envelope.  The controller binds exactly these two events on
+        the turn-running thread before every ``process_query``
+        (``agent/controller/__init__.py:889-899``), and tool calls run inline
+        on that same thread, so this is the PRODUCTION shape -- not a
+        test-only one.  Regression pin: measured 0.054 s into a 6 s budget.
+        """
+        from tools.cancellation import bind_pause_event, bind_stop_event
+
+        join_budget = 6  # the join's own wait; the pause must beat it
+        pause_after = 0.4  # the join is IN FLIGHT before the pause
+        wake_deadline = 3.0  # cannot wake => still alive => red below
+
+        self._seed_join_fake(SESSION, "w1", 1)
+        self._job_reg.register("jpin", "w1", session_id=SESSION, instance_id=1)
+        pause_ev = threading.Event()
+        halt_ev = threading.Event()
+        box: dict = {}
+
+        def _caller() -> None:
+            # The production binding (controller _run, turn-running thread):
+            # the user's pause, and the turn's halt as the STOP signal.
+            bind_pause_event(pause_ev)
+            bind_stop_event(halt_ev)
+            try:
+                started = time.monotonic()
+                box["result"] = self._join(
+                    "w1", "jpin", timeout_seconds=join_budget
+                )
+                box["elapsed"] = time.monotonic() - started
+            finally:
+                bind_pause_event(None)
+                bind_stop_event(None)
+
+        caller = threading.Thread(
+            target=_caller, name="inflight-join", daemon=True
+        )
+        caller.start()
+        time.sleep(pause_after)
+        paused_at = time.monotonic()
+        pause_ev.set()
+        caller.join(wake_deadline)
+        since_pause = time.monotonic() - paused_at
+
+        self.assertFalse(
+            caller.is_alive(),
+            f"the join did not return within {wake_deadline}s of a pause "
+            f"(budget {join_budget}s): a pause cannot interrupt an in-flight join",
+        )
+        result = box["result"]
+        self.assertEqual(result.get("status"), "paused", result)
+        self.assertTrue(result.get("interrupted"), result)
+        self.assertEqual(result.get("reason"), "paused", result)
+        self.assertEqual(result.get("last_status"), "submitted", result)
+        self.assertLess(since_pause, wake_deadline, result)
+        self.assertLess(box["elapsed"], join_budget, result)
+
     # ── manual-only spawn guards ──────────────────────────────────────────────────────
 
     def _seed_manual_only_paused(
