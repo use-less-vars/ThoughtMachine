@@ -5,9 +5,13 @@ import { render, screen, fireEvent, cleanup, waitFor } from '@testing-library/re
 import '@testing-library/jest-dom/vitest';
 import ConfigPanel from '../ConfigPanel';
 import useStore from '../../store/useStore';
+import fs from 'node:fs';
+import path from 'node:path';
+import * as permissionVocabModule from '../../data/permissionVocab';
 import {
   SESSION_RESOURCE_VOCAB,
-  PERMISSION_RANK_ORDER,
+  normalizePermissionVocab,
+  permissionRank,
   PILL_COLORS,
   getPill,
   permissionPills,
@@ -213,32 +217,68 @@ describe('SESSION_RESOURCE_VOCAB (frontend mirror of backend)', () => {
   });
 });
 
-describe('PERMISSION_RANK_ORDER (frontend mirror of backend)', () => {
-  it('mirrors the backend permission ranks (thoughtmachine/security.py, security/security_gate.py) exactly', () => {
-    expect(PERMISSION_RANK_ORDER).toEqual({
-      banned: 0,
-      none: 1,
-      ask: 2,
-      read: 1,
-      view: 2.5,
-      connect: 1,
-      outbound: 3.5,
-      write: 3,
-      write_on_feature_branch: 3,
-      use: 3,
-      full: 4,
-    });
+describe('permission ranks are SERVED, never a client table', () => {
+  // The ONE owner is security/resource_catalog.py GRANT_LEVEL_RANKS.  This
+  // guard reads the SERVER file itself (not a JS copy of it), so it is
+  // equality against the owner: the deleted client table drifted silently --
+  // it was missing the server's `allow: 4.0`.
+  const CATALOG_PATH = path.resolve(__dirname, '../../../../../security/resource_catalog.py');
+  const catalog = fs.readFileSync(CATALOG_PATH, 'utf8');
+  const block = catalog.match(/GRANT_LEVEL_RANKS: Dict\[str, float\] = \{([\s\S]*?)\n\}/);
+
+  const servedRanksFromServer = () => {
+    const ranks = {};
+    for (const line of (block ? block[1] : '').split('\n')) {
+      if (line.trim().startsWith('#')) continue;
+      const m = line.match(/"([a-z_]+)"\s*:\s*(-?[\d.]+)/);
+      if (m) ranks[m[1]] = Number(m[2]);
+    }
+    return ranks;
+  };
+
+  it('reads the SERVER rank table (owner found, entries > 0)', () => {
+    expect(block).not.toBeNull();
+    const serverRanks = servedRanksFromServer();
+    expect(Object.keys(serverRanks).length).toBeGreaterThan(0);
+    // The key the deleted mirror was missing.
+    expect(serverRanks.allow).toBe(4);
   });
 
-  it('ranks read below ask and carries connect (canonical ordering)', () => {
-    // Canonical source: security/resource_catalog.py::GRANT_LEVEL_RANKS
-    // (banned 0, read 1, ask 2, connect 1, ... outbound 3.5, full 4).
-    // At HEAD this mirror carries {ask: 1.5, read: 2, outbound: 2.5} and has
-    // no `connect` key at all.
-    expect(PERMISSION_RANK_ORDER.read).toBe(1);
-    expect(PERMISSION_RANK_ORDER.ask).toBe(2);
-    expect(PERMISSION_RANK_ORDER.outbound).toBe(3.5);
-    expect(PERMISSION_RANK_ORDER.connect).toBe(1);
+  it('the client module exports NO rank table', () => {
+    expect(permissionVocabModule.PERMISSION_RANK_ORDER).toBeUndefined();
+  });
+
+  it('the served payload splits into resources + ranks, ranks never a resource', () => {
+    const serverRanks = servedRanksFromServer();
+    const { resources, ranks } = normalizePermissionVocab({
+      resources: {
+        git: { entries: [], policies: [], display_only: false, label: 'Git' },
+        host_bash: { entries: [], policies: [], display_only: false, label: 'Host Bash' },
+      },
+      ranks: serverRanks,
+    });
+    expect(Object.keys(resources)).toEqual(['git', 'host_bash']);
+    expect(ranks).toEqual(serverRanks);
+  });
+
+  it('permissionRank answers the served rank, and null (UNKNOWN) for an unnamed value', () => {
+    const ranks = servedRanksFromServer();
+    expect(permissionRank(ranks, 'read')).toBe(1);
+    expect(permissionRank(ranks, 'ask')).toBe(2);
+    expect(permissionRank(ranks, 'outbound')).toBe(3.5);
+    expect(permissionRank(ranks, 'connect')).toBe(1);
+    expect(permissionRank(ranks, 'allow')).toBe(4);
+    // An explicit UNKNOWN is null -- never 0, the rank of `banned`.
+    expect(permissionRank(ranks, 'not-a-served-value')).toBeNull();
+    expect(permissionRank({}, 'read')).toBeNull();
+  });
+
+  it('a FLAT (pre-ranks) payload is a resources map with NO ranks, and normalises to empty ranks', () => {
+    const flat = { git: { entries: [], policies: [], display_only: false, label: 'Git' } };
+    const { resources, ranks } = normalizePermissionVocab(flat);
+    expect(Object.keys(resources)).toEqual(['git']);
+    expect(ranks).toEqual({});
+    expect(permissionRank(ranks, 'full')).toBeNull();
   });
 });
 

@@ -453,7 +453,12 @@ def test_credential_workspace_ceiling_is_not_inert():
 
 
 def test_permission_vocab_includes_credential():
-    """The frontend vocab mirror declares ``credential`` and the ``use`` level."""
+    """The frontend vocab mirror declares ``credential`` and the ``use`` level,
+    and declares NO rank table: the rank fact is SERVED by the one owner
+    (security/resource_catalog.py::GRANT_LEVEL_RANKS) over
+    /api/permission_vocab, never mirrored in the client."""
+    from security.resource_catalog import GRANT_LEVEL_RANKS
+
     vocab = (
         REPO_ROOT / "web_ui" / "frontend" / "src" / "data" / "permissionVocab.js"
     ).read_text(encoding="utf-8")
@@ -463,9 +468,9 @@ def test_permission_vocab_includes_credential():
     assert "credential" in session_block
     assert "use" in session_block
 
-    rank_start = vocab.index("export const PERMISSION_RANK_ORDER")
-    rank_block = vocab[rank_start : vocab.index("};", rank_start)]
-    assert "use" in rank_block
+    # The deleted client mirror: a rank table in the client is the drift bug.
+    assert "PERMISSION_RANK_ORDER" not in vocab
+    assert "use" in GRANT_LEVEL_RANKS
 
 
 def test_credential_use_rank_agrees_across_paths():

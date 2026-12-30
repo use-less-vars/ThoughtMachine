@@ -158,11 +158,19 @@ def client(server_module):
 
 
 def _vocab(client):
+    """The RESOURCE map of the served body.
+
+    The body is ``{"resources": {...}, "ranks": {...}}``: the rank fact is a
+    SIBLING of the resource-keyed map, never a key inside it (every consumer
+    iterates those keys as resources and a session PUT is a full replace).
+    All the assertions below are about the resource map, so unwrap it here.
+    """
     resp = client.get("/api/permission-vocab")
     assert resp.status_code == 200
     body = resp.json()
     assert isinstance(body, dict)
-    return body
+    assert isinstance(body.get("resources"), dict), body
+    return body["resources"]
 
 
 @pytest.mark.trust_harness

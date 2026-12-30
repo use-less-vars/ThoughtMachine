@@ -5210,7 +5210,8 @@ def permission_vocab_endpoint():
     policy tokens).  NOTHING here is a second copy of the vocabulary: every
     entry, label, hint and policy is READ from those two owners.
 
-    The body is a JSON OBJECT KEYED BY RESOURCE NAME, in the resource catalog
+    The body is ``{"resources": {...}, "ranks": {...}}``.  ``resources`` is a
+    JSON OBJECT KEYED BY RESOURCE NAME, in the resource catalog
     order already published by ``/api/resource-catalog``
     (``agent/config/resource_catalog.json``): ``{resource: {entries, policies,
     display_only, label}}``.  ``label`` is the resource's own human label, read
@@ -5230,9 +5231,21 @@ def permission_vocab_endpoint():
     params-dependent and the MCP tool classes are generated lazily at agent
     start, so scanning the registered tool classes would mislabel
     ``network``/``mcp``/``credential`` as unavailable.
+
+    ``ranks`` is the RANK FACT the UI orders permission values by, read from
+    its ONE owner -- ``security.resource_catalog.GRANT_LEVEL_RANKS`` -- so no
+    client keeps a hand-copied rank table.  It is a SIBLING of ``resources``,
+    NEVER a key inside it: a resource-keyed map must not carry a non-resource
+    key (every consumer iterates its keys as resources and a session PUT is a
+    full replace, so a stray key would both render a phantom row and enter the
+    write payload).
     """
     try:
-        from security.resource_catalog import ENTRY_POLICIES, ENTRY_VOCAB
+        from security.resource_catalog import (
+            ENTRY_POLICIES,
+            ENTRY_VOCAB,
+            GRANT_LEVEL_RANKS,
+        )
     except Exception:
         return {}
 
@@ -5271,7 +5284,7 @@ def permission_vocab_endpoint():
             "display_only": display_only,
             "label": labels.get(name, name),
         }
-    return vocab
+    return {"resources": vocab, "ranks": dict(GRANT_LEVEL_RANKS)}
 
 
 @app.get("/api/container/integrity")

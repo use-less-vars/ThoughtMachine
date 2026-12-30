@@ -45,24 +45,42 @@ export const SESSION_RESOURCE_VOCAB = {
   visual: ['banned', 'ask', 'view'],
 };
 
-export const PERMISSION_RANK_ORDER = {
-  banned: 0,
-  none: 1,
-  ask: 2,
-  read: 1,
-  // visual view grant: ranks ABOVE ask (2) at 2.5, like the backend
-  // security.resource_catalog.GRANT_LEVEL_RANKS table -- an ``ask`` session
-  // value no longer satisfies a ``view`` requirement silently.
-  view: 2.5,
-  connect: 1,
-  outbound: 3.5,
-  write: 3,
-  // Same write tier as the security-gate rank — not a separate level.
-  write_on_feature_branch: 3,
-  // credential value-injection grant: same tier as write.
-  use: 3,
-  full: 4,
-};
+// ── The RANK fact is SERVED, never a client table ───────────────────────────
+// GET /api/permission-vocab publishes {"resources": {...}, "ranks": {...}},
+// where `ranks` IS security/resource_catalog.py GRANT_LEVEL_RANKS -- the ONE
+// computation.  This module keeps NO rank table: a hand-copied mirror drifts
+// silently (the table that lived here was missing the server's `allow: 4.0`),
+// so the payload is SPLIT at the ONE normalisation point and every rank lookup
+// goes through permissionRank(), which answers `null` -- an EXPLICIT UNKNOWN,
+// never a default rank -- for an unavailable payload or a value the served
+// ranks do not name.
+//
+// A FLAT payload (no "resources" key) is read as a resources map with NO
+// ranks: that is what an unavailable / pre-ranks server answers, and it must
+// not be mistaken for a resource called "resources".
+export function normalizePermissionVocab(payload) {
+  const obj = payload && typeof payload === 'object' && !Array.isArray(payload) ? payload : null;
+  if (!obj) return { resources: {}, ranks: {} };
+  const nested = obj.resources && typeof obj.resources === 'object' && !Array.isArray(obj.resources);
+  const resources = nested ? obj.resources : obj;
+  const rawRanks = nested ? obj.ranks : null;
+  const ranks = {};
+  if (rawRanks && typeof rawRanks === 'object' && !Array.isArray(rawRanks)) {
+    for (const [key, value] of Object.entries(rawRanks)) {
+      if (typeof value === 'number' && Number.isFinite(value)) ranks[key] = value;
+    }
+  }
+  return { resources, ranks };
+}
+
+// The rank of ONE permission value, from the SERVED ranks: a finite number, or
+// `null` when the value is unnamed (explicit unknown -- never 0, which is the
+// rank of `banned` and would be a silent deny).
+export function permissionRank(ranks, value) {
+  if (!ranks || typeof ranks !== 'object') return null;
+  const rank = ranks[String(value)];
+  return typeof rank === 'number' && Number.isFinite(rank) ? rank : null;
+}
 
 // ── Catppuccin permission-pill map (previously duplicated in consumers) ─────
 // A denied grain's pill therefore reads 'Disabled', not 'Banned': the label is
