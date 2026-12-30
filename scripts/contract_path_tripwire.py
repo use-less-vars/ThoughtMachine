@@ -39,7 +39,9 @@ EXIT CODES (this gate FAILS CLOSED: 2 is NEVER a pass)
 ------------------------------------------------------
 0   PASS -- every changed mapped file is accounted for.
 1   FAIL -- a changed mapped file has no valid declaration, or a declaration is
-           malformed, or an ``affected`` receipt is not in the diff.
+           malformed, or an ``affected`` receipt is not in the diff, or an
+           ``unaffected`` declaration has no ``file:`` scope on an entry that
+           maps more than one changed mapped path.
 2   COULD NOT MEASURE, or a usage error -- the diff, the base sha, the head sha
            or the ledger could not be read. ``scripts/verify_doc_citations.py``
            fails OPEN to ``docs/CONTRACTS.md`` when its diff is uncomputable
@@ -82,8 +84,14 @@ Keys, one ``key: value`` per line:
               or evidence file the change came with). A receipt outside the
               diff proves nothing about this change and FAILS as one.
 ``reason``    REQUIRED, non-empty, for ``unaffected``.
-``file``      OPTIONAL. Scopes the declaration to ONE changed path instead of
-              every changed file of that entry.
+``file``      OPTIONAL, but REQUIRED on an ``unaffected`` declaration when the
+              entry it names maps MORE THAN ONE changed mapped path: a file-less
+              ``unaffected`` declaration matches EVERY changed file of that
+              entry, so the reason written for one file would be printed for
+              another and the gate refuses it as ``FAIL-unscoped-declaration``.
+              Otherwise it scopes the declaration to ONE changed path. An
+              ``affected`` declaration answers for the whole entry (it names a
+              receipt) and needs no ``file:``.
 
 The same declarations may be given as JSON via ``--declarations FILE``::
 
@@ -95,12 +103,24 @@ VERDICT RULES, per changed mapped file (FIRST MATCH WINS)
 * any matching declaration failed validation      -> ``FAIL-malformed-declaration``
 * ``affected`` whose receipt IS in the diff       -> ``PASS-receipt``
 * ``affected`` whose receipt is NOT in the diff    -> ``FAIL-receipt-not-in-diff``
+* ``unaffected`` with NO ``file:`` scope, on an entry that maps MORE THAN ONE
+  CHANGED mapped path                             -> ``FAIL-unscoped-declaration``
 * ``unaffected`` with a non-empty reason          -> ``PASS-unaffected``
 * nothing matching                                 -> ``FAIL-unaccounted``
 
 A malformed declaration fails the gate even when it matches no changed file:
 the author's declaration block is broken, and a broken block must not be
 readable as a pass by accident of scope.
+
+An ``unaffected`` declaration without a ``file:`` key matches EVERY changed path
+whose entry list names that contract. When the entry maps only ONE changed
+mapped path the scope is unambiguous and one declaration is enough. When it
+maps MORE THAN ONE, that blanket match would print a reason written about one
+file as the justification for another, so the gate refuses it
+(``FAIL-unscoped-declaration``) and asks for a ``file: <path>`` scope, or one
+declaration per changed file. The count is over THIS run's changed mapped
+paths, not over the census: an entry with twelve census paths and one changed
+path is a single-file case.
 
 WHAT THIS TOOL DOES NOT POLICE
 ------------------------------
@@ -180,6 +200,7 @@ PASS_UNAFFECTED = "PASS-unaffected"
 FAIL_UNACCOUNTED = "FAIL-unaccounted"
 FAIL_RECEIPT_NOT_IN_DIFF = "FAIL-receipt-not-in-diff"
 FAIL_MALFORMED = "FAIL-malformed-declaration"
+FAIL_UNSCOPED_DECLARATION = "FAIL-unscoped-declaration"
 
 #: ``<!-- contract-path-tripwire-begin ... contract-path-tripwire-end -->``
 BLOCK_HTML_RE = re.compile(
@@ -450,6 +471,11 @@ def build_census(root: Path = ROOT, ledger_text: str | None = None,
             mapped.setdefault(path, [])
             if entry["id"] not in mapped[path]:
                 mapped[path].append(entry["id"])
+    #: The blast radius of the scoped-``unaffected`` rule
+    #: (``FAIL-unscoped-declaration``) in one number: entries whose PATH SET
+    #: names more than one file, and so could have one reason mis-printed for
+    #: another file.
+    multi_path_entries = sum(1 for entry in entries if len(entry["path_set"]) > 1)
     return {
         "tool": TOOL,
         "schema": SCHEMA,
@@ -461,6 +487,7 @@ def build_census(root: Path = ROOT, ledger_text: str | None = None,
             "sha256": hashlib.sha256(ledger_text.encode("utf-8")).hexdigest(),
         },
         "entries": entries,
+        "multi_path_entries": multi_path_entries,
         "mapped_files": {k: sorted(v) for k, v in sorted(mapped.items())},
     }
 
@@ -587,12 +614,22 @@ def changed_paths_between(base: str, root: Path = ROOT, head: str = "HEAD") -> l
 # --- the check ----------------------------------------------------------------
 
 
-def _verdict_for(path: str, entries: list, declarations: list, changed_set: set) -> tuple:
+def _verdict_for(path: str, entries: list, declarations: list, changed_set: set,
+                 entry_changed_paths: dict) -> tuple:
     """``(verdict, detail, entry_id)`` for ONE changed mapped file.
 
     First match wins, in the order the module docstring states.  *entries* are
     the entry ids mapped to *path*; a declaration applies when it names one of
     them and either scopes to no file or scopes to this one.
+
+    *entry_changed_paths* maps an entry id to THIS run's changed mapped paths of
+    that entry.  It is what tells a harmless blanket ``unaffected`` declaration
+    (one changed path in scope) from a mis-attributing one (several): a
+    ``file:``-less ``unaffected`` declaration matches every changed path of its
+    entry, so on an entry covering more than one it is refused as
+    ``FAIL-unscoped-declaration``.  An ``affected`` declaration is deliberately
+    NOT scoped this way: it answers for the whole entry with a receipt, which is
+    the same claim whatever the number of changed files.
     """
     matching = [d for d in declarations
                 if d.entry in entries and (not d.file or d.file == path)]
@@ -617,6 +654,15 @@ def _verdict_for(path: str, entries: list, declarations: list, changed_set: set)
                 f"declared receipt {first.receipt} is NOT in this diff", first.entry)
     if unaffected:
         first = unaffected[0]
+        if not first.file:
+            covers = sorted(entry_changed_paths.get(first.entry, []))
+            if len(covers) > 1:
+                return (FAIL_UNSCOPED_DECLARATION,
+                        f"declaration for {first.entry} has no 'file:' scope, so the one "
+                        f"reason would answer for all {len(covers)} changed mapped paths "
+                        f"of {first.entry} ({', '.join(covers)}); judging {path} -- add "
+                        f"'file: {path}' to this declaration, or write one declaration "
+                        f"per changed file", first.entry)
         return (PASS_UNAFFECTED, f"declared unaffected: {first.reason}", first.entry)
     return (FAIL_UNACCOUNTED,
             "no receipt and no unaffected declaration for " + "/".join(entries), "")
@@ -719,9 +765,18 @@ def run_check(base: str, head: str = "HEAD", root: Path = ROOT, changed=None,
     for text in declarations_json:
         declarations.extend(parse_json_declarations(text, "declarations-json"))
 
+    # Which changed mapped paths each entry actually covers THIS run: the whole
+    # input to the ``FAIL-unscoped-declaration`` rule, counted over this diff and
+    # never over the census.
+    entry_changed_paths: dict = {}
+    for path in hits:
+        for eid in mapped[path]:
+            entry_changed_paths.setdefault(eid, []).append(path)
+
     rows = []
     for path in hits:
-        verdict, detail, entry_id = _verdict_for(path, mapped[path], declarations, changed_set)
+        verdict, detail, entry_id = _verdict_for(path, mapped[path], declarations,
+                                                 changed_set, entry_changed_paths)
         rows.append({
             "path": path,
             "entries": mapped[path],
