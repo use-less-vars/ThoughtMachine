@@ -102,6 +102,7 @@ jobs:
             tests/test_host_solver_credentials.py \
             tests/test_resource_definitions_single_source.py \
             tests/test_solver_needs_credentials.py \
+            tests/test_bounded_sync_contract.py \
             web_ui/backend/tests/test_auth_boundary.py
           status=$?
           end=$(date +%s)

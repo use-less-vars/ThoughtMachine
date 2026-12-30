@@ -4,7 +4,7 @@ This ledger names the invariants the machine actually guarantees, each with the 
 enforces it and a test that fails when the behaviour it pins is broken — proved by hand, where it has
 been proved, and marked GAP where it has not. Every test it names is run by
 the fast contract gate (`.github/workflows/contract-gate.yml`), which runs more than it names: the gate
-enumerates thirty-one test files today and this ledger cites twenty of them, because
+enumerates thirty-two test files today and this ledger cites twenty-one of them, because
 `tests/test_contracts_ledger_parity.py` enforces *cited ⊆ run* rather than equality, and the uncited
 extras are gate-only additions explained in that workflow's own header. Parity with the other ledger —
 the invariant list in `.thoughtmachine/knowledge/project/architecture_invariants.md` — is enforced by
@@ -16,7 +16,7 @@ reach is stated below — so a green gate states that the named tests passed, wh
 the tests, not a proof about the control. It does not claim the wider suite is worthless — it claims that
 the invariants this ledger names are the merge-blocking ones: Contract Gate is among the contexts
 `dev` requires (measured; see *What CI actually runs — and what this document does not claim* below),
-so a change that turns one of the thirty-one files red cannot merge — provided the named test detects
+so a change that turns one of the thirty-two files red cannot merge — provided the named test detects
 the break, which is the verdict column's claim and not the gate's — and a change that breaks anything
 else is still caught by the main matrix.
 
@@ -259,7 +259,7 @@ configuration exists for these suites: no Stryker config, no `mutation` script i
 `scripts/mutation_specs.py`) declares no JS subject, so it cannot see them. The two mutation proofs
 recorded in this contract's commit message are hand measurements, not a CI check, and nothing will
 re-run them.
-`.github/workflows/contract-gate.yml` is pytest-only over a hand-enumerated list of thirty-one files under
+`.github/workflows/contract-gate.yml` is pytest-only over a hand-enumerated list of thirty-two files under
 `tests/`, so it cannot run these JS suites — which is also why the JS paths above are cited without the
 backticked repo-relative form that `tests/test_contracts_ledger_parity.py` parses. What does run them is
 `platform-matrix.yml`'s `web-ui-frontend-suite` job (vitest over `src`), which cannot detect a mutation.
@@ -635,6 +635,140 @@ that the sandboxed-execution door does NOT call `host_run()`. The invariant in
 `.thoughtmachine/knowledge/project/architecture_invariants.md` §2 still reads GAP for the chokepoint
 itself, and this contract does not close it.
 
+## Contract 12: A bounded-sync tool call resolves within a bounded deadline — and a denied container call touches no Docker client
+
+**Invariant:** A bounded-sync tool call resolves within a bounded deadline to a result, a timeout
+refusal naming the blocker, or a job handle — and makes no Docker client call when the container
+permission or ceiling does not allow it. Five mechanisms hold it up.
+
+1. *Every registered tool belongs to exactly one signal class, and there is NO default.* The
+   vocabulary is closed — `bounded_sync`, `cooperative_long`, `async_job`
+   (`agent/core/tool_signal_classes.py::SIGNAL_CLASSES`) — and the classification itself lives in one
+   map keyed on the registered class name
+   (`agent/core/tool_signal_classes.py::SIGNAL_CLASS_TABLE`, built from three frozensets by one
+   builder that raises when a name is declared twice rather than picking a winner). A class that
+   declares neither a `signal_class` ClassVar nor a table row is UNCLASSIFIED: `signal_class_for`
+   raises `UnclassifiedToolError` (`agent/core/tool_signal_classes.py::signal_class_for`,
+   `agent/core/tool_signal_classes.py::UnclassifiedToolError`) and `unclassified_tool_names` reports
+   it (`agent/core/tool_signal_classes.py::unclassified_tool_names`). A declared `signal_class`
+   outside the vocabulary is left alone where it belongs to another guard, and such a class is still
+   a hard error if the table does not classify it — nothing is inferred, so a new tool cannot
+   silently inherit "the executor will wait forever for me".
+2. *A `bounded_sync` call is bounded by a wall-clock deadline, and the timeout refusal names the
+   blocker.* The ceiling is read on every call
+   (`agent/core/tool_signal_classes.py::bounded_sync_deadline_seconds`), defaulting to
+   `DEFAULT_BOUNDED_SYNC_DEADLINE_SECONDS` = 120.0s
+   (`agent/core/tool_signal_classes.py::DEFAULT_BOUNDED_SYNC_DEADLINE_SECONDS`) with the operator
+   override `DEADLINE_ENV_VAR` = `TM_BOUNDED_SYNC_DEADLINE_SECONDS`
+   (`agent/core/tool_signal_classes.py::DEADLINE_ENV_VAR`); an unreadable, empty or non-positive
+   value falls back to the default, so the bound never degrades into "wait zero" or "wait forever".
+   On expiry `ToolDeadlineExceeded` is raised with the tool name, the deadline, and the sentence that
+   container or resource state may still be pending
+   (`agent/core/tool_signal_classes.py::ToolDeadlineExceeded`), and the executor returns that
+   exception's own `failure_reason` (`tool_timeout`)
+   (`agent/core/tool_executor.py:1366-1381`). `cooperative_long` and `async_job` tools run INLINE and
+   are never abandoned.
+3. *A container-category call the effective grant denies is refused FAST, from the grant, with the
+   container manager's own wording, touching no container client.* `container_denial_refusal` makes
+   no docker call at all: it refuses only when the tool requires a container category and
+   `effective['container'] is False` (`agent/core/tool_signal_classes.py::container_denial_refusal`,
+   `agent/core/tool_signal_classes.py::requires_container_category`). Its detail text is the
+   manager's own constant, imported rather than copied
+   (`infra/resource_container_manager.py::CONTAINER_POLICY_DENIED_DETAIL`), resolved through the
+   manager's own `_container_policy_denied`
+   (`infra/resource_container_manager.py::ResourceContainerManager._container_policy_denied`), with
+   `FALLBACK_CONTAINER_DENIED_DETAIL` as the drift-guard copy used only when the import fails
+   (`agent/core/tool_signal_classes.py::FALLBACK_CONTAINER_DENIED_DETAIL`). The call site is the ONE
+   gate path for a call, checked after the grant is resolved and before the category gate and any
+   client is touched (`agent/core/tool_executor.py::ToolExecutor._gate_verdict_for_call`,
+   `agent/core/tool_executor.py:844`).
+4. *Every `success:False` result carries a `failure_reason`.* Each error return in the executor
+   carries one: the `ToolDeadlineExceeded` handler returns `e.failure_reason`, the
+   `UnclassifiedToolError` handler returns `e.failure_reason`, and invalid arguments, gate refusals,
+   credential refusals and generic errors name literals
+   (`agent/core/tool_executor.py::ToolExecutor._execute_single_tool`).
+5. *Resource provisioning is itself bounded.* `ensure_resource` dispatches the unbounded state
+   machine on a daemon worker thread and joins for at most its ceiling, defaulting to 300.0s
+   (`TM_RESOURCE_PROVISIONING_TIMEOUT_SECONDS`); on expiry the caller gets the fail-closed
+   `mode='unavailable'` result with `failure_reason='provisioning_timeout'`
+   (`infra/resource_container_manager.py::ResourceContainerManager.ensure_resource:1409-1479`,
+   `infra/resource_container_manager.py::ResourceContainerManager._resource_provisioning_timeout_seconds`,
+   `infra/resource_container_manager.py::ResourceContainerManager._ensure_resource_unbounded`).
+
+**Enforcement sites:** `agent/core/tool_signal_classes.py::SIGNAL_CLASSES`,
+`agent/core/tool_signal_classes.py::SIGNAL_CLASS_TABLE`,
+`agent/core/tool_signal_classes.py::DEFAULT_BOUNDED_SYNC_DEADLINE_SECONDS`,
+`agent/core/tool_signal_classes.py::DEADLINE_ENV_VAR`,
+`agent/core/tool_signal_classes.py::bounded_sync_deadline_seconds`,
+`agent/core/tool_signal_classes.py::signal_class_for`,
+`agent/core/tool_signal_classes.py::unclassified_tool_names`,
+`agent/core/tool_signal_classes.py::ToolDeadlineExceeded`,
+`agent/core/tool_signal_classes.py::UnclassifiedToolError`,
+`agent/core/tool_signal_classes.py::container_denial_refusal`,
+`agent/core/tool_signal_classes.py::requires_container_category`,
+`agent/core/tool_signal_classes.py::FALLBACK_CONTAINER_DENIED_DETAIL`;
+`agent/core/tool_executor.py::ToolExecutor._run_under_signal_class:1397-1453` (the daemon thread and
+its join), `agent/core/tool_executor.py::ToolExecutor._gate_verdict_for_call` with the
+`container_denial_refusal` call site at `agent/core/tool_executor.py:844`,
+`agent/core/tool_executor.py:1333` (the one call through `_run_under_signal_class`),
+`agent/core/tool_executor.py:1366-1381` (the `ToolDeadlineExceeded` and `UnclassifiedToolError`
+handlers) and `agent/core/tool_executor.py::ToolExecutor._execute_single_tool` for the
+`failure_reason` on every `success:False` return;
+`infra/resource_container_manager.py::ResourceContainerManager.ensure_resource:1409-1479`,
+`infra/resource_container_manager.py::ResourceContainerManager._resource_provisioning_timeout_seconds`,
+`infra/resource_container_manager.py::ResourceContainerManager._ensure_resource_unbounded`,
+`infra/resource_container_manager.py::CONTAINER_POLICY_DENIED_DETAIL`,
+`infra/resource_container_manager.py::ResourceContainerManager._container_policy_denied`.
+
+**Mutation-proof test:** `tests/test_bounded_sync_contract.py` — six tests, one per mechanism, each
+one failing when its mechanism is removed.
+`test_container_denied_refusal_is_fast_and_uses_the_real_wording`
+(`tests/test_bounded_sync_contract.py:50`) tripwires `docker.from_env`, `docker.DockerClient`,
+`subprocess.Popen` and `subprocess.run`, then calls `container_denial_refusal` with
+`effective={'container': False}` and asserts the refusal carries the container manager's wording and
+that no tripwire fired. `test_bounded_sync_tool_call_is_bounded_and_names_the_timeout`
+(`tests/test_bounded_sync_contract.py:96`) sets `TM_BOUNDED_SYNC_DEADLINE_SECONDS=0.1`, drives a
+30-second tool through the real `_run_under_signal_class`, and asserts the call returns in under 5s
+with `failure_reason == 'tool_timeout'` naming the tool.
+`test_every_registered_tool_declares_a_signal_class`
+(`tests/test_bounded_sync_contract.py:128`) checks the LIVE registry — with a non-vacuity floor of
+40 classes and four named tools required present — and then the classifications the contract exists
+for (the Docker-daemon tools and the git/file tools BOUNDED, the cooperative tools COOPERATIVE_LONG,
+the job starters ASYNC_JOB). `test_parity_check_rejects_an_unclassified_tool`
+(`tests/test_bounded_sync_contract.py:174`) is the guard of the guard: a class declaring nothing must
+raise `UnclassifiedToolError` and must be listed by `unclassified_tool_names`.
+`test_every_error_return_carries_a_failure_reason`
+(`tests/test_bounded_sync_contract.py:236`) walks `agent/core/tool_executor.py`'s AST and fails any
+`success: False` return whose `failure_reason` is missing, empty, or not carried by a known
+exception class, with a non-vacuity assertion that at least one error return was found.
+`test_ensure_resource_is_bounded` (`tests/test_bounded_sync_contract.py:287`) swaps in a 30-second
+`_ensure_resource_unbounded` and asserts `ensure_resource` returns `mode='unavailable'` with
+`failure_reason='provisioning_timeout'` in under 5s. `tests/test_contracts_ledger_parity.py` keeps
+this row honest in the same pull request: it enforces *cited ⊆ run* against the gate's
+hand-enumerated list (`test_every_cited_test_file_exists`,
+`test_every_cited_test_runs_in_the_contract_gate`), so citing `tests/test_bounded_sync_contract.py`
+here requires the list to run it in the same diff.
+
+**Verdict:** **PARTIAL** — a bounded-sync tool call resolves within a bounded deadline to a result, a
+timeout refusal naming the blocker, or a job handle, and makes no Docker client call when the
+container permission or ceiling does not allow it; the mechanisms above are enforced on Linux and
+in the container, and the six named tests fail when they are removed. The unpinned part is the
+Windows `host_fallback` path, which is **UNVERIFIED**: no test in this tree runs it, the deadline has
+never been measured against the Windows host port, and the smoke note that would answer it is a
+gitignored vault working doc, .thoughtmachine/working_docs/windows-bounded-sync-smoke-2026-12-29.md,
+which is in no clone. The residuals are kept, not hidden: the deadline is a WAITER-side bound on a
+daemon thread — Python cannot kill a thread, so an expired call is ABANDONED, not interrupted, and a
+child process it started may still be running (or be a zombie) while the caller has already been
+returned `failure_reason='tool_timeout'`; Docker daemon state may still be pending for the same
+reason, which the exemption text states in its own words; and `ensure_resource` has the same shape,
+so a provisioning attempt that timed out may still complete in the daemon. Scope, stated honestly:
+this row claims the bound and the fast denial, not that the abandoned work was cancelled. Three of
+these mechanisms are also reachable only through the registry the parity test reads, so a tool
+registered dynamically after import is bounded only by the class the table names. No mutation spec
+is declared for this contract in `scripts/mutation_specs.py`: a wall-clock deadline is the one guard
+a code mutation would make flaky rather than red, and the gate list in
+`.github/workflows/contract-gate.yml` carries this contract's test file from this same change.
+
 ## Known gaps
 
 1. **Contract 3 — the literal default is unproven (CLOSED).** No test in the tree asserted
@@ -729,11 +863,11 @@ What the trigger blocks and job names add to that table:
   one of the six that does not also run on `push` to `master`. Those five run on `push` to `dev` and
   `master` and on `pull_request`.
 - `contract-gate` is the only workflow with any relationship to this document, and that relationship is
-  manual. It runs `python -m pytest -q -p no:cacheprovider` over a **hand-enumerated list of thirty-one
+  manual. It runs `python -m pytest -q -p no:cacheprovider` over a **hand-enumerated list of thirty-two
   test files** — no glob, no `-m` expression. Two consequences worth knowing: a new test that proves a
   contract does not join the gate by existing (it must be added to the workflow *and* cited here), and
-  the parity check described in the previous section is itself one of the thirty-one, so it fails the
-  gate it is part of. Note the direction: the gate runs thirty-one files and this ledger cites twenty of
+  the parity check described in the previous section is itself one of the thirty-two, so it fails the
+  gate it is part of. Note the direction: the gate runs thirty-two files and this ledger cites twenty-one of
   them, because the parity check enforces *cited ⊆ run*, not equality. The job carries
   `timeout-minutes: 10` and separately reports wall time against a stated 120-second budget; that
   budget is observed, not enforced.

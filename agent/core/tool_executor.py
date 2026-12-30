@@ -1364,7 +1364,7 @@ class ToolExecutor:
                         _single_result['attachment_ids'] = _attachment_ids
                 return _single_result
         except ToolDeadlineExceeded as e:
-            # Contract 11: the call was ABANDONED at its bounded-sync deadline
+            # Contract 12: the call was ABANDONED at its bounded-sync deadline
             # (it was NOT interrupted -- see _run_under_signal_class).
             return {
                 'result': f'Tool call abandoned: {e}',
@@ -1395,7 +1395,7 @@ class ToolExecutor:
             }
 
     def _run_under_signal_class(self, tool_instance, tool_class, tool_name: str) -> Any:
-        """Run ONE tool call under its declared signal class (Contract 11).
+        """Run ONE tool call under its declared signal class (Contract 12).
 
         ``bounded_sync`` tools run under a wall-clock deadline: the call is
         dispatched on a daemon worker thread (inside a copy of the caller's
