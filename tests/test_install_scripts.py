@@ -546,7 +546,7 @@ def test_check_port_free_lsof_fallback_port_free_on_nonzero_rc(monkeypatch):
 
     result = doctor_checks.check_port_free(8000)
 
-    assert result == {"ok": True, "detail": "port 8000 is free"}
+    assert result == {"ok": True, "state": "free", "detail": "port 8000 is free"}
 
 
 def _make_fake_run_no_ss(stdout):
@@ -577,7 +577,7 @@ def test_check_port_free_lsof_fallback_port_free_when_header_only(monkeypatch):
 
         result = doctor_checks.check_port_free(8000)
 
-        assert result == {"ok": True, "detail": "port 8000 is free"}
+        assert result == {"ok": True, "state": "free", "detail": "port 8000 is free"}
 
 
 def test_check_port_free_reports_when_neither_ss_nor_lsof(monkeypatch):
@@ -591,6 +591,7 @@ def test_check_port_free_reports_when_neither_ss_nor_lsof(monkeypatch):
 
     assert result == {
         "ok": False,
+        "state": "unknown",
         "reason": "other",
         "detail": "Neither ss nor lsof is available - cannot verify port 8000",
     }
@@ -612,7 +613,7 @@ def test_check_port_free_ss_path_unchanged_when_port_free(monkeypatch):
 
     result = doctor_checks.check_port_free(8000)
 
-    assert result == {"ok": True, "detail": "port 8000 is free"}
+    assert result == {"ok": True, "state": "free", "detail": "port 8000 is free"}
     # no ss/lsof regression: the ss fast path in use, no lsof probe
     assert calls == [["ss", "-ltn"]]
 
