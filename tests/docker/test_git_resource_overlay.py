@@ -520,7 +520,7 @@ def test_git_info_tool_resolves_overlay_image(monkeypatch, tmp_path):
             self.ensure_calls = []
             self.exec_calls = []
 
-        def ensure_resource(self, name):
+        def ensure_resource(self, name, timeout_seconds=None):
             self.ensure_calls.append(name)
             return {
                 "mode": "containerized",

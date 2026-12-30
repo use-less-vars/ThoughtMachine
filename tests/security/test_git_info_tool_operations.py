@@ -72,7 +72,7 @@ class _FakeManager:
         self.mode = mode
         self.calls = []
 
-    def ensure_resource(self, name):
+    def ensure_resource(self, name, timeout_seconds=None):
         self.calls.append(("ensure_resource", name))
         if self.mode == "containerized":
             return {

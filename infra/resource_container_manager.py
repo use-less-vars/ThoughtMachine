@@ -2356,6 +2356,38 @@ CONTAINER_POLICY_DENIED_DETAIL = (
     "(effective container=False)"
 )
 
+#: Provisioning ceiling for the GIT resource, in seconds, when the bounded-sync
+#: deadline cannot be resolved.  Kept EQUAL to
+#: ``agent.core.tool_signal_classes.DEFAULT_BOUNDED_SYNC_DEADLINE_SECONDS`` (a
+#: parity test pins the two): a git call the executor is allowed to wait for
+#: must not spend longer provisioning its resource than the whole call's
+#: deadline.  Deliberately NOT ``_resource_provisioning_timeout_seconds``
+#: (300.0s, cited by Contract 12) -- that default is unchanged.
+GIT_RESOURCE_PROVISIONING_TIMEOUT_FALLBACK_SECONDS = 120.0
+
+
+def git_resource_provisioning_timeout_seconds():
+    """The bounded deadline a git resource provisioning call may consume.
+
+    Read PER CALL through a LAZY import of
+    ``agent.core.tool_signal_classes.bounded_sync_deadline_seconds`` so an
+    operator's ``TM_BOUNDED_SYNC_DEADLINE_SECONDS`` applies without a restart,
+    and so this module never imports the agent layer at module scope.
+
+    Fail-safe: an unreadable / non-positive / non-float value falls back to
+    ``GIT_RESOURCE_PROVISIONING_TIMEOUT_FALLBACK_SECONDS`` -- never raises,
+    never degrades to "wait forever" or "wait zero".
+    """
+    try:
+        from agent.core.tool_signal_classes import bounded_sync_deadline_seconds
+
+        value = float(bounded_sync_deadline_seconds())
+    except Exception:
+        return GIT_RESOURCE_PROVISIONING_TIMEOUT_FALLBACK_SECONDS
+    if value <= 0:
+        return GIT_RESOURCE_PROVISIONING_TIMEOUT_FALLBACK_SECONDS
+    return value
+
 
 def _container_policy_denied(
     session_permissions=None, workspace_id=None, session_id=None
