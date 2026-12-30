@@ -39,6 +39,7 @@
 
 import { create } from 'zustand'
 import { fetchPermissionDefaults, fetchPermissionVocab } from '../globalApi'
+import { normalizePermissionVocab } from '../data/permissionVocab'
 
 // Permission safe defaults have a SINGLE OWNER: the backend
 // (thoughtmachine.security.SAFE_DEFAULTS), served via GET
@@ -242,6 +243,11 @@ const initialState = {
   // backend security/resource_catalog.py ENTRY_VOCAB / ENTRY_POLICIES).  {} means
   // UNAVAILABLE (the endpoint's own failure return), never "no permissions".
   permissionVocab: {},
+  // The SERVED rank order (GET /api/permission-vocab -> "ranks", the ONE
+  // owner security/resource_catalog.py GRANT_LEVEL_RANKS).  {} = the payload
+  // did not carry ranks: an explicit UNKNOWN for every lookup (permissionRank
+  // answers null), never a client-side table.
+  permissionRanks: {},
 }
 
 const useStore = create((set) => ({
@@ -689,11 +695,13 @@ const useStore = create((set) => ({
   // Replace the permission-vocab mirror with the backend's response.  Any
   // non-object (null / array / undefined) resets it to {} (fail-closed); an
   // empty object from the endpoint stays {} = UNAVAILABLE.
-  setPermissionVocab: (vocab) =>
-    set({
-      permissionVocab:
-        vocab && typeof vocab === 'object' && !Array.isArray(vocab) ? vocab : {},
-    }),
+  setPermissionVocab: (vocab) => {
+    // ONE normalisation point: the wire shape {"resources", "ranks"} is split
+    // here so every consumer keeps reading a resource-keyed map AND the served
+    // ranks land in their own slice.  No client module re-derives either.
+    const { resources, ranks } = normalizePermissionVocab(vocab)
+    set({ permissionVocab: resources, permissionRanks: ranks })
+  },
 
   reset: () => set({ ...initialState }),
 }))
@@ -731,6 +739,11 @@ void hydratePermissionVocab()
 // isDisplayOnly, entryLabel, askMeaningful, editingDisabledReason).
 export function usePermissionVocab() {
   return useStore((s) => s.permissionVocab) || {}
+}
+
+// The SERVED permission ranks ({} = the payload named none: explicit UNKNOWN).
+export function usePermissionRanks() {
+  return useStore((s) => s.permissionRanks) || {}
 }
 
 export default useStore
