@@ -25,6 +25,7 @@ from agent.control_ledger import current_scope, record, root_here
 from agent.core.state import allowed_tools_for_rule, restriction_rule
 from agent.core.turn_transaction import TurnTransaction
 from agent.core.turn_demand import Disposition
+from tools.cancellation import active_pause_event
 from tools.respond import Respond
 from tools.summarize_tool import SummarizeTool
 from agent.core.tool_signal_classes import (
@@ -238,6 +239,15 @@ def _ensure_gate_imported() -> bool:
 # Fallback session-permissions profile (re-exported from
 # agent/config/defaults.py so existing importers keep seeing it here).
 from agent.config.defaults import DEFAULT_SESSION_PERMISSIONS
+
+
+#: Slice of the bounded-sync waiter's join, in seconds.  The join used to be ONE
+#: call for the whole deadline, so a pause raised during a bounded-sync tool was
+#: noticed only AFTER the call ended -- i.e. at the deadline.  The slice is the
+#: pause slice the tree already uses for its own waits (``tools.sleep_tool``
+#: SLICE_SECONDS; ``agent/core/agent.py`` slices 0.1 s), so a pause releases the
+#: waiter within one slice instead of one deadline.
+_BOUNDED_SYNC_JOIN_SLICE_SECONDS = 0.1
 
 
 #: The one PAUSED tool-result shape.  A pause is resumable, so it must never be
@@ -1410,6 +1420,19 @@ class ToolExecutor:
         before: they own their own cancellation (stop token, wait cursor, job
         handle) and must never be abandoned by the executor.
 
+        PAUSE: the wait for the bounded-sync thread is SLICED, and every slice
+        first reads the turn's bound pause event (``tools.cancellation.
+        active_pause_event``) -- the interrupt check precedes the deadline
+        check, so a pause is reported as a pause and never as a timeout.  A
+        paused call returns the SAME interrupted envelope the between-calls gate
+        returns (``_paused_tool_content``) and hands it to the batch wind-down,
+        instead of burning the rest of the deadline.  The WAITER is released;
+        the daemon thread is NOT killed (Python cannot kill a thread), so this
+        is an abandon, not a preempt, and any work the call started may still be
+        pending.  The stop event is deliberately NOT observed here: a pause is
+        resumable, and the paused envelope must never be used to announce a
+        terminal stop, so a stop keeps this path's existing outcome.
+
         Raises:
             UnclassifiedToolError: the tool declares no signal class.
             ToolDeadlineExceeded: a bounded-sync call outlived its deadline.
@@ -1445,7 +1468,32 @@ class ToolExecutor:
             daemon=True,
         )
         thread.start()
-        thread.join(deadline)
+        # The turn's pause primitive, bound to the thread RUNNING the turn (this
+        # one) by the controller.  ``None`` when nothing is bound (direct/test
+        # use): the sliced join then behaves exactly as the single join did.
+        pause_event = active_pause_event()
+        remaining = deadline
+        while True:
+            # ORDER IS LOAD-BEARING (audit D16, the same rule as
+            # tools/workspace/worker_thread.py:3386-3390): the interrupt check
+            # PRECEDES the deadline check, so a pause is reported as PAUSED and
+            # never mislabelled as a timeout.
+            if pause_event is not None and pause_event.is_set():
+                # The WAITER is released; the daemon thread is NOT killed
+                # (Python cannot kill a thread) and keeps running, so the
+                # envelope names the abandon rather than claiming a preempt.
+                return _paused_tool_content(
+                    "Not run: the session was paused while this tool was "
+                    "executing. The call was abandoned, not interrupted, so any "
+                    "work it started may still be pending."
+                )
+            if remaining <= 0:
+                break
+            step = min(_BOUNDED_SYNC_JOIN_SLICE_SECONDS, remaining)
+            thread.join(step)
+            if not thread.is_alive():
+                break
+            remaining -= step
         if thread.is_alive():
             raise ToolDeadlineExceeded(tool_name, deadline)
         if 'error' in box:
