@@ -115,6 +115,9 @@ def test_the_census_reads_contract_9_off_the_real_ledger():
     # 11 ledger rows (the ledger has no Contract 4) + the 2 indicators.
     # Contract 11 joined the ledger in #914; Contract 12 joined it in the bounded-sync row PR.
     assert len(census["entries"]) == 13
+    # The blast radius of FAIL-unscoped-declaration, in one number: every entry
+    # whose path set names more than one file (all rows but C2 and C7).
+    assert census["multi_path_entries"] == 11
 
     by_id = {entry["id"]: entry for entry in census["entries"]}
     assert sorted(by_id) == ["B1", "B2", "C1", "C10", "C11", "C12", "C2", "C3",
@@ -281,3 +284,163 @@ def test_the_receipt_records_the_diff_and_is_deterministic(tmp_path):
     # A receipt can be matched to the diff it describes without the diff.
     assert text_first.endswith("\n")
     assert text_first == json.dumps(payload, sort_keys=True, indent=2) + "\n"
+
+
+# --- FAIL-unscoped-declaration -------------------------------------------------
+#
+# A ``file:``-less ``unaffected`` declaration matches EVERY changed path of the
+# entry it names, so on an entry that maps more than one changed mapped path the
+# single reason gets printed as the justification for a file it was not written
+# about. The gate refuses that instead of reporting it as accounted for.
+
+TWO_PATHS = ["pkg/gate.py", "pkg/gate2.py"]
+
+
+def _make_multi_root(tmp_path):
+    """A stand-in tree whose ONE contract row names TWO enforcement files.
+
+    Contract 1 maps ``pkg/gate.py`` AND ``pkg/gate2.py``, so a diff touching both
+    leaves one entry covering two changed mapped paths -- the shape
+    ``FAIL-unscoped-declaration`` exists for.
+    """
+    root = tmp_path / "multi"
+    (root / "docs").mkdir(parents=True)
+    (root / "pkg").mkdir()
+    (root / "tests").mkdir()
+    (root / "docs" / "CONTRACTS.md").write_text(
+        "# Contracts\n"
+        "\n"
+        "## Contract 1: the gate decides\n"
+        "\n"
+        "**Enforcement sites:** `pkg/gate.py::decide`, `pkg/gate2.py::decide2`\n"
+        "\n"
+        "**Mutation-proof test:** `tests/test_gate.py`\n",
+        encoding="utf-8",
+    )
+    (root / "pkg" / "gate.py").write_text("def decide():\n    return True\n",
+                                          encoding="utf-8")
+    (root / "pkg" / "gate2.py").write_text("def decide2():\n    return True\n",
+                                           encoding="utf-8")
+    (root / "tests" / "test_gate.py").write_text("def test_decide():\n    assert True\n",
+                                                 encoding="utf-8")
+    return root
+
+
+def test_a_file_less_unaffected_declaration_fails_on_a_multi_path_entry(tmp_path):
+    root = _make_multi_root(tmp_path)
+    census = TRIPWIRE.build_census(root)
+    assert census["mapped_files"]["pkg/gate.py"] == ["C1"]
+    assert census["mapped_files"]["pkg/gate2.py"] == ["C1"]
+    assert census["multi_path_entries"] == 1
+
+    receipt_path = _receipt(tmp_path)
+    body = _pr_block("C1", "unaffected", reason="the only hunk is in pkg/gate.py")
+    assert _run("BASE", root, TWO_PATHS, receipt_path, declarations_texts=(body,)) == 1
+
+    payload = json.loads(receipt_path.read_text(encoding="utf-8"))
+    assert payload["result"] == "fail"
+    rows = payload["changed_mapped_files"]
+    assert [row["path"] for row in rows] == TWO_PATHS
+    # BOTH paths are refused: the second must not be reported as accounted for by
+    # a reason written about the first.
+    assert [row["verdict"] for row in rows] == [TRIPWIRE.FAIL_UNSCOPED_DECLARATION] * 2
+    for row, judged in zip(rows, TWO_PATHS):
+        detail = row["detail"]
+        # The refusal names the entry, BOTH changed mapped paths it would answer
+        # for, the path being judged and the remedy.
+        assert "pkg/gate.py" in detail and "pkg/gate2.py" in detail
+        assert f"judging {judged}" in detail
+        assert f"file: {judged}" in detail
+        assert row["declaration"] == "C1"
+
+
+def test_one_file_scoped_unaffected_declaration_per_changed_path_passes(tmp_path):
+    root = _make_multi_root(tmp_path)
+    receipt_path = _receipt(tmp_path)
+    body = "\n\n".join([
+        _pr_block("C1", "unaffected", file="pkg/gate.py", reason="docstring-only edit"),
+        _pr_block("C1", "unaffected", file="pkg/gate2.py", reason="docstring-only edit"),
+    ])
+
+    assert _run("BASE", root, TWO_PATHS, receipt_path, declarations_texts=(body,)) == 0
+
+    payload = json.loads(receipt_path.read_text(encoding="utf-8"))
+    assert payload["result"] == "pass"
+    assert [row["verdict"] for row in payload["changed_mapped_files"]] \
+        == [TRIPWIRE.PASS_UNAFFECTED] * 2
+
+
+def test_a_file_less_unaffected_declaration_still_passes_on_one_changed_path(tmp_path):
+    # The count is over THIS run's changed mapped paths, never over the census:
+    # an entry with several census paths and ONE changed path is unambiguous, so
+    # today's behaviour stands.
+    root = _make_multi_root(tmp_path)
+    census = TRIPWIRE.build_census(root)
+    assert len(census["mapped_files"]) == 2
+
+    receipt_path = _receipt(tmp_path)
+    body = _pr_block("C1", "unaffected", reason="docstring-only edit")
+    assert _run("BASE", root, ["pkg/gate.py"], receipt_path,
+                declarations_texts=(body,)) == 0
+
+    payload = json.loads(receipt_path.read_text(encoding="utf-8"))
+    assert payload["result"] == "pass"
+    assert [row["verdict"] for row in payload["changed_mapped_files"]] \
+        == [TRIPWIRE.PASS_UNAFFECTED]
+
+
+def test_an_affected_declaration_needs_no_file_scope_on_a_multi_path_entry(tmp_path):
+    # An ``affected`` declaration answers for the whole entry with a receipt,
+    # which is the same claim whatever the number of changed files.
+    root = _make_multi_root(tmp_path)
+    receipt_path = _receipt(tmp_path)
+    body = _pr_block("C1", "affected", receipt="tests/test_gate.py")
+    changed = TWO_PATHS + ["tests/test_gate.py"]
+
+    assert _run("BASE", root, changed, receipt_path,
+                declarations_texts=(body,)) == 0
+
+    payload = json.loads(receipt_path.read_text(encoding="utf-8"))
+    assert payload["result"] == "pass"
+    assert [row["verdict"] for row in payload["changed_mapped_files"]] \
+        == [TRIPWIRE.PASS_RECEIPT] * 2
+
+
+def test_a_malformed_declaration_outranks_the_unscoped_verdict(tmp_path):
+    # First match wins, and validation is first: a broken block stays a broken
+    # block on a multi-path entry rather than turning into the new verdict.
+    root = _make_multi_root(tmp_path)
+    receipt_path = _receipt(tmp_path)
+    body = _pr_block("C1", "unaffected")  # no reason: malformed
+
+    assert _run("BASE", root, TWO_PATHS, receipt_path, declarations_texts=(body,)) == 1
+
+    payload = json.loads(receipt_path.read_text(encoding="utf-8"))
+    assert [row["verdict"] for row in payload["changed_mapped_files"]] \
+        == [TRIPWIRE.FAIL_MALFORMED] * 2
+
+
+def test_the_real_ledger_no_longer_mis_attributes_an_agent_reason(tmp_path):
+    # The observed seam output printed ``PASS-unaffected agent/core/tool_executor.py
+    # -- declared unaffected: the only hunk in agent/core/agent.py is line 2559``:
+    # one file's reason reported as the justification for another. Contract 9
+    # maps both, so a file-less ''unaffected'' declaration on it must now be
+    # refused for BOTH rows.
+    census = TRIPWIRE.build_census(REPO_ROOT)
+    assert census["mapped_files"]["agent/core/agent.py"] == ["C9"]
+    assert "C9" in census["mapped_files"]["agent/core/tool_executor.py"]
+
+    body = _pr_block("C9", "unaffected",
+                     reason="the only hunk in agent/core/agent.py is line 2559")
+    changed = ["agent/core/agent.py", "agent/core/tool_executor.py"]
+    receipt_path = _receipt(tmp_path)
+
+    assert _run("2f089e7a", REPO_ROOT, changed, receipt_path,
+                declarations_texts=(body,)) == 1
+
+    payload = json.loads(receipt_path.read_text(encoding="utf-8"))
+    rows = payload["changed_mapped_files"]
+    assert [row["path"] for row in rows] == changed
+    assert [row["verdict"] for row in rows] == [TRIPWIRE.FAIL_UNSCOPED_DECLARATION] * 2
+    assert "judging agent/core/tool_executor.py" in rows[1]["detail"]
+
