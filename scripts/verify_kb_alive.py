@@ -179,6 +179,7 @@ LEGACY_ALIVE_DOCS: dict[str, str] = {
     "project/MANDATORY_STOP.md": "2027-01-10",
     "project/ORCHESTRATOR_GUIDE.md": "2027-01-10",
     "project/architecture_invariants.md": "2027-01-10",
+    "project/contract_kb_link_design_2026-12-16.md": "2027-01-14",
     "project/envelope_truth_tickets_2026-12-16.md": "2027-01-10",
     "project/execution_tooling_limitations.md": "2027-01-10",
     "project/f1_permission_ui_part2_ticket_2026-12-16.md": "2027-01-10",
