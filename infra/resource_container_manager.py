@@ -234,6 +234,33 @@ from thoughtmachine.container_record.hook import agent_created_by, record_creati
 _RESOURCE_IMAGE_READY = False
 _RESOURCE_IMAGE_LOCK = threading.Lock()
 
+# A Docker-layer failure means the cached image may no longer be usable (the
+# image was pruned/replaced underneath us, or its container cannot be created
+# from it). Those reasons drop the readiness cache so the next call re-checks
+# and, if needed, rebuilds the image instead of trusting a stale True.
+# Policy / unknown-resource / timeout failures say nothing about the image, so
+# they keep the cache.
+_DOCKER_LAYER_FAILURE_REASONS = frozenset(
+    {"build_failed", "container_create_failed", "fallback_used", "provisioning_error"}
+)
+
+
+def _invalidate_resource_image_cache(reason):
+    """Drop the image-readiness cache after a Docker-layer failure.
+
+    Only logs when the cache actually held a warm ``True`` verdict: a failure
+    while the cache is already cold is the expected retry path, not news.
+    """
+    global _RESOURCE_IMAGE_READY
+    was_warm = _RESOURCE_IMAGE_READY
+    _RESOURCE_IMAGE_READY = False
+    if was_warm:
+        _LOG.warning(
+            "resource image readiness cache invalidated (reason=%s); the next "
+            "ensure_resource call will re-check the image",
+            reason,
+        )
+
 
 def _hash_resource_bytes(requirements_bytes, dockerfile_bytes) -> str:
     """Deterministic sha256 (hex) over the exact bytes that get built."""
@@ -1451,7 +1478,7 @@ class ResourceContainerManager:
         thread.join(limit)
 
         if thread.is_alive():
-            return {
+            result = {
                 "mode": "unavailable",
                 "container_id": None,
                 "status": "timeout",
@@ -1464,9 +1491,9 @@ class ResourceContainerManager:
                 "failure_reason": "provisioning_timeout",
                 "fallback_used": False,
             }
-        if "error" in box:
+        elif "error" in box:
             exc = box["error"]
-            return {
+            result = {
                 "mode": "unavailable",
                 "container_id": None,
                 "status": "error",
@@ -1476,7 +1503,19 @@ class ResourceContainerManager:
                 "failure_reason": "provisioning_error",
                 "fallback_used": False,
             }
-        return box["result"]
+        else:
+            result = box["result"]
+
+        # A Docker-layer failure (image gone, container cannot be created or
+        # started) invalidates the cached image-readiness verdict so the next
+        # call re-checks instead of trusting a stale True. Policy denials,
+        # unknown resources and provisioning timeouts say nothing about the
+        # image and keep the cache intact.
+        if result.get("failure_reason") in _DOCKER_LAYER_FAILURE_REASONS:
+            _invalidate_resource_image_cache(
+                "%s: %s" % (name, result.get("failure_reason"))
+            )
+        return result
 
     def _ensure_resource_unbounded(self, name):
         """Ensure the named hidden resource is available (state machine).

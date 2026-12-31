@@ -1332,36 +1332,26 @@ class GitReadTool(ToolBase):
             return self._exec_container_raw(
                 repo_root, args, timeout=timeout, manager=manager
             )
-        # "unavailable" OR degraded ("host_fallback"): the container cannot
-        # run git here. Fall through to the hardened host backend when the
-        # workspace ceiling allows host resources, naming the reason (never
-        # silently); otherwise refuse naming BOTH layers and touching no
-        # container client.
-        host_denied = self._host_execution_denied_reason()
-        if not host_denied:
-            fallback_reason = failure_reason or "host_fallback"
-            logger.warning(
-                "GitReadTool git resource unavailable (%s); falling back to "
-                "the host git backend (operation=%s, failure_reason=%s)",
-                detail,
-                self.operation,
-                fallback_reason,
-            )
-            self._last_execution_mode = "host"
-            self._last_failure_reason = fallback_reason
-            return self._exec_host_raw(repo_root, args, timeout=timeout)
+        # "unavailable" OR degraded ("host_fallback"): FAIL LOUD -- there is NO host
+        # fallback (the hardened host backend injects --no-verify /
+        # core.hooksPath=/dev/null, silently bypassing the container QA gate /
+        # hooks). The refusal names the container layer and its failure_reason.
+        # `execution_mode` is the ROUTED mode of the resource -- "containerized" |
+        # "host" (selected by config/catalog above) | "unavailable" (this
+        # refusal) -- not a report of where the call executed.
+        # `allow_host_resources` is never consulted on this path.
         logger.error(
-            "GitReadTool git resource unavailable and host port denied: %s "
-            "(operation=%s)",
+            "GitReadTool git resource unavailable: %s (operation=%s)",
             detail,
             self.operation,
         )
         self._last_execution_mode = "unavailable"
-        self._last_failure_reason = failure_reason or "container_unavailable"
-        refusal = f"GitReadTool: containerized git execution unavailable: {detail}"
-        if failure_reason:
-            refusal += f" (failure_reason: {failure_reason})"
-        raise RuntimeError(f"{refusal}; host git port denied: {host_denied}")
+        reason = failure_reason or "container_unavailable"
+        self._last_failure_reason = reason
+        raise RuntimeError(
+            f"GitReadTool: containerized git execution unavailable: {detail} "
+            f"(failure_reason: {reason})"
+        )
 
     def _git_environment(self) -> dict:
         """Read half of the ``git_environment`` seam.

@@ -1,20 +1,24 @@
-"""Git execution must NEVER *silently* fall back to the host.
+"""Git execution must NEVER fall back to the host.
 
-The ruled policy (superseding the earlier "no host fallback at all" one):
+The ruled policy (this file pins it):
 
-* When the container resource is degraded (``host_fallback``) or otherwise
-  unavailable (``unavailable``) and the workspace ceiling ALLOWS host
-  resources, ``_run_git_raw`` runs the hardened host path and SAYS SO --
-  ``execution_mode: host`` with a non-empty ``failure_reason`` (this is what
-  makes git work on a Windows host without Docker).
-* With the host port DENIED the call refuses loudly (``RuntimeError`` naming
-  both layers); the host backend never runs.
+* The resource container is the ONLY execution path in container mode. When
+  the container resource is degraded (``host_fallback``) or otherwise
+  unavailable (``unavailable``), ``_run_git_raw`` REFUSES loudly with a
+  ``RuntimeError`` naming the container layer -- even when the workspace
+  ceiling ALLOWS host resources.  The hardened host backend never runs, so a
+  broken container can never silently bypass the container QA gate / hooks.
+* The refusal names the RESOURCE layer only: the host ceiling
+  (``allow_host_resources``) is never consulted, so the same call refuses with
+  the same wording whether the workspace allows host resources or not.
+* ``execution_mode`` therefore reports only what actually ran: ``containerized``
+  (the resource container), ``host`` (host mode SELECTED by config/catalog, not
+  a fallback) or ``unavailable`` (this refusal).
 * The container-status route no longer projects a host-execution event, and
   the writer that produced it is gone (``web_ui.backend.server`` no longer
   exposes ``_host_execution_json``).
-* Host-only execution (container mode inactive) remains gated on the
-  workspace ``allow_host_resources`` kill-switch and never records a
-  host-fallback event.
+* Host-only execution (container mode inactive) remains gated on the workspace
+  ``allow_host_resources`` kill-switch and never records a host-fallback event.
 * The ``allow_host_fallback`` parameter has been dropped from the internal
   git execution helpers.
 
@@ -113,8 +117,37 @@ def _host_event_log(tmp_path):
     )
 
 
+def _degraded_result(mode, failure_reason=None):
+    """An ensure_resource result that cannot run git in the container."""
+    result = {
+        "mode": mode,
+        "container_id": None,
+        "status": None,
+        "image": None,
+        "detail": (
+            "resource image unavailable"
+            if mode == "host_fallback"
+            else "container resources disabled/denied"
+        ),
+    }
+    if failure_reason is not None:
+        result["failure_reason"] = failure_reason
+    return result
+
+
+def _degraded_tool(tmp_path, monkeypatch, mode, operation="status", allow_host=True):
+    """A container-mode tool wired to a degraded fake resource manager."""
+    _write_workspace_config(tmp_path, monkeypatch, allow_host=allow_host)
+    manager = _FakeEnsureManager(_degraded_result(mode))
+    tool = _container_tool(tmp_path, operation=operation)
+    object.__setattr__(tool, "_resource_manager", manager)
+    host = _HostCallRecorder()
+    monkeypatch.setattr(tool, "_exec_host_raw", host)
+    return tool, manager, host
+
+
 # ---------------------------------------------------------------------------
-# (a) container unavailable + host ALLOWED -> host fallback runs, loudly
+# (a) container degraded/unavailable + host ALLOWED -> refused, host never runs
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize("operation", ["status", "commit"])
 @pytest.mark.parametrize(
@@ -122,44 +155,36 @@ def _host_event_log(tmp_path):
     ["host_fallback", "unavailable"],
     ids=["degraded", "unavailable"],
 )
-def test_container_unavailable_falls_back_to_host_when_allowed(
+def test_container_unavailable_refuses_even_when_host_allowed(
     tmp_path, monkeypatch, mode, operation
 ):
-    """Degraded/unavailable container + allow_host_resources -> host runs.
+    """A degraded/unavailable container resource REFUSES -- there is no host
+    fallback, not even with ``allow_host_resources: true``.
 
-    POLICY FLIP (ruled): host fallback is permitted when the workspace ceiling
-    allows host resources; it is announced (execution_mode: host + a named
-    failure_reason), never silent, and the container is never exec'd.
+    The refusal names the resource layer and its detail; the hardened host
+    backend never runs and the container is never exec'd.
     """
-    _write_workspace_config(tmp_path, monkeypatch, allow_host=True)
-    manager = _FakeEnsureManager(
-        {
-            "mode": mode,
-            "container_id": None,
-            "status": None,
-            "image": None,
-            "detail": (
-                "resource image unavailable"
-                if mode == "host_fallback"
-                else "container resources disabled/denied"
-            ),
-        }
+    tool, manager, host = _degraded_tool(
+        tmp_path, monkeypatch, mode, operation=operation, allow_host=True
     )
-    tool = _container_tool(tmp_path, operation=operation)
-    object.__setattr__(tool, "_resource_manager", manager)
-    host = _HostCallRecorder()
-    monkeypatch.setattr(tool, "_exec_host_raw", host)
 
     args = ["commit", "-m", "x"] if operation == "commit" else ["status"]
-    tool._run_git_raw(tmp_path, args)
+    with pytest.raises(
+        RuntimeError, match="containerized git execution unavailable"
+    ) as excinfo:
+        tool._run_git_raw(tmp_path, args)
 
-    # The host backend ran; the container was never exec'd.
+    message = str(excinfo.value)
+    assert tool._resource_manager.result["detail"] in message
+    # The host backend never ran and the container was never exec'd.
+    assert host.calls == []
     assert not [c for c in manager.calls if c[0] == "exec"]
-    assert host.calls == [(str(tmp_path), args)]
-    # The fallback is ANNOUNCED, not silent.
-    assert tool._last_execution_mode == "host"
+    # The refusal does not ride on the host port: the ceiling is not named.
+    assert "allow_host_resources" not in message
+    # execution_mode says what actually happened: nothing ran.
+    assert tool._last_execution_mode == "unavailable"
     assert tool._last_failure_reason
-    assert "failure_reason: none" not in tool._with_mode("x")
+    assert "execution_mode: host" not in tool._with_mode("x")
     # No host-execution event is ever recorded.
     assert not _host_event_log(tmp_path).exists()
 
@@ -169,23 +194,25 @@ def test_container_unavailable_falls_back_to_host_when_allowed(
     ["host_fallback", "unavailable"],
     ids=["degraded", "unavailable"],
 )
-def test_container_unavailable_raised_when_host_port_denied(
-    tmp_path, monkeypatch, mode
-):
-    """Degraded/unavailable container + host DENIED -> loud refusal."""
-    _write_workspace_config(tmp_path, monkeypatch, allow_host=False)
+def test_refusal_wording_ignores_the_host_ceiling(tmp_path, monkeypatch, mode):
+    """The host ceiling is NOT consulted: the refusal is identical either way."""
+    messages = {}
+    for allow_host in (True, False):
+        tool, _manager, host = _degraded_tool(
+            tmp_path, monkeypatch, mode, operation="status", allow_host=allow_host
+        )
+        with pytest.raises(RuntimeError) as excinfo:
+            tool._run_git_raw(tmp_path, ["status"])
+        messages[allow_host] = str(excinfo.value)
+        assert host.calls == []
+    assert messages[True] == messages[False]
+
+
+def test_refusal_names_the_failure_reason(tmp_path, monkeypatch):
+    """A named failure_reason from the resource layer reaches the refusal."""
+    _write_workspace_config(tmp_path, monkeypatch, allow_host=True)
     manager = _FakeEnsureManager(
-        {
-            "mode": mode,
-            "container_id": None,
-            "status": None,
-            "image": None,
-            "detail": (
-                "resource image unavailable"
-                if mode == "host_fallback"
-                else "container resources disabled/denied"
-            ),
-        }
+        _degraded_result("host_fallback", failure_reason="build_failed")
     )
     tool = _container_tool(tmp_path, operation="status")
     object.__setattr__(tool, "_resource_manager", manager)
@@ -197,16 +224,23 @@ def test_container_unavailable_raised_when_host_port_denied(
     ) as excinfo:
         tool._run_git_raw(tmp_path, ["status"])
 
-    assert "allow_host_resources" in str(excinfo.value)
+    assert str(excinfo.value).endswith("(failure_reason: build_failed)")
+    assert tool._last_failure_reason == "build_failed"
     assert host.calls == []
-    assert not [c for c in manager.calls if c[0] == "exec"]
-    assert tool._last_failure_reason
-    assert not _host_event_log(tmp_path).exists()
 
-    # The route-side host-execution projection is gone.
-    import web_ui.backend.server as server_mod
 
-    assert not hasattr(server_mod, "_host_execution_json")
+def test_refusal_without_a_manager_reason_still_names_one(tmp_path, monkeypatch):
+    """A degrading resource with NO failure_reason still never reports 'none'."""
+    tool, _manager, host = _degraded_tool(
+        tmp_path, monkeypatch, "host_fallback", operation="status", allow_host=True
+    )
+
+    with pytest.raises(RuntimeError, match="containerized git execution unavailable"):
+        tool._run_git_raw(tmp_path, ["status"])
+
+    assert tool._last_failure_reason == "container_unavailable"
+    assert "failure_reason: none" not in tool._with_mode("x")
+    assert host.calls == []
 
 
 # ---------------------------------------------------------------------------
@@ -233,7 +267,17 @@ def test_host_mode_kill_switch_round_trip(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# (c) internal helpers drop the allow_host_fallback parameter
+# (c) the route-side host-execution projection is gone
+# ---------------------------------------------------------------------------
+def test_route_side_host_execution_projection_is_gone():
+    """The writer that produced host-execution events was removed."""
+    import web_ui.backend.server as server_mod
+
+    assert not hasattr(server_mod, "_host_execution_json")
+
+
+# ---------------------------------------------------------------------------
+# (d) internal helpers drop the allow_host_fallback parameter
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize(
     "cls,method",
