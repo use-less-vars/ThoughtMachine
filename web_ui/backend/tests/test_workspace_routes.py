@@ -199,3 +199,150 @@ class TestPutPermissionsValidation:
         detail = resp.json().get("detail", {})
         errors = detail.get("errors", []) if isinstance(detail, dict) else []
         assert isinstance(errors, list) and errors
+
+
+# ════════════════════════════════════════════════════════════════════════════════
+# resource_placement — resolved placement payload (GET) + persistence (PUT)
+# ════════════════════════════════════════════════════════════════════════════════
+
+
+class TestGetPermissionsResourcePlacementPayload:
+    @pytest.mark.trust_harness
+    def test_get_payload_lists_every_placed_resource(self, fake_ws_dir):
+        _seed_config(
+            fake_ws_dir,
+            allow_host_resources=True,
+            resource_placement={"git": "container"},
+        )
+
+        resp = client.get("/api/workspace/ws-test/permissions")
+        assert resp.status_code == 200, resp.text
+        payload = resp.json()["resource_placement"]
+        assert set(payload) >= {"git", "ee_solver", "host_bash", "filesystem"}
+
+        # A resource the workspace pins is sourced from the workspace map.
+        git = payload["git"]
+        assert git["declared"] == "container"
+        assert git["placement"] == "container"
+        assert git["source"] == "workspace"
+        assert git["allowed"] is True
+        assert git["layer"] is None
+
+        # A resource the workspace does not mention keeps its declared value.
+        ee_solver = payload["ee_solver"]
+        assert ee_solver["declared"] == "host"
+        assert ee_solver["placement"] == "host"
+        assert ee_solver["source"] == "declared"
+        assert ee_solver["allowed"] is True
+        assert ee_solver["layer"] is None
+
+        # The workspace ceiling (permissions.host_bash is false) is its own
+        # layer and refuses before the kill switch is consulted.
+        host_bash = payload["host_bash"]
+        assert host_bash["allowed"] is False
+        assert host_bash["layer"] == "ceiling"
+
+    @pytest.mark.trust_harness
+    def test_get_payload_marks_kill_switch_refusal(self, fake_ws_dir):
+        _seed_config(fake_ws_dir, allow_host_resources=False)
+
+        resp = client.get("/api/workspace/ws-test/permissions")
+        assert resp.status_code == 200, resp.text
+        payload = resp.json()["resource_placement"]
+        ee_solver = payload["ee_solver"]
+        assert ee_solver["placement"] == "host"
+        assert ee_solver["source"] == "declared"
+        assert ee_solver["allowed"] is False
+        assert ee_solver["layer"] == "kill switch"
+        assert "allow_host_resources" in ee_solver["reason"]
+
+    @pytest.mark.trust_harness
+    def test_get_payload_marks_disabled_placement(self, fake_ws_dir):
+        _seed_config(
+            fake_ws_dir,
+            allow_host_resources=True,
+            resource_placement={"git": "disabled"},
+        )
+
+        resp = client.get("/api/workspace/ws-test/permissions")
+        assert resp.status_code == 200, resp.text
+        git = resp.json()["resource_placement"]["git"]
+        assert git["declared"] == "container"
+        assert git["placement"] == "disabled"
+        assert git["source"] == "workspace"
+        assert git["allowed"] is False
+        assert git["layer"] == "placement"
+
+
+class TestPutPermissionsResourcePlacement:
+    @pytest.mark.trust_harness
+    def test_placement_persists_and_is_echoed(self, fake_ws_dir):
+        _seed_config(fake_ws_dir, allow_host_resources=True)
+
+        resp = client.put(
+            "/api/workspace/ws-test/permissions",
+            json={
+                "permissions": dict(VALID_PERMISSIONS),
+                "resource_placement": {"git": "container"},
+            },
+        )
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        assert data["resource_placement"]["git"]["placement"] == "container"
+        assert data["resource_placement"]["git"]["source"] == "workspace"
+        assert workspace_routes._load_workspace_config("ws-test")[
+            "resource_placement"
+        ] == {"git": "container"}
+
+    @pytest.mark.trust_harness
+    def test_omitted_placement_leaves_saved_map_untouched(self, fake_ws_dir):
+        _seed_config(
+            fake_ws_dir,
+            allow_host_resources=True,
+            resource_placement={"git": "disabled"},
+        )
+
+        resp = client.put(
+            "/api/workspace/ws-test/permissions",
+            json={"permissions": dict(VALID_PERMISSIONS)},
+        )
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        assert data["resource_placement"]["git"]["placement"] == "disabled"
+        assert data["resource_placement"]["git"]["allowed"] is False
+        cfg = workspace_routes._load_workspace_config("ws-test")
+        assert cfg["resource_placement"] == {"git": "disabled"}
+
+
+class TestPutPermissionsResourcePlacementValidation:
+    @pytest.mark.trust_harness
+    @pytest.mark.parametrize(
+        "bad_map",
+        [
+            {"git": "garbled"},
+            {"not_a_resource": "host"},
+            {"git": "host"},
+            {"ee_solver": "container"},
+            {"git": 5},
+        ],
+    )
+    def test_invalid_placement_rejected_with_422(self, fake_ws_dir, bad_map):
+        _seed_config(fake_ws_dir, allow_host_resources=True)
+
+        resp = client.put(
+            "/api/workspace/ws-test/permissions",
+            json={
+                "permissions": dict(VALID_PERMISSIONS),
+                "resource_placement": bad_map,
+            },
+        )
+        assert resp.status_code == 422, resp.text
+        detail = resp.json().get("detail", {})
+        errors = detail.get("errors", []) if isinstance(detail, dict) else []
+        assert isinstance(errors, list) and errors
+
+        # Nothing was persisted: the refusal is fail-closed.
+        call_errors = [e for e in errors if "resource" in e or "placement" in e]
+        assert call_errors, errors
+        cfg = workspace_routes._load_workspace_config("ws-test")
+        assert "resource_placement" not in cfg

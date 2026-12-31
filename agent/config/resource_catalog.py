@@ -330,3 +330,72 @@ def validate_workspace_permissions(
         normalized[name] = permitted
     return normalized, errors
 
+
+
+def validate_workspace_resource_placement(
+    raw: Any,
+) -> Tuple[Dict[str, str], List[str]]:
+    """Validate and normalise a workspace ``resource_placement`` mapping.
+
+    ``raw`` is the ``resource_placement`` value from a workspace config (the
+    PUT body's field or the stored ``config.json`` key).  The setting is a
+    workspace ceiling on WHERE a resource may run, orthogonal to the ceiling,
+    the grant and the kill switch (design: ``.thoughtmachine/working_docs/
+    resource-placement-design-2026-12-31.md``); the closed vocabulary is
+    ``container`` | ``host`` | ``disabled``.
+
+    Fail-closed on every axis, and nothing is silently dropped:
+
+    - a non-object value is refused, never coerced to an empty map;
+    - an unknown resource name is refused BY NAME;
+    - a ``display_only`` resource (which carries no declared placement) is
+      refused BY NAME;
+    - a value outside the closed vocabulary is refused with the closed set
+      printed;
+    - a value that WIDENS the resource's declared placement (``host`` for a
+      resource declared ``container``, or the reverse) is refused with both
+      placements printed -- the workspace setting may only narrow.
+
+    Returns ``(normalised, errors)``, the same shape as
+    :func:`validate_workspace_permissions`.
+    """
+    errors: List[str] = []
+    normalized: Dict[str, str] = {}
+    if not isinstance(raw, dict):
+        return {}, [
+            "resource_placement must be an object mapping resource name to "
+            "placement"
+        ]
+    from security.resource_placement import (
+        PLACEMENT_VALUES,
+        declared_placement,
+        is_known_resource,
+    )
+
+    for name, value in raw.items():
+        declared = declared_placement(name)
+        if declared is None:
+            if is_known_resource(name):
+                errors.append(
+                    f"resource '{name}': display-only resource carries no "
+                    "placement"
+                )
+            else:
+                errors.append(
+                    f"unknown resource '{name}' in resource_placement"
+                )
+            continue
+        if not isinstance(value, str) or value not in PLACEMENT_VALUES:
+            errors.append(
+                f"resource '{name}': invalid placement '{value}' "
+                f"(expected one of {PLACEMENT_VALUES})"
+            )
+            continue
+        if value == "disabled" or value == declared:
+            normalized[name] = value
+            continue
+        errors.append(
+            f"resource '{name}': placement '{value}' is not available -- "
+            f"declared placement is '{declared}'"
+        )
+    return normalized, errors

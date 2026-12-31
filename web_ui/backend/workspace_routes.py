@@ -3287,6 +3287,7 @@ class WorkspacePermissionsBody(BaseModel):
 
     permissions: Dict[str, Union[str, bool, Dict[str, Any]]]
     allow_host_resources: Optional[bool] = None
+    resource_placement: Optional[Dict[str, Any]] = None
 
 
 class WorkspaceCreateBody(BaseModel):
@@ -3385,6 +3386,8 @@ async def get_workspace_permissions(ws_id: str) -> Dict[str, Any]:
         if isinstance(raw_cfg_permissions, dict) and raw_cfg_permissions
         else {}
     )
+    from security.resource_placement import workspace_placement_payload
+
     return {
         "workspace_id": ws_id,
         "purpose": purpose,
@@ -3392,6 +3395,7 @@ async def get_workspace_permissions(ws_id: str) -> Dict[str, Any]:
         "allow_host_resources": allow_host_resources,
         "raw": raw,
         "declared_ceiling": permissions,
+        "resource_placement": workspace_placement_payload(ws_id, cfg),
         "resolved_at": datetime.now(timezone.utc).isoformat(),
     }
 
@@ -3460,8 +3464,12 @@ async def put_workspace_permissions(
     assessment. ``allow_host_resources`` is updated only when explicitly
     provided in the body (None leaves the saved value untouched).
     """
-    from agent.config.resource_catalog import validate_workspace_permissions
+    from agent.config.resource_catalog import (
+        validate_workspace_permissions,
+        validate_workspace_resource_placement,
+    )
     from agent.config.risk_model import compute_workspace_risk
+    from security.resource_placement import workspace_placement_payload
 
     ensure_workspace_dirs(ws_id)
     normalized, errors = validate_workspace_permissions(body.permissions)
@@ -3470,11 +3478,24 @@ async def put_workspace_permissions(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail={"errors": errors},
         )
+    placement_errors: List[str] = []
+    normalized_placement: Dict[str, str] = {}
+    if body.resource_placement is not None:
+        normalized_placement, placement_errors = (
+            validate_workspace_resource_placement(body.resource_placement)
+        )
+        if placement_errors:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail={"errors": placement_errors},
+            )
 
     cfg = _load_workspace_config(ws_id)
     if body.allow_host_resources is not None:
         cfg["allow_host_resources"] = bool(body.allow_host_resources)
     cfg["permissions"] = normalized
+    if body.resource_placement is not None:
+        cfg["resource_placement"] = normalized_placement
     _save_workspace_config(ws_id, cfg)
     _notify_workspace_permissions_changed(ws_id)
 
@@ -3490,6 +3511,7 @@ async def put_workspace_permissions(
         "purpose": purpose,
         "permissions": normalized,
         "allow_host_resources": allow_host_resources,
+        "resource_placement": workspace_placement_payload(ws_id, cfg),
         "risk": risk,
         "raw": normalized,
         "effective": normalized,
