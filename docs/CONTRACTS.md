@@ -582,7 +582,7 @@ no grant in production: the one declaration in the tree is the shipped solver's 
 (`tools/host_solver_tool.py::_declared_needs_credentials:199-216`). Two hand-authored catalogues coexist — the definitions shipped under
 `thoughtmachine/resource_definitions/` and `agent/config/resource_catalog.json` — and are not
 derived from one another; placement and needs are derived at request time
-(`web_ui/backend/server.py::_solver_declared_credentials:5104-5121`), so a user resource has no UI
+(`web_ui/backend/server.py::_solver_declared_credentials:5113-5130`), so a user resource has no UI
 row without a per-workspace read. Approved slice-1 defaults, NOT built: a workspace-scope
 definition directory in the vault, operator-only import, `runs.tool` limited to `HostSolverTool`,
 and host placement only. Scope, stated honestly: this row claims nothing today. The two refusals it
