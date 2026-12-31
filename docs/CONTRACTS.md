@@ -38,7 +38,7 @@ reaches the tool as an authority fact.
 (`session_id = getattr(self, 'session_id', None)`, then a `SessionRegistry` lookup), and the authority
 pair in `agent/core/tool_executor.py` that makes a caller-supplied value unreachable: the discard at
 `agent/core/tool_executor.py::ToolExecutor._execute_single_tool` (`tool_args.pop('session_id', None)`,
-before validation) and the injection at `:818` (`tool_args['session_id'] = session_id`, from the
+before validation) and the injection at `:828` (`tool_args['session_id'] = session_id`, from the
 executor's own authenticated value):
 
 ```python
@@ -399,7 +399,7 @@ stopped at that surface; this contract does not claim otherwise.
    a port parameter and requires `normalize_session_grant("credential", ...).get("use", "deny") ==
    "allow"` before it resolves a `credential_ref` (`thoughtmachine/host_port.py::_preflight:1319-1339`);
    the tool-argument placeholder path requires `credential:use` through the gate and refuses when
-   the gate cannot answer (`agent/core/tool_executor.py:1068-1093`). `credential` is deliberately
+   the gate cannot answer (`agent/core/tool_executor.py:1078-1103`). `credential` is deliberately
    not a row of the port's `AUTHORIZED_VALUES`: it is spent through a parameter, never named by a
    caller. Resolution and injection happen at call time only, inside the host port
    (`thoughtmachine/host_port.py::_credential_env:1042-1116`), which takes ONE credential NAME or
@@ -417,7 +417,7 @@ stopped at that surface; this contract does not claim otherwise.
    into its PRE row (`thoughtmachine/host_port.py:1425-1428`), and promises in its own docstring that env values are
    never written to the audit trail, a log or an exception message, key names only
    (`thoughtmachine/host_port.py:1513-1514`). The tool path emits one `CREDENTIAL_USE` per name
-   with payload `{credential_name, tool_name, session_id}` (`agent/core/tool_executor.py:1117-1138`).
+   with payload `{credential_name, tool_name, session_id}` (`agent/core/tool_executor.py:1127-1148`).
    Resolving the agent `api_key` placeholder emits one `CREDENTIAL_USE` event per resolved name,
    with the credential NAME in the payload and the value never on the bus
    (`agent/core/agent.py:1304-1323`).
@@ -455,8 +455,8 @@ stopped at that surface; this contract does not claim otherwise.
 **Enforcement site:** `thoughtmachine/host_port.py::_credential_names:964-1039`,
 `thoughtmachine/host_port.py::_credential_env:1042-1116`,
 `thoughtmachine/host_port.py::_preflight:1319-1339`, `thoughtmachine/host_port.py:1281-1308`,
-`thoughtmachine/host_port.py:1382-1428`, `agent/core/tool_executor.py:1068-1093`,
-`agent/core/tool_executor.py:1117-1138`,
+`thoughtmachine/host_port.py:1382-1428`, `agent/core/tool_executor.py:1078-1103`,
+`agent/core/tool_executor.py:1127-1148`,
 `agent/core/agent.py::_resolve_credential_placeholder:1278-1390`, `agent/credentials/injector.py:73-99`,
 `agent/credentials/injector.py::_validate_key`, `thoughtmachine/validation.py:63-67`,
 `security/sandboxed_execution.py:37-46`, `thoughtmachine/git_auth_env.py:50`,
@@ -666,7 +666,7 @@ permission or ceiling does not allow it. Five mechanisms hold it up.
    container or resource state may still be pending
    (`agent/core/tool_signal_classes.py::ToolDeadlineExceeded`), and the executor returns that
    exception's own `failure_reason` (`tool_timeout`)
-   (`agent/core/tool_executor.py:1366-1381`). `cooperative_long` and `async_job` tools run INLINE and
+   (`agent/core/tool_executor.py:1376-1391`). `cooperative_long` and `async_job` tools run INLINE and
    are never abandoned.
 3. *A container-category call the effective grant denies is refused FAST, from the grant, with the
    container manager's own wording, touching no container client.* `container_denial_refusal` makes
@@ -681,7 +681,7 @@ permission or ceiling does not allow it. Five mechanisms hold it up.
    (`agent/core/tool_signal_classes.py::FALLBACK_CONTAINER_DENIED_DETAIL`). The call site is the ONE
    gate path for a call, checked after the grant is resolved and before the category gate and any
    client is touched (`agent/core/tool_executor.py::ToolExecutor._gate_verdict_for_call`,
-   `agent/core/tool_executor.py:844`).
+   `agent/core/tool_executor.py:854`).
 4. *Every `success:False` result carries a `failure_reason`.* Each error return in the executor
    carries one: the `ToolDeadlineExceeded` handler returns `e.failure_reason`, the
    `UnclassifiedToolError` handler returns `e.failure_reason`, and invalid arguments, gate refusals,
@@ -707,11 +707,11 @@ permission or ceiling does not allow it. Five mechanisms hold it up.
 `agent/core/tool_signal_classes.py::container_denial_refusal`,
 `agent/core/tool_signal_classes.py::requires_container_category`,
 `agent/core/tool_signal_classes.py::FALLBACK_CONTAINER_DENIED_DETAIL`;
-`agent/core/tool_executor.py::ToolExecutor._run_under_signal_class:1397-1453` (the daemon thread and
+`agent/core/tool_executor.py::ToolExecutor._run_under_signal_class:1407-1501` (the daemon thread and
 its join), `agent/core/tool_executor.py::ToolExecutor._gate_verdict_for_call` with the
-`container_denial_refusal` call site at `agent/core/tool_executor.py:844`,
-`agent/core/tool_executor.py:1333` (the one call through `_run_under_signal_class`),
-`agent/core/tool_executor.py:1366-1381` (the `ToolDeadlineExceeded` and `UnclassifiedToolError`
+`container_denial_refusal` call site at `agent/core/tool_executor.py:854`,
+`agent/core/tool_executor.py:1343` (the one call through `_run_under_signal_class`),
+`agent/core/tool_executor.py:1376-1391` (the `ToolDeadlineExceeded` and `UnclassifiedToolError`
 handlers) and `agent/core/tool_executor.py::ToolExecutor._execute_single_tool` for the
 `failure_reason` on every `success:False` return;
 `infra/resource_container_manager.py::ResourceContainerManager.ensure_resource:1409-1479`,
