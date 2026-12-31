@@ -1690,6 +1690,52 @@ def _atomic_entry_of(category: str, required_value: str) -> Optional[str]:
     return _ATOMIC_LEGACY_ENTRY.get((category, required_value))
 
 
+def resource_verb_grant(
+    effective: Dict[str, Any],
+    resource: str,
+    verb: str,
+) -> str:
+    """Return the LABEL of the layer that decides ONE ``resource:verb`` call.
+
+    THE single owner of the entry-policy answer for a verb: the invoker's
+    offered verb enum (``tools.resource_call_tool.resource_call_schema``) and
+    the in-tool re-check (``check_atomic_operation``) both read THIS function,
+    so the offered set and the admitted set cannot drift.
+
+    The answer is one string, the label of the deciding layer:
+
+    * ``"allow"`` -- the ordered entry-policy decision ALLOWS the call (this is
+      the only value that permits; ``allow`` <=> ``decision.allowed``);
+    * ``"vocab"`` -- unknown resource or undeclared verb (fail closed);
+    * ``"ceiling"`` -- the workspace ceiling refuses the resource;
+    * ``"kill switch"`` -- the workspace host-execution switch is shut;
+    * ``"grant"`` -- the session entry policy denies the verb;
+    * ``"ask"`` -- the session entry policy would prompt (this gate cannot
+      prompt, so ``ask`` never authorizes).
+
+    Every authority input arrives through *effective*, as everywhere else in
+    this module: the ceiling is read from the gate's own provenance
+    (:func:`_entry_ceiling_map`) and the host switch from
+    :func:`_host_switch_for`.
+    """
+    decision = evaluate_entry_policy(
+        resource,
+        verb,
+        effective,
+        _entry_ceiling_map(effective),
+        is_worker=False,
+        host_switch_ok=_host_switch_for(None, effective),
+        host_gate_required=(resource == "ee_solver"),
+    )
+    if decision.allowed:
+        return "allow"
+    if decision.layer == "host_switch":
+        return "kill switch"
+    if decision.layer == "entry_policy":
+        return "ask" if decision.prompt else "grant"
+    return decision.layer  # "vocab" | "ceiling"
+
+
 def check_atomic_operation(
     operation_required: str,
     effective_permissions: dict,
@@ -1730,9 +1776,9 @@ def check_atomic_operation(
         # Read through the SAME ordered decision as the outer gate
         # (``evaluate_entry_policy``: vocabulary -> workspace ceiling -> host
         # switch -> session entry policy), so this re-check can never disagree
-        # with it.  ``is_worker=True`` is the point of this check: an ``ask``
-        # policy is NOT pre-approved here and refuses, exactly as the prompt
-        # disposition refused below.
+        # with it.  The answer comes from ``resource_verb_grant`` (called with
+        # ``is_worker=False``): an ``ask`` policy is NOT pre-approved here and
+        # refuses, exactly as the prompt disposition refused below.
         entry = _atomic_entry_of(category, required_value)
         if entry is None:
             logger.warning(
@@ -1741,22 +1787,17 @@ def check_atomic_operation(
                 operation_required, tool_name, category,
             )
             return False
-        decision = evaluate_entry_policy(
-            category,
-            entry,
-            effective_permissions,
-            _entry_ceiling_map(effective_permissions),
-            is_worker=True,
-            host_switch_ok=_host_switch_for(None, effective_permissions),
-            host_gate_required=(category == "ee_solver"),
-        )
-        if not decision.allowed:
+        # ONE reader for the verb's entry policy: ``resource_verb_grant``.
+        # Its answer is the deciding layer's label, and only ``"allow"``
+        # permits -- so an ``ask`` policy (which this gate cannot prompt) and
+        # a denial both refuse, exactly as before the shared reader existed.
+        policy = resource_verb_grant(effective_permissions, category, entry)
+        if policy != "allow":
             logger.warning(
-                "check_atomic_operation: '%s' for %s denied (%s layer): %s",
-                operation_required, tool_name, decision.layer,
-                decision.reason,
+                "check_atomic_operation: '%s' for %s denied (%s layer)",
+                operation_required, tool_name, policy,
             )
-        return decision.allowed
+        return policy == "allow"
 
     try:
         level, policy = permission_axis.parse_permission(allowed)
