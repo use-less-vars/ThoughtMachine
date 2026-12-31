@@ -22,6 +22,7 @@
 | How the machine is shaped | `docs/ARCHITECTURE_MACHINE_MODEL.md` | 23,172 B |
 | The trust boundary | `docs/SECURITY_BOUNDARY.md` | 6,812 B |
 | The single host port | `docs/host-port.md` | 29,422 B |
+| Which authority decides where a resource runs | `docs/design/v3-resource-vision-2026-12-31.md` | — |
 | KB rules and tiers | `docs/KB_POLICY.md` | 7,994 B |
 | Branch/worktree/PR loop | `docs/worktree-sop.md` | — |
 | What CI actually runs | `docs/testing/ci_process.md` | — |
@@ -50,7 +51,7 @@
 
 **Backend:** `web_ui/backend/{server,bridge,event_forwarder}.py`. `server.py` is large (the single uvicorn binding is at `:7372-7377`; the FastAPI app object at `:1853-1857`; default port at `:7244-7249`).
 
-[MEASURED] `web_ui/frontend/src/components/` gained the W12 batch: `WaitingOnWorkers.jsx`, `WorkerInstanceConfigModal.jsx`, `WorkerManagementPanel.jsx`, `ChatPanel.jsx`, with `waitingOnWorkers.js` and tests.
+[MEASURED] `web_ui/frontend/src/components/` gained the W12 batch: `WaitingOnWorkers.jsx`, `WorkerInstanceConfigModal.jsx`, `WorkerManagementPanel.jsx`, `ChatPanel.jsx`, with tests (`web_ui/frontend/src/components/__tests__/WaitingOnWorkers.test.jsx`).
 
 ---
 

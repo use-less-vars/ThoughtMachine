@@ -112,6 +112,9 @@ followed at least once.
 **Trigger:** containers stable, Claim Ledger seeded. Layer 3 strong.
 Layer 5 strong or actively being fixed.
 
+**Design pointer (2026-12-31):** which authority decides whether a resource
+runs, and where, is `docs/design/v3-resource-vision-2026-12-31.md`.
+
 | Order | Feature | Owner | Purpose |
 |---|---|---|---|
 | 1 | Workspace base image setup | Infra | User-configurable via vault. Graceful Dockerfile error with fix plan. |
