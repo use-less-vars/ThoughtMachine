@@ -36,6 +36,11 @@ on:
 
 permissions:
   contents: read
+  # Needed by the contract path tripwire's push-event lookup only: on a `push` to
+  # dev the declaration blocks live in the MERGED PULL REQUEST's body, which the
+  # job reads with GITHUB_TOKEN (GET /repos/{repo}/commits/{sha}/pulls). A
+  # pull_request run never calls it -- the body comes off the event.
+  pull-requests: read
 
 concurrency:
   # Keyed on the commit SHA too: a rerun of an OLD run has an old SHA, so it lands in its own group and cannot cancel a newer run (cancel-in-progress then only collapses duplicate runs of the SAME commit).
@@ -153,9 +158,24 @@ jobs:
       # a workflow_dispatch run (no pull_request body, no base sha) is therefore a
       # FAILURE here, not a pass. The receipt it writes lands in the gitignored
       # .thoughtmachine/pr/ and is an artifact only, never a tracked file.
+      #
+      # On its `push` trigger there is NO github.event.pull_request, so PR_BODY is
+      # empty and the declarations the merged PR wrote would be lost -- and an
+      # empty body parses to ZERO declarations, which reads as "nothing was
+      # declared". So on a push the tripwire RESOLVES the merged pull request
+      # behind GITHUB_SHA itself (one read-only urllib request to
+      # GET /repos/{repo}/commits/{sha}/pulls, token from GH_TOKEN) and parses
+      # THAT body. `pull-requests: read` above is what lets that token read a PR
+      # body, and a lookup that cannot answer (no merged PR, no token, non-200) is
+      # exit 2 like every other UNMEASURED -- never a pass. The pull_request run
+      # is unchanged: the body is on the event and no request is made.
       - name: "Contract path tripwire (mapped fulfilment code changed => receipt or unaffected declaration)"
         env:
           PR_BODY: ${{ github.event.pull_request.body }}
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          GITHUB_SHA: ${{ github.sha }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           python3 scripts/contract_path_tripwire.py --check \
             --base "${{ github.event.pull_request.base.sha || github.event.before }}" \

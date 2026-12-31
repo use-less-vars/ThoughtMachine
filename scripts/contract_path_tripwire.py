@@ -35,6 +35,22 @@ MODES
     same declarations in JSON form. ``--json`` prints the machine report on
     stdout instead of the human one.
 
+WHERE THE DECLARATIONS COME FROM, PER CI EVENT
+---------------------------------------------
+A ``pull_request`` run carries the body on the event itself, so ``--pr-body`` /
+``--pr-body-env`` hand it over and NO network call is made. A ``push`` run has
+no ``github.event.pull_request`` at all: that body is empty, so the declaration
+blocks the merged pull request carried would simply be lost -- a push over a
+mapped path its PR had answered would read as ``FAIL-unaccounted``. When
+``GITHUB_EVENT_NAME`` is ``push`` this tool therefore RESOLVES the merged pull
+request behind ``GITHUB_SHA`` with
+``GET /repos/{GITHUB_REPOSITORY}/commits/{sha}/pulls`` (one ``urllib`` request,
+read-only, token from ``GH_TOKEN``) and reads the declaration blocks out of
+THAT body. No merged PR resolved, a blank sha, no token or a non-200 answer is
+COULD NOT MEASURE -- exit 2, never a pass and never a silent fallback to "no
+declarations". Any other event, and an unset ``GITHUB_EVENT_NAME`` (a local
+run), never touches the network.
+
 EXIT CODES (this gate FAILS CLOSED: 2 is NEVER a pass)
 ------------------------------------------------------
 0   PASS -- every changed mapped file is accounted for.
@@ -42,8 +58,9 @@ EXIT CODES (this gate FAILS CLOSED: 2 is NEVER a pass)
            malformed, or an ``affected`` receipt is not in the diff, or an
            ``unaffected`` declaration has no ``file:`` scope on an entry that
            maps more than one changed mapped path.
-2   COULD NOT MEASURE, or a usage error -- the diff, the base sha, the head sha
-           or the ledger could not be read. ``scripts/verify_doc_citations.py``
+2   COULD NOT MEASURE, or a usage error -- the diff, the base sha, the head sha,
+           the ledger, or (on a push event) the merged pull request behind the
+           pushed sha could not be read. ``scripts/verify_doc_citations.py``
            fails OPEN to ``docs/CONTRACTS.md`` when its diff is uncomputable
            because it always has that one document to fall back on. This gate
            has nothing to fall back to: with no diff there is nothing to gate,
@@ -150,6 +167,8 @@ import json
 import os
 import re
 import sys
+import urllib.error
+import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -159,7 +178,9 @@ ROOT = Path(__file__).resolve().parent.parent
 #: this file is run as ``python scripts/contract_path_tripwire.py``
 #: (``sys.path[0]`` is ``scripts/``, not the root) or loaded by path from a
 #: test.  ``scripts.git_read`` is the ONE place repository tooling may spawn
-#: ``git``, read-only; this file imports no ``subprocess`` of its own.
+#: ``git``, read-only; this file imports no ``subprocess`` of its own, and the
+#: one network call it makes (push-event PR-body resolution) is one read-only
+#: ``urllib`` GET -- see ``declaration_texts_for_event``.
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
@@ -830,6 +851,165 @@ def run_check(base: str, head: str = "HEAD", root: Path = ROOT, changed=None,
     return 0 if result == "pass" else 1
 
 
+# --- declarations on a push event ---------------------------------------------
+
+#: The ONE event whose declarations have to be RESOLVED instead of handed over.
+PUSH_EVENT = "push"
+
+#: The named layer every refusal below is reported under: a failure to obtain
+#: declarations is not a verdict about the diff, so it may never read as one.
+PUSH_DECLARATIONS_LAYER = "push-event PR-body resolution"
+
+#: The event context the workflow hands over in the environment.
+EVENT_ENV = "GITHUB_EVENT_NAME"
+SHA_ENV = "GITHUB_SHA"
+REPOSITORY_ENV = "GITHUB_REPOSITORY"
+TOKEN_ENV = "GH_TOKEN"
+
+#: Where the read-only pull-request lookup goes, and how long it may take.
+GITHUB_API = "https://api.github.com"
+GITHUB_TIMEOUT_S = 20.0
+
+
+class DeclarationsUnavailable(Exception):
+    """Declarations could not be obtained for this event at all.
+
+    A REFUSAL, not a verdict. It is what makes a push run exit 2 instead of
+    gating the diff against an empty body: an empty body parses to zero
+    declarations, so a diff whose mapped files nobody answered for would PASS.
+    """
+
+    def __init__(self, layer: str, detail: str) -> None:
+        super().__init__(f"{layer}: {detail}")
+        self.layer = layer
+        self.detail = detail
+
+
+def _pr_is_merged(pull: dict) -> bool:
+    """True when this pull-request object says it was merged."""
+    if pull.get("merged") is True:
+        return True
+    return bool(str(pull.get("merged_at") or "").strip())
+
+
+def _merged_pr_for_sha(pulls, sha: str):
+    """The merged pull request whose merge produced *sha*, or ``None``.
+
+    Deterministic: a PR whose ``merge_commit_sha`` IS the pushed commit first,
+    then the most recently merged, then the highest number -- a squash or
+    rebase merge matches no sha, so recency is what decides there.
+    """
+    candidates = [p for p in (pulls or []) if isinstance(p, dict) and _pr_is_merged(p)]
+    exact = [p for p in candidates
+             if str(p.get("merge_commit_sha") or "") == str(sha or "")]
+    pool = exact or candidates
+    if not pool:
+        return None
+    return max(pool, key=lambda p: (str(p.get("merged_at") or ""),
+                                    int(p.get("number") or 0)))
+
+
+def _github_commit_pulls(repository: str, token: str, sha: str,
+                         timeout: float = GITHUB_TIMEOUT_S) -> list:
+    """``GET /repos/{repository}/commits/{sha}/pulls``: the PRs for a commit.
+
+    Read-only, one attempt, no retries: a lookup that cannot answer raises
+    ``DeclarationsUnavailable`` and is NEVER returned as an empty list.
+    """
+    repo = str(repository or "").strip()
+    if not repo or repo.count("/") != 1:
+        raise DeclarationsUnavailable(
+            PUSH_DECLARATIONS_LAYER,
+            f"GITHUB_REPOSITORY ({repo or '(blank)'}) is not 'owner/repo', so the "
+            "merged pull request behind this push cannot be looked up")
+    if not str(token or "").strip():
+        raise DeclarationsUnavailable(
+            PUSH_DECLARATIONS_LAYER,
+            "no API token was supplied in GH_TOKEN, and reading a merged pull "
+            "request's body on a push event needs one")
+    url = f"{GITHUB_API}/repos/{repo}/commits/{sha}/pulls"
+    request = urllib.request.Request(
+        url,
+        headers={
+            "Accept": "application/vnd.github+json",
+            "Authorization": f"Bearer {token}",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": TOOL,
+        },
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            status = int(getattr(response, "status", 200) or 200)
+            body = response.read()
+    except urllib.error.HTTPError as exc:
+        raise DeclarationsUnavailable(
+            PUSH_DECLARATIONS_LAYER,
+            f"GET {url} failed: HTTP {exc.code} {exc.reason}") from exc
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        raise DeclarationsUnavailable(
+            PUSH_DECLARATIONS_LAYER, f"GET {url} failed: {exc}") from exc
+    if status != 200:
+        raise DeclarationsUnavailable(
+            PUSH_DECLARATIONS_LAYER, f"GET {url} failed: HTTP {status}")
+    try:
+        payload = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise DeclarationsUnavailable(
+            PUSH_DECLARATIONS_LAYER, f"GET {url} did not return JSON: {exc}") from exc
+    if not isinstance(payload, list):
+        raise DeclarationsUnavailable(
+            PUSH_DECLARATIONS_LAYER,
+            f"GET {url} did not return a list of pull requests "
+            f"(got {type(payload).__name__})")
+    return payload
+
+
+def _github_pulls_fetch(sha: str) -> list:
+    """The real lookup, wired to the CI environment (the seam ``main`` passes)."""
+    return _github_commit_pulls(os.environ.get(REPOSITORY_ENV, ""),
+                               os.environ.get(TOKEN_ENV, ""), sha)
+
+
+def declaration_texts_for_event(event_name: str, sha: str, pr_body, fetch,
+                                repository: str = "") -> tuple:
+    """The declaration TEXTS this CI event carries. Pure: *fetch* is injected.
+
+    ``pull_request`` / ``pull_request_target`` -- and an unset event, i.e. a
+    local run -- carry their own body: the returned tuple IS that body and
+    *fetch* is NEVER called, so the pull-request path makes no network call and
+    behaves exactly as it did before this resolution existed. ``push`` has no
+    body of its own, so the merged pull request behind *sha* is resolved and
+    ITS body is returned. Every way that resolution can fail is a
+    ``DeclarationsUnavailable`` refusal (exit 2): never "no declarations".
+    """
+    event = str(event_name or "").strip()
+    if event != PUSH_EVENT:
+        body = str(pr_body or "")
+        return (body,) if body else ()
+    head_sha = str(sha or "").strip()
+    if not head_sha:
+        raise DeclarationsUnavailable(
+            PUSH_DECLARATIONS_LAYER,
+            f"the {PUSH_EVENT} event carried no head sha (GITHUB_SHA is blank), so no "
+            "merged pull request can be resolved for it")
+    try:
+        pulls = fetch(head_sha)
+    except DeclarationsUnavailable:
+        raise
+    except Exception as exc:  # the seam's OWN failure is the same refusal
+        raise DeclarationsUnavailable(
+            PUSH_DECLARATIONS_LAYER,
+            f"the pull-request lookup for commit {head_sha} failed: {exc}") from exc
+    pull = _merged_pr_for_sha(pulls, head_sha)
+    if pull is None:
+        where = f" in {repository}" if repository else ""
+        raise DeclarationsUnavailable(
+            PUSH_DECLARATIONS_LAYER,
+            f"no merged pull request is associated with commit {head_sha}{where}, so "
+            "this push carries no declaration body to gate the diff against")
+    return (str(pull.get("body") or ""),)
+
+
 # --- CLI ----------------------------------------------------------------------
 
 USAGE = (
@@ -946,12 +1126,26 @@ def main(argv: list | None = None) -> int:
         except OSError as exc:
             print(f"the PR body could not be read from {opts['pr_body']}: {exc}")
             return 2
-    if opts["pr_body_env"]:
-        env_text = os.environ.get(opts["pr_body_env"], "")
-        if env_text:
-            pr_bodies.append(env_text)
-        # An EMPTY PR body is not an error: a push-triggered run has no body at
-        # all, and a declaration is required only for a changed mapped file.
+    env_text = os.environ.get(opts["pr_body_env"], "") if opts["pr_body_env"] else ""
+    # An EMPTY PR body is not an error: a declaration is required only for a
+    # changed mapped file. But a PUSH-triggered run has no body at all, so the
+    # merged pull request behind GITHUB_SHA is resolved for its declarations --
+    # and a push whose PR cannot be resolved is exit 2, never "nothing declared".
+    try:
+        pr_bodies.extend(
+            declaration_texts_for_event(
+                os.environ.get(EVENT_ENV, ""),
+                os.environ.get(SHA_ENV, ""),
+                env_text,
+                _github_pulls_fetch,
+                os.environ.get(REPOSITORY_ENV, ""),
+            )
+        )
+    except DeclarationsUnavailable as exc:
+        print(f"  COULD NOT MEASURE: {exc}")
+        print("  An unresolved push carries no declarations, and an empty declaration set is")
+        print("  never a pass: this gate reports UNMEASURED and exits 2.")
+        return 2
 
     json_docs: list = []
     if opts["declarations"]:
