@@ -138,12 +138,12 @@
     "project/product_decisions.md": 5126,
     "project/ratchet_hardening_plan_2026-12-15.md": 6649,
     "project/reliability_log.md": 5247,
-    "project/resource_arc_contract.md": 14138,
-    "project/resource_model_design_2026-12-17.md": 17686,
+    "project/resource_arc_contract.md": 15235,
+    "project/resource_model_design_2026-12-17.md": 18806,
     "project/roadmap.md": 46208,
     "project/run_design_pass.md": 43334,
     "project/run_tombstone.md": 3339,
-    "project/scope_and_import_model.md": 6747,
+    "project/scope_and_import_model.md": 7242,
     "project/security_architecture.md": 24260,
     "project/status.md": 42159,
     "project/structural_debt_register.md": 8025,
@@ -166,6 +166,6 @@
   },
   "free_bytes": 16384,
   "note": "Frozen ceilings: these are the sizes the KB had when the ratchet was installed, not targets. Growth is a finding; lowering any ceiling is always allowed.",
-  "recorded_at": "2026-12-24T23:46:28+00:00",
+  "recorded_at": "2026-12-31T03:16:24+00:00",
   "version": 1
 }

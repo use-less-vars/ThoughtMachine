@@ -2,8 +2,9 @@
 tier: 2
 title: Design pass - the Resource model (add a resource to the machine safely and gated)
 owner: infra
-last_verified: 2026-12-18
+last_verified: 2026-12-31
 verified_against: [thoughtmachine/host_port.py, security/resource_catalog.py, security/sandboxed_execution.py, tools/host_resource_policy.py, tools/mcp_server_connect.py, tools/mcp_client.py, tools/mcp_manager.py, thoughtmachine/container_record/models.py, thoughtmachine/container_record/lifecycle_policy.py, infra/container_manager.py, infra/resource_container_manager.py, tools/workspace/job_registry.py, tools/workspace/worker_lifecycle.py, tools/workspace/worker_thread.py, tools/capability_registry.py, tools/host_solver_tool.py]
+verified_blobs: [thoughtmachine/host_port.py=9f312e315c6abb7eab3c93aacda9946119db37f7, security/resource_catalog.py=a14b8b6e3713d657f155adee05d7c6622f0af149, security/sandboxed_execution.py=67b5782e81aef04a926329c5616026fe533e86e7, tools/host_resource_policy.py=af5f310cde2efb3689560925ace6f2d2ce3fc1be, tools/mcp_client.py=e9aa7c72edd54e57b48e6fb4e30cdf964a4ecd7d, tools/mcp_manager.py=12c7da4a9230622d6d553642afc9a01c9523fd91, thoughtmachine/container_record/models.py=b11f6991d24868ea43b1cfe47f2911ecebe10653, thoughtmachine/container_record/lifecycle_policy.py=acfe2c20345a974cf7717e4ae27e0b9e558c5a3b, infra/container_manager.py=6a6c1b61a5b90f67d609495a2f504833bcaf7a86, infra/resource_container_manager.py=e512df90e1914f3b1631bdc952d82f12aa798be5, tools/workspace/job_registry.py=007bf4a202c32c6932383bf19881533f50a4873c, tools/workspace/worker_lifecycle.py=d2d67fbc314b9c209d9be1427c9a73b2bdd85c13, tools/workspace/worker_thread.py=55eb3cfa52163121a7ecfd823bdcb8d9dce5a285, tools/capability_registry.py=2ea8cc79de2a95bbd7c1357b4d410b68517f3464, tools/host_solver_tool.py=0fc9e64f2dd1b52efc10f6e950393e01eaed0a55]
 expires_when: never
 ---
 

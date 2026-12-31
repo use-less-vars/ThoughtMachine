@@ -3,13 +3,19 @@ tier: 2
 title: The scope and import model — referenced vs copied, presets, and the list-only slice
 owner: infra
 created: 2026-12-19
-last_verified: 2026-12-26
+last_verified: 2026-12-31
 verified_against:
   - docs/w11-resource-scope-and-two-axis-plan-2026-12-18.md
   - security/permission_axis.py
   - docs/onboarding/NEW_ENGINEER_HANDBOOK.md
   - .thoughtmachine/knowledge/project/resource_arc_contract.md
   - .thoughtmachine/knowledge/project/resource_model_design_2026-12-17.md
+verified_blobs:
+  - docs/w11-resource-scope-and-two-axis-plan-2026-12-18.md=4f0403858b44f4353a9297176b346ec6603d0f8e
+  - security/permission_axis.py=80ae773e5f5896d0a3fdd87a45fe34a6643c69dc
+  - docs/onboarding/NEW_ENGINEER_HANDBOOK.md=fe625db254a2e00056655694f512fae40ab6f1a9
+  - .thoughtmachine/knowledge/project/resource_arc_contract.md=683707557a1b6a878efdb0efe1eb32d1fb7df9ee
+  - .thoughtmachine/knowledge/project/resource_model_design_2026-12-17.md=d6fa2e06d0d5349e8e1444b7e7384b6541cdf515
 expires_when: never
 ---
 

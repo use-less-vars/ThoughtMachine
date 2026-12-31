@@ -183,8 +183,6 @@ LEGACY_ALIVE_DOCS: dict[str, str] = {
     "project/execution_tooling_limitations.md": "2027-01-10",
     "project/f1_permission_ui_part2_ticket_2026-12-16.md": "2027-01-10",
     "project/long_running_tool_signals_design_2026-12-16.md": "2027-01-10",
-    "project/resource_arc_contract.md": "2027-01-10",
-    "project/resource_model_design_2026-12-17.md": "2027-01-10",
     "project/security_architecture.md": "2027-01-10",
     "tool_categories.md": "2027-01-10",
 }
