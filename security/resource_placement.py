@@ -56,6 +56,7 @@ from the message alone.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from typing import Any, Dict, Mapping, Optional, Tuple
 
@@ -141,6 +142,95 @@ def declared_placement(resource: Any) -> Optional[str]:
 def is_known_resource(resource: Any) -> bool:
     """True when *resource* names any loaded definition (placed or display-only)."""
     return isinstance(resource, str) and resource in _definitions()
+
+
+_TOOL_RESOURCE_CACHE: Optional[Dict[str, str]] = None
+
+
+def _tool_resource_index() -> Dict[str, str]:
+    """Return ``{tool name: resource}`` from the ONE existing catalogue.
+
+    Read from ``agent/config/resource_catalog.json``'s own ``tools`` lists --
+    no second table.  Only a resource with a DECLARED placement is indexed, so
+    a tool naming a display-only resource keeps today's path.  An unreadable
+    catalogue yields an empty index; the required-category route still
+    resolves every tool that declares one.
+    """
+    global _TOOL_RESOURCE_CACHE
+    if _TOOL_RESOURCE_CACHE is not None:
+        return _TOOL_RESOURCE_CACHE
+    index: Dict[str, str] = {}
+    try:
+        from agent.config.resource_catalog import _CATALOG_PATH
+
+        with open(_CATALOG_PATH, "r", encoding="utf-8") as fh:
+            rows = json.load(fh)
+    except Exception:
+        return {}
+    if not isinstance(rows, list):
+        return {}
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        name = row.get("name")
+        if declared_placement(name) is None:
+            continue
+        for tool in row.get("tools") or ():
+            if isinstance(tool, str) and tool not in index:
+                index[tool] = name
+    _TOOL_RESOURCE_CACHE = index
+    return index
+
+
+def resources_for_tool(tool_name: Any, required: Any = ()) -> Tuple[str, ...]:
+    """Return EVERY resource *tool_name* belongs to, in resolution order.
+
+    Two sources, both EXISTING ones (no second table): the tool's own
+    ``required_categories`` (``"filesystem:write"`` -> ``filesystem``), then
+    the catalogue's ``tools`` lists for the tools that declare none
+    (``git_read``, ``ci_read``, ``host_bash``...).
+
+    A tool may belong to SEVERAL resources (``DockerCodeRunner`` requires
+    ``filesystem:write`` AND ``container:use``), so a caller must govern the
+    call by ALL of them: storing ``resource_placement.container = "disabled"``
+    has to stop ``DockerCodeRunner`` even though ``filesystem`` resolves first.
+
+    An empty tuple means "this call belongs to no placed resource" (a
+    resource-less tool, or a display-only resource): the caller keeps today's
+    path.
+    """
+    resolved: list = []
+    if isinstance(required, (list, tuple)):
+        for req in required:
+            if not isinstance(req, str):
+                continue
+            resource, sep, _ = req.partition(":")
+            if (
+                sep
+                and resource not in resolved
+                and declared_placement(resource) is not None
+            ):
+                resolved.append(resource)
+    if isinstance(tool_name, str):
+        resource = _tool_resource_index().get(tool_name)
+        if (
+            resource is not None
+            and resource not in resolved
+            and declared_placement(resource) is not None
+        ):
+            resolved.append(resource)
+    return tuple(resolved)
+
+
+def resource_for_tool(tool_name: Any, required: Any = ()) -> Optional[str]:
+    """Return the FIRST resource *tool_name* belongs to, or ``None``.
+
+    The single-answer form of :func:`resources_for_tool`; ``None`` means "this
+    call belongs to no placed resource" (a resource-less tool, or a
+    display-only resource), so the caller keeps today's path.
+    """
+    resources = resources_for_tool(tool_name, required)
+    return resources[0] if resources else None
 
 
 def _load_config(workspace_id: Optional[str]) -> Dict[str, Any]:
@@ -492,6 +582,49 @@ def placement_decision(
         reason=None,
         pinned_by_workspace=pinned,
     )
+
+
+def gate_placement_refusal(
+    resource: Optional[str],
+    workspace_id: Optional[str],
+    effective_permissions: Optional[Mapping[str, Any]] = None,
+    *,
+    config: Optional[Any] = None,
+    host_gate_available: bool = True,
+) -> Optional[str]:
+    """Return the placement refusal for *resource* at the security gate, or ``None``.
+
+    ``None`` means "the gate has nothing new to say", which is exactly the case
+    when
+
+    * *resource* is ``None`` -- the call belongs to no placed resource, so the
+      gate keeps its existing path; or
+    * the workspace's stored ``resource_placement`` map has NO entry for this
+      resource -- a setting the operator never made cannot change today's gate
+      verdict.
+
+    A malformed placement setting, a value outside the closed vocabulary and a
+    value that widens the declared placement all REFUSE, naming what was found.
+    Otherwise the verdict is :func:`placement_decision`'s own reason, already
+    stamped with the layer that refused.
+    """
+    if not resource:
+        return None
+    if config is None:
+        config = _load_config(workspace_id)
+    stored, map_refusal = _stored_placement_map(config)
+    if map_refusal:
+        return map_refusal
+    if resource not in stored:
+        return None
+    decision = placement_decision(
+        resource,
+        workspace_id,
+        effective_permissions,
+        config=config,
+        host_gate_available=host_gate_available,
+    )
+    return None if decision.allowed else decision.reason
 
 
 def workspace_placement_payload(
