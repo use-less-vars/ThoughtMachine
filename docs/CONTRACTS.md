@@ -4,7 +4,7 @@ This ledger names the invariants the machine actually guarantees, each with the 
 enforces it and a test that fails when the behaviour it pins is broken — proved by hand, where it has
 been proved, and marked GAP where it has not. Every test it names is run by
 the fast contract gate (`.github/workflows/contract-gate.yml`), which runs more than it names: the gate
-enumerates thirty-two test files today and this ledger cites twenty-one of them, because
+enumerates thirty-four test files today and this ledger cites twenty-three of them, because
 `tests/test_contracts_ledger_parity.py` enforces *cited ⊆ run* rather than equality, and the uncited
 extras are gate-only additions explained in that workflow's own header. Parity with the other ledger —
 the invariant list in `.thoughtmachine/knowledge/project/architecture_invariants.md` — is enforced by
@@ -16,7 +16,7 @@ reach is stated below — so a green gate states that the named tests passed, wh
 the tests, not a proof about the control. It does not claim the wider suite is worthless — it claims that
 the invariants this ledger names are the merge-blocking ones: Contract Gate is among the contexts
 `dev` requires (measured; see *What CI actually runs — and what this document does not claim* below),
-so a change that turns one of the thirty-two files red cannot merge — provided the named test detects
+so a change that turns one of the thirty-four files red cannot merge — provided the named test detects
 the break, which is the verdict column's claim and not the gate's — and a change that breaks anything
 else is still caught by the main matrix.
 
@@ -259,7 +259,7 @@ configuration exists for these suites: no Stryker config, no `mutation` script i
 `scripts/mutation_specs.py`) declares no JS subject, so it cannot see them. The two mutation proofs
 recorded in this contract's commit message are hand measurements, not a CI check, and nothing will
 re-run them.
-`.github/workflows/contract-gate.yml` is pytest-only over a hand-enumerated list of thirty-two files under
+`.github/workflows/contract-gate.yml` is pytest-only over a hand-enumerated list of thirty-four files under
 `tests/`, so it cannot run these JS suites — which is also why the JS paths above are cited without the
 backticked repo-relative form that `tests/test_contracts_ledger_parity.py` parses. What does run them is
 `platform-matrix.yml`'s `web-ui-frontend-suite` job (vitest over `src`), which cannot detect a mutation.
@@ -691,7 +691,7 @@ permission or ceiling does not allow it. Five mechanisms hold it up.
    machine on a daemon worker thread and joins for at most its ceiling, defaulting to 300.0s
    (`TM_RESOURCE_PROVISIONING_TIMEOUT_SECONDS`); on expiry the caller gets the fail-closed
    `mode='unavailable'` result with `failure_reason='provisioning_timeout'`
-   (`infra/resource_container_manager.py::ResourceContainerManager.ensure_resource:1409-1479`,
+   (`infra/resource_container_manager.py::ResourceContainerManager.ensure_resource`,
    `infra/resource_container_manager.py::ResourceContainerManager._resource_provisioning_timeout_seconds`,
    `infra/resource_container_manager.py::ResourceContainerManager._ensure_resource_unbounded`).
 
@@ -714,7 +714,7 @@ its join), `agent/core/tool_executor.py::ToolExecutor._gate_verdict_for_call` wi
 `agent/core/tool_executor.py:1366-1381` (the `ToolDeadlineExceeded` and `UnclassifiedToolError`
 handlers) and `agent/core/tool_executor.py::ToolExecutor._execute_single_tool` for the
 `failure_reason` on every `success:False` return;
-`infra/resource_container_manager.py::ResourceContainerManager.ensure_resource:1409-1479`,
+`infra/resource_container_manager.py::ResourceContainerManager.ensure_resource`,
 `infra/resource_container_manager.py::ResourceContainerManager._resource_provisioning_timeout_seconds`,
 `infra/resource_container_manager.py::ResourceContainerManager._ensure_resource_unbounded`,
 `infra/resource_container_manager.py::CONTAINER_POLICY_DENIED_DETAIL`,
@@ -749,14 +749,37 @@ hand-enumerated list (`test_every_cited_test_file_exists`,
 `test_every_cited_test_runs_in_the_contract_gate`), so citing `tests/test_bounded_sync_contract.py`
 here requires the list to run it in the same diff.
 
-**Verdict:** **PARTIAL** — a bounded-sync tool call resolves within a bounded deadline to a result, a
+**Verdict:** **ENFORCED** — a bounded-sync tool call resolves within a bounded deadline to a result, a
 timeout refusal naming the blocker, or a job handle, and makes no Docker client call when the
-container permission or ceiling does not allow it; the mechanisms above are enforced on Linux and
-in the container, and the six named tests fail when they are removed. The unpinned part is the
-Windows `host_fallback` path, which is **UNVERIFIED**: no test in this tree runs it, the deadline has
-never been measured against the Windows host port, and the smoke note that would answer it is a
-gitignored vault working doc, .thoughtmachine/working_docs/windows-bounded-sync-smoke-2026-12-29.md,
-which is in no clone. The residuals are kept, not hidden: the deadline is a WAITER-side bound on a
+container permission or ceiling does not allow it; the mechanisms above are enforced on Linux and in
+the container, and the six tests named above fail when they are removed. The part that was
+**PARTIAL** was the git error path, and it is closed: `tools/git_info_tool.py::GitReadTool._run_git_raw`
+has no host fallback any more. When the git resource is unavailable or degraded, the call is
+REFUSED — naming the container layer and its `failure_reason` — with the message
+`GitReadTool: containerized git execution unavailable: <detail> (failure_reason: <reason>)`,
+defaulting the reason to `container_unavailable` when the manager gave none, and the workspace
+ceiling `allow_host_resources` is never consulted on that path. What survives is a config-selected
+host mode, not an error fallback: the host backend runs where the resource catalog's `git` entry
+selects it (`tools/git_info_tool.py::GitReadTool._use_container_mode`), fail-closed on the
+workspace host-resource kill switch (`tools/git_info_tool.py::GitReadTool._host_execution_denied_reason`),
+and every result carries the per-call trailer `execution_mode: <containerized|host|unavailable>`
+with `failure_reason: <reason|none>` (`tools/git_info_tool.py::GitReadTool._with_mode`), so the
+routed mode and the reason are receipts rather than claims. The image-readiness cache is dropped
+after a Docker-layer failure — the reasons in
+`infra/resource_container_manager.py::_DOCKER_LAYER_FAILURE_REASONS` (`build_failed`,
+`container_create_failed`, `fallback_used`, `provisioning_error`) — through
+`infra/resource_container_manager.py::_invalidate_resource_image_cache`, so a pruned or replaced
+image cannot be trusted from a stale `True`; policy denials, unknown resources and
+`provisioning_timeout` keep the cache, because they say nothing about the image.
+`tests/test_git_host_fallback.py` pins the refusal and the no-fallback rule behind a
+Docker/subprocess tripwire (no container client and no host process is touched), and
+`tests/docker/test_resource_ensure.py` pins the cache invalidation and each reason that must NOT
+invalidate it; both are hermetic — no Docker daemon, no host process, no network — and both run
+in the contract gate. Windows is operator-reported, not re-run here: at this commit, on the Windows
+host, a paused Docker daemon produced the refusal naming the blocker and a commit against a running
+Docker succeeded with `failure_reason: none`; the note recording that smoke is a gitignored vault
+working doc, .thoughtmachine/working_docs/windows-bounded-sync-smoke-2026-12-29.md, which is in no
+clone. The residuals are kept, not hidden: the deadline is a WAITER-side bound on a
 daemon thread — Python cannot kill a thread, so an expired call is ABANDONED, not interrupted, and a
 child process it started may still be running (or be a zombie) while the caller has already been
 returned `failure_reason='tool_timeout'`; Docker daemon state may still be pending for the same
@@ -863,11 +886,11 @@ What the trigger blocks and job names add to that table:
   one of the six that does not also run on `push` to `master`. Those five run on `push` to `dev` and
   `master` and on `pull_request`.
 - `contract-gate` is the only workflow with any relationship to this document, and that relationship is
-  manual. It runs `python -m pytest -q -p no:cacheprovider` over a **hand-enumerated list of thirty-two
+  manual. It runs `python -m pytest -q -p no:cacheprovider` over a **hand-enumerated list of thirty-four
   test files** — no glob, no `-m` expression. Two consequences worth knowing: a new test that proves a
   contract does not join the gate by existing (it must be added to the workflow *and* cited here), and
-  the parity check described in the previous section is itself one of the thirty-two, so it fails the
-  gate it is part of. Note the direction: the gate runs thirty-two files and this ledger cites twenty-one of
+  the parity check described in the previous section is itself one of the thirty-four, so it fails the
+  gate it is part of. Note the direction: the gate runs thirty-four files and this ledger cites twenty-three of
   them, because the parity check enforces *cited ⊆ run*, not equality. The job carries
   `timeout-minutes: 10` and separately reports wall time against a stated 120-second budget; that
   budget is observed, not enforced.

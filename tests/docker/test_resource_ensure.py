@@ -1145,3 +1145,129 @@ def test_hardening_sentinel_attrs_unreadable_is_not_reused(monkeypatch, caplog):
         and "c-live" in rec.getMessage()
         for rec in caplog.records
     ), f"no attrs_unreadable WARNING: {[r.getMessage() for r in caplog.records]!r}"
+
+
+# ------------------------------------------------- stale image-readiness cache
+#
+# ``_RESOURCE_IMAGE_READY`` is a module-level cache of "the resource image is
+# present and current".  It used to be cleared only by the cleanup/prune
+# paths, so a Docker layer that DIED after the cache was warmed kept reporting
+# "image ready" and then failed at container create with a raw 503.  With the
+# git host fallback gone there is no third state left to paper over that: a
+# DOCKER-LAYER failure must invalidate the cache so the next ensure re-probes
+# and reports the honest "resource image unavailable (auto-build failed or
+# Docker unreachable); manual build: ...".
+
+
+def test_docker_layer_failure_invalidates_the_image_cache(monkeypatch):
+    """A warm cache + a container-create failure clears the cache."""
+    images = _images_present()
+    containers = _FakeContainers(run_error=RuntimeError("run boom"))
+    mgr = _make_manager(monkeypatch, images=images, containers=containers)
+    rcm._RESOURCE_IMAGE_READY = True
+
+    result = mgr.ensure_resource("git")
+
+    assert result["mode"] == "host_fallback"
+    assert result["failure_reason"] == "container_create_failed"
+    assert rcm._RESOURCE_IMAGE_READY is False, (
+        "a Docker-layer failure left the image-readiness cache warm"
+    )
+
+
+def test_unreachable_docker_daemon_503_invalidates_the_image_cache(monkeypatch):
+    """A paused Docker Desktop / daemon-unreachable 503 must NOT be masked by
+    the stale ``_RESOURCE_IMAGE_READY`` cache.
+
+    Measured reasons (from the code paths):
+
+    * COLD cache: ``_ensure_resource_image`` cannot reach the daemon
+      (``docker.from_env()`` raises) and returns False -> ``build_failed``.
+    * WARM (stale True) cache: the cache short-circuits the image check without
+      touching the daemon at all, ``_find_resource_container`` swallows the 503
+      and returns None, ``_create_resource_container`` raises ->
+      ``container_create_failed`` (and ``fallback_used`` / ``provisioning_error``
+      on the neighbouring exits).
+
+    All of those are Docker-layer failures and drop the cache.
+    """
+    down = RuntimeError("Error 503: Service Unavailable (daemon unreachable)")
+
+    # COLD cache: the image check itself hits the unreachable daemon.  The
+    # manager is built against a HEALTHY daemon first (the constructor calls
+    # ``docker.from_env()`` eagerly) and the daemon goes away afterwards --
+    # which is the paused-Docker-Desktop shape.
+    mgr = _make_manager(monkeypatch, images=_images_present())
+    monkeypatch.setattr(
+        rcm,
+        "docker",
+        _FakeDockerModule(images=_images_present(), from_env_error=down),
+    )
+    rcm._RESOURCE_IMAGE_READY = False
+
+    cold = mgr.ensure_resource("git")
+
+    assert cold["failure_reason"] == "build_failed"
+    assert rcm._RESOURCE_IMAGE_READY is False
+
+    # WARM cache: the stale True masks the image check, so the same 503 lands
+    # on the container seams instead.
+    class _UnreachableContainers(_FakeContainers):
+        def list(self, all=True, filters=None):
+            raise down
+
+        def run(self, *args, **kwargs):
+            raise down
+
+    warm_mod = _FakeDockerModule(
+        images=_images_present(), containers=_UnreachableContainers()
+    )
+    mgr = _make_manager(monkeypatch, docker_mod=warm_mod)
+    rcm._RESOURCE_IMAGE_READY = True
+
+    warm = mgr.ensure_resource("git")
+
+    assert warm["failure_reason"] == "container_create_failed"
+    assert rcm._RESOURCE_IMAGE_READY is False, (
+        "a daemon-unreachable 503 left the stale image-readiness cache warm"
+    )
+
+
+def test_unknown_resource_keeps_the_image_cache(monkeypatch):
+    """An unknown resource name says nothing about the image: cache untouched."""
+    mgr = _make_manager(monkeypatch, images=_images_present())
+    rcm._RESOURCE_IMAGE_READY = True
+
+    result = mgr.ensure_resource("nope")
+
+    assert result["failure_reason"] == "unknown_resource"
+    assert rcm._RESOURCE_IMAGE_READY is True
+
+
+def test_policy_denied_keeps_the_image_cache(monkeypatch):
+    """A policy denial is NOT a Docker-layer failure: cache untouched."""
+    mgr = _make_manager(
+        monkeypatch, images=_images_present(), session_permissions={"git": "banned"}
+    )
+    rcm._RESOURCE_IMAGE_READY = True
+
+    result = mgr.ensure_resource("git")
+
+    assert result["failure_reason"] == "policy_denied"
+    assert rcm._RESOURCE_IMAGE_READY is True
+
+
+def test_provisioning_timeout_keeps_the_image_cache(monkeypatch):
+    """A bounded-sync timeout says nothing about the image: cache untouched."""
+    import time
+
+    mgr = _make_manager(monkeypatch, images=_images_present())
+    rcm._RESOURCE_IMAGE_READY = True
+    monkeypatch.setattr(
+        mgr, "_ensure_resource_unbounded", lambda name: time.sleep(0.5)
+    )
+
+    result = mgr.ensure_resource("git", timeout_seconds=0.01)
+
+    assert result["failure_reason"] == "provisioning_timeout"
+    assert rcm._RESOURCE_IMAGE_READY is True

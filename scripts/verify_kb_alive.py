@@ -179,12 +179,11 @@ LEGACY_ALIVE_DOCS: dict[str, str] = {
     "project/MANDATORY_STOP.md": "2027-01-10",
     "project/ORCHESTRATOR_GUIDE.md": "2027-01-10",
     "project/architecture_invariants.md": "2027-01-10",
+    "project/contract_kb_link_design_2026-12-16.md": "2027-01-14",
     "project/envelope_truth_tickets_2026-12-16.md": "2027-01-10",
     "project/execution_tooling_limitations.md": "2027-01-10",
     "project/f1_permission_ui_part2_ticket_2026-12-16.md": "2027-01-10",
     "project/long_running_tool_signals_design_2026-12-16.md": "2027-01-10",
-    "project/resource_arc_contract.md": "2027-01-10",
-    "project/resource_model_design_2026-12-17.md": "2027-01-10",
     "project/security_architecture.md": "2027-01-10",
     "tool_categories.md": "2027-01-10",
 }

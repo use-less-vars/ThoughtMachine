@@ -3,7 +3,7 @@ tier: 2
 title: The Resource arc — definition, gate, port, audit, job, receipt, residual
 owner: infra
 created: 2026-12-18
-last_verified: 2026-12-18
+last_verified: 2026-12-31
 verified_against:
   - thoughtmachine/host_port.py
   - security/permission_axis.py
@@ -19,6 +19,20 @@ verified_against:
   - docs/w11-resource-scope-and-two-axis-plan-2026-12-18.md
   - docs/onboarding/NEW_ENGINEER_HANDBOOK.md
   - .thoughtmachine/knowledge/project/resource_model_design_2026-12-17.md
+verified_blobs:
+  - thoughtmachine/host_port.py=9f312e315c6abb7eab3c93aacda9946119db37f7
+  - security/permission_axis.py=80ae773e5f5896d0a3fdd87a45fe34a6643c69dc
+  - security/resource_catalog.py=a14b8b6e3713d657f155adee05d7c6622f0af149
+  - security/security_gate.py=ac676b6d037598875d760b7792641a953c86fc1a
+  - tools/host_solver_tool.py=0fc9e64f2dd1b52efc10f6e950393e01eaed0a55
+  - tools/host_resource_policy.py=af5f310cde2efb3689560925ace6f2d2ce3fc1be
+  - tools/workspace/job_registry.py=007bf4a202c32c6932383bf19881533f50a4873c
+  - thoughtmachine/container_record/models.py=b11f6991d24868ea43b1cfe47f2911ecebe10653
+  - thoughtmachine/container_record/lifecycle_policy.py=acfe2c20345a974cf7717e4ae27e0b9e558c5a3b
+  - infra/resource_container_manager.py=e512df90e1914f3b1631bdc952d82f12aa798be5
+  - docs/w11-resource-scope-and-two-axis-plan-2026-12-18.md=4f0403858b44f4353a9297176b346ec6603d0f8e
+  - docs/onboarding/NEW_ENGINEER_HANDBOOK.md=fe625db254a2e00056655694f512fae40ab6f1a9
+  - .thoughtmachine/knowledge/project/resource_model_design_2026-12-17.md=d6fa2e06d0d5349e8e1444b7e7384b6541cdf515
 expires_when: never
 ---
 

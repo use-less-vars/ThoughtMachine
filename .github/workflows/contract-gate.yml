@@ -1,19 +1,24 @@
 # contract-gate.yml - the fast gate over the invariants named in docs/CONTRACTS.md.
 #
 # It runs the test files cited by the ledger, enumerated by hand (no glob, no `-m`
-# marker expression, never the whole suite), plus six gate-only additions the
+# marker expression, never the whole suite), plus eleven gate-only additions the
 # ledger does not cite: tests/security/test_git_hardening.py and
 # web_ui/backend/tests/test_auth_boundary.py (both added by C91),
 # tests/test_verify_doc_citations.py, the mutation guard for the citation checker
 # wired in below, tests/test_onboarding_bundle_contract.py, whose git
 # ancestry check is the only assertion in the repo that can notice the router
-# pinning a commit dev no longer contains, and the two surface guards
-# tests/test_host_port_kill_switch.py and
-# tests/test_tool_import_declaration_match.py, which police "one spawn point"
-# and "one module imports subprocess unconditionally". Those two existed and ran
-# in the full-suite jobs only, so a change that broke them went green here: they
-# run in this job because a new file is exactly what trips them. The parity test
-# enforces cited <= run, so an uncited extra file cannot turn this workflow red.
+# pinning a commit dev no longer contains, and seven that pre-date this comment --
+# tests/test_workspace_permissions.py, tests/test_gate_catalog_migration.py,
+# tests/test_workspace_permission_vocab_unification.py,
+# tests/test_visual_grain_closure.py, tests/test_worker_panel_image_ids.py,
+# tests/test_solver_needs_credentials.py and tests/test_verify_kb_alive.py.
+# The two surface guards tests/test_host_port_kill_switch.py and
+# tests/test_tool_import_declaration_match.py are cited by the ledger as well as
+# run here; they police "one spawn point" and "one module imports subprocess
+# unconditionally". They existed and ran in the full-suite jobs only, so a change
+# that broke them went green here: they run in this job because a new file is
+# exactly what trips them. The parity test enforces cited <= run, so an uncited
+# extra file cannot turn this workflow red.
 #
 # The checkout is fetch-depth: 0 (full history). That is not a luxury: the
 # ancestry check has to be able to SEE the pinned commit, and a depth-1 clone
@@ -103,6 +108,8 @@ jobs:
             tests/test_resource_definitions_single_source.py \
             tests/test_solver_needs_credentials.py \
             tests/test_bounded_sync_contract.py \
+            tests/test_git_host_fallback.py \
+            tests/docker/test_resource_ensure.py \
             web_ui/backend/tests/test_auth_boundary.py
           status=$?
           end=$(date +%s)

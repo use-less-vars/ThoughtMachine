@@ -236,11 +236,12 @@ class TestSelfHealingModeRouting:
         return _FakeSandbox
 
     def _allow_host_resources(self, tmp_path, monkeypatch):
-        """Let the workspace-config gate allow host fallback for 'test-ws'.
+        """Grant the workspace host ceiling for 'test-ws'.
 
         Host-side git execution is gated by
         ``workspace_allows_host_resources`` (vault config) once a resolved
-        workspace id exists, so the degraded-path tests below must grant it.
+        workspace id exists.  The degraded-path tests below GRANT it to prove
+        that it unlocks nothing: a degraded container refuses either way.
         """
         import json
 
@@ -276,15 +277,16 @@ class TestSelfHealingModeRouting:
         ]
         assert "--no-verify" not in command
 
-    def test_host_fallback_commit_runs_on_host_when_allowed(
+    def test_host_fallback_commit_refuses_even_when_host_allowed(
         self, tmp_path, monkeypatch
     ):
-        """A degraded (host_fallback) resource runs on the hardened host path.
+        """A degraded (host_fallback) resource REFUSES: there is no host fallback.
 
-        Ruled policy (PR fix/windows-git-host-fallback): when the container
-        layer is unavailable but the host git port is granted, the call falls
-        back to the host backend with an observable failure_reason instead of
-        refusing.  The container exec path must never run.
+        The hardened host backend injects ``--no-verify`` /
+        ``core.hooksPath=/dev/null`` and would silently bypass the container QA
+        gate / hooks, so ``allow_host_resources: true`` unlocks nothing: the
+        call raises, the host sandbox is never constructed and the container
+        exec path never runs.
         """
         self._allow_host_resources(tmp_path, monkeypatch)
         _FakeSandbox = self._host_sandbox(monkeypatch)
@@ -300,13 +302,16 @@ class TestSelfHealingModeRouting:
         tool = self._container_tool(tmp_path)
         object.__setattr__(tool, "_resource_manager", manager)
 
-        tool._run_git_raw(tmp_path, ["commit", "-m", "x"])
+        with pytest.raises(
+            RuntimeError, match="containerized git execution unavailable"
+        ):
+            tool._run_git_raw(tmp_path, ["commit", "-m", "x"])
 
-        # The container exec path must never run on a degraded resource.
+        # Neither execution path runs on a degraded resource.
         assert not [c for c in manager.calls if c[0] == "exec"]
-        assert tool._last_execution_mode == "host"
-        assert tool._last_failure_reason == "host_fallback"
-        assert _FakeSandbox.instances
+        assert tool._last_execution_mode == "unavailable"
+        assert tool._last_failure_reason
+        assert _FakeSandbox.instances == []
 
     def test_unavailable_policy_denial_raises_clear_error(self, tmp_path):
         manager = _FakeEnsureManager(
@@ -327,10 +332,10 @@ class TestSelfHealingModeRouting:
         assert "container resources disabled/denied" in str(excinfo.value)
         assert not [c for c in manager.calls if c[0] == "exec"]
 
-    def test_host_fallback_status_runs_on_host_when_allowed(
+    def test_host_fallback_status_refuses_even_when_host_allowed(
         self, tmp_path, monkeypatch
     ):
-        """A degraded resource falls back to host for read ops too."""
+        """A degraded resource refuses for read ops too -- no host fallback."""
         self._allow_host_resources(tmp_path, monkeypatch)
         _FakeSandbox = self._host_sandbox(monkeypatch)
         manager = _FakeEnsureManager(
@@ -345,12 +350,15 @@ class TestSelfHealingModeRouting:
         tool = self._container_tool(tmp_path, operation="status")
         object.__setattr__(tool, "_resource_manager", manager)
 
-        tool._run_git_raw(tmp_path, ["status"])
+        with pytest.raises(
+            RuntimeError, match="containerized git execution unavailable"
+        ):
+            tool._run_git_raw(tmp_path, ["status"])
 
         assert not [c for c in manager.calls if c[0] == "exec"]
-        assert tool._last_execution_mode == "host"
-        assert tool._last_failure_reason == "host_fallback"
-        assert _FakeSandbox.instances
+        assert tool._last_execution_mode == "unavailable"
+        assert tool._last_failure_reason
+        assert _FakeSandbox.instances == []
 
     def test_manager_ctor_receives_session_permissions(self, tmp_path, monkeypatch):
         captured = {}
@@ -394,7 +402,7 @@ class TestSelfHealingModeRouting:
 
 
     def test_host_fallback_failure_reason_plumbing(self, tmp_path, monkeypatch):
-        """A degraded resource's failure_reason surfaces on the host fallback."""
+        """A degraded resource's failure_reason surfaces on the refusal."""
         self._allow_host_resources(tmp_path, monkeypatch)
         self._host_sandbox(monkeypatch)
         manager = _FakeEnsureManager(
@@ -410,10 +418,13 @@ class TestSelfHealingModeRouting:
         tool = self._container_tool(tmp_path)
         object.__setattr__(tool, "_resource_manager", manager)
 
-        tool._run_git_raw(tmp_path, ["status"])
+        with pytest.raises(
+            RuntimeError, match=r"\(failure_reason: build_failed\)"
+        ):
+            tool._run_git_raw(tmp_path, ["status"])
 
         assert tool._last_failure_reason == "build_failed"
-        assert tool._last_execution_mode == "host"
+        assert tool._last_execution_mode == "unavailable"
         assert not [c for c in manager.calls if c[0] == "exec"]
 
     def test_containerized_no_failure_keys_defaults(self, tmp_path):
