@@ -4833,6 +4833,15 @@ async def api_get_tools():
     ``disabled_reason`` (why a tool may be gated) and
     ``permission_level`` (the configured session-permission grain for
     gated tools).
+
+    Measured truth: ``enabled`` is the literal ``True`` for every tool, and
+    ``disabled_reason`` is derived only for ``host_bash`` -- from the GLOBAL
+    ``user/defaults.json`` ``session_permissions.host_bash`` read in the row
+    builder below.  Nothing here reads a global host-resources switch: that
+    gate has ONE owner, the WORKSPACE config key read by
+    ``tools/host_resource_policy.py:74`` and written by
+    ``web_ui/backend/workspace_routes.py:3476`` (pinned by
+    ``tests/test_allow_host_*_one_truth.py``).
     """
     try:
         from session.tool_presets import _ALL_TOOLS

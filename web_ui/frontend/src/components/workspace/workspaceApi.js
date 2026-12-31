@@ -98,9 +98,16 @@ export async function updateWorkspaceLabel(workspaceId, label) {
   return res.json()
 }
 
-// Global tool registry (read-only list for the Tools tab). The backend
-// derives `enabled` from GLOBAL settings (e.g. allow_host_resources), not
-// from this workspace's config — the tab shows the fetched truth as-is.
+// Global tool registry (read-only list for the Tools tab). Measured truth:
+// `enabled` is the literal `true` for every tool, and `disabled_reason` is
+// computed only for `host_bash`, from the GLOBAL
+// `user/defaults.json` `session_permissions.host_bash`
+// (web_ui/backend/server.py:4854-4869). Neither comes from this workspace's
+// config and neither comes from a global `allow_host_resources`: that switch
+// is a WORKSPACE key only — read by tools/host_resource_policy.py:74, written
+// by web_ui/backend/workspace_routes.py:3476, served in the workspace summary
+// at :4055/:4068 (no global owner exists; pinned by
+// tests/test_allow_host_resources_one_truth.py).
 // Response: { tools: [{name, enabled, disabled_reason, permission_level}] }
 export async function fetchTools() {
   const res = await fetch(API_BASE + '/api/tools')
