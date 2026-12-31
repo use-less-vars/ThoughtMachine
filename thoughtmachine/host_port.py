@@ -98,6 +98,8 @@ __all__ = [
     "HostRunResult",
     "host_run",
     "host_run_async",
+    "register_user_resource_grain",
+    "unregister_user_resource_grain",
 ]
 
 
@@ -149,6 +151,53 @@ AUTHORIZED_ENTRIES: Dict[str, frozenset] = {
     # feature-branch commit and the any-branch commit.
     "git": frozenset({"commit_on_feature_branches", "commit_all_branches"}),
 }
+
+
+def register_user_resource_grain(name: str, entries) -> None:
+    """Register a USER-RESOURCE grain with every table the port reads.
+
+    Every table that must agree before a ``grain`` can be admitted here is
+    written in this one place:
+
+    * ``security.resource_catalog`` gains the grain's VERB vocabulary
+      (``ENTRY_VOCAB`` / ``_DENY_ENTRIES`` / ``USER_RESOURCE_GRAINS``), so its
+      grant can be stored and read back as an entry map;
+    * :data:`AUTHORIZED_VALUES` gains the grain -- ``{"allow"}``, for the same
+      reason ``host_bash`` has that row: this port cannot prompt, so only an
+      outright ``allow`` on one of the grain's entries authorizes it;
+    * :data:`AUTHORIZED_ENTRIES` gains the grain's verbs, the entries whose
+      ``allow`` policy is READ at check (5);
+    * ``security.security_gate._WORKSPACE_RESOURCE_MAP`` gains the identity
+      row, so a workspace ceiling naming the grain can be evaluated instead of
+      denying every grain (the gate's ``_ceiling_keys()`` reads the map).
+
+    Every table is populated only AFTER the catalog call has accepted the name
+    and vocabulary, so a refused registration leaves nothing behind.  The
+    security stack is imported lazily inside the function, as everywhere else
+    in this module, to keep the import graph acyclic.
+    """
+    from security import resource_catalog
+
+    resource_catalog.register_user_resource_grain(name, entries)
+    AUTHORIZED_VALUES[name] = frozenset({"allow"})
+    AUTHORIZED_ENTRIES[name] = frozenset(
+        resource_catalog.USER_RESOURCE_GRAINS[name]
+    )
+    from security import security_gate
+
+    security_gate._WORKSPACE_RESOURCE_MAP[name] = name
+
+
+def unregister_user_resource_grain(name: str) -> None:
+    """Undo :func:`register_user_resource_grain` in every table (idempotent)."""
+    AUTHORIZED_VALUES.pop(name, None)
+    AUTHORIZED_ENTRIES.pop(name, None)
+    from security import resource_catalog
+
+    resource_catalog.unregister_user_resource_grain(name)
+    from security import security_gate
+
+    security_gate._WORKSPACE_RESOURCE_MAP.pop(name, None)
 
 #: Env keys that look credential-shaped.  Check (7) refuses a CALLER-SUPPLIED
 #: key matching this pattern unless ``credential_inject=True``; inherited keys

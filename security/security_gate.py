@@ -44,6 +44,7 @@ from security.resource_catalog import (
     _is_entry_map,
     coerce_resource_permissions,
     entry_map_label,
+    is_user_resource_grain,
     normalize_session_grant,
 )
 from security import permission_axis
@@ -245,6 +246,24 @@ _WORKSPACE_CEILING_KEYS = frozenset(RESOURCE_CATALOG) | {
     "docker",
 }
 
+
+def _ceiling_keys() -> frozenset:
+    """Every workspace-ceiling resource name the gate can evaluate TODAY.
+
+    The builtin :data:`_WORKSPACE_CEILING_KEYS` plus every REGISTERED
+    user-resource grain that has a ceiling map row.  Registration is runtime
+    state (a user resource is added after this module is imported), so the set
+    cannot be a frozen module constant: reading it here is what lets a ceiling
+    naming a registered user-resource grain be EVALUATED instead of triggering
+    the fail-closed deny-EVERY-grain branch in
+    :func:`apply_workspace_ceiling`.  A grain with no map row is deliberately
+    NOT included: it has no session-side axis to clamp, so refusing it is the
+    right answer.
+    """
+    return _WORKSPACE_CEILING_KEYS | frozenset(
+        name for name in _WORKSPACE_RESOURCE_MAP if is_user_resource_grain(name)
+    )
+
 #: Level emitted when a KNOWN resource must be denied outright (its grain-scoped
 #: fail-closed token on a level-string axis; ``container`` denies with False).
 _CEILING_FAIL_CLOSED_LEVEL = permission_axis.DENY_LEVEL
@@ -305,7 +324,7 @@ def apply_workspace_ceiling(
 
     result = dict(session_permissions)
     for resource, ceiling in workspace_permissions.items():
-        if resource not in _WORKSPACE_CEILING_KEYS:
+        if resource not in _ceiling_keys():
             # A ceiling key we cannot interpret means the ceiling itself cannot
             # be EVALUATED, so no grain can be shown to be within it: REFUSE
             # the whole permission set for this workspace instead of leaving

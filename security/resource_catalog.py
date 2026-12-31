@@ -177,6 +177,67 @@ def _deny_entries(resource: str) -> Dict[str, str]:
     """Explicit ``deny`` map naming EVERY entry of *resource*."""
     return dict(_DENY_ENTRIES.get(resource, {}))
 
+
+#: REGISTERED USER-RESOURCE GRAINS: grain name -> its VERB entries.
+#:
+#: A user resource (``thoughtmachine/user_resources.py``) declares its own
+#: ``vocab`` of named verbs; that vocabulary is the natural ENTRY vocabulary of
+#: a grain named after the resource.  Such a grain is not a builtin, so it is
+#: NOT in ``RESOURCE_CATALOG`` and NOT in the import-time snapshot
+#: ``canonical_resource_keys`` -- it enters the grant stack only by
+#: REGISTRATION, which is additive: the builtin vocabularies and the snapshot
+#: keep their exact builtin membership.
+USER_RESOURCE_GRAINS: Dict[str, tuple] = {}
+
+
+def is_user_resource_grain(resource: Any) -> bool:
+    """True iff *resource* names a REGISTERED user-resource grain."""
+    return isinstance(resource, str) and resource in USER_RESOURCE_GRAINS
+
+
+def register_user_resource_grain(resource: str, entries) -> None:
+    """Register *resource* as a grain with the VERB vocabulary *entries*.
+
+    Adds the grain to :data:`ENTRY_VOCAB` (one row per verb) and
+    :data:`_DENY_ENTRIES` (every verb ``deny``), and remembers it in
+    :data:`USER_RESOURCE_GRAINS`.  ``ask_meaningful`` is False on every entry:
+    the only port that authorises a registered user-resource grain today is
+    ``thoughtmachine.host_port``, which cannot prompt (``ask`` never
+    authorises there -- same reasoning as ``host_bash``'s ``use`` entry).
+
+    Refuses a name that is already canonical (a builtin resource may not be
+    shadowed) or already registered, and refuses an empty vocabulary.  A name
+    this call cannot add is never added, so no partial state escapes: all
+    validation happens BEFORE the first mutation.
+    """
+    if not isinstance(resource, str) or not resource:
+        raise ValueError(f"user-resource grain name must be a non-empty str, got {resource!r}")
+    if resource in canonical_resource_keys or resource in RESOURCE_CATALOG:
+        raise ValueError(
+            f"user-resource grain {resource!r} is already a canonical resource key; "
+            "a user resource may not shadow a builtin grain"
+        )
+    if resource in USER_RESOURCE_GRAINS:
+        raise ValueError(f"user-resource grain {resource!r} is already registered")
+    verbs = tuple(entries) if entries is not None else ()
+    if not verbs or any(not isinstance(entry, str) or not entry for entry in verbs):
+        raise ValueError(
+            f"user-resource grain {resource!r} needs a non-empty vocabulary of "
+            f"named verbs, got {entries!r}"
+        )
+    USER_RESOURCE_GRAINS[resource] = verbs
+    ENTRY_VOCAB[resource] = {
+        entry: {"label": entry, "ask_meaningful": False} for entry in verbs
+    }
+    _DENY_ENTRIES[resource] = {entry: "deny" for entry in verbs}
+
+
+def unregister_user_resource_grain(resource: str) -> None:
+    """Undo :func:`register_user_resource_grain` (idempotent)."""
+    USER_RESOURCE_GRAINS.pop(resource, None)
+    ENTRY_VOCAB.pop(resource, None)
+    _DENY_ENTRIES.pop(resource, None)
+
 #: Per-grain ordered TIER ladders: canonical resource key -> tiers, lowest
 #: first.  The ORDER IS THE LADDER and the tier index is the priority, so two
 #: levels are comparable only when they belong to the SAME grain -- which is
@@ -718,7 +779,11 @@ def coerce_resource_permissions(raw: dict) -> dict:
     ``{resource: {entry: policy}}``.
 
     Keys outside the catalog are dropped (one warning each): they name no
-    resource.  A catalogue key whose stored value cannot be used keeps its key
+    resource.  A REGISTERED user-resource grain (see
+    :func:`register_user_resource_grain`) is not "outside the catalog": it
+    names a real grain with a declared verb vocabulary, so it is kept and
+    normalised like any other entry map.  A catalogue key whose stored value
+    cannot be used keeps its key
     and is written as an explicit ``deny`` on every entry of the resource,
     never dropped: dropping it would let the ``SessionPermissions`` default
     refill it (``filesystem``/``git`` default to ``'read'``), i.e. an
@@ -727,7 +792,7 @@ def coerce_resource_permissions(raw: dict) -> dict:
     """
     clean: Dict[str, Any] = {}
     for key, value in raw.items():
-        if key not in canonical_resource_keys:
+        if key not in canonical_resource_keys and not is_user_resource_grain(key):
             logger.warning(
                 "dropping unknown session permission key %r (not in "
                 "RESOURCE_CATALOG)",
