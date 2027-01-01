@@ -74,8 +74,8 @@ decision denies on an unknown category, on a value the session does not grant, a
 interactive approver.
 
 **Enforcement site:** `security/security_gate.py::get_effective_permissions` — whose disk-mode
-exception handlers force the deny-all sentinels (`1210-1212` for the unreadable-store handler, its
-unreadable-grant twin at `1240-1241`, and the unusable-ceiling handler at `1276-1293`, which denies
+exception handlers force the deny-all sentinels (`1229-1231` for the unreadable-store handler, its
+unreadable-grant twin at `1259-1260`, and the unusable-ceiling handler at `1295-1312`, which denies
 rather than keeping an un-capped, fail-open session):
 
 ```python
@@ -397,15 +397,15 @@ stopped at that surface; this contract does not claim otherwise.
 
 1. *No resolution without a grant, and none before the call.* The host port spends `credential` as
    a port parameter and requires `normalize_session_grant("credential", ...).get("use", "deny") ==
-   "allow"` before it resolves a `credential_ref` (`thoughtmachine/host_port.py::_preflight:1319-1339`);
+   "allow"` before it resolves a `credential_ref` (`thoughtmachine/host_port.py::_preflight:1465-1486`);
    the tool-argument placeholder path requires `credential:use` through the gate and refuses when
    the gate cannot answer (`agent/core/tool_executor.py:1068-1093`). `credential` is deliberately
    not a row of the port's `AUTHORIZED_VALUES`: it is spent through a parameter, never named by a
    caller. Resolution and injection happen at call time only, inside the host port
-   (`thoughtmachine/host_port.py::_credential_env:1042-1116`), which takes ONE credential NAME or
+   (`thoughtmachine/host_port.py::_credential_env:1174-1252`), which takes ONE credential NAME or
    the SEQUENCE of NAMES a definition declares and resolves them all or nothing; an absent,
    unreadable or unresolvable vault entry refuses the call rather than reaching the child
-   (`thoughtmachine/host_port.py:1092-1101`, `agent/credentials/injector.py:99`).
+   (`thoughtmachine/host_port.py:1226-1236`, `agent/credentials/injector.py:99`).
    The agent's own `{{credential:<name>}}` api_key placeholder is gated by the SAME fail-closed
    `credential:use` check: `Agent._resolve_credential_placeholder` calls the gate with
    `required=['credential:use']` before the vault is read and refuses when the gate answers no
@@ -414,9 +414,9 @@ stopped at that surface; this contract does not claim otherwise.
    (`agent/core/agent.py::_resolve_credential_placeholder:1278-1390`).
 2. *No value in argv, the audit trail, a log or an exception.* The port writes key NAMES only —
    `credential_names` (declared order), `credential_key_names` (sorted), `stripped_env_keys` —
-   into its PRE row (`thoughtmachine/host_port.py:1425-1428`), and promises in its own docstring that env values are
+   into its PRE row (`thoughtmachine/host_port.py:1576-1579`), and promises in its own docstring that env values are
    never written to the audit trail, a log or an exception message, key names only
-   (`thoughtmachine/host_port.py:1513-1514`). The tool path emits one `CREDENTIAL_USE` per name
+   (`thoughtmachine/host_port.py:1667-1668`). The tool path emits one `CREDENTIAL_USE` per name
    with payload `{credential_name, tool_name, session_id}` (`agent/core/tool_executor.py:1117-1138`).
    Resolving the agent `api_key` placeholder emits one `CREDENTIAL_USE` event per resolved name,
    with the credential NAME in the payload and the value never on the bus
@@ -426,11 +426,11 @@ stopped at that surface; this contract does not claim otherwise.
    (`thoughtmachine/git_auth_env.py:50`) whose token lives in exactly one value
    (`thoughtmachine/git_auth_env.py:75-146`, `tools/git_write_tool.py:2088-2094`).
 3. *No ambient credential-shaped env.* A caller env key matching `CREDENTIAL_SHAPED` is refused by
-   name unless `credential_inject=True` (`thoughtmachine/host_port.py:1281-1292`); otherwise every
+   name unless `credential_inject=True` (`thoughtmachine/host_port.py:1426-1438`); otherwise every
    inherited matching key is deleted from the child's environment copy and recorded by name
-   (`thoughtmachine/host_port.py:1382-1386`); under `credential_inject=True` every value must be an
+   (`thoughtmachine/host_port.py:1531-1535`); under `credential_inject=True` every value must be an
    exact `str`, so a `Secret` cannot stringify to `***`
-   (`thoughtmachine/host_port.py:1299-1308`). The sandboxed door is hermetic by default
+   (`thoughtmachine/host_port.py:1445-1454`). The sandboxed door is hermetic by default
    (`security/sandboxed_execution.py:37-46`, `security/sandboxed_execution.py::_build_env:301-349`).
    `_build_env` applies the same rule 7 to its own child environment: every inherited key matching
    `CREDENTIAL_SHAPED` is deleted from the base env, and a caller-supplied `extra_env` key matching
@@ -452,10 +452,10 @@ stopped at that surface; this contract does not claim otherwise.
    through an audited route (`web_ui/backend/global_routes.py:359-361`,
    `web_ui/backend/global_routes.py:379-405`).
 
-**Enforcement site:** `thoughtmachine/host_port.py::_credential_names:964-1039`,
-`thoughtmachine/host_port.py::_credential_env:1042-1116`,
-`thoughtmachine/host_port.py::_preflight:1319-1339`, `thoughtmachine/host_port.py:1281-1308`,
-`thoughtmachine/host_port.py:1382-1428`, `agent/core/tool_executor.py:1068-1093`,
+**Enforcement site:** `thoughtmachine/host_port.py::_credential_names:1091-1171`,
+`thoughtmachine/host_port.py::_credential_env:1174-1252`,
+`thoughtmachine/host_port.py::_preflight:1465-1486`, `thoughtmachine/host_port.py:1426-1454`,
+`thoughtmachine/host_port.py:1531-1579`, `agent/core/tool_executor.py:1068-1093`,
 `agent/core/tool_executor.py:1117-1138`,
 `agent/core/agent.py::_resolve_credential_placeholder:1278-1390`, `agent/credentials/injector.py:73-99`,
 `agent/credentials/injector.py::_validate_key`, `thoughtmachine/validation.py:63-67`,
@@ -501,12 +501,12 @@ scan and now drops inherited matching keys and refuses a matching `extra_env` ke
 (`agent/credentials/injector.py::_validate_key:165-203`,
 `tests/test_credential_contract_holes.py:272-369`). The residuals are kept, not hidden: the grant is
 also coarse — `credential` has exactly one entry, `use`
-(`security/resource_catalog.py:209`, `security/resource_catalog.py:202-212`), so `credential:use`
+(`security/resource_catalog.py:270`, `security/resource_catalog.py:263-273`), so `credential:use`
 authorises any vault-resolvable name; per-name policy is [PLAN], not built. `needs.credentials` is
 shape-checked at import by REGEX only — the loader takes no vault name list, reads no vault entry
 and resolves no value, so a declared name the vault does not hold is admitted there and refused at
 call time by the port (`thoughtmachine/resource_definitions/loader.py:391-396`,
-`thoughtmachine/host_port.py:1092-1101`). It spends no grant in production today: the one
+`thoughtmachine/host_port.py:1226-1236`). It spends no grant in production today: the one
 declaration in the tree is the shipped solver's empty list
 (`tools/host_solver_tool.py::_declared_needs_credentials:199-216`).
 Scope, stated honestly: this contract does not claim a credential value never reaches the model's
@@ -533,7 +533,7 @@ credential injection path at all, and the git askpass carrier is a named, audite
    (`security/resource_catalog.py::ENTRY_VOCAB:155`), the loader's placements and workspace
    switches are closed constants (`thoughtmachine/resource_definitions/loader.py::PLACEMENTS`,
    `thoughtmachine/resource_definitions/loader.py::WORKSPACE_SWITCHES`), and the grant is read
-   through the one reader (`security/resource_catalog.py::normalize_session_grant:523`). A user
+   through the one reader (`security/resource_catalog.py::normalize_session_grant:584`). A user
    resource spends an EXISTING grain — `ee_solver:use` — so it is an instance, never a new grain.
 3. *No shadowing of a builtin name.* A workspace-scope definition may not redeclare a name the
    global layer already declares; the load refuses it naming the layer rather than letting a
@@ -552,7 +552,7 @@ layers), `tools/resource_registry.py::definition_revision:51-63` (the pin),
 `tools/host_solver_tool.py::HostSolverTool.execute:588-781` (grant, switch, placement order, and
 the declared `needs.credentials` passed to the port as its `credential_ref`),
 with `tools/host_resource_policy.py::workspace_allows_host_resources:61-74` and
-`security/resource_catalog.py::normalize_session_grant:523`; the spawn itself is the one host door
+`security/resource_catalog.py::normalize_session_grant:584`; the spawn itself is the one host door
 (`thoughtmachine/host_port.py`).
 
 **Mutation-proof test:** `tests/test_resource_definitions_single_source.py` — the loader's
@@ -970,7 +970,7 @@ A tolerance is never asserted as a requirement; a receipt pins the invariant, no
 internal, ungated at spawn), and the operator kill switch is fail-closed on JSON `true` only.
 
 **Path set:** `thoughtmachine/host_port.py` (`:3-4` summary sentence, `:16-22` `INVENTORY`,
-`:1205-1207` kill switch), `tools/host_resource_policy.py` (`:61`, `:74`).
+`:1346-1348` kill switch), `tools/host_resource_policy.py` (`:61`, `:74`).
 
 **Coverage receipt:** `tests/test_host_execution_door_inventory.py`.
 

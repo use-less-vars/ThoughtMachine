@@ -95,6 +95,7 @@ _BOUNDED_SYNC_TOOL_CLASS_NAMES = frozenset({
 
 _COOPERATIVE_LONG_TOOL_CLASS_NAMES = frozenset({
     "HostBashTool",
+    "ResourceCallTool",
     "Sleep",
     "WaitSignalTool",
     "Worker",
