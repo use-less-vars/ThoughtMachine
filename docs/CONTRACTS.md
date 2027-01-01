@@ -444,7 +444,7 @@ stopped at that surface; this contract does not claim otherwise.
    `thoughtmachine/validation.py:63-67`).
 4. *A reference is a pointer, not a value and not a grant.* The reference body must be exactly one
    `{name: non-empty str}`, so a body carrying a `value` field is a 422
-   (`web_ui/backend/workspace_routes.py::_reference_body_value:4111-4149`); the value is never
+   (`web_ui/backend/workspace_routes.py::_reference_body_value:4133-4171`); the value is never
    accepted, stored or returned (`thoughtmachine/workspace_references.py:9-16`); a dangling
    reference is listed as dangling and is never usable
    (`thoughtmachine/workspace_references.py:33-43`). File tools cannot read the credential
@@ -460,7 +460,7 @@ stopped at that surface; this contract does not claim otherwise.
 `agent/core/agent.py::_resolve_credential_placeholder:1278-1390`, `agent/credentials/injector.py:73-99`,
 `agent/credentials/injector.py::_validate_key`, `thoughtmachine/validation.py:63-67`,
 `security/sandboxed_execution.py:37-46`, `thoughtmachine/git_auth_env.py:50`,
-`tools/git_write_tool.py:2047-2054`, `web_ui/backend/workspace_routes.py:4111-4149`,
+`tools/git_write_tool.py:2047-2054`, `web_ui/backend/workspace_routes.py:4133-4171`,
 `thoughtmachine/workspace_references.py:9-16`, `thoughtmachine/security.py:74-81`,
 `web_ui/backend/global_routes.py:379-405`.
 
