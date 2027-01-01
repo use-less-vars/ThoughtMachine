@@ -617,6 +617,27 @@ class GitReadTool(ToolBase):
             f"(workspaces/{ws_id}/config.json)"
         )
 
+    def _git_placement_decision(self):
+        """Return the ONE resource-placement decision for git, or ``None``.
+
+        ``security.resource_placement.placement_decision`` is the single place
+        the placement, ceiling, kill-switch and grant authorities are
+        combined; this method only supplies git's inputs.  ``None`` is
+        returned when no workspace id is bound to this call: there is no
+        workspace ``config.json`` to read, so the placement layer has nothing
+        to say and the pre-existing host/container routing applies unchanged.
+        """
+        ws_id = self._resolved_workspace_id or getattr(
+            self, "workspace_id", None
+        )
+        if not ws_id:
+            return None
+        from security.resource_placement import placement_decision
+
+        return placement_decision(
+            "git", ws_id, getattr(self, "effective_permissions", None)
+        )
+
     def _container_denied_reason(self) -> Optional[str]:
         """Return the container-denial wording when the grant DENIES it.
 
@@ -1287,7 +1308,44 @@ class GitReadTool(ToolBase):
         LOUD RuntimeError naming the resource and the reason, so a broken
         container can never silently bypass the container QA gate / hooks.
         """
+        placement = self._git_placement_decision()
+        if placement is not None and not placement.allowed:
+            # The one placement decision refused (placement / ceiling /
+            # kill switch / grant).  Fail closed before any branch runs.
+            self._last_execution_mode = "unavailable"
+            self._last_failure_reason = "placement_refused"
+            raise RuntimeError(placement.reason)
+        pinned_container = bool(
+            placement is not None
+            and placement.allowed
+            and placement.pinned_by_workspace
+            and placement.placement == "container"
+        )
         if not self._use_container_mode():
+            if pinned_container:
+                # The workspace pinned placement 'container': there is NO host
+                # path, so the catalog's execution_mode cannot move this call
+                # onto the host and the host kill switch is irrelevant.
+                ws_id = self._resolved_workspace_id or getattr(
+                    self, "workspace_id", None
+                )
+                self._last_execution_mode = "unavailable"
+                self._last_failure_reason = "container_unavailable"
+                logger.error(
+                    "GitReadTool: git is pinned to placement 'container' by "
+                    "workspaces/%s/config.json resource_placement but no "
+                    "container path is active (operation=%s)",
+                    ws_id,
+                    self.operation,
+                )
+                raise RuntimeError(
+                    "GitReadTool: containerized git execution unavailable: "
+                    "no container path is active for this call "
+                    "(failure_reason: container_unavailable); 'git' is pinned "
+                    f"to placement 'container' by workspaces/{ws_id}/config.json "
+                    "resource_placement, so host git is unreachable "
+                    "(layer: placement)"
+                )
             # Host mode: config/catalog selects host execution. Fail closed on
             # the workspace host-resource kill switch.
             denied = self._host_execution_denied_reason()
@@ -1338,6 +1396,31 @@ class GitReadTool(ToolBase):
         # silently); otherwise refuse naming BOTH layers and touching no
         # container client.
         host_denied = self._host_execution_denied_reason()
+        if pinned_container:
+            # A container-placement resource has no code path that can reach
+            # the host: the workspace pinned 'container', so a container
+            # outage is a loud refusal and NEVER a host fallback -- not even
+            # when allow_host_resources is true.
+            ws_id = self._resolved_workspace_id or getattr(
+                self, "workspace_id", None
+            )
+            self._last_execution_mode = "unavailable"
+            self._last_failure_reason = failure_reason or "container_unavailable"
+            refusal = (
+                f"GitReadTool: containerized git execution unavailable: {detail} "
+                f"(failure_reason: {self._last_failure_reason}); 'git' is "
+                f"pinned to placement 'container' by workspaces/{ws_id}/"
+                "config.json resource_placement, so host git is unreachable "
+                "(layer: placement)"
+            )
+            logger.error(
+                "GitReadTool git resource unavailable (%s); placement 'container' "
+                "is pinned by the workspace -- refusing rather than falling back "
+                "to the host (operation=%s)",
+                detail,
+                self.operation,
+            )
+            raise RuntimeError(refusal)
         if not host_denied:
             fallback_reason = failure_reason or "host_fallback"
             logger.warning(

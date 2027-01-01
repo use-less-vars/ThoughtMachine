@@ -37,6 +37,10 @@ from agent.events import SecurityPromptEvent, EventType, NullEventBus
 from thoughtmachine.container_record.models import LIFECYCLE_CLASSES
 from security.gate_helpers import resolve_network_mode
 from security.permission_axis import level_satisfies
+from security.resource_placement import (
+    gate_placement_refusal,
+    resources_for_tool,
+)
 from security.resource_catalog import (
     ENTRY_VOCAB,
     RESOURCE_CATALOG,
@@ -2097,6 +2101,19 @@ def check_required_categories(
             # set.
             message = f"{message} (fail-closed: {fail_closed_reason})"
         return False, message
+
+    # ── RESOURCE PLACEMENT (one decision, no second table) ────────────────
+    # EVERY resource this call belongs to is governed by the workspace's STORED
+    # placement, BEFORE the tool runs.  ``resources_for_tool`` is empty for a
+    # call that belongs to no placed resource, and ``gate_placement_refusal``
+    # is ``None`` for a resource the workspace stores no placement entry for --
+    # so both of those keep every verdict above verbatim.
+    for placement_resource in resources_for_tool(tool_name, required):
+        placement_refusal = gate_placement_refusal(
+            placement_resource, workspace_id, effective
+        )
+        if placement_refusal:
+            return False, placement_refusal
 
     if not prompts_needed:
         return True, ""
