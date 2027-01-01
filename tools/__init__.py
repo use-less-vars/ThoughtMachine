@@ -270,6 +270,12 @@ except ImportError as e:
     _record_import_failure("HostBashTool", e)
 
 try:
+    from .resource_call_tool import ResourceCallTool
+    TOOL_CLASSES.append(ResourceCallTool)
+except ImportError as e:
+    _record_import_failure("ResourceCallTool", e)
+
+try:
     from .host_solver_tool import HostSolverTool
     TOOL_CLASSES.append(HostSolverTool)
 except ImportError as e:

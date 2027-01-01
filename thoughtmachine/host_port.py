@@ -98,6 +98,8 @@ __all__ = [
     "HostRunResult",
     "host_run",
     "host_run_async",
+    "register_user_resource_grain",
+    "unregister_user_resource_grain",
 ]
 
 
@@ -149,6 +151,53 @@ AUTHORIZED_ENTRIES: Dict[str, frozenset] = {
     # feature-branch commit and the any-branch commit.
     "git": frozenset({"commit_on_feature_branches", "commit_all_branches"}),
 }
+
+
+def register_user_resource_grain(name: str, entries) -> None:
+    """Register a USER-RESOURCE grain with every table the port reads.
+
+    Every table that must agree before a ``grain`` can be admitted here is
+    written in this one place:
+
+    * ``security.resource_catalog`` gains the grain's VERB vocabulary
+      (``ENTRY_VOCAB`` / ``_DENY_ENTRIES`` / ``USER_RESOURCE_GRAINS``), so its
+      grant can be stored and read back as an entry map;
+    * :data:`AUTHORIZED_VALUES` gains the grain -- ``{"allow"}``, for the same
+      reason ``host_bash`` has that row: this port cannot prompt, so only an
+      outright ``allow`` on one of the grain's entries authorizes it;
+    * :data:`AUTHORIZED_ENTRIES` gains the grain's verbs, the entries whose
+      ``allow`` policy is READ at check (5);
+    * ``security.security_gate._WORKSPACE_RESOURCE_MAP`` gains the identity
+      row, so a workspace ceiling naming the grain can be evaluated instead of
+      denying every grain (the gate's ``_ceiling_keys()`` reads the map).
+
+    Every table is populated only AFTER the catalog call has accepted the name
+    and vocabulary, so a refused registration leaves nothing behind.  The
+    security stack is imported lazily inside the function, as everywhere else
+    in this module, to keep the import graph acyclic.
+    """
+    from security import resource_catalog
+
+    resource_catalog.register_user_resource_grain(name, entries)
+    AUTHORIZED_VALUES[name] = frozenset({"allow"})
+    AUTHORIZED_ENTRIES[name] = frozenset(
+        resource_catalog.USER_RESOURCE_GRAINS[name]
+    )
+    from security import security_gate
+
+    security_gate._WORKSPACE_RESOURCE_MAP[name] = name
+
+
+def unregister_user_resource_grain(name: str) -> None:
+    """Undo :func:`register_user_resource_grain` in every table (idempotent)."""
+    AUTHORIZED_VALUES.pop(name, None)
+    AUTHORIZED_ENTRIES.pop(name, None)
+    from security import resource_catalog
+
+    resource_catalog.unregister_user_resource_grain(name)
+    from security import security_gate
+
+    security_gate._WORKSPACE_RESOURCE_MAP.pop(name, None)
 
 #: Env keys that look credential-shaped.  Check (7) refuses a CALLER-SUPPLIED
 #: key matching this pattern unless ``credential_inject=True``; inherited keys
@@ -290,6 +339,7 @@ class HostRunHandle:
         started: float,
         pause_event: Optional[threading.Event] = None,
         stop_event: Optional[threading.Event] = None,
+        resource_call: Optional[Mapping[str, str]] = None,
     ) -> None:
         self._proc = proc
         self._argv = argv
@@ -303,6 +353,8 @@ class HostRunHandle:
         #: set = requested).  This handle never sets or clears either of them.
         self._pause_event = pause_event
         self._stop_event = stop_event
+        #: The resource-call audit fields, stamped onto this run's POST row.
+        self._resource_call = resource_call
         self._result: Optional[HostRunResult] = None
         #: The child's live text streams; the caller owns them.  Each is
         #: ``None`` when that stream was not piped (``stdio=`` on
@@ -458,6 +510,7 @@ class HostRunHandle:
             "exit_code": exit_code,
             "duration_ms": duration_ms,
         }
+        _stamp_resource_call(post_record, self._resource_call)
         if paused:
             # Explicit marker: this row records an ABANDONED wait, not a
             # finished command.  Only the pause path adds it, so the historical
@@ -622,6 +675,68 @@ def _argv_preview(command: Any, shell: bool) -> Optional[List[str]]:
     return None
 
 
+#: The three audit fields a host call carries when it is made ON BEHALF OF a
+#: user resource.  They are the ONLY keys accepted in ``resource_call``: the
+#: row must be attributable from the audit trail alone (which resource, which
+#: revision pin, which verb), and nothing else is invented here.
+RESOURCE_CALL_KEYS = ("resource", "revision", "verb")
+
+
+def _resource_call_fields(
+    resource_call: Optional[Mapping[str, str]],
+) -> Dict[str, str]:
+    """Validate *resource_call* into its three audit fields.
+
+    ``None`` is the historical call: no fields, no change to the row.  A
+    mapping must carry EXACTLY :data:`RESOURCE_CALL_KEYS`, each a non-empty
+    string; anything else is a malformed caller argument and raises
+    ``ValueError`` (the :func:`host_run_async` ``stdio`` precedent: a caller
+    bug, never a refused host call, so nothing is audited and nothing is
+    spawned).
+    """
+    if resource_call is None:
+        return {}
+    if not isinstance(resource_call, Mapping):
+        raise ValueError(
+            "resource_call must be a mapping with exactly the keys "
+            f"{list(RESOURCE_CALL_KEYS)}; got {type(resource_call).__name__}"
+        )
+    keys = set(resource_call)
+    missing = [key for key in RESOURCE_CALL_KEYS if key not in keys]
+    unexpected = sorted(key for key in keys if key not in RESOURCE_CALL_KEYS)
+    if missing or unexpected:
+        raise ValueError(
+            "resource_call must carry exactly the keys "
+            f"{list(RESOURCE_CALL_KEYS)}"
+            + (f"; missing {missing}" if missing else "")
+            + (f"; unexpected {unexpected}" if unexpected else "")
+        )
+    fields: Dict[str, str] = {}
+    for key in RESOURCE_CALL_KEYS:
+        value = resource_call[key]
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(
+                f"resource_call[{key!r}] must be a non-empty string; "
+                f"got {type(value).__name__}"
+            )
+        fields[key] = value
+    return fields
+
+
+def _stamp_resource_call(
+    record: Dict[str, Any], resource_call: Optional[Mapping[str, str]]
+) -> Dict[str, Any]:
+    """Add the resource-call fields to *record* when a resource_call was given.
+
+    ``None`` leaves *record* untouched, so a ``host_bash`` / ``mcp`` caller
+    keeps today's audit row shape exactly.
+    """
+    fields = _resource_call_fields(resource_call)
+    if fields:
+        record.update(fields)
+    return record
+
+
 def _refuse(
     reason: str,
     *,
@@ -630,6 +745,7 @@ def _refuse(
     grain: Any,
     argv: Optional[List[str]],
     audit_dir: Any,
+    resource_call: Optional[Mapping[str, str]] = None,
 ) -> None:
     """Write one ``refused`` audit line, then raise ``PermissionError``."""
     record: Dict[str, Any] = {
@@ -643,6 +759,7 @@ def _refuse(
     }
     if argv is not None:
         record["argv"] = argv
+    _stamp_resource_call(record, resource_call)
     try:
         _write_audit(audit_dir, record)
     except HostAuditUnavailable as exc:
@@ -665,6 +782,7 @@ def _check_identity(
     grain: str,
     argv: Optional[List[str]],
     audit_dir: Any,
+    resource_call: Optional[Mapping[str, str]] = None,
 ) -> None:
     """Refuse a session recorded against a different workspace.
 
@@ -693,6 +811,7 @@ def _check_identity(
                 grain=grain,
                 argv=argv,
                 audit_dir=audit_dir,
+                resource_call=resource_call,
             )
         return
 
@@ -711,6 +830,7 @@ def _check_identity(
             grain=grain,
             argv=argv,
             audit_dir=audit_dir,
+            resource_call=resource_call,
         )
 
 
@@ -722,6 +842,7 @@ def _resolve_permissions(
     grain: str,
     argv: Optional[List[str]],
     audit_dir: Any,
+    resource_call: Optional[Mapping[str, str]] = None,
 ) -> Dict[str, Any]:
     """Return the effective permission map, or refuse (fail-closed).
 
@@ -740,6 +861,7 @@ def _resolve_permissions(
                 grain=grain,
                 argv=argv,
                 audit_dir=audit_dir,
+                resource_call=resource_call,
             )
 
     try:
@@ -767,6 +889,7 @@ def _resolve_permissions(
             grain=grain,
             argv=argv,
             audit_dir=audit_dir,
+            resource_call=resource_call,
         )
     raise AssertionError("unreachable")  # pragma: no cover
 
@@ -780,6 +903,7 @@ def _resolve_cwd(
     grain: str,
     argv: Optional[List[str]],
     audit_dir: Any,
+    resource_call: Optional[Mapping[str, str]] = None,
 ) -> str:
     """Return the real cwd, refusing anything outside the workspace root."""
     if workspace_root is None:
@@ -791,6 +915,7 @@ def _resolve_cwd(
             grain=grain,
             argv=argv,
             audit_dir=audit_dir,
+            resource_call=resource_call,
         )
 
     if cwd is None:
@@ -806,6 +931,7 @@ def _resolve_cwd(
             grain=grain,
             argv=argv,
             audit_dir=audit_dir,
+            resource_call=resource_call,
         )
 
     if resolved == workspace_root or resolved.startswith(
@@ -821,6 +947,7 @@ def _resolve_cwd(
         grain=grain,
         argv=argv,
         audit_dir=audit_dir,
+        resource_call=resource_call,
     )
     raise AssertionError("unreachable")  # pragma: no cover
 
@@ -969,6 +1096,7 @@ def _credential_names(
     grain: Any,
     argv: Optional[List[str]],
     audit_dir: Any,
+    resource_call: Optional[Mapping[str, str]] = None,
 ) -> Tuple[str, ...]:
     """Normalize *credential_ref* into validated, duplicate-free env KEY names.
 
@@ -997,6 +1125,7 @@ def _credential_names(
             grain=grain,
             argv=argv,
             audit_dir=audit_dir,
+            resource_call=resource_call,
         )
 
     if len(candidates) > CREDENTIAL_NAME_CAP:
@@ -1009,6 +1138,7 @@ def _credential_names(
             grain=grain,
             argv=argv,
             audit_dir=audit_dir,
+            resource_call=resource_call,
         )
 
     names: List[str] = []
@@ -1023,6 +1153,7 @@ def _credential_names(
                 grain=grain,
                 argv=argv,
                 audit_dir=audit_dir,
+                resource_call=resource_call,
             )
         if name in names:
             _refuse(
@@ -1034,6 +1165,7 @@ def _credential_names(
                 grain=grain,
                 argv=argv,
                 audit_dir=audit_dir,
+                resource_call=resource_call,
             )
         names.append(name)
     return tuple(names)
@@ -1047,6 +1179,7 @@ def _credential_env(
     grain: Any,
     argv: Optional[List[str]],
     audit_dir: Any,
+    resource_call: Optional[Mapping[str, str]] = None,
 ) -> Dict[str, str]:
     """Resolve the declared credential NAMES into their child env entries.
 
@@ -1080,6 +1213,7 @@ def _credential_env(
         grain=grain,
         argv=argv,
         audit_dir=audit_dir,
+        resource_call=resource_call,
     )
 
     from agent.credentials.injector import CredentialError, CredentialInjector
@@ -1098,6 +1232,7 @@ def _credential_env(
                 grain=grain,
                 argv=argv,
                 audit_dir=audit_dir,
+                resource_call=resource_call,
             )
 
         value = str.__str__(resolved) if isinstance(resolved, str) else resolved
@@ -1111,6 +1246,7 @@ def _credential_env(
                 grain=grain,
                 argv=argv,
                 audit_dir=audit_dir,
+                resource_call=resource_call,
             )
         resolved_env[name] = value
     return resolved_env
@@ -1147,6 +1283,7 @@ def _preflight(
     audit_dir: Any,
     credential_ref: Optional[Union[str, Sequence[str]]] = None,
     network_allowlist: Sequence[str] = (),
+    resource_call: Optional[Mapping[str, str]] = None,
 ) -> _Prepared:
     """Checks (1)-(10) in the fixed order, then the PRE audit row.
 
@@ -1168,6 +1305,7 @@ def _preflight(
             grain=grain,
             argv=preview,
             audit_dir=audit_dir,
+            resource_call=resource_call,
         )
 
     # (2) identity present -------------------------------------------------
@@ -1180,6 +1318,7 @@ def _preflight(
             grain=grain,
             argv=preview,
             audit_dir=audit_dir,
+            resource_call=resource_call,
         )
     if not isinstance(session_id, str) or not session_id.strip():
         _refuse(
@@ -1190,6 +1329,7 @@ def _preflight(
             grain=grain,
             argv=preview,
             audit_dir=audit_dir,
+            resource_call=resource_call,
         )
 
     # (3) identity consistency --------------------------------------------
@@ -1200,6 +1340,7 @@ def _preflight(
         grain=grain,
         argv=preview,
         audit_dir=audit_dir,
+        resource_call=resource_call,
     )
 
     # (4) operator kill switch (fail-closed: only JSON true enables) ------
@@ -1215,6 +1356,7 @@ def _preflight(
             grain=grain,
             argv=preview,
             audit_dir=audit_dir,
+            resource_call=resource_call,
         )
 
     # (5) effective grant for this grain ----------------------------------
@@ -1225,6 +1367,7 @@ def _preflight(
         grain=grain,
         argv=preview,
         audit_dir=audit_dir,
+        resource_call=resource_call,
     )
     granted = permissions.get(grain)
     # The grant is read through the ONE session-grant reader, so the entry map
@@ -1258,6 +1401,7 @@ def _preflight(
             grain=grain,
             argv=preview,
             audit_dir=audit_dir,
+            resource_call=resource_call,
         )
 
     # (6) mcp grain needs an mcp client -----------------------------------
@@ -1270,6 +1414,7 @@ def _preflight(
             grain=grain,
             argv=preview,
             audit_dir=audit_dir,
+            resource_call=resource_call,
         )
 
     # (7) no credential-shaped env ---------------------------------------
@@ -1289,6 +1434,7 @@ def _preflight(
                     grain=grain,
                     argv=preview,
                     audit_dir=audit_dir,
+                    resource_call=resource_call,
                 )
 
     # (7b) credential_inject demands plain-str env values ----------------
@@ -1336,6 +1482,7 @@ def _preflight(
                 grain=grain,
                 argv=preview,
                 audit_dir=audit_dir,
+                resource_call=resource_call,
             )
 
     # (8) cwd containment -------------------------------------------------
@@ -1347,6 +1494,7 @@ def _preflight(
         grain=grain,
         argv=preview,
         audit_dir=audit_dir,
+        resource_call=resource_call,
     )
 
     # (9) argv typing -----------------------------------------------------
@@ -1367,6 +1515,7 @@ def _preflight(
             grain=grain,
             argv=argv,
             audit_dir=audit_dir,
+            resource_call=resource_call,
         )
 
     # ── environment: the F-A closure (W3a) ───────────────────────────────
@@ -1402,6 +1551,7 @@ def _preflight(
             grain=grain,
             argv=preview,
             audit_dir=audit_dir,
+            resource_call=resource_call,
         )
         credential_names = list(credential_env)
         credential_key_names = sorted(credential_env)
@@ -1410,23 +1560,26 @@ def _preflight(
     started = time.monotonic()
     _write_audit_or_refuse(
         audit_dir,
-        {
-            "timestamp": _timestamp(),
-            "event": "pre",
-            "workspace_id": workspace_id,
-            "session_id": session_id,
-            "grain": grain,
-            "argv": argv,
-            "shell": shell,
-            "timeout": timeout,
-            "cwd": cwd_resolved,
-            "decision": "allow",
-            "credential_inject": credential_inject,
-            "credential_ref": credential_ref,
-            "credential_names": credential_names,
-            "credential_key_names": credential_key_names,
-            "stripped_env_keys": stripped_env_keys,
-        },
+        _stamp_resource_call(
+            {
+                "timestamp": _timestamp(),
+                "event": "pre",
+                "workspace_id": workspace_id,
+                "session_id": session_id,
+                "grain": grain,
+                "argv": argv,
+                "shell": shell,
+                "timeout": timeout,
+                "cwd": cwd_resolved,
+                "decision": "allow",
+                "credential_inject": credential_inject,
+                "credential_ref": credential_ref,
+                "credential_names": credential_names,
+                "credential_key_names": credential_key_names,
+                "stripped_env_keys": stripped_env_keys,
+            },
+            resource_call,
+        ),
     )
 
     if credential_env:
@@ -1458,6 +1611,7 @@ def host_run(
     network_allowlist: Sequence[str] = (),
     client_type: Optional[str] = None,
     effective_permissions: Optional[Mapping] = None,
+    resource_call: Optional[Mapping[str, str]] = None,
     audit_dir: Any = None,
     pause_event: Optional[threading.Event] = None,
     stop_event: Optional[threading.Event] = None,
@@ -1513,6 +1667,14 @@ def host_run(
     Env VALUES are never written to the audit trail, a log, or an exception
     message -- key NAMES only.
 
+    ``resource_call`` (optional) marks the call as made ON BEHALF OF a user
+    resource: a mapping carrying EXACTLY ``resource``, ``revision`` and
+    ``verb``, each a non-empty string.  Anything else is a malformed caller
+    argument and raises ``ValueError`` BEFORE any check, audit row or child.
+    When given, the PRE, POST and ``refused`` audit rows each gain those three
+    keys (and nothing else); when ``None`` -- the default -- every row keeps
+    its historical shape exactly.
+
     Permitted calls are audited PRE/POST around the execution.  ``shell`` is
     off by default; a timed-out call kills the whole process group (SIGTERM,
     then SIGKILL after :data:`_KILL_GRACE_SECONDS`) and reports
@@ -1556,6 +1718,11 @@ def host_run(
     wait in the slice loop; supplying neither keeps the historical
     uninterruptible ``communicate(timeout=timeout)``.
     """
+    # A malformed ``resource_call`` is a CALLER BUG, not a refused host call:
+    # it raises ``ValueError`` before any check, any audit row or any child
+    # (the same shape ``host_run_async`` uses for ``stdio``).
+    _resource_call_fields(resource_call)
+
     prepared = _preflight(
         command,
         workspace_id=workspace_id,
@@ -1571,6 +1738,7 @@ def host_run(
         audit_dir=audit_dir,
         credential_ref=credential_ref,
         network_allowlist=network_allowlist,
+        resource_call=resource_call,
     )
 
     proc: "subprocess.Popen[str]" = subprocess.Popen(
@@ -1668,6 +1836,7 @@ def host_run(
         "exit_code": exit_code,
         "duration_ms": duration_ms,
     }
+    _stamp_resource_call(post_record, resource_call)
     if paused:
         # Explicit marker: this row records an ABANDONED wait, not a finished
         # command.  Only the pause path adds it, so the historical POST field
@@ -1720,6 +1889,7 @@ def host_run_async(
     pause_event: Optional[threading.Event] = None,
     stop_event: Optional[threading.Event] = None,
     stdio: str = "pipe",
+    resource_call: Optional[Mapping[str, str]] = None,
     audit_dir: Any = None,
 ) -> HostRunHandle:
     """Start *command* on the host and return a live :class:`HostRunHandle`.
@@ -1737,6 +1907,12 @@ def host_run_async(
     :func:`host_run` does -- both the caller-supplied keys check (7) and the
     inherited-env strip behind the PRE audit row, whose ``stripped_env_keys``
     and ``credential_inject`` fields are the same ones the sync path writes.
+
+    ``resource_call`` (optional) is the SAME keyword :func:`host_run` takes: a
+    mapping of exactly ``resource`` / ``revision`` / ``verb`` (non-empty
+    strings, ``ValueError`` on anything else, raised before any check, audit
+    row or child) whose three keys are stamped onto the PRE, POST and
+    ``refused`` rows -- and absent from them when it is ``None``.
 
     The PRE audit row is written first and the run is refused when it cannot be
     written ("no log, no action"); the POST row is written with ``exit_code`` /
@@ -1784,6 +1960,10 @@ def host_run_async(
             + ", ".join(repr(mode) for mode in _ASYNC_STDIO_MODES)
         )
 
+    # A malformed ``resource_call`` is a CALLER BUG, not a refused host call:
+    # it raises ``ValueError`` before any check, any audit row or any child.
+    _resource_call_fields(resource_call)
+
     prepared = _preflight(
         command,
         workspace_id=workspace_id,
@@ -1799,6 +1979,7 @@ def host_run_async(
         audit_dir=audit_dir,
         credential_ref=credential_ref,
         network_allowlist=network_allowlist,
+        resource_call=resource_call,
     )
 
     # A stream the caller will not read is NOT piped (``stdio``): a pipe with
@@ -1831,4 +2012,5 @@ def host_run_async(
         started=prepared.started,
         pause_event=pause_event,
         stop_event=stop_event,
+        resource_call=resource_call,
     )
